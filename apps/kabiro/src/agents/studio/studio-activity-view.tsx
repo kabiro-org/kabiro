@@ -93,9 +93,7 @@ export function ActivityCatalogView(props: {
           >
             <Icon name="play" />
             <span>
-              {runningAll()
-                ? t("desktop.agentsEvalsRunning")
-                : `Run all (${props.evals.length})`}
+              {runningAll() ? t("desktop.agentsEvalsRunning") : `Run all (${props.evals.length})`}
             </span>
           </button>
         </Show>

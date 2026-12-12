@@ -81,8 +81,45 @@ function buildPodVolumes(
   return { volumeMounts, volumes };
 }
 
+export function parseDeployRunnerNodeSelector(
+  env: Readonly<Record<string, string | undefined>> = process.env,
+): Record<string, string> | undefined {
+  const raw = env["KABIRO_DEPLOY_RUNNER_NODE_SELECTOR"]?.trim();
+  if (!raw) return undefined;
+  const parsed: Record<string, string> = {};
+  if (raw.startsWith("{")) {
+    const json = JSON.parse(raw) as unknown;
+    if (!json || typeof json !== "object" || Array.isArray(json)) {
+      throw new Error("KABIRO_DEPLOY_RUNNER_NODE_SELECTOR must be a JSON object or key=value list");
+    }
+    for (const [k, v] of Object.entries(json as Record<string, unknown>)) {
+      const key = k.trim();
+      if (typeof v !== "string" || !key || !v.trim()) {
+        throw new Error("KABIRO_DEPLOY_RUNNER_NODE_SELECTOR entries must be non-empty strings");
+      }
+      parsed[key] = v.trim();
+    }
+  } else {
+    for (const entry of raw.split(",")) {
+      const trimmed = entry.trim();
+      if (!trimmed) continue;
+      const eqIdx = trimmed.indexOf("=");
+      if (eqIdx <= 0) {
+        throw new Error(`Invalid KABIRO_DEPLOY_RUNNER_NODE_SELECTOR entry: ${trimmed}`);
+      }
+      const key = trimmed.slice(0, eqIdx).trim();
+      const value = trimmed.slice(eqIdx + 1).trim();
+      if (!key || !value) {
+        throw new Error(`Invalid KABIRO_DEPLOY_RUNNER_NODE_SELECTOR entry: ${trimmed}`);
+      }
+      parsed[key] = value;
+    }
+  }
+  return Object.keys(parsed).length > 0 ? parsed : undefined;
+}
+
 /**
- * Renders hardened, zero-privilege ephemeral Namespace + Secret + Pod manifests
+ * Renders hardened, zero-privilege ephemeral Namespace + NetworkPolicy + Secret + Pod manifests
  * for an isolated Pulumi TypeScript execution run.
  */
 export function renderDeployRunnerPodResources(input: {
@@ -101,6 +138,7 @@ export function renderDeployRunnerPodResources(input: {
   secretConfigEntries?: ReadonlyArray<{ key: string; envVar: string }>;
   needsOidcProjection: boolean;
   oidcAudience?: string;
+  nodeSelector?: Record<string, string> | undefined;
 }) {
   const shortId = input.promotionId
     .replace(/[^a-z0-9]/gi, "")
@@ -111,7 +149,7 @@ export function renderDeployRunnerPodResources(input: {
   const podName = `pulumi-${input.mode}-${shortId}`;
 
   const labels = {
-    "app.kubernetes.io/managed-by": "kabiro",
+    "kabiro.dev/ephemeral-runner": "pulumi",
     "kabiro.dev/component": "deploy-runner",
     "kabiro.dev/project-id": input.projectId,
     "kabiro.dev/target-id": input.targetId,
@@ -139,6 +177,48 @@ export function renderDeployRunnerPodResources(input: {
   const manifests: Array<Record<string, unknown>> = [
     { apiVersion: "v1", kind: "Namespace", metadata: { name: namespace, labels } },
     {
+      apiVersion: "networking.k8s.io/v1",
+      kind: "NetworkPolicy",
+      metadata: { name: `deploy-runner-isolation-${shortId}`, namespace, labels },
+      spec: {
+        podSelector: {},
+        policyTypes: ["Ingress", "Egress"],
+        ingress: [],
+        egress: [
+          {
+            ports: [
+              { protocol: "UDP", port: 53 },
+              { protocol: "TCP", port: 53 },
+            ],
+          },
+          {
+            to: [
+              {
+                ipBlock: {
+                  cidr: "0.0.0.0/0",
+                  except: [
+                    "10.0.0.0/8",
+                    "172.16.0.0/12",
+                    "192.168.0.0/16",
+                    "169.254.0.0/16",
+                    "100.64.0.0/10",
+                    "127.0.0.0/8",
+                  ],
+                },
+              },
+              {
+                ipBlock: {
+                  cidr: "::/0",
+                  except: ["fc00::/7", "fe80::/10", "::1/128"],
+                },
+              },
+            ],
+            ports: [{ protocol: "TCP", port: 443 }],
+          },
+        ],
+      },
+    },
+    {
       apiVersion: "v1",
       kind: "Secret",
       metadata: { name: secretName, namespace, labels },
@@ -162,6 +242,9 @@ export function renderDeployRunnerPodResources(input: {
     kind: "Pod",
     metadata: { name: podName, namespace, labels },
     spec: {
+      ...(input.nodeSelector && Object.keys(input.nodeSelector).length > 0
+        ? { nodeSelector: input.nodeSelector }
+        : {}),
       restartPolicy: "Never",
       activeDeadlineSeconds: DEFAULT_DEADLINE_SECONDS,
       automountServiceAccountToken: false,
@@ -238,6 +321,8 @@ async function deleteRunnerNamespace(
 
 function manifestPath(namespace: string, kind: unknown): string {
   if (kind === "Namespace") return "/api/v1/namespaces";
+  if (kind === "NetworkPolicy")
+    return `/apis/networking.k8s.io/v1/namespaces/${namespace}/networkpolicies`;
   if (kind === "Secret") return `/api/v1/namespaces/${namespace}/secrets`;
   return `/api/v1/namespaces/${namespace}/pods`;
 }
@@ -282,6 +367,7 @@ async function startIsolatedKubernetesPod(
   options: {
     image: string;
     runtimeSecret: string;
+    nodeSelector?: Record<string, string> | undefined;
     k8sRequest?: typeof inClusterKubernetesRequest;
   },
 ): Promise<DeployRunnerStartResult> {
@@ -303,6 +389,7 @@ async function startIsolatedKubernetesPod(
     secretConfigEntries: built.secretConfigEntries,
     needsOidcProjection: built.needsOidcProjection,
     ...(built.oidcAudience ? { oidcAudience: built.oidcAudience } : {}),
+    ...(options.nodeSelector ? { nodeSelector: options.nodeSelector } : {}),
   });
 
   const failure = await applyManifestsToCluster(
@@ -466,6 +553,7 @@ async function executeInIsolatedKubernetesPod(
   options: {
     image: string;
     runtimeSecret: string;
+    nodeSelector?: Record<string, string> | undefined;
     k8sRequest?: typeof inClusterKubernetesRequest;
     pollIntervalMs?: number;
     maxWaitMs?: number;
@@ -650,9 +738,11 @@ export function createPulumiDeployRunner(options: {
   }
 
   if (runnerImage && (isInClusterKubernetes(env) || options.k8sRequest)) {
+    const nodeSelector = parseDeployRunnerNodeSelector(env);
     const podOpts = {
       image: runnerImage,
       runtimeSecret: options.runtimeSecret,
+      ...(nodeSelector ? { nodeSelector } : {}),
       ...(options.k8sRequest ? { k8sRequest: options.k8sRequest } : {}),
     };
     return {

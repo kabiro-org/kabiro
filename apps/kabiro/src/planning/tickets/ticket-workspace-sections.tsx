@@ -26,6 +26,10 @@ function RequirementDocument(props: {
   content: RequirementContent | undefined;
   ordinal: number;
   description?: string | undefined;
+  canRestore?: boolean | undefined;
+  saving?: boolean | undefined;
+  onBackToCurrent?: (() => void) | undefined;
+  onRestore?: (() => void) | undefined;
 }) {
   return (
     <article
@@ -36,10 +40,31 @@ function RequirementDocument(props: {
         <h2 class="my-0 -mx-1 min-h-8 p-1 font-sans text-xl font-medium leading-[1.3] tracking-[var(--tracking-tight)] text-ink [overflow-wrap:anywhere]">
           {props.title}
         </h2>
-        <div class="ticket-status-context mt-1.5 flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 text-xs leading-[var(--leading-label)] text-ink-muted">
+        <div class="ticket-status-context mt-1.5 flex min-w-0 flex-wrap items-center justify-between gap-2 text-xs leading-[var(--leading-label)] text-ink-muted">
           <small class="inline-flex items-center gap-1.5 whitespace-nowrap rounded-none bg-transparent p-0 text-xs font-normal leading-[var(--leading-label)] text-ink-muted">
             {t("tickets.revisionReadOnly", { version: props.ordinal })}
           </small>
+          <Show when={props.onBackToCurrent || (props.canRestore && props.onRestore)}>
+            <div class="flex flex-wrap items-center gap-2">
+              <Show when={props.onBackToCurrent}>
+                {(onBack) => (
+                  <Button variant="quiet" size="xs" onClick={() => onBack()()}>
+                    {t("tickets.backToCurrentVersion")}
+                  </Button>
+                )}
+              </Show>
+              <Show when={props.canRestore && props.onRestore}>
+                <Button
+                  variant="primary"
+                  size="xs"
+                  disabled={Boolean(props.saving)}
+                  onClick={() => props.onRestore?.()}
+                >
+                  {t("tickets.restoreVersion")}
+                </Button>
+              </Show>
+            </div>
+          </Show>
         </div>
       </header>
       <Show when={props.description}>
@@ -133,6 +158,10 @@ export function TicketHistoricalDocument(props: {
   revision: RequirementRevisionView | undefined;
   fallbackTitle: string;
   versions: readonly RequirementRevisionView[];
+  canRestore?: boolean | undefined;
+  saving?: boolean | undefined;
+  onBackToCurrent?: (() => void) | undefined;
+  onRestore?: ((revision: RequirementRevisionView) => void) | undefined;
 }) {
   return (
     <Show when={props.revision}>
@@ -142,6 +171,10 @@ export function TicketHistoricalDocument(props: {
           description={revision().description}
           content={parseRequirement(revision())}
           ordinal={props.versions.length - props.versions.indexOf(revision())}
+          canRestore={props.canRestore}
+          saving={props.saving}
+          onBackToCurrent={props.onBackToCurrent}
+          onRestore={props.onRestore ? () => props.onRestore?.(revision()) : undefined}
         />
       )}
     </Show>

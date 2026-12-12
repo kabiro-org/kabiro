@@ -1,5 +1,5 @@
 import { sql } from "drizzle-orm";
-import type { createDatabase } from "#db/client";
+import { type createDatabase, drizzleTransaction } from "#db/client";
 import { logFailure } from "../server/failure-log";
 import { createPrivateObjects, objectStorageConfigured, type PrivateObjects } from "./objects";
 
@@ -13,6 +13,7 @@ let defaultContinuationToken: string | undefined;
 
 export type BlobGcDatabase = {
   db: Pick<ReturnType<typeof createDatabase>["db"], "execute">;
+  client?: Pick<ReturnType<typeof createDatabase>["client"], "begin"> | undefined;
 };
 
 export type BlobGcOptions = {
@@ -59,22 +60,20 @@ const REFERENCED_BLOB_KEYS_QUERY = sql`
     SELECT meta::text AS raw FROM kabiro.ticket_revision WHERE meta::text LIKE '%kabiro-blobs/v1/%'
     UNION ALL
     SELECT cached_messages::text AS raw FROM kabiro.workspace_coding_session WHERE cached_messages::text LIKE '%kabiro-blobs/v1/%'
-    UNION ALL
-    SELECT CASE
-      WHEN octet_length(y_state) >= 17
-        AND substring(y_state FROM 1 FOR 17) = convert_to('KABIRO_S3BLOB_V1:', 'UTF8')
-      THEN convert_from(substring(y_state FROM 18), 'UTF8')
-      ELSE ''
-    END AS raw
-    FROM kabiro.workspace_shared_document
-    WHERE octet_length(y_state) >= 17
-      AND substring(y_state FROM 1 FOR 17) = convert_to('KABIRO_S3BLOB_V1:', 'UTF8')
   ) AS blob_rows,
   LATERAL regexp_matches(blob_rows.raw, 'kabiro-blobs/v1/[a-z0-9/_.-]+', 'g') AS m
 `;
 
 export async function collectReferencedBlobKeys(database: BlobGcDatabase): Promise<Set<string>> {
-  const rows = await database.db.execute<{ key: string }>(REFERENCED_BLOB_KEYS_QUERY);
+  const rows = database.client
+    ? await database.client.begin(async (tx) => {
+        await tx`SET LOCAL statement_timeout = '30s'`;
+        const result = await drizzleTransaction(tx).execute<{ key: string }>(
+          REFERENCED_BLOB_KEYS_QUERY,
+        );
+        return [...result];
+      })
+    : await database.db.execute<{ key: string }>(REFERENCED_BLOB_KEYS_QUERY);
   const keys = new Set<string>();
   for (const row of rows) {
     if (typeof row.key === "string" && row.key.startsWith(BLOB_PREFIX)) keys.add(row.key);

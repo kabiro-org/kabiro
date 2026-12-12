@@ -173,9 +173,12 @@ test("an explicit retry retains confirmed setup answers after a failed continuat
     failure: string | null = null,
   ) => {
     const active = ["inspecting", "proposal", "confirming"].includes(state);
-    const payload = {
+    const now = new Date().toISOString();
+    const record = {
+      id,
       projectId: pid,
       sourceCommit: head,
+      state,
       output,
       failure,
       modelId: null,
@@ -184,9 +187,17 @@ test("an explicit retry retains confirmed setup answers after a failed continuat
       parentId,
       answers,
       createdBy: u,
+      createdAt: now,
+      updatedAt: now,
+      completedAt: active ? null : now,
     };
-    return db.client`INSERT INTO kabiro.operation(id,kind,scope_type,scope_id,idempotency_key,active_key,state,payload,error,created_by,completed_at)
-      VALUES(${id},'project.setup_inspection','project',${pid},${`project.setup_inspection:${id}`},${active ? `project.setup_inspection:${pid}` : null},${state},${JSON.stringify(payload)}::jsonb,${failure},${u},${active ? null : new Date().toISOString()})`;
+    return db.client`UPDATE kabiro.project
+      SET setup_state = jsonb_set(
+        setup_state,
+        '{inspections}',
+        COALESCE(setup_state->'inspections', '[]'::jsonb) || ${JSON.stringify([record])}::jsonb
+      )
+      WHERE id=${pid}`;
   };
 
   try {
@@ -211,9 +222,11 @@ test("an explicit retry retains confirmed setup answers after a failed continuat
     expect(calls).toBe(3);
     expect(sourceReads).toBe(6);
 
-    const [failed] = await db.client<
-      { state: string; failure: string }[]
-    >`SELECT state,payload->>'failure' AS failure FROM kabiro.operation WHERE id=${failedID} AND kind='project.setup_inspection'`;
+    const [failed] = await db.client<{ state: string; failure: string }[]>`
+      SELECT item->>'state' AS state, item->>'failure' AS failure
+      FROM kabiro.project p,
+        jsonb_array_elements(COALESCE(p.setup_state->'inspections', '[]'::jsonb)) AS item
+      WHERE p.id=${pid} AND item->>'id'=${failedID}`;
     expect(failed?.state).toBe("failed");
     expect(failed?.failure).toContain("timed out");
     expect(failed?.failure).not.toContain("must-not-retain-provider-credentials");
@@ -287,7 +300,11 @@ test("an explicit retry retains confirmed setup answers after a failed continuat
     expect(sourceReads).toBe(14);
     expect(
       (
-        await db.client`SELECT state,payload->>'failure' AS failure FROM kabiro.operation WHERE id=${invalidID} AND kind='project.setup_inspection'`
+        await db.client`
+          SELECT item->>'state' AS state, item->>'failure' AS failure
+          FROM kabiro.project p,
+            jsonb_array_elements(COALESCE(p.setup_state->'inspections', '[]'::jsonb)) AS item
+          WHERE p.id=${pid} AND item->>'id'=${invalidID}`
       )[0],
     ).toMatchObject({
       state: "failed",
@@ -357,7 +374,11 @@ test("an explicit retry retains confirmed setup answers after a failed continuat
     expect(calls).toBe(settledCalls);
     expect(
       (
-        await db.client`SELECT payload->'answers' AS answers FROM kabiro.operation WHERE id=${interruptedID} AND kind='project.setup_inspection'`
+        await db.client`
+          SELECT item->'answers' AS answers
+          FROM kabiro.project p,
+            jsonb_array_elements(COALESCE(p.setup_state->'inspections', '[]'::jsonb)) AS item
+          WHERE p.id=${pid} AND item->>'id'=${interruptedID}`
       )[0]?.["answers"],
     ).toEqual({ port: "4321" });
   } finally {
@@ -500,7 +521,11 @@ test("setup inference does not retain the application's only pooled database con
       ).toBe(u);
       expect(
         (
-          await db.client`SELECT state,payload->'output' AS output FROM kabiro.operation WHERE id=${revID} AND kind='project.setup_inspection'`
+          await db.client`
+            SELECT item->>'state' AS state, item->'output' AS output
+            FROM kabiro.project p,
+              jsonb_array_elements(COALESCE(p.setup_state->'inspections', '[]'::jsonb)) AS item
+            WHERE p.id=${pid} AND item->>'id'=${revID}`
         )[0],
       ).toMatchObject({ state: "confirming", output: { files: cfg } });
       if (++applies === 1) throw new ForgeAmbiguousWriteError("Owned unconfirmed setup write");
@@ -606,9 +631,30 @@ test("actual Forgejo atomically applies only confirmed missing setup files and r
     await seedProject(db, repo.name, `${forgeHost.origin}/${repo.owner}/${repo.name}`, mgr, pid);
     await db.client`INSERT INTO auth."user"(id,name,email) VALUES(${contrib},'Owned inspection',${`${contrib}@inspection.test`})`;
     await db.client`INSERT INTO kabiro.project_membership(project_id,user_id,role,manage_project,updated_by) VALUES(${pid},${contrib},'product-contributor',false,${mgr})`;
-    await db.client`INSERT INTO kabiro.operation(id,kind,scope_type,scope_id,idempotency_key,state,payload,created_by,completed_at)
-      VALUES(${uid()},'projects.repository_intent','project',${pid},${`projects.repository_intent:${pid}`},'committed',
-        ${JSON.stringify({ setupId: setupID, name: "Owned import", slug: repo.name, kind: "import", sourceUrl: "https://github.com/owned/import", credentialKey: null, fingerprint: "a".repeat(64) })}::jsonb,${mgr},now())`;
+    await db.client`UPDATE kabiro.project
+      SET setup_state = setup_state || jsonb_build_object(
+        'repositoryIntent',
+        ${JSON.stringify({
+          commandID: uid(),
+          setupID,
+          userID: mgr,
+          projectID: pid,
+          name: "Owned import",
+          slug: repo.name,
+          kind: "import",
+          sourceURL: "https://github.com/owned/import",
+          credentialKey: null,
+          fingerprint: "a".repeat(64),
+          state: "committed",
+          defaultBranch: "main",
+          error: null,
+          credentialRemovedAt: null,
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+          completedAt: new Date().toISOString(),
+        })}::jsonb
+      )
+      WHERE id=${pid}`;
     await expect(requireSetupReady(db.client, pid)).rejects.toThrow("Confirm");
     const files = [
       { path: nativeProjectTemplate.path, content: nativeProjectTemplate.content },

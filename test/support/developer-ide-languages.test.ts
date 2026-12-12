@@ -2,7 +2,7 @@ import { describe, expect, mock, test } from "bun:test";
 import {
   languageConnection,
   languageRequest,
-} from "../../deploy/theia-ide/kabiro-ide-extension/lib/browser/kabiro-language-connection";
+} from "../../deploy/theia-ide/kabiro-ide-extension/src/browser/kabiro-language-connection";
 import { languagePreset } from "../../deploy/theia-ide/kabiro-ide-extension/src/browser/kabiro-language";
 import { TextmateRegistry } from "../../deploy/theia-ide/node_modules/@theia/monaco/lib/browser/textmate/textmate-registry";
 import {

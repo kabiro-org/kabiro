@@ -4,7 +4,7 @@ import { and, desc, eq, sql as expression, gt, inArray, like, lte, ne, or } from
 import { z } from "zod";
 import { emergencyAdministratorID } from "#auth/policy";
 import { type createDatabase, drizzleTransaction } from "#db/client";
-import { authSession, authUser, authVerification } from "#db/schema";
+import { authSession, authVerification } from "#db/schema";
 import { invalidateDeveloperIDEEndpoint } from "#runtime-kubernetes/developer-ide";
 import type { RuntimeIdentityPolicyReader } from "../../platform/access/runtime";
 import { logFailure } from "../../platform/server/failure-log";
@@ -15,7 +15,6 @@ import {
   scopeTheiaConnectionCookie,
   theiaConnectionToken,
 } from "../runtime/api";
-import type { createWorkspaceCollaboration } from "./collaboration";
 import type { createDeveloperIDEController } from "./developer-ide-controller";
 import { developerIDEOrigin } from "./developer-ide-origin";
 import type { createDeveloperIDERuntime } from "./developer-ide-runtime";
@@ -113,11 +112,6 @@ function createDeveloperIDEAccess(
   async function save(token: string, grant: StoredGrant) {
     const evicted = await database.client.begin(async (sql) => {
       const db = drizzleTransaction(sql);
-      await db
-        .select({ id: authUser.id })
-        .from(authUser)
-        .where(eq(authUser.id, grant.userID))
-        .for("update");
       const owned = like(authVerification.identifier, `${prefix(grant.userID)}%`);
       await db
         .delete(authVerification)
@@ -329,14 +323,10 @@ interface Connection {
 
 const editorRoute =
   /^\/editor\/([a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12})\/([1-9][0-9]*)(\/.*)$/;
-const collaborationRoute =
-  /^\/__kabiro\/workspaces\/([0-9a-f-]{36})\/collaboration\/(sync|save|participants|read|resolve)$/;
 const sourceContextRoute = /^\/__kabiro\/workspaces\/([0-9a-f-]{36})\/source\/context$/;
 const sourceActionRoute =
   /^\/__kabiro\/workspaces\/([0-9a-f-]{36})\/source\/(stat|list|read|write|mkdir|rename|delete|search|events)$/;
 const editorApplicationFile = /^\/[\w.-]+\.(?:js|css|wasm|woff2?|ttf|svg)$/;
-const hashedEditorApplicationFile =
-  /^\/(?:[\w.-]+\.[0-9a-f]{8,}|[0-9a-f]{16,})\.(?:js|css|woff2?|ttf|svg|wasm)$/i;
 
 function parseEditorRoute(request: Request, kabiroOrigin: string) {
   const url = kabiroRequestURL(request, kabiroOrigin);
@@ -397,40 +387,6 @@ function trackStreamingResponse(
   );
 }
 
-async function handleCollaborationRequest(
-  suffix: string,
-  request: Request,
-  collaboration: ReturnType<typeof createWorkspaceCollaboration> | undefined,
-  userID: string,
-  sessionID: string,
-): Promise<Response | null> {
-  const shared = suffix.match(collaborationRoute);
-  if (!shared?.[1] || !shared[2]) return null;
-  if (!collaboration) throw new CommandError("unavailable", "Shared editing is unavailable");
-  const [, workspaceID, action] = shared;
-  if (action === "participants" && request.method === "GET")
-    return json(await collaboration.participants(workspaceID, userID));
-  if (request.method !== "POST") return new Response(null, { status: 405 });
-  const bytes = await boundedSourceBody(request, request.signal);
-  let input: unknown;
-  try {
-    input = JSON.parse(new TextDecoder().decode(bytes));
-  } catch {
-    throw new CommandError("invalid", "Invalid JSON request body");
-  }
-  if (action === "read")
-    return json(
-      await collaboration.read(
-        userID,
-        workspaceID,
-        String((input as { path?: string }).path ?? ""),
-      ),
-    );
-  if (action === "resolve") return json(await collaboration.resolve(userID, workspaceID, input));
-  if (action === "save") return json(await collaboration.save(userID, workspaceID, input));
-  return json(await collaboration.sync({ userID, sessionID, kind: "person" }, workspaceID, input));
-}
-
 function buildUpstreamProxyResponse(
   upstream: Response,
   target: URL,
@@ -445,15 +401,12 @@ function buildUpstreamProxyResponse(
   outgoing.delete("set-cookie");
   if (application) {
     outgoing.set("vary", "Accept-Encoding");
+    // Every editor pod runs an immutable digest image at its own monotonic /editor/<user>/<epoch>/
+    // path, so static application assets (bundle.js, bundle.css, fonts, wasm) never mutate within
+    // an epoch and can be cached immutably by the browser.
     outgoing.set(
       "cache-control",
-      ![200, 304].includes(upstream.status)
-        ? "no-store"
-        : hashedEditorApplicationFile.test(suffix)
-          ? "private, max-age=3600, immutable"
-          : upstream.headers.has("etag")
-            ? "private, no-cache"
-            : "no-store",
+      ![200, 304].includes(upstream.status) ? "no-store" : "private, max-age=86400, immutable",
     );
   } else {
     outgoing.delete("content-length");
@@ -577,7 +530,6 @@ export function createDeveloperIDEEdge(
   sources: ReturnType<typeof createWorkspaceSourceController>,
   kabiroOrigin: string,
   runtime: ReturnType<typeof createDeveloperIDERuntime>,
-  collaboration?: ReturnType<typeof createWorkspaceCollaboration>,
   options?: {
     now?: () => number;
     validationCacheTTLMS?: number;
@@ -638,18 +590,9 @@ export function createDeveloperIDEEdge(
   async function handleImmediateRoute(
     parsed: NonNullable<ReturnType<typeof parseEditorRoute>>,
     request: Request,
-    sessionID: string,
   ): Promise<Response | null> {
     if (parsed.suffix === "/__kabiro/context" && request.method === "GET")
       return json({ kabiroOrigin, userID: parsed.userID, epoch: parsed.epoch });
-    const collabResponse = await handleCollaborationRequest(
-      parsed.suffix,
-      request,
-      collaboration,
-      parsed.userID,
-      sessionID,
-    );
-    if (collabResponse) return collabResponse;
     const sourceCtx = parsed.suffix.match(sourceContextRoute);
     if (!sourceCtx?.[1]) return null;
     if (request.method !== "GET") return new Response(null, { status: 405 });
@@ -729,7 +672,7 @@ export function createDeveloperIDEEdge(
         request.headers.get("origin") !== parsed.url.origin
       )
         return json({ error: "Editor origin is invalid" }, 403);
-      const immediate = await handleImmediateRoute(parsed, request, authorized.grant.sessionID);
+      const immediate = await handleImmediateRoute(parsed, request);
       if (immediate) return immediate;
       const controller = new AbortController();
       const onAbort = () => controller.abort();

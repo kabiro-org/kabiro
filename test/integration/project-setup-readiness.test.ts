@@ -39,9 +39,11 @@ async function addWikiGen(
   failure: string | null = null,
 ) {
   const active = state === "pending" || state === "running";
-  const payload = JSON.stringify({
+  const now = new Date().toISOString();
+  const record = {
     id,
     projectId,
+    state,
     sourceCommitSha: commit,
     pageCount: null,
     conflictCount: null,
@@ -52,9 +54,17 @@ async function addWikiGen(
     modelConnectionId: null,
     modelConnectionVersion: null,
     progress: null,
-  });
-  await db.client`INSERT INTO kabiro.operation(id,kind,scope_type,scope_id,idempotency_key,active_key,state,error,payload,created_by,completed_at)
-    VALUES(${id},'knowledge.generation','project',${projectId},${`knowledge.generation:${id}`},${active ? `knowledge.generation:${projectId}` : null},${state},${failure},${payload}::text::jsonb,${u},${active ? null : new Date().toISOString()})`;
+    createdAt: now,
+    updatedAt: now,
+    completedAt: active ? null : now,
+  };
+  await db.client`UPDATE kabiro.project
+    SET knowledge_state = jsonb_set(
+      knowledge_state,
+      '{generations}',
+      COALESCE(knowledge_state->'generations', '[]'::jsonb) || ${JSON.stringify([record])}::jsonb
+    )
+    WHERE id=${projectId}`;
 }
 
 const readinessEntry = (
@@ -112,9 +122,30 @@ test("setup service retries read the retained repository kind only within author
     for (const kind of ["starter", "import"] as const) {
       const pid = uid();
       await seedProject(db, pid, `kind-${pid}`, u);
-      await db.client`INSERT INTO kabiro.operation(id,kind,scope_type,scope_id,idempotency_key,state,payload,created_by,completed_at)
-        VALUES(${uid()},'projects.repository_intent','project',${pid},${`projects.repository_intent:${pid}`},'committed',
-          ${JSON.stringify({ setupId: uid(), name: "Owned kind", slug: `kind-${pid}`, kind, sourceUrl: "https://example.invalid/owned", credentialKey: null, fingerprint: "a".repeat(64) })}::jsonb,${u},now())`;
+      await db.client`UPDATE kabiro.project
+        SET setup_state = setup_state || jsonb_build_object(
+          'repositoryIntent',
+          ${JSON.stringify({
+            commandID: uid(),
+            setupID: uid(),
+            userID: u,
+            projectID: pid,
+            name: "Owned kind",
+            slug: `kind-${pid}`,
+            kind,
+            sourceURL: "https://example.invalid/owned",
+            credentialKey: null,
+            fingerprint: "a".repeat(64),
+            state: "committed",
+            defaultBranch: "main",
+            error: null,
+            credentialRemovedAt: null,
+            createdAt: new Date().toISOString(),
+            updatedAt: new Date().toISOString(),
+            completedAt: new Date().toISOString(),
+          })}::jsonb
+        )
+        WHERE id=${pid}`;
       expect(await svc.retryTask(u, pid, "hook")).toEqual([]);
       await expect(svc.retryTask(outsider, pid, "hook")).rejects.toThrow("Project not found");
     }
@@ -319,7 +350,22 @@ test("native setup needs no image producer, separates protected environments and
     await coord.retry(pid, mgr, "hook", true);
     expect([hooks, wikis]).toEqual([2, 1]);
     expect(wikiCalls).toEqual([true]);
-    await db.client`UPDATE kabiro.operation SET state='failed',active_key=NULL,completed_at=now(),updated_at=now() WHERE id=${wikiID} AND kind='knowledge.generation'`;
+    await db.client`UPDATE kabiro.project
+      SET knowledge_state = jsonb_set(
+        knowledge_state,
+        '{generations}',
+        (
+          SELECT jsonb_agg(
+            CASE
+              WHEN gen->>'id' = ${wikiID}
+              THEN gen || jsonb_build_object('state', 'failed', 'completedAt', now()::text, 'updatedAt', now()::text)
+              ELSE gen
+            END
+          )
+          FROM jsonb_array_elements(COALESCE(knowledge_state->'generations', '[]'::jsonb)) AS gen
+        )
+      )
+      WHERE id=${pid}`;
     await coord.retry(pid, mgr, "wiki", true);
     expect(wikiCalls).toEqual([true, false]);
     const retriedWiki = await taskRow(coord, pid, mgr, "wiki");
@@ -361,7 +407,22 @@ test("native setup needs no image producer, separates protected environments and
     await expect(coord.retry(pid, contrib, "hook", true)).rejects.toThrow("Manager");
     expect(await coord.status(pid, contrib)).toHaveLength(7);
     const succeedWiki = (id: string) =>
-      db.client`UPDATE kabiro.operation SET state='succeeded',active_key=NULL,completed_at=now(),updated_at=now(),payload=payload || '{"pageCount":0,"conflictCount":0}'::jsonb WHERE id=${id} AND kind='knowledge.generation'`;
+      db.client`UPDATE kabiro.project
+        SET knowledge_state = jsonb_set(
+          knowledge_state,
+          '{generations}',
+          (
+            SELECT jsonb_agg(
+              CASE
+                WHEN gen->>'id' = ${id}
+                THEN gen || jsonb_build_object('state', 'succeeded', 'pageCount', 0, 'conflictCount', 0, 'completedAt', now()::text, 'updatedAt', now()::text)
+                ELSE gen
+              END
+            )
+            FROM jsonb_array_elements(COALESCE(knowledge_state->'generations', '[]'::jsonb)) AS gen
+          )
+        )
+        WHERE id=${pid}`;
     await succeedWiki(wikiID);
     expect((await taskRow(coord, pid, mgr, "wiki"))?.state).toBe("running");
     await succeedWiki(must(must(retriedWiki).operationID));
@@ -455,7 +516,22 @@ test("setup readiness joins only its exact Project operations and fences Wiki re
       failure: "Wiki generation needs retry.",
     });
     await coord.observeWikiRetry(pid, u, retriedWiki);
-    await db.client`UPDATE kabiro.operation SET state='succeeded',active_key=NULL,completed_at=now(),updated_at=now() WHERE id=${retriedWiki} AND kind='knowledge.generation'`;
+    await db.client`UPDATE kabiro.project
+      SET knowledge_state = jsonb_set(
+        knowledge_state,
+        '{generations}',
+        (
+          SELECT jsonb_agg(
+            CASE
+              WHEN gen->>'id' = ${retriedWiki}
+              THEN gen || jsonb_build_object('state', 'succeeded', 'completedAt', now()::text, 'updatedAt', now()::text)
+              ELSE gen
+            END
+          )
+          FROM jsonb_array_elements(COALESCE(knowledge_state->'generations', '[]'::jsonb)) AS gen
+        )
+      )
+      WHERE id=${pid}`;
     await coord.status(pid, u);
     await coord.observeWikiRetry(pid, u, origWiki);
     expect(await taskRow(coord, pid, u, "wiki")).toMatchObject({
@@ -477,9 +553,30 @@ test("setup readiness joins only its exact Project operations and fences Wiki re
     }
     const unrelatedID = uid();
     await db.client`INSERT INTO kabiro.project(id,slug,name,repository_url,default_branch,actor_template_path,created_by) VALUES(${unrelatedID},${`unrelated-${unrelatedID}`},'Unrelated','https://example.invalid/other','main','.kabiro/actor-template.json',${u})`;
-    await db.client`INSERT INTO kabiro.operation(id,kind,scope_type,scope_id,idempotency_key,state,payload,created_by,completed_at)
-      VALUES(${uid()},'projects.repository_intent','project',${foreignPid},${`projects.repository_intent:${foreignPid}`},'committed',
-        ${JSON.stringify({ setupId: uid(), name: "Owned recovery", slug: `recovery-${foreignPid}`, kind: "import", sourceUrl: "https://github.com/owned/import", credentialKey: null, fingerprint: "5".repeat(64) })}::jsonb,${u},now())`;
+    await db.client`UPDATE kabiro.project
+      SET setup_state = setup_state || jsonb_build_object(
+        'repositoryIntent',
+        ${JSON.stringify({
+          commandID: uid(),
+          setupID: uid(),
+          userID: u,
+          projectID: foreignPid,
+          name: "Owned recovery",
+          slug: `recovery-${foreignPid}`,
+          kind: "import",
+          sourceURL: "https://github.com/owned/import",
+          credentialKey: null,
+          fingerprint: "5".repeat(64),
+          state: "committed",
+          defaultBranch: "main",
+          error: null,
+          credentialRemovedAt: null,
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+          completedAt: new Date().toISOString(),
+        })}::jsonb
+      )
+      WHERE id=${foreignPid}`;
     await coord.recover();
     await coord.close();
     expect(recoveredHooks.sort()).toEqual([pid, foreignPid].sort());
@@ -575,17 +672,38 @@ test.each(["failed", "running"] as const)(
         (await serverCall(callKabiroFunction(f.base, "generateKnowledge", [pid], { cookie })))?.id,
       ).toBe(retried);
       expect(await status()).toMatchObject({ operationID: retried, state: "running" });
-      await db.client`UPDATE kabiro.operation SET state='succeeded',active_key=NULL,completed_at=now(),updated_at=now(),payload=payload || '{"pageCount":0,"conflictCount":0}'::jsonb WHERE id=${retried} AND kind='knowledge.generation'`;
+      await db.client`UPDATE kabiro.project
+        SET knowledge_state = jsonb_set(
+          knowledge_state,
+          '{generations}',
+          (
+            SELECT jsonb_agg(
+              CASE
+                WHEN gen->>'id' = ${retried}
+                THEN gen || jsonb_build_object('state', 'succeeded', 'pageCount', 0, 'conflictCount', 0, 'completedAt', now()::text, 'updatedAt', now()::text)
+                ELSE gen
+              END
+            )
+            FROM jsonb_array_elements(COALESCE(knowledge_state->'generations', '[]'::jsonb)) AS gen
+          )
+        )
+        WHERE id=${pid}`;
       expect(await status()).toMatchObject({ state: "ready", failure: null });
       expect(
         (
-          await db.client<
-            Array<{ state: string; failure: string }>
-          >`SELECT state,error AS failure FROM kabiro.operation WHERE id=${orig} AND kind='knowledge.generation'`
+          await db.client<Array<{ state: string; failure: string }>>`
+            SELECT gen->>'state' AS state, gen->>'failure' AS failure
+            FROM kabiro.project p,
+              jsonb_array_elements(COALESCE(p.knowledge_state->'generations', '[]'::jsonb)) AS gen
+            WHERE p.id=${pid} AND gen->>'id'=${orig}`
         )[0],
       ).toEqual({ state: "failed", failure: "Original retained failure" });
       expect(
-        await db.client`SELECT id FROM kabiro.operation WHERE kind='knowledge.generation' AND scope_type='project' AND scope_id=${pid}`,
+        await db.client`
+          SELECT gen->>'id' AS id
+          FROM kabiro.project p,
+            jsonb_array_elements(COALESCE(p.knowledge_state->'generations', '[]'::jsonb)) AS gen
+          WHERE p.id=${pid}`,
       ).toHaveLength(2);
       await addWikiGen(db, uid(), pid, u, "failed", "b".repeat(40));
       expect(await status()).toMatchObject({ operationID: retried, state: "ready" });
@@ -693,8 +811,13 @@ describe("project registration readiness and setup observation", () => {
     try {
       await host.start();
       const cookie = await host.signIn();
-      const call = <T>(name: Parameters<typeof callKabiroFunction>[1], args: unknown[] = []) =>
-        serverCall(callKabiroFunction(host.base, name, args as never, { cookie })) as Promise<T>;
+      const call = async <T>(
+        name: Parameters<typeof callKabiroFunction>[1],
+        args: unknown[] = [],
+      ) =>
+        serverCall(
+          callKabiroFunction(host.base, name, args as never, { cookie }) as never,
+        ) as Promise<T>;
       const draft = await call<{ id: string; version: number } | null>("beginSetupDraft");
       if (!draft) throw new Error("Owned setup draft missing");
       const saved = await call<{ id: string; version: number }>("saveSetupDraft", [

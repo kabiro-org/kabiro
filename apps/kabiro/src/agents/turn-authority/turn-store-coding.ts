@@ -2,7 +2,8 @@ import { and, eq, sql as expression } from "drizzle-orm";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { agentTurn, change, ticket, ticketConversation } from "#db/schema";
 import type { AgentTurnRecord } from "#domain/agent-execution";
-import { lockChangeWriterIn } from "../../platform/access/api";
+import { monitoringChangeAuthorityIn } from "../../integrations/monitoring/authority";
+import { lockChangeIn } from "../../platform/access/api";
 import { projectAuthorityIn } from "../../platform/access/authority";
 import {
   type BlobRef,
@@ -14,7 +15,6 @@ import {
 } from "../../platform/storage/objects";
 import { CommandError } from "../../shared/command-error";
 import { lockConversation } from "../conversations/api";
-import { monitoringChangeAuthorityIn } from "../../integrations/monitoring/authority";
 import {
   type BuildTurnAuthority,
   type BuildTurnCommand,
@@ -27,11 +27,9 @@ export async function lockTurnChangeIn(sql: DatabaseTransaction, id: string) {
     .select({ changeID: agentTurn.changeId })
     .from(agentTurn)
     .where(eq(agentTurn.id, id));
-  // The immutable linkage selects a lock, never execution authority. Writer
-  // transitions already hold Change before Turn; renewal and validation must
-  // follow that order too. The owned row and current authority are read below
-  // after this wait, including a fresh lease-expiry check.
-  if (scope?.changeID) await lockChangeWriterIn(sql, scope.changeID);
+  // The immutable linkage selects a lock, never execution authority. Lock Change
+  // before Turn so renewal and validation follow the canonical lock order.
+  if (scope?.changeID) await lockChangeIn(sql, scope.changeID);
 }
 
 async function validateReviewAuthorityIn(
@@ -47,8 +45,7 @@ async function validateReviewAuthorityIn(
     WHERE review.id=${review.reviewId} AND review.turn_id=${turnID}
       AND review.change_id=${changeID} AND review.verification_id=${review.verificationId}
       AND review.commit_sha=${review.commitSha} AND review.base_sha=${review.baseSha}
-      AND COALESCE((SELECT meta->>'integrationBaseSha' FROM kabiro.change_commit_operation
-        WHERE change_id=change.id AND state='succeeded' ORDER BY sequence DESC LIMIT 1),change.base_sha)=review.base_sha
+      AND COALESCE(change.integration_base_sha, change.base_sha)=review.base_sha
       AND verification.state='succeeded'
       AND (verification.meta->>'runnerId') IS NULL
       AND (verification.runtime_attempt_id IS NULL OR EXISTS(
@@ -57,34 +54,14 @@ async function validateReviewAuthorityIn(
           AND execution.deleted_at IS NOT NULL
       ))
       AND review.state IN ('pending','running')
-      AND review.commit_sha=(SELECT commit_sha FROM kabiro.change_commit_operation
-        WHERE change_id=change.id AND state='succeeded' ORDER BY sequence DESC LIMIT 1)`;
+      AND review.commit_sha=change.head_sha`;
   return Boolean(candidate);
 }
 
-async function hasBlockingStopIn(
-  sql: DatabaseTransaction,
-  changeID: string,
-  record: AgentTurnRecord,
-  renewingPreparation: boolean,
-) {
+async function hasBlockingStopIn(sql: DatabaseTransaction, changeID: string) {
   const stopping = await sql<Array<{ id: string }>>`
     SELECT change.id FROM kabiro.change change
-      WHERE change.id = ${changeID} AND change.session_stop_pending
-        AND NOT (${renewingPreparation && record.state === "pending"}
-          AND (change.meta->>'sessionStopTurnId')::uuid IS DISTINCT FROM ${record.id}::uuid
-          AND change.runtime_attempt_id = change.session_runtime_attempt_id
-          AND (change.meta->>'writerTurnId')::uuid = ${record.id}::uuid
-          AND change.writer_state = 'agent-preparing'
-          AND COALESCE((change.meta->>'writerFenceRequired')::boolean, false)
-          AND change.writer_fence_attempt_id = change.session_runtime_attempt_id
-          AND EXISTS(
-            SELECT 1 FROM kabiro.runtime_attempt attempt
-            JOIN kabiro.agent_turn turn ON turn.id = (change.meta->>'writerTurnId')::uuid
-              AND turn.change_id = change.id AND turn.coding_prompt_id IS NOT NULL
-              AND turn.coding_runtime_attempt_id IS NULL
-            WHERE attempt.id = change.session_runtime_attempt_id
-              AND attempt.change_id = change.id))`;
+      WHERE change.id = ${changeID} AND change.session_stop_pending`;
   return Boolean(stopping[0]);
 }
 
@@ -93,15 +70,10 @@ async function validateBuildAuthorityIn(
   record: AgentTurnRecord,
   command: BuildTurnCommand,
   authority: BuildTurnAuthority,
-  renewingPreparation: boolean,
 ) {
   const db = drizzleTransaction(sql);
   const locked = await db
-    .select({
-      id: change.id,
-      state: change.writerState,
-      turnID: expression<string | null>`${change.meta}->>'writerTurnId'`,
-    })
+    .select({ id: change.id })
     .from(change)
     .innerJoin(ticket, eq(ticket.id, change.ticketId))
     .where(
@@ -112,14 +84,7 @@ async function validateBuildAuthorityIn(
       ),
     )
     .for("update");
-  const writer = locked[0];
-  if (!writer) return false;
-  if (
-    ["human", "handoff"].includes(writer.state) ||
-    (["agent", "agent-preparing"].includes(writer.state) && writer.turnID !== record.id)
-  ) {
-    return false;
-  }
+  if (!locked[0]) return false;
   // This fresh read occurs after any lock wait; approval/revision reads from an
   // earlier statement's snapshot cannot authorize newly changed Requirements.
   const approved = await sql<Array<{ id: string }>>`
@@ -138,7 +103,7 @@ async function validateBuildAuthorityIn(
   ) {
     return false;
   }
-  if (await hasBlockingStopIn(sql, command.changeId, record, renewingPreparation)) return false;
+  if (await hasBlockingStopIn(sql, command.changeId)) return false;
   const conversations = await db
     .select({
       id: ticketConversation.id,
@@ -164,15 +129,13 @@ export async function currentAuthorityIn(
   database: Database,
   sql: DatabaseTransaction,
   record: AgentTurnRecord,
-  renewingPreparation = false,
+  _renewingPreparation = false,
 ) {
   const scope = classifyTurnScope(record);
   const { command, authority } = record;
   const db = drizzleTransaction(sql);
   if (scope?.kind === "build") {
-    // Writer transitions take Change before membership. Agent validation must
-    // keep this order rather than deadlocking a concurrent human save/handoff.
-    await lockChangeWriterIn(sql, scope.command.changeId);
+    await lockChangeIn(sql, scope.command.changeId);
   } else if (command.ticketId) {
     const [currentTicket] = await db
       .select({
@@ -205,7 +168,7 @@ export async function currentAuthorityIn(
       : undefined;
     return current?.mode === authority.mode && current.version === authority.conversationVersion;
   }
-  return validateBuildAuthorityIn(sql, record, scope.command, scope.authority, renewingPreparation);
+  return validateBuildAuthorityIn(sql, record, scope.command, scope.authority);
 }
 
 /**

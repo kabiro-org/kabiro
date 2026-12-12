@@ -1,7 +1,6 @@
 import type { Accessor, ParentProps, Setter, SourceAccessor } from "solid-js";
 import { createContext, createMemo, createSignal, onSettled, useContext } from "solid-js";
 import type { EpicProposal, InterviewQuestion, StudioFocus } from "#domain/conversation";
-import type { WriterView } from "../../agents/agent/contracts";
 import type { createConversationSelection } from "../../agents/orchestrator/selection";
 import type { Change, PersonalTicketDraft, TicketDraft } from "../../coding/change/contracts";
 import type { DeliveryView } from "../../coding/delivery/contracts";
@@ -138,7 +137,6 @@ export interface KabiroViewModelsDependencies {
   setBoardHistoryOpen: Setter<boolean>;
   ideNavigation: SourceAccessor<ActivityNavigationRequest | undefined>;
   setIDENavigation: Setter<ActivityNavigationRequest | undefined>;
-  setCodingWriter: Setter<{ changeID: string; view: WriterView | undefined } | undefined>;
 }
 
 export interface SharedDesktopViewContext {
@@ -749,6 +747,7 @@ function buildAssistantPanelModel(
   return {
     agentOpen: windowState.agentOpen,
     chatDock: windowState.chatDock,
+    narrowViewport: windowState.narrowViewport,
     chatTarget: dependencies.chatTarget,
     selectChatTarget: (next: ChatTarget) => void spaceActions.selectChatTarget(next),
     composerRequest: composerRequests.composerRequest,
@@ -788,7 +787,6 @@ function buildAssistantPanelModel(
     conversationMode: presentation.conversationMode,
     assistantPending: dependencies.assistantPending,
     assistantContextLoading: dependencies.assistantContextLoading,
-    codingWriterBlocked: presentation.codingWriterBlocked,
     agentViewLoaded: presentation.agentViewLoaded,
     agentCanRun: presentation.agentCanRun,
     agentTurnBusy: presentation.agentTurnBusy,
@@ -829,7 +827,6 @@ function buildAssistantPanelModel(
     liveProgress: conversationState.liveProgress,
     provisionalUserMessages: conversationState.provisionalUserMessages,
     stopProjectTurn: conversationCommands.stopProjectTurn,
-    setCodingWriter: dependencies.setCodingWriter,
     historicalCoding: presentation.historicalCoding,
     retainedCodingDraft: presentation.retainedCodingDraft,
     assistantKey: conversationSelection.key,

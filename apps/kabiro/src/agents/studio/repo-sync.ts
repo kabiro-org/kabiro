@@ -11,7 +11,7 @@ import {
   type RepoAgentSummary,
   slugifyAgentName,
 } from "#domain/project-agents";
-import { generateMastraAgentFiles } from "#domain/project-agents-files";
+import { generateMastraAgentFiles, validateMastraRoot } from "#domain/project-agents-files";
 import { parseMastraRepoFiles } from "#domain/project-agents-repo";
 import type { createForgejoClient } from "#forge/forge";
 import type { RuntimeHub } from "../../coding/runtime/api";
@@ -339,11 +339,19 @@ export function createProjectAgentRepoSync(dependencies: {
       .orderBy(asc(projectAgentEval.createdAt));
 
     const matchingRepoAgent = findRepoAgentMatch(repoInfo.repoAgents, agentRow.slug, agentRow.name);
-    const resolvedMastraRoot =
-      targetMastraRoot?.trim() ||
-      matchingRepoAgent?.mastraRoot ||
-      repoInfo.mastraRoots[0] ||
-      "src/mastra";
+    const rawMastraRoot =
+      targetMastraRoot !== undefined && targetMastraRoot.trim().length > 0
+        ? targetMastraRoot
+        : matchingRepoAgent?.mastraRoot || repoInfo.mastraRoots[0] || "src/mastra";
+    let resolvedMastraRoot: string;
+    try {
+      resolvedMastraRoot = validateMastraRoot(rawMastraRoot);
+    } catch (cause) {
+      throw new CommandError(
+        "invalid",
+        cause instanceof Error ? cause.message : "Invalid target Mastra root path.",
+      );
+    }
 
     const repository = { owner: forgeOwner, name: repoName };
     const defaultBranch = await forge.getDefaultBranch(repository);

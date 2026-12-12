@@ -1,11 +1,10 @@
-import { and, asc, desc, eq, inArray, isNotNull, isNull, notInArray, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
 import type { z } from "zod";
 import { bindAttachmentReferencesIn } from "#db/attachment-binding";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import {
   agentTurn,
   change,
-  changeCommitOperation,
   conversationContext,
   conversationEntry,
   ticket,
@@ -122,17 +121,16 @@ export async function ensureConversationIn(
     if (!row) throw new CommandError("not-found", "Ticket not found");
   }
   await projectAuthorityIn(transaction, userID, projectID);
-  await db.execute(
-    sql<void>`SELECT pg_advisory_xact_lock(hashtextextended(${`conversation:${projectID}:${ticketID ?? `${resolvedSpace}:${userID}`}`}, 0))`,
-  );
-  const [existing] = await db
-    .select({
-      ...conversationFields,
-      activeCodingContextId: ticketConversation.activeCodingContextId,
-    })
-    .from(ticketConversation)
-    .where(conversationScopeWhere(projectID, ticketID, userID, resolvedSpace))
-    .limit(1);
+  const selectConversation = () =>
+    db
+      .select({
+        ...conversationFields,
+        activeCodingContextId: ticketConversation.activeCodingContextId,
+      })
+      .from(ticketConversation)
+      .where(conversationScopeWhere(projectID, ticketID, userID, resolvedSpace))
+      .limit(1);
+  const [existing] = await selectConversation();
   if (existing) return existing;
   if (ticketID) {
     const [unversioned] = await db
@@ -151,18 +149,6 @@ export async function ensureConversationIn(
           .select({ id: change.id })
           .from(change)
           .where(and(eq(change.ticketId, ticketID), eq(change.sessionStopPending, true))),
-      )
-      .unionAll(
-        db
-          .select({ id: changeCommitOperation.changeId })
-          .from(changeCommitOperation)
-          .innerJoin(change, eq(change.id, changeCommitOperation.changeId))
-          .where(
-            and(
-              eq(change.ticketId, ticketID),
-              notInArray(changeCommitOperation.state, ["succeeded", "failed"]),
-            ),
-          ),
       )
       .limit(1);
     if (unversioned)
@@ -184,9 +170,15 @@ export async function ensureConversationIn(
       createdBy: userID,
       mode: codingChange ? "build" : "plan",
     })
-    .returning(conversationFields);
-  if (!created) throw new Error("Conversation could not be created");
-  return created;
+    .onConflictDoNothing()
+    .returning({
+      ...conversationFields,
+      activeCodingContextId: ticketConversation.activeCodingContextId,
+    });
+  if (created) return created;
+  const [raced] = await selectConversation();
+  if (!raced) throw new Error("Conversation could not be created");
+  return raced;
 }
 
 export async function appendConversationEntry(
@@ -538,7 +530,7 @@ export async function activateCodingContextIn(
   conversationID: string,
   contextID: string,
 ) {
-  // Context rotation does not change the Conversation version or its writer epoch.
+  // Context rotation does not change the Conversation version.
   await drizzleTransaction(transaction)
     .update(ticketConversation)
     .set({ activeCodingContextId: contextID, updatedAt: sql<Date>`now()` })

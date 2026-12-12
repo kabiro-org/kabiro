@@ -40,6 +40,19 @@ import {
 } from "./controller-views";
 import { executeProjectWorkflowRun } from "./workflow-runner";
 
+export async function requireDeveloperOrManagerAuthority(
+  requireMember: ProjectAgentsContext["requireMember"],
+  userID: string,
+  projectID: string,
+  message = "Developer or Project Manager permission is required for Agents Studio actions.",
+) {
+  const authority = await requireMember(userID, projectID);
+  if (!authority.develop && !authority.manage) {
+    throw new CommandError("forbidden", message);
+  }
+  return authority;
+}
+
 function resolveSubAgentModelId(
   preferredModelId: string | null | undefined,
   provider: string,
@@ -128,7 +141,7 @@ async function buildMcpToolBindings(
               tool.name,
               args,
               async () => {
-                await requireMember(userID, projectID);
+                await requireDeveloperOrManagerAuthority(requireMember, userID, projectID);
               },
               AbortSignal.timeout(30_000),
             )
@@ -233,7 +246,7 @@ export function createRunOperations(ctx: ProjectAgentsContext) {
       raw: ProjectAgentChatRequest,
       stream?: ChatStreamOptions,
     ): Promise<{ run: ProjectAgentRunView }> {
-      await ctx.requireMember(userID, projectID);
+      await requireDeveloperOrManagerAuthority(ctx.requireMember, userID, projectID);
       const input = projectAgentChatRequestInput.parse(raw);
       const agentRow = await requireProjectAgent(ctx.database.db, projectID, agentID);
       const { modelId, connection, tools } = await prepareAgentExecution(
@@ -310,7 +323,7 @@ export function createRunOperations(ctx: ProjectAgentsContext) {
       published: { outputText: string; durationMs: number; tokens: number | null; modelId: string };
       draft: { outputText: string; durationMs: number; tokens: number | null; modelId: string };
     }> {
-      await ctx.requireMember(userID, projectID);
+      await requireDeveloperOrManagerAuthority(ctx.requireMember, userID, projectID);
       const trimmed = message.trim();
       if (!trimmed) throw new CommandError("invalid", "Message is required.");
 
@@ -377,7 +390,7 @@ export function createRunOperations(ctx: ProjectAgentsContext) {
       projectID: string,
       rawInput: ProjectAgentWorkflowRunInput,
     ): Promise<ProjectAgentWorkflowRunResult> {
-      await ctx.requireMember(userID, projectID);
+      await requireDeveloperOrManagerAuthority(ctx.requireMember, userID, projectID);
       const repoScan = await ctx.inspectProjectRepository(projectID);
       const workflow = repoScan.repoWorkflows.find((w) => w.id === rawInput.workflowId);
       if (!workflow) {
@@ -571,7 +584,7 @@ export function createEvalOperations(ctx: ProjectAgentsContext) {
       agentID: string,
       raw: ProjectAgentEvalCreate,
     ): Promise<ProjectAgentEvalView> {
-      await ctx.requireMember(userID, projectID);
+      await requireDeveloperOrManagerAuthority(ctx.requireMember, userID, projectID);
       const input = projectAgentEvalCreateInput.parse(raw);
       const agentRow = await requireProjectAgent(ctx.database.db, projectID, agentID);
       const created = await insertAgentEvalRow(ctx.database.db, {
@@ -587,7 +600,7 @@ export function createEvalOperations(ctx: ProjectAgentsContext) {
     },
 
     async deleteEval(userID: string, projectID: string, evalID: string) {
-      await ctx.requireMember(userID, projectID);
+      await requireDeveloperOrManagerAuthority(ctx.requireMember, userID, projectID);
       await ctx.database.db
         .delete(projectAgentEval)
         .where(and(eq(projectAgentEval.id, evalID), eq(projectAgentEval.projectId, projectID)));
@@ -600,7 +613,7 @@ export function createEvalOperations(ctx: ProjectAgentsContext) {
       agentID: string,
       evalID?: string,
     ): Promise<{ evals: ProjectAgentEvalView[]; runs: ProjectAgentRunView[] }> {
-      await ctx.requireMember(userID, projectID);
+      await requireDeveloperOrManagerAuthority(ctx.requireMember, userID, projectID);
       const agentRow = await requireProjectAgent(ctx.database.db, projectID, agentID);
       const targets = await ctx.database.db
         .select()
@@ -654,7 +667,7 @@ export function createEvalOperations(ctx: ProjectAgentsContext) {
       projectID: string,
       agentID: string,
     ): Promise<ProjectAgentEvalView[]> {
-      await ctx.requireMember(userID, projectID);
+      await requireDeveloperOrManagerAuthority(ctx.requireMember, userID, projectID);
       const agentRow = await requireProjectAgent(ctx.database.db, projectID, agentID);
       const existingEvals = await ctx.database.db
         .select({ name: projectAgentEval.name })

@@ -1,23 +1,19 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
-import { and, asc, desc, eq, sql as expression, isNull, lt, or, type SQL } from "drizzle-orm";
+import { asc, eq, sql as expression } from "drizzle-orm";
 import { z } from "zod";
 import type { createDatabase } from "#db/client";
-import { operation, project as projectTable } from "#db/schema";
+import { project as projectTable } from "#db/schema";
 import type { createForgejoClient } from "#forge/forge";
 import { reportFailure } from "../../platform/server/failure-log";
 import { CommandError } from "../../shared/command-error";
 import { kabiroForgeSource } from "./forge-source";
-
-const SOURCE_UPDATE_KIND = "knowledge.source_update";
-const SOURCE_UPDATE_SCOPE_TYPE = "project";
-const sourceUpdateKey = (projectID: string) => `${SOURCE_UPDATE_KIND}:${projectID}`;
-const sourceUpdateWhere = (projectID: string, ...extra: Array<SQL | undefined>) =>
-  and(
-    eq(operation.kind, SOURCE_UPDATE_KIND),
-    eq(operation.scopeType, SOURCE_UPDATE_SCOPE_TYPE),
-    eq(operation.idempotencyKey, sourceUpdateKey(projectID)),
-    ...extra,
-  );
+import {
+  type KnowledgeSourceUpdateRecord,
+  latestKnowledgeGeneration,
+  mutateProjectKnowledgeState,
+  parseKnowledgeState,
+  readProjectKnowledgeState,
+} from "./repository-source";
 
 type Database = ReturnType<typeof createDatabase>;
 type Forge = Pick<
@@ -123,49 +119,59 @@ export function createWikiSourceUpdates(options: {
       repository: kabiroForgeSource(row.url, options.apiURL, options.owner, options.publicURL),
     };
   }
+  async function mutateLatestSourceUpdate<T>(
+    projectID: string,
+    mutate: (
+      entry: KnowledgeSourceUpdateRecord | undefined,
+    ) => { next: KnowledgeSourceUpdateRecord; result: T } | { skip: true; result: T },
+  ): Promise<T | undefined> {
+    return mutateProjectKnowledgeState(options.database, projectID, (state) => {
+      const currentEntry = state.sourceUpdates.at(-1);
+      const outcome = mutate(currentEntry);
+      if ("skip" in outcome) return outcome;
+      const sourceUpdates = currentEntry
+        ? [...state.sourceUpdates.slice(0, -1), outcome.next]
+        : [outcome.next];
+      return { state: { ...state, sourceUpdates }, result: outcome.result };
+    });
+  }
   async function ensure(projectID: string) {
     const current = await project(projectID);
     const target = new URL(`/api/wiki/source-events/${projectID}`, receiver).href;
-    const key = sourceUpdateKey(projectID);
-    // Persist deterministic external intent before querying or creating a hook.
-    await db
-      .insert(operation)
-      .values({
-        id: crypto.randomUUID(),
-        kind: SOURCE_UPDATE_KIND,
-        scopeType: SOURCE_UPDATE_SCOPE_TYPE,
-        scopeId: projectID,
-        idempotencyKey: key,
-        state: "create-intended",
-        payload: expression<Record<string, unknown>>`jsonb_build_object(
-          'projectId', ${projectID}::text,
-          'targetUrl', ${target}::text,
-          'hookId', NULL,
-          'eventVersion', '0',
-          'handledVersion', '0',
-          'nextAttemptAt', now()
-        )`,
-      })
-      .onConflictDoUpdate({
-        target: operation.idempotencyKey,
-        set: {
-          payload: expression`${operation.payload} || jsonb_build_object('targetUrl', ${target}::text)`,
-          updatedAt: expression`now()`,
-        },
-      });
     const lease = crypto.randomUUID();
-    const claimed = await db
-      .update(operation)
-      .set({ leaseOwner: lease, leaseExpiresAt: expression`now()+interval '60 seconds'` })
-      .where(
-        sourceUpdateWhere(
-          projectID,
-          or(isNull(operation.leaseExpiresAt), lt(operation.leaseExpiresAt, expression`now()`)),
-        ),
-      )
-      .returning({ projectId: operation.scopeId });
-    if (!claimed.length) return;
-    const ownedLease = sourceUpdateWhere(projectID, eq(operation.leaseOwner, lease));
+    // Persist deterministic external intent before querying or creating a hook.
+    const claimed = await mutateLatestSourceUpdate(projectID, (existing) => {
+      const nowMs = Date.now();
+      const now = new Date(nowMs).toISOString();
+      const base: KnowledgeSourceUpdateRecord = existing
+        ? { ...existing, targetUrl: target, updatedAt: now }
+        : {
+            id: crypto.randomUUID(),
+            projectId: projectID,
+            state: "create-intended",
+            targetUrl: target,
+            hookId: null,
+            eventVersion: "0",
+            handledVersion: "0",
+            nextAttemptAt: now,
+            error: null,
+            leaseOwner: null,
+            leaseExpiresAt: null,
+            createdAt: now,
+            updatedAt: now,
+          };
+      const leaseExpired = !base.leaseExpiresAt || Date.parse(base.leaseExpiresAt) < nowMs;
+      if (!leaseExpired) return { next: base, result: false };
+      return {
+        next: {
+          ...base,
+          leaseOwner: lease,
+          leaseExpiresAt: new Date(nowMs + 60_000).toISOString(),
+        },
+        result: true,
+      };
+    });
+    if (!claimed) return;
     try {
       const matches = (await options.forge.listPushHooks(current.repository)).filter(
         (hook) => hook.targetURL === target,
@@ -190,22 +196,41 @@ export function createWikiSourceUpdates(options: {
             branchFilter,
             events,
           );
-      await db
-        .update(operation)
-        .set({
-          state: "ready",
-          error: null,
-          payload: expression`${operation.payload} || jsonb_build_object('hookId', ${id}::bigint)`,
-        })
-        .where(ownedLease);
+      await mutateLatestSourceUpdate(projectID, (entry) => {
+        if (entry?.leaseOwner !== lease) return { skip: true, result: undefined };
+        return {
+          next: {
+            ...entry,
+            state: "ready",
+            error: null,
+            hookId: id,
+            updatedAt: new Date().toISOString(),
+          },
+          result: undefined,
+        };
+      });
     } catch {
       // Never blind-retry an ambiguous create. The next ensure discovers the exact target first.
-      await db
-        .update(operation)
-        .set({ state: "failed", error: "Wiki source hook setup needs retry." })
-        .where(ownedLease);
+      await mutateLatestSourceUpdate(projectID, (entry) => {
+        if (entry?.leaseOwner !== lease) return { skip: true, result: undefined };
+        return {
+          next: {
+            ...entry,
+            state: "failed",
+            error: "Wiki source hook setup needs retry.",
+            updatedAt: new Date().toISOString(),
+          },
+          result: undefined,
+        };
+      });
     } finally {
-      await db.update(operation).set({ leaseOwner: null, leaseExpiresAt: null }).where(ownedLease);
+      await mutateLatestSourceUpdate(projectID, (entry) => {
+        if (entry?.leaseOwner !== lease) return { skip: true, result: undefined };
+        return {
+          next: { ...entry, leaseOwner: null, leaseExpiresAt: null },
+          result: undefined,
+        };
+      });
     }
   }
   async function handleRepositoryEvent(
@@ -240,20 +265,29 @@ export function createWikiSourceUpdates(options: {
       return new Response(null, { status: 403 });
     if (parsed.data.ref !== `refs/heads/${current.branch}` || /^0+$/.test(parsed.data.after))
       return new Response(null, { status: 204 });
-    const rows = await db
-      .update(operation)
-      .set({
-        payload: expression`${operation.payload} || jsonb_build_object(
-          'eventVersion', ((${operation.payload}->>'eventVersion')::bigint + 1)::text,
-          'nextAttemptAt', CASE WHEN (${operation.payload}->>'handledVersion')::bigint=(${operation.payload}->>'eventVersion')::bigint
-            THEN now()+interval '1 second'
-            ELSE LEAST((${operation.payload}->>'nextAttemptAt')::timestamptz,now()+interval '1 second') END
-        )`,
-        updatedAt: expression`now()`,
-      })
-      .where(sourceUpdateWhere(projectID))
-      .returning({ projectId: operation.scopeId });
-    if (!rows.length) return new Response(null, { status: 503 });
+    const updated = await mutateLatestSourceUpdate(projectID, (entry) => {
+      if (!entry) return { skip: true, result: false };
+      const nowMs = Date.now();
+      const now = new Date(nowMs).toISOString();
+      const oneSecondLaterMs = nowMs + 1_000;
+      const eventVersion = BigInt(entry.eventVersion);
+      const handledVersion = BigInt(entry.handledVersion);
+      const currentNextMs = Date.parse(entry.nextAttemptAt);
+      const nextAttemptAt =
+        handledVersion === eventVersion || Number.isNaN(currentNextMs)
+          ? new Date(oneSecondLaterMs).toISOString()
+          : new Date(Math.min(currentNextMs, oneSecondLaterMs)).toISOString();
+      return {
+        next: {
+          ...entry,
+          eventVersion: (eventVersion + 1n).toString(),
+          nextAttemptAt,
+          updatedAt: now,
+        },
+        result: true,
+      };
+    });
+    if (!updated) return new Response(null, { status: 503 });
     // This wake-up is expendable. Persisted versions recover after restart and before acknowledgement.
     void drain().catch(reportFailure("Wiki event reconciliation needs retry"));
     return new Response(null, { status: 202 });
@@ -277,72 +311,86 @@ export function createWikiSourceUpdates(options: {
   async function drain() {
     if (draining) return draining;
     const task = (async () => {
-      const pending = await db
-        .select({
-          id: operation.scopeId,
-          version: expression<string>`((${operation.payload}->>'eventVersion')::bigint)::text`,
-        })
-        .from(operation)
+      const candidateRows = await db
+        .select({ id: projectTable.id, knowledgeState: projectTable.knowledgeState })
+        .from(projectTable)
         .where(
-          and(
-            eq(operation.kind, SOURCE_UPDATE_KIND),
-            eq(operation.scopeType, SOURCE_UPDATE_SCOPE_TYPE),
-            expression`(${operation.payload}->>'handledVersion')::bigint < (${operation.payload}->>'eventVersion')::bigint`,
-            expression`(${operation.payload}->>'nextAttemptAt')::timestamptz <= now()`,
-          ),
-        )
-        .orderBy(asc(operation.updatedAt))
-        .limit(20);
+          expression`EXISTS (
+            SELECT 1
+            FROM jsonb_array_elements(COALESCE(${projectTable.knowledgeState}->'sourceUpdates', '[]'::jsonb)) AS su
+            WHERE (su->>'handledVersion')::bigint < (su->>'eventVersion')::bigint
+              AND (su->>'nextAttemptAt')::timestamptz <= now()
+          )`,
+        );
+      const nowMs = Date.now();
+      const pending = candidateRows
+        .flatMap((row) => {
+          const latest = parseKnowledgeState(row.knowledgeState).sourceUpdates.at(-1);
+          if (!latest) return [];
+          if (BigInt(latest.handledVersion) >= BigInt(latest.eventVersion)) return [];
+          if ((Date.parse(latest.nextAttemptAt) || 0) > nowMs) return [];
+          return [
+            {
+              id: row.id,
+              version: latest.eventVersion,
+              updatedAt: Date.parse(latest.updatedAt) || 0,
+            },
+          ];
+        })
+        .sort((left, right) => left.updatedAt - right.updatedAt)
+        .slice(0, 20);
       for (const row of pending) {
         try {
           await options.reconcile(row.id);
           const current = await project(row.id);
           const head = await options.forge.getDefaultBranch(current.repository);
-          const [generation] = await db
-            .select({
-              state: operation.state,
-              commit: expression<string>`${operation.payload}->>'sourceCommitSha'`,
-            })
-            .from(operation)
-            .where(
-              and(
-                eq(operation.kind, "knowledge.generation"),
-                eq(operation.scopeType, "project"),
-                eq(operation.scopeId, row.id),
-              ),
-            )
-            .orderBy(desc(operation.createdAt))
-            .limit(1);
+          const state = await readProjectKnowledgeState(db, row.id);
+          const generation = latestKnowledgeGeneration(state.generations);
           if (
             generation?.state !== "succeeded" ||
-            generation.commit !== head.headSha ||
+            generation.sourceCommitSha !== head.headSha ||
             head.name !== current.branch
           ) {
-            await db
-              .update(operation)
-              .set({
-                payload: expression`${operation.payload} || jsonb_build_object('nextAttemptAt', now()+interval '15 seconds')`,
-              })
-              .where(sourceUpdateWhere(row.id));
+            await mutateLatestSourceUpdate(row.id, (entry) => {
+              if (!entry) return { skip: true, result: undefined };
+              return {
+                next: {
+                  ...entry,
+                  nextAttemptAt: new Date(Date.now() + 15_000).toISOString(),
+                  updatedAt: new Date().toISOString(),
+                },
+                result: undefined,
+              };
+            });
             continue;
           }
-          await db
-            .update(operation)
-            .set({
-              payload: expression`${operation.payload} || jsonb_build_object(
-                'handledVersion', GREATEST((${operation.payload}->>'handledVersion')::bigint,${row.version}::bigint)::text
-              )`,
-              error: null,
-            })
-            .where(sourceUpdateWhere(row.id));
+          await mutateLatestSourceUpdate(row.id, (entry) => {
+            if (!entry) return { skip: true, result: undefined };
+            const handled = BigInt(entry.handledVersion);
+            const target = BigInt(row.version);
+            return {
+              next: {
+                ...entry,
+                handledVersion: (handled > target ? handled : target).toString(),
+                error: null,
+                updatedAt: new Date().toISOString(),
+              },
+              result: undefined,
+            };
+          });
         } catch {
-          await db
-            .update(operation)
-            .set({
-              payload: expression`${operation.payload} || jsonb_build_object('nextAttemptAt', now()+interval '30 seconds')`,
-              error: "Wiki source update will retry.",
-            })
-            .where(sourceUpdateWhere(row.id));
+          await mutateLatestSourceUpdate(row.id, (entry) => {
+            if (!entry) return { skip: true, result: undefined };
+            return {
+              next: {
+                ...entry,
+                nextAttemptAt: new Date(Date.now() + 30_000).toISOString(),
+                error: "Wiki source update will retry.",
+                updatedAt: new Date().toISOString(),
+              },
+              result: undefined,
+            };
+          });
         }
       }
     })();

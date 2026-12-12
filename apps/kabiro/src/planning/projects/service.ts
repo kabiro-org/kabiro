@@ -1,7 +1,6 @@
 import { and, desc, eq, exists, isNotNull, notExists, or, sql } from "drizzle-orm";
-import { alias } from "drizzle-orm/pg-core";
 import { type createDatabase, drizzleTransaction, isUniqueViolation } from "#db/client";
-import { accountAccess, operation, project, projectMembership } from "#db/schema";
+import { accountAccess, installationSetting, project, projectMembership } from "#db/schema";
 import { createRegisterProjectInput, type RegisterProjectInput } from "#domain/project";
 import { requireActiveAccountIn, requireSystemManagerIn } from "../../platform/access/authority";
 import { reportFailure } from "../../platform/server/failure-log";
@@ -33,25 +32,25 @@ export function createProjectService(dependencies: ProjectServiceDependencies) {
   return {
     async recover() {
       const { db } = dependencies.database;
-      const repoIntent = alias(operation, "repo_intent");
       const projects = await db
         .select({ id: project.id, userID: project.createdBy })
         .from(project)
         .where(
           and(
             sql`${project.setupReadiness}->'configuration'->>'state' = 'pending'`,
+            sql`(${project.setupState}->'repositoryIntent') IS NULL`,
             notExists(
               db
-                .select({ id: repoIntent.id })
-                .from(repoIntent)
+                .select({ key: installationSetting.key })
+                .from(installationSetting)
                 .where(
                   and(
-                    eq(repoIntent.kind, "projects.repository_intent"),
-                    eq(repoIntent.scopeType, "project"),
-                    eq(
-                      repoIntent.idempotencyKey,
-                      sql<string>`'projects.repository_intent:' || ${project.id}::text`,
-                    ),
+                    eq(installationSetting.key, "project_setup_repository_intents"),
+                    sql`EXISTS (
+                      SELECT 1
+                      FROM jsonb_array_elements(COALESCE(${installationSetting.payload}->'intents', '[]'::jsonb)) AS intent
+                      WHERE intent->>'projectID' = ${project.id}::text
+                    )`,
                   ),
                 ),
             ),
@@ -99,7 +98,6 @@ export function createProjectService(dependencies: ProjectServiceDependencies) {
       try {
         const id = crypto.randomUUID();
         const admission = await dependencies.database.client.begin(async (client) => {
-          await client`SELECT pg_advisory_xact_lock(hashtextextended('kabiro-account-policy',0))`;
           await requireSystemManagerIn(client, userID);
           const input = registerProjectInput.parse(value);
           let repository: ReturnType<typeof kabiroForgeSource>;
@@ -120,8 +118,8 @@ export function createProjectService(dependencies: ProjectServiceDependencies) {
             throw new CommandError("invalid", "Project repository name must match its slug.");
           return { input, repository };
         });
-        // Forge reads must not hold the installation-wide policy lock or account rows.
-        // Recheck authority under that lock before interpreting the result or writing.
+        // Forge reads must not hold database transactions or row locks.
+        // Recheck authority before interpreting the result or writing.
         let defaultBranch: string | undefined;
         try {
           defaultBranch = await dependencies.readDefaultBranch(admission.repository);
@@ -129,8 +127,8 @@ export function createProjectService(dependencies: ProjectServiceDependencies) {
           // An unconfirmed remote read never admits Project or background work.
         }
         const rows = await dependencies.database.client.begin(async (client) => {
-          await client`SELECT pg_advisory_xact_lock(hashtextextended('kabiro-account-policy',0))`;
-          await requireSystemManagerIn(client, userID);
+          const { systemManager } = await requireActiveAccountIn(client, userID, true);
+          if (!systemManager) throw new CommandError("forbidden", "System Manager access required");
           if (!defaultBranch)
             throw new CommandError(
               "unavailable",

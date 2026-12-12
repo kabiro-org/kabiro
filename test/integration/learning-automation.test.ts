@@ -328,7 +328,7 @@ test.each([false, true])(
           input: { problemIds: string[]; controlId: string; cases: { id: string }[] };
         }[]
       >`
-        SELECT payload->>'proposalId' AS proposal_id,payload->'input' AS input FROM kabiro.operation WHERE kind='learning.trial'`;
+        SELECT id AS proposal_id,trial->'adopt'->'payload'->'input' AS input FROM kabiro.learning_proposal WHERE trial IS NOT NULL`;
       expect(trial?.proposal_id).toBe(v.proposalId);
       expect(trial?.input.problemIds).toEqual(v.ex.cases.slice(0, 2).map((c) => c.id));
       expect(trial?.input.controlId).toBe(v.ex.cases[2]?.id);
@@ -433,7 +433,7 @@ test.each([
       expect(await makeWorker(v.deps).sweep()).toBe(false);
       expect(v.calls()).toBe(0);
       expect(
-        await db.client`SELECT id FROM kabiro.operation WHERE kind='learning.trial'`,
+        await db.client`SELECT id FROM kabiro.learning_proposal WHERE trial IS NOT NULL`,
       ).toHaveLength(0);
     });
   },
@@ -531,7 +531,7 @@ test.each([
               v.projectID,
             );
           if (fence === "lease-loss")
-            await db.client`UPDATE kabiro.operation SET lease_expires_at=now()-interval '1 second' WHERE kind='learning.trial' AND scope_type='learning_proposal' AND scope_id=${v.proposalId}`;
+            await db.client`UPDATE kabiro.learning_proposal SET trial=jsonb_set(trial,'{adopt,leaseExpiresAt}',to_jsonb(now()-interval '1 second'),true) WHERE id=${v.proposalId}`;
           if (fence === "policy-version") await v.setPolicy(1, true, true);
           if (fence === "cancel") worker?.close();
           if (fence === "pause") await v.setPolicy(1, false, true);
@@ -562,7 +562,7 @@ test.each([
       ).toHaveLength(0);
       const [trial] = await db.client<
         { state: string; policyVersion: number }[]
-      >`SELECT state,(payload->>'policyVersion')::int AS "policyVersion" FROM kabiro.operation WHERE kind='learning.trial'`;
+      >`SELECT trial->'adopt'->>'state' AS state,(trial->'adopt'->'payload'->>'policyVersion')::int AS "policyVersion" FROM kabiro.learning_proposal WHERE trial IS NOT NULL`;
       expect(trial).toEqual({
         state: fence === "unknown" || fence === "cancel" ? "uncertain" : "failed",
         policyVersion: 1,
@@ -576,7 +576,7 @@ test.each([
       if (fence === "cancel") {
         const [stepRow] = await db.client<
           { steps: Array<{ state: string; result: unknown }> }[]
-        >`SELECT payload->'steps' AS steps FROM kabiro.operation WHERE kind='learning.trial'`;
+        >`SELECT trial->'adopt'->'payload'->'steps' AS steps FROM kabiro.learning_proposal WHERE trial IS NOT NULL`;
         expect(stepRow?.steps).toHaveLength(1);
         expect(stepRow?.steps[0]).toMatchObject({ state: "uncertain", result: null });
       }
@@ -647,14 +647,16 @@ test("a rejected application insert rolls back the exact Skill revision and choi
       )[0],
     ).toEqual({ state: "proposed", decision: null, content: v.origContent });
     const [trial] = await db.client<{ id: string; state: string; result: unknown }[]>`
-      SELECT id,state,coalesce(NULLIF(payload->'result','null'::jsonb),result) AS result FROM kabiro.operation WHERE kind='learning.trial' AND scope_type='learning_proposal' AND scope_id=${v.proposalId}`;
+      SELECT trial->'adopt'->>'id' AS id,trial->'adopt'->>'state' AS state,
+        coalesce(NULLIF(trial->'adopt'->'payload'->'result','null'::jsonb),NULLIF(trial->'adopt'->'result','null'::jsonb)) AS result
+      FROM kabiro.learning_proposal WHERE id=${v.proposalId} AND trial IS NOT NULL`;
     expect(trial).toMatchObject({ state: "uncertain", result: null });
     const trialId = must(trial).id;
     const readSteps = async () =>
       (
         await db.client<
           { steps: Array<Record<string, unknown>> }[]
-        >`SELECT payload->'steps' AS steps FROM kabiro.operation WHERE id=${trialId} AND kind='learning.trial'`
+        >`SELECT trial->'adopt'->'payload'->'steps' AS steps FROM kabiro.learning_proposal WHERE id=${v.proposalId} AND trial->'adopt'->>'id'=${trialId}`
       )[0]?.steps ?? [];
     const ev = await readSteps();
     expect(ev).toHaveLength(3);

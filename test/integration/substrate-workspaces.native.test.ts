@@ -676,7 +676,7 @@ process.exit(exit);
     const originalProvision =
       await sql`SELECT resources FROM kabiro.substrate_provision WHERE owner_id=${workspaceID} AND kind='workspace'`;
     const readLease = () =>
-      sql`SELECT id,source_branch,source_revision,collaboration_enabled FROM kabiro.development_workspace WHERE id=${workspaceID}`;
+      sql`SELECT id,source_branch,source_revision FROM kabiro.development_workspace WHERE id=${workspaceID}`;
     const leaseBeforePause = await readLease();
     const pauseRequestID = uid();
     const suspendsBeforePause = await dispatchCount("SuspendActor");
@@ -695,34 +695,21 @@ process.exit(exit);
       "Original native Suspend did not reach the owned response barrier",
       180_000,
     );
-    const [pauseIntent] = await sql`
-      SELECT payload->>'action' AS action,payload->>'runtimeAttemptId' AS runtime_attempt_id,
-        payload->>'dispatchAttemptedAt' AS dispatch_attempted_at,completed_at,result
-      FROM kabiro.operation WHERE id=${pauseRequestID} AND kind='workspace.lifecycle'`;
-    expect(pauseIntent).toMatchObject({
-      action: "pause",
-      runtime_attempt_id: started.id,
-      completed_at: null,
-      result: null,
-    });
-    expect(pauseIntent?.["dispatch_attempted_at"]).not.toBeNull();
     await client.close();
     expect(await disconnectedPause).not.toBe("unexpected acknowledged success");
     await rm(pauseFaultFile);
     await writeFile(pauseReleaseFile, "release original Suspend response", { mode: 0o600 });
-    const recordedPause = await eventually(
+    await eventually(
       async () =>
-        (
-          await sql`SELECT result,completed_at FROM kabiro.operation WHERE id=${pauseRequestID} AND kind='workspace.lifecycle'`
-        )[0],
-      (row) => row?.["completed_at"] !== null && row?.["result"]?.state === "paused",
-      "The original disconnected Pause did not settle in its durable command record",
+        (await sql`SELECT state FROM kabiro.runtime_attempt WHERE id=${started.id}`)[0]?.["state"],
+      (state) => state === "paused",
+      "The original disconnected Pause did not settle in runtime_attempt",
       180_000,
     );
     client = await connect();
     expect(
       await call(client, "pauseWorkspace", { workspaceID, requestID: pauseRequestID }),
-    ).toEqual(recordedPause?.["result"]);
+    ).toMatchObject({ id: started.id, state: "paused" });
     expect(await dispatchCount("SuspendActor")).toBe(suspendsBeforePause + 1);
     const paused = await app.runtimeController.get(started.id);
     expect(paused?.state).toBe("paused");

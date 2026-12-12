@@ -36,7 +36,6 @@ import { createRuntimeDemand } from "../../coding/runtime/demand";
 import { RuntimeHub } from "../../coding/runtime/hub";
 import { createIdleCompute } from "../../coding/runtime/idle";
 import type { SubstrateInstallationConfiguration } from "../../coding/runtime/substrate-workspaces";
-import { createWorkspaceCollaboration } from "../../coding/workspace/collaboration";
 import { createWorkspaceCommands } from "../../coding/workspace/commands";
 import { createWorkspaceComputeAccess } from "../../coding/workspace/compute-access";
 import { createWorkspaceContainerFiles } from "../../coding/workspace/container-files";
@@ -44,7 +43,6 @@ import { createDeveloperIDEController } from "../../coding/workspace/developer-i
 import { createDeveloperIDEEdge } from "../../coding/workspace/developer-ide-edge";
 import { createDeveloperIDERuntime } from "../../coding/workspace/developer-ide-runtime";
 import { createPersonalCoding } from "../../coding/workspace/personal-coding";
-import { createWorkspaceSharing } from "../../coding/workspace/sharing";
 import { createWorkspaceSourceController } from "../../coding/workspace/source-controller";
 import { createWorkspaceSourceProtocol } from "../../coding/workspace/source-protocol";
 import { createWorkspaceSSHGateway } from "../../coding/workspace/ssh-gateway";
@@ -157,15 +155,9 @@ export async function wirePlatform({
     kabiroOrigin,
   );
   const mcpOAuthCallback = createMCPOAuthCallback(mcpConnections);
-  await Promise.all([
-    modelConnections
-      .recover()
-      .catch(reportFailure("Model connection save recovery is unavailable")),
-    environmentController
-      .recover()
-      .catch(reportFailure("Environment save recovery is unavailable")),
-    mcpConnections.recover().catch(reportFailure("MCP credential recovery is unavailable")),
-  ]);
+  await modelConnections
+    .recover()
+    .catch(reportFailure("Model connection save recovery is unavailable"));
 
   const usageService = createUsageService(database, accessController);
   const learningService = createLearningService(database, accessController);
@@ -336,7 +328,7 @@ export async function wireRuntime({
     createCandidateReviewController(
       database,
       forgeClient,
-      createReviewExecutionReader(database, runtimeHub, environmentSecrets),
+      createReviewExecutionReader(database, runtimeHub, environmentSecrets, runtimeSecret),
     ),
     visualReview,
     createAttachmentTools(database, attachmentStore),
@@ -348,21 +340,13 @@ export async function wireRuntime({
     policy: identityPolicy,
   });
   const workspaceSources = createWorkspaceSourceController(database, runtimeHub, {
-    supportsInitialRole: (attemptID, sql) => hooks.supportsInitialSourceRole(attemptID, sql),
     wakeForAccess: (workspaceID, userID, signal, write = true) =>
       hooks.wakeForAccess(workspaceID, userID, signal, write),
   });
-  const workspaceCollaboration = createWorkspaceCollaboration(database, workspaceSources);
-  const workspaceSharing = createWorkspaceSharing(database, async (workspaceID, userID) => {
-    workspaceCollaboration.revoke(workspaceID, userID);
-    workspaceSources.revokeSharedMember(workspaceID, userID);
-    await runtimeAccess.revokeWorkspaceMember(workspaceID, userID);
-  });
-  await workspaceSharing.recover().catch(reportFailure("Workspace access recovery is unavailable"));
 
   const runtimeController = createRuntimeController(database, runtimeHub, runtimeSecret, {
     configuration: nativeSetup,
-    stopCoding: (changeID, handoff) => hooks.stopCoding(changeID, handoff),
+    stopCoding: (changeID) => hooks.stopCoding(changeID),
     onAttemptDeactivated: cleanupAttemptDesktop,
     forge: forgeClient,
     forgeConfig: {
@@ -374,8 +358,6 @@ export async function wireRuntime({
   });
   hooks.registerRuntime({
     runtimeStatus: (attemptID, phase, error) => runtimeController.status(attemptID, phase, error),
-    supportsInitialSourceRole: (attemptID, sql) =>
-      runtimeController.supportsInitialSourceRole(attemptID, sql),
     wakeForAccess: (workspaceID, userID, signal, write = true) =>
       createWorkspaceComputeAccess(
         database,
@@ -385,27 +367,15 @@ export async function wireRuntime({
       )(workspaceID, userID, write, undefined, signal, true),
   });
 
-  const workspaceCommands = createWorkspaceCommands(
-    database,
-    runtimeHub,
-    runtimeController,
-    runtimeSecret,
-  );
-  const workspaceFiles = createWorkspaceContainerFiles(
-    database,
-    runtimeHub,
-    runtimeController,
-    runtimeSecret,
-  );
+  const workspaceCommands = createWorkspaceCommands(database, runtimeHub, runtimeController);
+  const workspaceFiles = createWorkspaceContainerFiles(database, runtimeHub, runtimeController);
   const personalCoding = createPersonalCoding(database, runtimeHub);
   const workspaceSubmission = createWorkspaceSubmission(
     database,
     runtimeHub,
-    workspaceCollaboration,
     forgeClient,
     { username: forgeOwner, password: forgeToken },
     {
-      fenceSource: workspaceSources.fenceChange,
       protect: async (changeID, writers) => {
         if (!forgeAccess)
           throw new CommandError("unavailable", "Forge writing authority is not configured");
@@ -477,14 +447,7 @@ export async function wireRuntime({
     developerEditors,
     workspaceSources,
     kabiroOrigin,
-    createDeveloperIDERuntime(
-      database,
-      runtimeController,
-      runtimeHub,
-      runtimeAccess,
-      hooks.writerAccess,
-    ),
-    workspaceCollaboration,
+    createDeveloperIDERuntime(database, runtimeController, runtimeHub, runtimeAccess),
     { policy: identityPolicy },
   );
 
@@ -537,6 +500,7 @@ export async function wireRuntime({
   }
 
   hooks.registerSessionInvalidation(async () => {
+    workspaceSources.invalidateAll();
     await Promise.allSettled([runtimeAccess.sweep(), developerIDEEdge.sweep(), sweepDesktopVnc()]);
   });
 
@@ -547,9 +511,11 @@ export async function wireRuntime({
     reconcileSources: (userID) => workspaceSources.reconcileUserAccess(userID),
     revokeRealtime: (userID) => {
       desktopVncHandler.revokeUser(userID);
+      // Revokes both voiceStreamHandler and agentVoiceLiveHandler via wiring-services.
       hooks.revokeVoiceUser(userID);
     },
     stopRuntime: async (attemptID) => {
+      workspaceSources.invalidateAttempt(attemptID);
       await cleanupAttemptDesktop(attemptID);
       return runtimeController.stop(attemptID);
     },
@@ -572,6 +538,7 @@ export async function wireRuntime({
       await workspaceSources.revokeMember(projectID, userID);
       await developerEditors.revokeMember(projectID, userID);
       await developerIDEEdge.revokeUser(userID);
+      hooks.revokeVoiceUser(userID);
       await sweepDesktopVnc();
     },
     revokeAccount: revokeAccountAccess,
@@ -581,7 +548,6 @@ export async function wireRuntime({
 
   const [observeRecoveredRuntimes] = await Promise.all([
     runtimeController.recover(),
-    workspaceSources.recover(),
     developerEditors.recover(),
     substrateBrowsers
       .reconcilePreviewDesktops()
@@ -625,8 +591,6 @@ export async function wireRuntime({
     buildBrowserEndpoint,
     runtimeAccess,
     workspaceSources,
-    workspaceCollaboration,
-    workspaceSharing,
     runtimeController,
     workspaceCommands,
     workspaceFiles,

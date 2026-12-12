@@ -13,7 +13,6 @@ import (
 	"strings"
 
 	"kabiro.dev/services/runtime-connector/internal/repositoryurl"
-	"kabiro.dev/services/runtime-connector/internal/writergate"
 )
 
 const AssignmentVersion = 1
@@ -51,8 +50,7 @@ type Assignment struct {
 	nativeActorUID string
 	// Installed only by native-parent after checkout and Actor identity validation.
 	// Never serialized into the Child or accepted from a Project assignment.
-	nativeSource  http.Handler
-	nativeWriters *writergate.Gate
+	nativeSource http.Handler
 }
 
 func (assignment Assignment) NativeActorUID() string {
@@ -69,18 +67,6 @@ func (assignment Assignment) NativeSource() http.Handler {
 
 func (assignment *Assignment) SetNativeSource(handler http.Handler) {
 	assignment.nativeSource = handler
-}
-
-func (assignment Assignment) NativeWriters() *writergate.Gate {
-	return assignment.nativeWriters
-}
-
-func (assignment *Assignment) SetNativeWriters(gate *writergate.Gate) {
-	assignment.nativeWriters = gate
-}
-
-func (assignment Assignment) StartNativeWriter(start func() error) error {
-	return assignment.nativeWriters.Start(start)
 }
 
 type Channel struct {

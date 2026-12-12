@@ -2,7 +2,6 @@ import { z } from "zod";
 import { type AgentMessage, agentMessageSchema, turnObservationInput } from "#domain/conversation";
 import { optionalString } from "../../shared/optional-values";
 
-export { type WriterView, writerViewSchema } from "#domain/workspace";
 export { type AgentMessage, agentMessageSchema };
 
 export type ActivityEvent<T> = { type: "snapshot"; view: T } | { type: "heartbeat" };
@@ -42,13 +41,6 @@ export const agentViewSchema = z.object({
   runtimeState: optionalString,
   lastError: optionalString,
   commitSHA: optionalString,
-  commitOperation: z
-    .object({
-      id: z.uuid(),
-      state: z.enum(["commit-intended", "committed", "push-intended"]),
-      lastError: optionalString,
-    })
-    .optional(),
   messages: z.array(agentMessageSchema),
   admittedMessages: z.array(agentMessageSchema.extend({ role: z.literal("user") })).optional(),
   todos: z.array(agentTodoItemSchema).max(30).optional(),

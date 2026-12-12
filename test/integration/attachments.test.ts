@@ -103,14 +103,11 @@ async function addContributor(
 
 async function claimDispatch(
   turns: ReturnType<typeof createAgentTurnStore>,
-  writers: Awaited<ReturnType<typeof fixture>>["writers"],
-  changeId: string,
   turnId: string,
   onPrep?: (id: string) => Promise<void>,
 ) {
   const owner = await turns.claimPending(turnId);
   if (!owner?.ownerToken) throw new Error("Owned turn lease missing");
-  await writers.prepareAgent(changeId, owner.id);
   if (onPrep) await onPrep(owner.id);
   await turns.beginDispatch(owner.id, owner.ownerToken);
   return { id: owner.id, ownerToken: owner.ownerToken };
@@ -264,7 +261,7 @@ test("private uploads, publication, exact Build snapshots and retained history u
     expect((await adm.intent(admitted.turn.id)).text).toBe(intent.text);
 
     const turns = createAgentTurnStore(o.database);
-    const owner = await claimDispatch(turns, o.writers, o.changeID, admitted.turn.id);
+    const owner = await claimDispatch(turns, admitted.turn.id);
     await turns.settle(owner.id, owner.ownerToken, "completed", "Owned reference inspection");
     await o.database
       .client`UPDATE kabiro.change SET session_state='committed' WHERE id=${o.changeID}`;
@@ -398,16 +395,10 @@ test("feedback files and their human meaning reach only the selected correction 
         (await adm.admitIn(sql, f.changeID, f.userID, { kind: "change-prompt", commandId, text }))
           .turn.id,
     );
-    const owner = await claimDispatch(
-      f.turns,
-      f.writers,
-      f.changeID,
-      must(corr.turnId),
-      async (id) => {
-        await f.database
-          .client`UPDATE kabiro.change SET session_active_turn_id=${id},session_state='starting' WHERE id=${f.changeID}`;
-      },
-    );
+    const owner = await claimDispatch(f.turns, must(corr.turnId), async (id) => {
+      await f.database
+        .client`UPDATE kabiro.change SET session_active_turn_id=${id},session_state='starting' WHERE id=${f.changeID}`;
+    });
     const listed = await tools.call(owner.id, owner.ownerToken, {
       name: "attachment_list",
       arguments: {},
@@ -436,7 +427,7 @@ test("feedback files and their human meaning reach only the selected correction 
       commandId: uid(),
       text: "Finish the same correction without changing the reference.",
     });
-    const prod = await claimDispatch(f.turns, f.writers, f.changeID, followup.turn.id);
+    const prod = await claimDispatch(f.turns, followup.turn.id);
     expect((await adm.intent(prod.id)).text).toContain("Do NOT copy this negative example.");
     expect((await readTool(prod, input.id)).content.some((p) => p.type === "image")).toBe(true);
     await f.turns.settle(
@@ -452,10 +443,9 @@ test("feedback files and their human meaning reach only the selected correction 
       verID = uid(),
       revID = uid();
     await f.database
-      .client`INSERT INTO kabiro.change_commit_operation(id,change_id,runtime_attempt_id,sequence,commit_sha,idempotency_key,state,created_by,completed_at,meta)
-      SELECT ${prod.id},id,runtime_attempt_id,2,${commit},${uid()},'succeeded',created_by,now(),
-        jsonb_build_object('branchName',branch_name,'expectedParentSha',${f.commit}::text,'observedRemoteSha',${commit}::text,'commitMessage','Owned corrected candidate')
-      FROM kabiro.change WHERE id=${f.changeID}`;
+      .client`UPDATE kabiro.agent_turn SET meta=meta || jsonb_build_object('committedSha', ${commit}::text, 'parentSha', ${f.commit}::text, 'committedAt', now()::text) WHERE id=${prod.id}`;
+    await f.database
+      .client`UPDATE kabiro.change SET head_sha=${commit}, meta=meta || jsonb_build_object('committedAt', now()::text, 'commitSource', 'agent') WHERE id=${f.changeID}`;
     await f.database
       .client`INSERT INTO kabiro.verification(id,change_id,commit_sha,pull_request_number,action_run_id,created_by,state,summary,completed_at)
       VALUES(${verID},${f.changeID},${commit},2,2,${f.userID},'succeeded','Owned exact CI',now())`;
@@ -483,7 +473,7 @@ test("feedback files and their human meaning reach only the selected correction 
       await sql`UPDATE kabiro.ticket SET description=${laterBody} WHERE id=${f.ticketID}`;
     });
     const revTurn = await createReviewAdmission(f.database)(f.changeID, revID, f.userID);
-    const indep = await claimDispatch(f.turns, f.writers, f.changeID, revTurn.turn.id);
+    const indep = await claimDispatch(f.turns, revTurn.turn.id);
     expect((await adm.intent(indep.id)).text).toContain("Do NOT copy this negative example.");
     expect((await readTool(indep, input.id)).content.some((p) => p.type === "image")).toBe(true);
     expect((await adm.intent(indep.id)).text).not.toContain(later.id);
@@ -535,17 +525,15 @@ test.each(["agent", "integration"] as const)(
           VALUES(${must(ids[i])},${uid()},${f.projectID},${f.ticketID},${f.changeID},${f.userID},${JSON.stringify({ kind: i === 3 ? "change-review" : "change-prompt" })}::jsonb,
             ${JSON.stringify(auth)}::jsonb,'stopped',${JSON.stringify({ inputDigest: "a".repeat(64), attachmentContexts: { admission: content } })}::jsonb,${`2100-01-01T00:00:00.000${us}Z`}::timestamptz)`;
       }
-      const prodID = source === "agent" ? must(ids[0]) : uid();
-      for (const [seq, id, commit] of [
-        [2, prodID, f.commit],
-        [3, uid(), "e".repeat(40)],
-      ] as const)
+      if (source === "agent") {
         await f.database
-          .client`INSERT INTO kabiro.change_commit_operation(id,change_id,runtime_attempt_id,sequence,commit_sha,idempotency_key,state,created_by,completed_at,source,meta)
-          SELECT ${id},id,runtime_attempt_id,${seq},${commit},${uid()},'succeeded',created_by,
-            ${seq === 2 ? "2100-01-01T00:00:00.000250Z" : "2100-01-01T00:00:00.000350Z"}::timestamptz,${source},
-            jsonb_build_object('branchName',branch_name,'expectedParentSha',base_sha,'observedRemoteSha',${commit}::text,'commitMessage','Owned exact context')
-          FROM kabiro.change WHERE id=${f.changeID}`;
+          .client`UPDATE kabiro.agent_turn SET meta=meta || jsonb_build_object('committedSha', ${f.commit}::text, 'committedAt', '2100-01-01T00:00:00.000250Z') WHERE id=${must(ids[0])}`;
+      } else {
+        await f.database
+          .client`UPDATE kabiro.agent_turn SET meta=meta - 'committedSha' WHERE id=${f.initial.id}`;
+        await f.database
+          .client`UPDATE kabiro.change SET head_sha=${f.commit}, meta=meta || jsonb_build_object('committedAt', '2100-01-01T00:00:00.000250Z', 'commitSource', 'integration') WHERE id=${f.changeID}`;
+      }
       const record: AgentTurnRecord = {
         ...f.initial,
         id: uid(),

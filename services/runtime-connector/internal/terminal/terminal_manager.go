@@ -47,6 +47,7 @@ type terminalSession struct {
 	output     []byte
 	executable os.FileInfo
 	cpu        uint64 //nolint:unused // Read on Linux by terminal_activity_linux.go.
+	managed    bool
 	digest     string
 	startedAt  string
 	outputSize uint64
@@ -122,7 +123,7 @@ func stopTerminalSession(session *terminalSession) {
 
 // startSession starts a new terminal outside manager.mutex while holding a
 // per-id reservation slot so capacity, deduplication and CloseAll stay race-free.
-func (manager *Manager) startSession(id, digest string) (*terminalSession, error) {
+func (manager *Manager) startSession(id string, managed bool, digest string) (*terminalSession, error) {
 	done := make(chan struct{})
 	manager.starting[id] = done
 	manager.mutex.Unlock()
@@ -139,6 +140,7 @@ func (manager *Manager) startSession(id, digest string) (*terminalSession, error
 		manager.mutex.Lock()
 		return nil, errors.New("terminal execution is unavailable")
 	}
+	created.managed = managed
 	created.digest = digest
 	manager.sessions[id] = created
 	manager.revision++
@@ -174,7 +176,7 @@ func (manager *Manager) Attach(message protocol.Message) {
 			return
 		}
 		var err error
-		session, err = manager.startSession(id, "")
+		session, err = manager.startSession(id, false, "")
 		if err != nil {
 			manager.mutex.Unlock()
 			_ = manager.send(protocol.Message{Type: "stream-error", StreamID: message.StreamID, Error: "start terminal"})
@@ -221,12 +223,7 @@ func (manager *Manager) start(id string) (*terminalSession, error) {
 	command := exec.CommandContext(manager.ctx, shell, "-l")
 	command.Dir = manager.assignment.WorkspaceFolder
 	command.Env = append(procutil.AssignedEnvironment(os.Environ(), manager.assignment.RuntimeEnvironment), "TERM=xterm-256color")
-	var file *os.File
-	err := manager.assignment.StartNativeWriter(func() error {
-		var err error
-		file, err = pty.StartWithSize(command, &pty.Winsize{Rows: 30, Cols: 100})
-		return err
-	})
+	file, err := pty.StartWithSize(command, &pty.Winsize{Rows: 30, Cols: 100})
 	if err != nil {
 		return nil, err
 	}
@@ -264,7 +261,7 @@ func (manager *Manager) read(session *terminalSession) {
 	_ = session.command.Wait()
 	manager.mutex.Lock()
 	var final *protocol.CommandView
-	if session.digest != "" {
+	if session.managed {
 		view := manager.commandSnapshot(session, session.outputSize-uint64(len(session.output)))
 		view.Stdout = append([]byte(nil), session.output...)
 		view.StdoutNext = session.outputSize

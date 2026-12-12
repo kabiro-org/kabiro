@@ -18,7 +18,6 @@ import (
 
 	"kabiro.dev/services/runtime-connector/internal/procutil"
 	"kabiro.dev/services/runtime-connector/internal/protocol"
-	"kabiro.dev/services/runtime-connector/internal/writergate"
 )
 
 func must(t testing.TB, err error) {
@@ -335,18 +334,8 @@ func TestNativeLanguageCommandRejectsMissingToolsAndUnrunnableLibc(t *testing.T)
 	}
 }
 
-func TestNativeLanguageRuntimeProbesRespectWriterAdmissionAndCancellation(t *testing.T) {
-	toolsRoot, bunRoot, a, log := nativeLanguageFixture(t, "#!/bin/sh\nprintf started >> \"$NATIVE_LANGUAGE_PROBE_LOG\"\nexec /bin/sleep 30\n", "#!/bin/sh\nexit 0\n")
-	gate := &writergate.Gate{}
-	gate.SetFrozen(true)
-	a.SetNativeWriters(gate)
-	if _, err := nativeLanguageCommand(t.Context(), a, toolsRoot, bunRoot, "python"); err == nil {
-		t.Fatal("frozen Source writers admitted a language process")
-	}
-	if _, err := os.Stat(log); !errors.Is(err, os.ErrNotExist) {
-		t.Fatal("runtime probe bypassed writer admission")
-	}
-	gate.SetFrozen(false)
+func TestNativeLanguageRuntimeProbesRespectCancellation(t *testing.T) {
+	toolsRoot, bunRoot, a, _ := nativeLanguageFixture(t, "#!/bin/sh\nprintf started >> \"$NATIVE_LANGUAGE_PROBE_LOG\"\nexec /bin/sleep 30\n", "#!/bin/sh\nexit 0\n")
 	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
 	defer cancel()
 	start := time.Now()

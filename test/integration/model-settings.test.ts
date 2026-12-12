@@ -54,8 +54,8 @@ test("administrator commands enforce auth, origin, catalogue and CAS and survive
     const first = await process.start();
     const cookie = await process.signIn();
     const headers = { cookie, origin: process.base, "content-type": "application/json" };
-    const fn = (
-      name: Parameters<typeof callKabiroFunction>[1],
+    const fn = <N extends Parameters<typeof callKabiroFunction>[1]>(
+      name: N,
       args: unknown[],
       h: Record<string, string> = headers,
     ) => callKabiroFunction(process.base, name, args as never, h);

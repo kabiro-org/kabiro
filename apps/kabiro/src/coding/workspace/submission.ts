@@ -1,41 +1,27 @@
-import {
-  and,
-  asc,
-  eq,
-  inArray,
-  isNotNull,
-  isNull,
-  ne,
-  notInArray,
-  sql as query,
-} from "drizzle-orm";
+import { and, eq, inArray, isNotNull, isNull, sql as query } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
-import { type createDatabase, drizzleTransaction, withAdvisoryLock } from "#db/client";
+import { type createDatabase, drizzleTransaction } from "#db/client";
 import {
   agentTurn,
   authUser,
   change,
-  changeCommitOperation,
   developmentWorkspace,
-  operation,
   project,
   runtimeAttempt,
-  workspaceSharedDocument,
 } from "#db/schema";
 import { substrateRepositoryCloneURL } from "#domain/runtime";
 import type { createForgejoClient } from "#forge/forge";
 import { forgeRepositoryFromURL } from "#forge/repository";
-import { lockChangeWriterIn, workspaceWriteAuthorityIn } from "../../platform/access/change-writer";
-import { workspaceAuthorityIn } from "../../platform/access/workspace";
-import { recordWorkspaceCandidateIn, submitWorkspaceCandidate } from "../../agents/agent/api";
+import {
+  lockChangeIn,
+  workspaceAuthorityIn,
+  workspaceWriteAuthorityIn,
+} from "../../platform/access/workspace";
 import { CommandError } from "../../shared/command-error";
-import { reportFailure } from "../../platform/server/failure-log";
 import type { RuntimeHub } from "../runtime/api";
-import type { createWorkspaceCollaboration } from "./collaboration";
 import { personalGitStatus } from "./personal-git";
 
-const WORKSPACE_SUBMISSION_KIND = "workspace.submission";
 const sha = z.string().regex(/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/);
 export const workspaceSubmissionInput = z.strictObject({
   requestID: z.uuid(),
@@ -44,6 +30,7 @@ export const workspaceSubmissionInput = z.strictObject({
   expectedRemoteHead: sha,
   message: z.string().trim().min(1).max(240),
 });
+
 type Saved = {
   workspaceID: string;
   changeID: string;
@@ -51,39 +38,59 @@ type Saved = {
   repositoryURL: string;
   nativeIntent: unknown;
   branch: string;
-  base: string;
   authorName: string;
   authorEmail: string;
 };
-type Operation = Omit<Saved, "base"> & {
-  base: string | null;
+
+type RecordedSubmission = {
   id: string;
+  workspaceID: string;
+  changeID: string;
+  attemptID: string;
   actorID: string;
   expectedHead: string;
   remoteHead: string;
   message: string;
   state: string;
   commitSHA: string | null;
-  attempted: boolean;
-  epoch: string;
 };
+
+const KNOWN_REJECTIONS = new Set([
+  "workspace has no changes to commit",
+  "workspace HEAD no longer matches the commit intent",
+  "an ordinary commit cannot accept an unadmitted merge",
+]);
+
 export function createWorkspaceSubmission(
   database: ReturnType<typeof createDatabase>,
   hub: Pick<RuntimeHub, "parentOperation" | "connected">,
-  collaboration: Pick<ReturnType<typeof createWorkspaceCollaboration>, "assertSaved">,
   forge: Pick<ReturnType<typeof createForgejoClient>, "getBranch">,
   credentials: { username: string; password: string },
   writing: {
-    fenceSource(changeID: string, epoch: string, writable: false): Promise<void>;
     protect(changeID: string, writers: readonly string[]): Promise<void>;
   },
 ) {
   const pending = new Set<Promise<unknown>>();
+  const queues = new Map<string, Promise<void>>();
   let closing = false;
+
+  function enqueue<T>(changeID: string, run: () => Promise<T>): Promise<T> {
+    const previous = queues.get(changeID) ?? Promise.resolve();
+    const next = previous.then(run);
+    const tail = next.then(
+      () => undefined,
+      () => undefined,
+    );
+    queues.set(changeID, tail);
+    void tail.finally(() => {
+      if (queues.get(changeID) === tail) queues.delete(changeID);
+    });
+    return next;
+  }
+
   async function scope(userID: string, workspaceID: string): Promise<Saved> {
-    await database.client.begin((sql) => workspaceAuthorityIn(sql, workspaceID, userID, true));
-    const db = database.db;
-    const [row] = await db
+    await database.client.begin((sql) => workspaceAuthorityIn(sql, workspaceID, userID));
+    const [row] = await database.db
       .select({
         workspaceID: developmentWorkspace.id,
         changeID: change.id,
@@ -91,7 +98,6 @@ export function createWorkspaceSubmission(
         repositoryURL: project.repositoryUrl,
         nativeIntent: query<unknown>`NULLIF(${runtimeAttempt.meta}->'bindingIntent', 'null'::jsonb)`,
         branch: change.branchName,
-        base: change.baseSha,
         authorName: authUser.name,
         authorEmail: authUser.email,
       })
@@ -128,160 +134,322 @@ export function createWorkspaceSubmission(
     substrateRepositoryCloneURL(row.repositoryURL, row.nativeIntent);
     return row;
   }
-  async function row(id: string) {
-    const [result] = await database.db
+
+  async function findSubmission(id: string): Promise<RecordedSubmission | null> {
+    const [row] = await database.db
       .select({
-        id: changeCommitOperation.id,
-        workspaceID: operation.scopeId,
-        actorID: query<string>`${operation.payload}->>'actorId'`,
-        changeID: changeCommitOperation.changeId,
-        attemptID: runtimeAttempt.id,
-        repositoryURL: query<string>`${operation.payload}->>'repositoryUrl'`,
-        nativeIntent: query<unknown>`NULLIF(${runtimeAttempt.meta}->'bindingIntent', 'null'::jsonb)`,
-        branch: query<string>`coalesce(${changeCommitOperation.meta}->>'branchName', '')`,
-        base: query<string | null>`${changeCommitOperation.meta}->>'integrationBaseSha'`,
-        expectedHead: query<string>`coalesce(${changeCommitOperation.meta}->>'expectedParentSha', '')`,
-        remoteHead: query<string>`${operation.payload}->>'remoteHead'`,
-        message: query<string>`coalesce(${changeCommitOperation.meta}->>'commitMessage', '')`,
-        state: changeCommitOperation.state,
-        commitSHA: changeCommitOperation.commitSha,
-        attempted: query<boolean>`(${operation.payload}->>'prepareAttemptedAt') IS NOT NULL`,
-        epoch: query<string>`${operation.payload}->>'writerEpoch'`,
-        authorName: authUser.name,
-        authorEmail: authUser.email,
+        id: query<string>`${change.meta}->'submission'->>'id'`,
+        workspaceID: query<string>`${change.meta}->'submission'->>'workspaceId'`,
+        changeID: change.id,
+        attemptID: query<string>`coalesce(${change.meta}->'submission'->>'attemptId', ${change.runtimeAttemptId}::text)`,
+        actorID: query<string>`${change.meta}->'submission'->>'actorId'`,
+        expectedHead: query<string>`coalesce(${change.meta}->'submission'->>'expectedHead', '')`,
+        remoteHead: query<string>`coalesce(${change.meta}->'submission'->>'remoteHead', '')`,
+        message: query<string>`coalesce(${change.meta}->'submission'->>'message', '')`,
+        state: query<string>`coalesce(${change.meta}->'submission'->>'state', 'failed')`,
+        commitSHA: query<string | null>`${change.meta}->'submission'->>'commitSha'`,
       })
-      .from(operation)
-      .innerJoin(changeCommitOperation, eq(changeCommitOperation.id, operation.id))
-      .innerJoin(runtimeAttempt, eq(runtimeAttempt.id, changeCommitOperation.runtimeAttemptId))
-      .innerJoin(authUser, eq(authUser.id, operation.createdBy))
-      .where(
-        and(
-          eq(operation.id, id),
-          eq(operation.kind, WORKSPACE_SUBMISSION_KIND),
-          isNotNull(runtimeAttempt.atespace),
-        ),
-      );
-    if (!result) throw new CommandError("not-found", "Workspace submission not found");
-    return result;
+      .from(change)
+      .where(query`${change.meta}->'submission'->>'id' = ${id}::text`)
+      .limit(1);
+    return row ?? null;
   }
-  const view = (op: Operation) => ({
-    requestID: op.id,
-    workspaceID: op.workspaceID,
-    changeID: op.changeID,
-    attemptID: op.attemptID,
-    state: op.state,
-    commitSHA: op.commitSHA,
-    submittedBy: op.actorID,
+
+  const view = (record: RecordedSubmission) => ({
+    requestID: record.id,
+    workspaceID: record.workspaceID,
+    changeID: record.changeID,
+    attemptID: record.attemptID,
+    state: record.state,
+    commitSHA: record.commitSHA,
+    submittedBy: record.actorID,
   });
+
   function sameInput(
-    op: Operation,
+    record: RecordedSubmission,
     userID: string,
     input: z.infer<typeof workspaceSubmissionInput>,
   ) {
     if (
-      op.workspaceID !== input.workspaceID ||
-      op.actorID !== userID ||
-      op.expectedHead !== input.expectedHead ||
-      op.remoteHead !== input.expectedRemoteHead ||
-      op.message !== input.message
+      record.workspaceID !== input.workspaceID ||
+      record.actorID !== userID ||
+      record.expectedHead !== input.expectedHead ||
+      record.remoteHead !== input.expectedRemoteHead ||
+      record.message !== input.message
     )
       throw new CommandError("conflict", "Submission identity already records different input");
   }
-  async function invoke(
-    op: Operation,
-    action: "git-prepare-commit" | "git-observe-commit" | "git-push",
+
+  async function authorize(
+    sql: Parameters<typeof lockChangeIn>[0],
+    saved: Saved,
+    userID: string,
+    expectedCloneURL: string,
   ) {
-    const repositoryURL =
-      action === "git-push"
-        ? substrateRepositoryCloneURL(op.repositoryURL, op.nativeIntent)
-        : undefined;
-    async function authorize(sql: Parameters<typeof lockChangeWriterIn>[0]) {
-      const writer = await lockChangeWriterIn(sql, op.changeID);
-      await workspaceAuthorityIn(sql, op.workspaceID, op.actorID, true);
-      if (writer.state !== "unassigned" || writer.epoch !== op.epoch || !writer.available)
-        throw new CommandError("conflict", "Shared submission authority changed");
+    const locked = await lockChangeIn(sql, saved.changeID);
+    await workspaceWriteAuthorityIn(sql, saved.workspaceID, userID);
+    if (!locked.available)
+      throw new CommandError("conflict", "Shared submission authority changed");
+    const db = drizzleTransaction(sql);
+    const attempt = alias(runtimeAttempt, "attempt");
+    const destination = alias(project, "project");
+    const [active] = await db
+      .select({
+        id: change.id,
+        repositoryURL: destination.repositoryUrl,
+        nativeIntent: query<unknown>`NULLIF(${attempt.meta}->'bindingIntent', 'null'::jsonb)`,
+      })
+      .from(change)
+      .innerJoin(destination, eq(destination.id, change.projectId))
+      .innerJoin(attempt, eq(attempt.id, change.runtimeAttemptId))
+      .where(
+        and(
+          eq(change.id, saved.changeID),
+          eq(attempt.id, saved.attemptID),
+          eq(attempt.state, "ready"),
+          isNull(attempt.stopIntendedAt),
+          isNotNull(attempt.atespace),
+          isNull(attempt.deleteIntendedAt),
+          isNull(attempt.deletedAt),
+          eq(change.sessionStopPending, false),
+        ),
+      )
+      .for("share", { of: [attempt, destination] });
+    if (!active)
+      throw new CommandError("conflict", "Submission dispatch no longer matches its saved intent");
+    if (substrateRepositoryCloneURL(active.repositoryURL, active.nativeIntent) !== expectedCloneURL)
+      throw new CommandError("conflict", "Submission destination changed before dispatch");
+  }
+
+  async function assertCanSubmit(saved: Saved, userID: string) {
+    await database.client.begin(async (sql) => {
+      const locked = await lockChangeIn(sql, saved.changeID);
+      await workspaceWriteAuthorityIn(sql, saved.workspaceID, userID);
+      if (!locked.available)
+        throw new CommandError("conflict", "Ticket execution is no longer active");
       const db = drizzleTransaction(sql);
-      const attempt = alias(runtimeAttempt, "attempt");
-      const destination = alias(project, "project");
-      const [active] = await db
-        .select({
-          id: changeCommitOperation.id,
-          repositoryURL: destination.repositoryUrl,
-          nativeIntent: query<unknown>`NULLIF(${attempt.meta}->'bindingIntent', 'null'::jsonb)`,
-        })
-        .from(changeCommitOperation)
-        .innerJoin(change, eq(change.id, changeCommitOperation.changeId))
-        .innerJoin(destination, eq(destination.id, change.projectId))
-        .innerJoin(attempt, eq(attempt.id, changeCommitOperation.runtimeAttemptId))
+      const [work] = await db
+        .select({ id: agentTurn.id })
+        .from(agentTurn)
         .where(
           and(
-            eq(changeCommitOperation.id, op.id),
-            eq(changeCommitOperation.runtimeAttemptId, op.attemptID),
-            eq(change.runtimeAttemptId, attempt.id),
-            eq(attempt.state, "ready"),
-            isNull(attempt.stopIntendedAt),
-            isNotNull(attempt.atespace),
-            isNull(attempt.deleteIntendedAt),
-            isNull(attempt.deletedAt),
-            eq(change.sessionStopPending, false),
-            eq(
-              changeCommitOperation.state,
-              action === "git-push" ? "push-intended" : "commit-intended",
-            ),
+            eq(agentTurn.changeId, saved.changeID),
+            inArray(agentTurn.state, ["pending", "dispatching", "running", "uncertain"]),
           ),
         )
-        .for("share", { of: [attempt, destination] });
-      if (!active)
+        .limit(1);
+      if (work)
         throw new CommandError(
           "conflict",
-          "Submission dispatch no longer matches its saved intent",
+          "Wait for admitted work to settle before shared submission",
         );
-      if (
-        substrateRepositoryCloneURL(active.repositoryURL, active.nativeIntent) !== op.repositoryURL
-      )
-        throw new CommandError("conflict", "Submission destination changed before dispatch");
-    }
-    await database.client.begin(authorize);
-    // Source fencing owns its transaction and may lock Change. Do not retain the
-    // admission locks across it. The actual frame rechecks the same authority.
-    await writing.fenceSource(op.changeID, op.epoch, false);
-    if (action === "git-prepare-commit")
-      await database.db
-        .update(operation)
-        .set({
-          state: "prepared",
-          payload: query`jsonb_set(${operation.payload}, '{prepareAttemptedAt}', to_jsonb(now()::text))`,
-          updatedAt: query`now()`,
-        })
-        .where(and(eq(operation.id, op.id), eq(operation.kind, WORKSPACE_SUBMISSION_KIND)));
-    return hub.parentOperation(
-      op.attemptID,
-      {
-        operationId: op.id,
-        action,
-        expectedSha: action === "git-push" ? op.remoteHead : op.expectedHead,
-        commitMessage: op.message,
-        authorName: op.authorName,
-        authorEmail: op.authorEmail,
-        ...(action === "git-push"
-          ? {
-              commitSha: op.commitSHA ?? "",
-              branch: op.branch,
-              repositoryURL: repositoryURL ?? "",
-              username: credentials.username,
-              password: credentials.password,
-            }
-          : {}),
-      },
-      async (send) => {
-        await database.client.begin(async (sql) => {
-          await authorize(sql);
-          if (action === "git-push") await writing.protect(op.changeID, [credentials.username]);
-          send();
-        });
-      },
-    );
+    });
   }
+
+  async function pushPreparedCommit(
+    saved: Saved,
+    userID: string,
+    input: z.infer<typeof workspaceSubmissionInput>,
+    cloneURL: string,
+    commitSHA: string,
+  ) {
+    const repository = forgeRepositoryFromURL(cloneURL);
+    let remote = await forge.getBranch(repository, saved.branch);
+    if (remote?.headSha !== commitSHA) {
+      if (remote?.headSha !== input.expectedRemoteHead)
+        throw new CommandError(
+          "conflict",
+          "Ticket branch changed outside this submission. Nothing was force-pushed.",
+        );
+      await hub.parentOperation(
+        saved.attemptID,
+        {
+          operationId: input.requestID,
+          action: "git-push",
+          expectedSha: input.expectedRemoteHead,
+          commitSha: commitSHA,
+          branch: saved.branch,
+          repositoryURL: cloneURL,
+          username: credentials.username,
+          password: credentials.password,
+          commitMessage: input.message,
+          authorName: saved.authorName,
+          authorEmail: saved.authorEmail,
+        },
+        async (send) => {
+          await database.client.begin((sql) => authorize(sql, saved, userID, cloneURL));
+          await writing.protect(saved.changeID, [credentials.username]);
+          await database.client.begin(async (sql) => {
+            await authorize(sql, saved, userID, cloneURL);
+            send();
+          });
+        },
+      );
+      remote = await forge.getBranch(repository, saved.branch);
+    }
+    if (remote?.headSha !== commitSHA)
+      throw new CommandError(
+        "unavailable",
+        "Exact submitted commit is not confirmed on the Ticket branch",
+      );
+  }
+
+  async function recordSubmissionSuccess(
+    saved: Saved,
+    userID: string,
+    input: z.infer<typeof workspaceSubmissionInput>,
+    cloneURL: string,
+    commitSHA: string,
+  ) {
+    await database.client.begin(async (sql) => {
+      const locked = await lockChangeIn(sql, saved.changeID);
+      const db = drizzleTransaction(sql);
+      await db
+        .update(change)
+        .set({
+          headSha: commitSHA,
+          commitError: null,
+          meta: query`${change.meta} || jsonb_build_object(
+            'committedAt', now()::text,
+            'commitSource', 'workspace',
+            'integrationConflictBaseSha', NULL::text,
+            'submission', ${JSON.stringify({
+              id: input.requestID,
+              workspaceId: input.workspaceID,
+              actorId: userID,
+              attemptId: saved.attemptID,
+              expectedHead: input.expectedHead,
+              remoteHead: input.expectedRemoteHead,
+              message: input.message,
+              repositoryUrl: cloneURL,
+              state: "succeeded",
+              commitSha: commitSHA,
+              error: null,
+            })}::jsonb || jsonb_build_object('createdAt', now()::text, 'updatedAt', now()::text, 'completedAt', now()::text)
+          )`,
+        })
+        .where(eq(change.id, saved.changeID));
+      if (locked.available)
+        await db
+          .update(change)
+          .set({ state: "active", failure: null, version: query`${change.version}+1` })
+          .where(
+            and(
+              eq(change.id, saved.changeID),
+              eq(change.runtimeAttemptId, saved.attemptID),
+              inArray(change.state, ["starting", "failed"]),
+            ),
+          );
+    });
+  }
+
+  async function recordSubmissionRejection(
+    saved: Saved,
+    userID: string,
+    input: z.infer<typeof workspaceSubmissionInput>,
+    cloneURL: string,
+    message: string,
+  ) {
+    const outcome = await database.client.begin(async (sql) => {
+      await lockChangeIn(sql, saved.changeID);
+      const db = drizzleTransaction(sql);
+      const [current] = await db
+        .select({
+          headSha: change.headSha,
+          baseSha: change.baseSha,
+          submissionState: query<string | null>`${change.meta}->'submission'->>'state'`,
+        })
+        .from(change)
+        .where(eq(change.id, saved.changeID));
+      if (!current) return "head-changed" as const;
+      if (current.headSha !== null || current.submissionState === "succeeded") {
+        return "preserve" as const;
+      }
+      const rows = await db
+        .update(change)
+        .set({
+          commitError: message,
+          meta: query`${change.meta} || jsonb_build_object(
+            'submission', ${JSON.stringify({
+              id: input.requestID,
+              workspaceId: input.workspaceID,
+              actorId: userID,
+              attemptId: saved.attemptID,
+              expectedHead: input.expectedHead,
+              remoteHead: input.expectedRemoteHead,
+              message: input.message,
+              repositoryUrl: cloneURL,
+              state: "failed",
+              commitSha: null,
+              error: message,
+            })}::jsonb || jsonb_build_object('createdAt', now()::text, 'updatedAt', now()::text, 'completedAt', now()::text)
+          )`,
+        })
+        .where(
+          and(
+            eq(change.id, saved.changeID),
+            isNull(change.headSha),
+            eq(change.baseSha, input.expectedHead),
+          ),
+        )
+        .returning({ id: change.id });
+      return rows.length === 1 ? ("recorded" as const) : ("head-changed" as const);
+    });
+    if (outcome === "preserve") throw new CommandError("conflict", message);
+    if (outcome !== "recorded") throw new CommandError("conflict", "Workspace head changed");
+  }
+
+  async function executeSubmission(
+    saved: Saved,
+    userID: string,
+    input: z.infer<typeof workspaceSubmissionInput>,
+    cloneURL: string,
+  ) {
+    const replayed = await findSubmission(input.requestID);
+    if (replayed) {
+      sameInput(replayed, userID, input);
+      if (replayed.state === "succeeded" || replayed.state === "failed") return view(replayed);
+    }
+    await assertCanSubmit(saved, userID);
+    try {
+      const prepared = await hub.parentOperation(
+        saved.attemptID,
+        {
+          operationId: input.requestID,
+          action: "git-prepare-commit",
+          expectedSha: input.expectedHead,
+          commitMessage: input.message,
+          authorName: saved.authorName,
+          authorEmail: saved.authorEmail,
+        },
+        async (send) => {
+          await database.client.begin(async (sql) => {
+            await authorize(sql, saved, userID, cloneURL);
+            send();
+          });
+        },
+      );
+      const commitSHA = sha.parse(prepared.commitSHA);
+      await pushPreparedCommit(saved, userID, input, cloneURL, commitSHA);
+      await recordSubmissionSuccess(saved, userID, input, cloneURL, commitSHA);
+      return {
+        requestID: input.requestID,
+        workspaceID: input.workspaceID,
+        changeID: saved.changeID,
+        attemptID: saved.attemptID,
+        state: "succeeded",
+        commitSHA,
+        submittedBy: userID,
+      };
+    } catch (cause) {
+      const message = cause instanceof Error ? cause.message : "";
+      if (KNOWN_REJECTIONS.has(message)) {
+        await recordSubmissionRejection(saved, userID, input, cloneURL, message);
+      }
+      throw cause;
+    }
+  }
+
   return {
     async inspect(userID: string, workspaceID: string) {
       const saved = await scope(userID, z.uuid().parse(workspaceID));
@@ -294,7 +462,7 @@ export function createWorkspaceSubmission(
         },
         async (send) => {
           await database.client.begin(async (sql) => {
-            await workspaceAuthorityIn(sql, workspaceID, userID, true);
+            await workspaceAuthorityIn(sql, workspaceID, userID, false);
             send();
           });
         },
@@ -319,96 +487,17 @@ export function createWorkspaceSubmission(
       if (closing) throw new CommandError("unavailable", "Kabiro is stopping");
       const task = (async () => {
         const input = workspaceSubmissionInput.parse(raw);
-        const [recorded] = await database.db
-          .select({ id: operation.id })
-          .from(operation)
-          .where(
-            and(eq(operation.id, input.requestID), eq(operation.kind, WORKSPACE_SUBMISSION_KIND)),
-          );
-        if (recorded) {
-          const previous = await row(input.requestID);
+        const existing = await findSubmission(input.requestID);
+        if (existing) {
           await database.client.begin((sql) =>
             workspaceAuthorityIn(sql, input.workspaceID, userID, true),
           );
-          sameInput(previous, userID, input);
-          if (previous.state === "succeeded" || previous.state === "failed") return view(previous);
+          sameInput(existing, userID, input);
+          if (existing.state === "succeeded" || existing.state === "failed") return view(existing);
         }
         const saved = await scope(userID, input.workspaceID);
-        return withAdvisoryLock(database, `workspace-submission:${saved.changeID}`, async () => {
-          const [exists] = await database.db
-            .select({ id: operation.id })
-            .from(operation)
-            .where(
-              and(eq(operation.id, input.requestID), eq(operation.kind, WORKSPACE_SUBMISSION_KIND)),
-            );
-          if (!exists) {
-            await collaboration.assertSaved(input.workspaceID);
-            await database.client.begin(async (sql) => {
-              await workspaceWriteAuthorityIn(sql, input.workspaceID, userID);
-              const writer = await lockChangeWriterIn(sql, saved.changeID);
-              const db = drizzleTransaction(sql);
-              const [draft] = await db
-                .select({ path: workspaceSharedDocument.path })
-                .from(workspaceSharedDocument)
-                .where(
-                  and(
-                    eq(workspaceSharedDocument.workspaceId, input.workspaceID),
-                    ne(workspaceSharedDocument.syncState, "clean"),
-                  ),
-                )
-                .limit(1);
-              if (draft)
-                throw new CommandError(
-                  "conflict",
-                  "Save or resolve shared editor buffers before submitting the saved checkout.",
-                );
-              const [work] = await db
-                .select({ id: agentTurn.id })
-                .from(agentTurn)
-                .where(
-                  and(
-                    eq(agentTurn.changeId, saved.changeID),
-                    inArray(agentTurn.state, ["pending", "dispatching", "running", "uncertain"]),
-                  ),
-                )
-                .unionAll(
-                  db
-                    .select({ id: changeCommitOperation.id })
-                    .from(changeCommitOperation)
-                    .where(
-                      and(
-                        eq(changeCommitOperation.changeId, saved.changeID),
-                        notInArray(changeCommitOperation.state, ["succeeded", "failed"]),
-                      ),
-                    ),
-                )
-                .limit(1);
-              if (work)
-                throw new CommandError(
-                  "conflict",
-                  "Wait for admitted work to settle before shared submission",
-                );
-              await recordWorkspaceCandidateIn(sql, {
-                id: input.requestID,
-                changeID: saved.changeID,
-                attemptID: saved.attemptID,
-                workspaceID: input.workspaceID,
-                actorID: userID,
-                branch: saved.branch,
-                base: saved.base,
-                expectedHead: input.expectedHead,
-                remoteHead: input.expectedRemoteHead,
-                message: input.message,
-                repositoryURL: substrateRepositoryCloneURL(saved.repositoryURL, saved.nativeIntent),
-                writerEpoch: writer.epoch,
-              });
-            });
-          }
-          const op = await row(input.requestID);
-          sameInput(op, userID, input);
-          await submitWorkspaceCandidate(database, op, invoke, forge);
-          return view(await row(input.requestID));
-        });
+        const cloneURL = substrateRepositoryCloneURL(saved.repositoryURL, saved.nativeIntent);
+        return enqueue(saved.changeID, () => executeSubmission(saved, userID, input, cloneURL));
       })();
       pending.add(task);
       try {
@@ -418,33 +507,10 @@ export function createWorkspaceSubmission(
       }
     },
     async observe(userID: string, id: string) {
-      const op = await row(z.uuid().parse(id));
-      await database.client.begin((sql) => workspaceAuthorityIn(sql, op.workspaceID, userID));
-      return view(op);
-    },
-    async recover() {
-      const rows = await database.db
-        .select({ id: changeCommitOperation.id })
-        .from(operation)
-        .innerJoin(changeCommitOperation, eq(changeCommitOperation.id, operation.id))
-        .where(
-          and(
-            eq(operation.kind, WORKSPACE_SUBMISSION_KIND),
-            inArray(changeCommitOperation.state, ["commit-intended", "push-intended"]),
-          ),
-        )
-        .orderBy(asc(operation.createdAt))
-        .limit(16);
-      for (const saved of rows) {
-        const op = await row(saved.id);
-        await this.submit(op.actorID, {
-          requestID: op.id,
-          workspaceID: op.workspaceID,
-          expectedHead: op.expectedHead,
-          expectedRemoteHead: op.remoteHead,
-          message: op.message,
-        }).catch(reportFailure("Workspace submission recovery failed"));
-      }
+      const record = await findSubmission(z.uuid().parse(id));
+      if (!record) throw new CommandError("not-found", "Workspace submission not found");
+      await database.client.begin((sql) => workspaceAuthorityIn(sql, record.workspaceID, userID));
+      return view(record);
     },
     async close() {
       closing = true;

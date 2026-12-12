@@ -92,7 +92,7 @@ export type ModelConnectionWrite = z.output<typeof modelConnectionWrite>;
 
 const nullableLimit = nonNegInt.nullable();
 
-export const modelProbeResult = z.strictObject({
+const modelProbeResult = z.strictObject({
   status: z.enum([
     "ready",
     "invalid-credentials",

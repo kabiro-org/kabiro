@@ -11,7 +11,7 @@ BEGIN
 END $$;
 
 CREATE FUNCTION kabiro.enqueue_access_revocation() RETURNS trigger LANGUAGE plpgsql AS $$
-DECLARE targets uuid[]; notify_id uuid;
+DECLARE targets uuid[]; updated uuid[]; skipped uuid[]; notify_id uuid;
 BEGIN
   IF TG_TABLE_NAME = 'project' THEN
     SELECT ARRAY(SELECT user_id FROM kabiro.account_access WHERE administrator_since IS NOT NULL
@@ -29,13 +29,22 @@ BEGIN
     IF TG_OP = 'UPDATE' AND NEW.role = OLD.role AND NEW.manage_project = OLD.manage_project THEN RETURN NEW; END IF;
     notify_id := COALESCE(NEW.user_id, OLD.user_id); targets := ARRAY[notify_id];
   END IF;
-  INSERT INTO kabiro.operation(id,kind,scope_type,scope_id,idempotency_key,active_key,state,payload,updated_at)
-  SELECT gen_random_uuid(),'access.revocation','user',user_id::text,'access.revocation:'||user_id::text,NULL,'pending',
-    jsonb_build_object('userId',user_id::text,'version',1,'processedVersion',0),now()
-  FROM unnest(targets) AS user_id
-  ON CONFLICT(idempotency_key) DO UPDATE SET state = 'pending',
-    payload = jsonb_set(kabiro.operation.payload,'{version}',to_jsonb((kabiro.operation.payload->>'version')::bigint + 1)),
-    completed_at = NULL, updated_at = now();
+  IF targets IS NOT NULL AND cardinality(targets) > 0 THEN
+    WITH locked AS (SELECT user_id FROM kabiro.account_access WHERE user_id = ANY(targets) ORDER BY user_id FOR NO KEY UPDATE SKIP LOCKED),
+    bumped AS (
+      UPDATE kabiro.account_access a
+      SET revocation = jsonb_build_object('state','pending','version',COALESCE((a.revocation->>'version')::bigint,0)+1,'processedVersion',COALESCE((a.revocation->>'processedVersion')::bigint,0),'updatedAt',now()::text,'completedAt',NULL)
+      FROM locked WHERE a.user_id = locked.user_id RETURNING a.user_id
+    )
+    SELECT ARRAY(SELECT user_id FROM bumped) INTO updated;
+    SELECT ARRAY(SELECT u FROM unnest(targets) AS u WHERE NOT (u = ANY(COALESCE(updated, ARRAY[]::uuid[])))) INTO skipped;
+    IF skipped IS NOT NULL AND cardinality(skipped) > 0 THEN
+      INSERT INTO kabiro.installation_setting(key,state,payload,updated_at)
+      SELECT 'access_revocation_deferred','pending',jsonb_object_agg(u::text,1),now() FROM unnest(skipped) AS u
+      ON CONFLICT(key) DO UPDATE SET state = 'pending', updated_at = now(),
+        payload = kabiro.installation_setting.payload || (SELECT jsonb_object_agg(u::text,COALESCE((kabiro.installation_setting.payload->>u::text)::bigint,0)+1) FROM unnest(skipped) AS u);
+    END IF;
+  END IF;
   PERFORM pg_notify('kabiro_access_revoked', notify_id::text);
   RETURN COALESCE(NEW, OLD);
 END $$;

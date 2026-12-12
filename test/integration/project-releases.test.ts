@@ -18,6 +18,7 @@ const attemptPayload = (id: string, overrides: Record<string, unknown> = {}) =>
     releaseId: id,
     commandId: id,
     ordinal: 1,
+    state: "pending",
     dispatchIntendedAt: null,
     runId: null,
     runnerId: null,
@@ -26,6 +27,8 @@ const attemptPayload = (id: string, overrides: Record<string, unknown> = {}) =>
     jobHandle: null,
     runtimeAttemptId: null,
     cleanedAt: null,
+    completedAt: null,
+    updatedAt: new Date().toISOString(),
     ...overrides,
   });
 
@@ -82,9 +85,9 @@ test("release recovery retains immutable intent, never depends on a consumer and
     });
 
   const insertAttempt = (id: string, state: string, overrides: Record<string, unknown> = {}) =>
-    database.client`INSERT INTO kabiro.operation(id,kind,scope_type,scope_id,idempotency_key,active_key,state,payload,created_by)
-      VALUES(${id},'releases.attempt','project_release',${id},${`releases.attempt:${id}`},
-        ${`releases.attempt.ordinal:${id}:1`},${state},${attemptPayload(id, overrides)}::jsonb,${userID})`;
+    database.client`UPDATE kabiro.project_release
+      SET attempt=${attemptPayload(id, { state, ...overrides })}::jsonb
+      WHERE id=${id}`;
 
   const controller = makeController({
     apiURL: "http://forgejo.internal:3000/api/v1/",
@@ -293,10 +296,9 @@ test("release recovery retains immutable intent, never depends on a consumer and
     await expect(ending).rejects.toThrow("Owned native publication cleanup is unavailable");
     expect(issued).toBe(1);
     const [unsettled] = await database.client`SELECT release.ended_at IS NOT NULL AS ended,
-      attempt.completed_at IS NOT NULL AS cleaned,runtime.deleted_at IS NOT NULL AS deleted
+      (release.attempt->>'completedAt') IS NOT NULL AS cleaned,runtime.deleted_at IS NOT NULL AS deleted
       FROM kabiro.project_release release
-      JOIN kabiro.operation attempt ON attempt.kind='releases.attempt' AND attempt.scope_type='project_release' AND attempt.scope_id=release.id::text
-      JOIN kabiro.runtime_attempt runtime ON runtime.id::text=attempt.payload->>'runtimeAttemptId'
+      JOIN kabiro.runtime_attempt runtime ON runtime.id::text=release.attempt->>'runtimeAttemptId'
       WHERE release.id=${publicationID}`;
     expect(unsettled).toEqual({ ended: true, cleaned: false, deleted: false });
     expect(
@@ -321,7 +323,7 @@ test("release recovery retains immutable intent, never depends on a consumer and
       confirmed: true,
     });
     expect(
-      await database.client`SELECT id FROM kabiro.operation WHERE id=${publicationID} AND kind='releases.attempt' AND completed_at IS NOT NULL`,
+      await database.client`SELECT id FROM kabiro.project_release WHERE id=${publicationID} AND (attempt->>'completedAt') IS NOT NULL`,
     ).toHaveLength(1);
     expect(execution.calls.filter((c) => c.method === "CreateActor")).toHaveLength(1);
     expect(execution.calls.filter((c) => c.method === "DeleteActor")).toHaveLength(1);
@@ -337,22 +339,28 @@ test("release recovery retains immutable intent, never depends on a consumer and
     await database.client`INSERT INTO kabiro.project_release(id,project_id,command_id,version,commit_sha,workflow,contract,notes,created_by)
       VALUES(${artifactID},${projectID},${artifactID},'1.2.5',${sha},'.forgejo/workflows/kabiro-release.yml',${JSON.stringify(artifactContract)}::text::jsonb,'admitted artifact recovery',${userID})`;
     await insertAttempt(artifactID, "pending");
-    await database.client`INSERT INTO kabiro.release_access_grant(id,project_id,active_key,state,payload,created_by)
-      VALUES(${grantID},${projectID},${`releases.access.publish:${artifactID}`},'active',
-        ${JSON.stringify({
+    const grantNow = new Date().toISOString();
+    await database.client`UPDATE kabiro.project
+      SET release_grants = release_grants || ${JSON.stringify([
+        {
           id: grantID,
-          projectId: projectID,
-          commandId: grantID,
+          activeKey: `releases.access.publish:${artifactID}`,
+          state: "active",
           name: "retained publisher",
           scope: "publish",
           username: `fr-${grantID}`,
           secretKey: `release-access/${projectID}/${grantID}`,
           createdBy: userID,
           releaseId: artifactID,
-          revokedAt: null,
-          tokenId: null,
           replacesId: null,
-        })}::jsonb,${userID})`;
+          tokenId: null,
+          createdAt: grantNow,
+          updatedAt: grantNow,
+          completedAt: null,
+          revokedAt: null,
+        },
+      ])}::jsonb
+      WHERE id=${projectID}`;
     store.set(`release-publish/${projectID}/${grantID}`, {
       username: `fr-${grantID}`,
       password: "synthetic-password",

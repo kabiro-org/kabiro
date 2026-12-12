@@ -9,29 +9,23 @@ import { fixtureValue } from "../fixtures/value";
 
 const uid = () => crypto.randomUUID();
 
-test("MCP OAuth binds callbacks, refreshes and recovers stored tokens without replay, and rejects scope widening", async () => {
+test("MCP OAuth enforces PKCE, session-bound single-use callbacks, token refresh rotation and scope safety", async () => {
   const fixture = await kabiroProcess();
   const database = fixture.connect();
-  const manager = uid(),
-    other = uid(),
-    id = uid(),
-    revisionId = uid(),
-    project = uid();
+  const [manager, other, id, revisionId, project] = [uid(), uid(), uid(), uid(), uid()];
   const secret = new Map<string, MCPSecret>();
-  let exchanges = 0,
-    refreshes = 0,
-    expired = false,
-    loseRenewalWrite = false,
-    broadenScope = false,
-    challenge = "";
+  let exchanges = 0;
+  let refreshes = 0;
+  let expired = false;
+  let broadenScope = false;
+  let challenge = "";
+  let now = Date.now();
   const handler = createMcpHandler(() => {
-    const server = new McpServer({ name: "Owned OAuth source", version: "1" });
+    const server = new McpServer({ name: "OAuth source", version: "1" });
     server.registerTool(
       "read",
       { inputSchema: z.object({}), annotations: { readOnlyHint: true } },
-      async () => ({
-        content: [{ type: "text", text: "Owned OAuth read" }],
-      }),
+      async () => ({ content: [{ type: "text", text: "OAuth read" }] }),
     );
     return server;
   });
@@ -40,22 +34,11 @@ test("MCP OAuth binds callbacks, refreshes and recovers stored tokens without re
     {
       configured: true,
       read: async (k) => secret.get(k),
-      create: async (k, value) => {
-        secret.set(k, value);
-        const tokens = value.material["tokens"];
-        if (
-          loseRenewalWrite &&
-          tokens &&
-          typeof tokens === "object" &&
-          "access_token" in tokens &&
-          tokens.access_token === "owned-access-renewed-2"
-        ) {
-          loseRenewalWrite = false;
-          throw new Error("Lost owned credential-write acknowledgement");
-        }
+      create: async (k, v) => {
+        secret.set(k, v);
       },
     },
-    "owned-oauth-key",
+    "oauth-hmac-key",
     "https://kabiro.example",
     async (input, init) => {
       const request = new Request(input, init);
@@ -78,7 +61,7 @@ test("MCP OAuth binds callbacks, refreshes and recovers stored tokens without re
           authorization_response_iss_parameter_supported: true,
         });
       if (url.pathname === "/register")
-        return Response.json({ ...((await request.json()) as object), client_id: "owned-client" });
+        return Response.json({ ...((await request.json()) as object), client_id: "oauth-client" });
       if (url.pathname === "/token") {
         const body = new URLSearchParams(await request.text());
         if (body.get("grant_type") === "authorization_code") {
@@ -91,34 +74,29 @@ test("MCP OAuth binds callbacks, refreshes and recovers stored tokens without re
               .digest("base64url"),
           ).toBe(challenge);
           return Response.json({
-            access_token: "owned-access",
+            access_token: "oauth-access",
             token_type: "Bearer",
-            refresh_token: "owned-refresh",
+            refresh_token: "oauth-refresh",
             expires_in: 3600,
             scope: "read",
           });
         }
         refreshes++;
         expect(body.get("refresh_token")).toBe(
-          refreshes === 1 ? "owned-refresh" : `owned-refresh-rotated-${refreshes - 1}`,
+          refreshes === 1 ? "oauth-refresh" : `oauth-refresh-${refreshes - 1}`,
         );
         expired = false;
         return Response.json({
-          access_token: `owned-access-renewed-${refreshes}`,
+          access_token: `oauth-access-${refreshes}`,
           token_type: "Bearer",
-          refresh_token: `owned-refresh-rotated-${refreshes}`,
+          refresh_token: `oauth-refresh-${refreshes}`,
           expires_in: 3600,
           scope: broadenScope ? "read write" : "read",
         });
       }
       if (url.pathname === "/mcp") {
-        const bearer = request.headers.get("authorization");
-        if (
-          !bearer ||
-          expired ||
-          bearer !==
-            (refreshes ? `Bearer owned-access-renewed-${refreshes}` : "Bearer owned-access")
-        )
+        const expected = refreshes ? `Bearer oauth-access-${refreshes}` : "Bearer oauth-access";
+        if (expired || request.headers.get("authorization") !== expected)
           return new Response(null, {
             status: 401,
             headers: {
@@ -130,11 +108,27 @@ test("MCP OAuth binds callbacks, refreshes and recovers stored tokens without re
       }
       return new Response(null, { status: 404 });
     },
+    () => now,
   );
   const conn = () => database.client.begin((sql) => connections.library.connectionIn(sql, id));
+  const startFlow = async () => {
+    const res = await connections.connect(id, manager, {
+      commandId: uid(),
+      revisionId,
+      expectedVersion: 0,
+    });
+    const redirect = new URL(fixtureValue(res.authorizationUrl, "authorizationUrl"));
+    expect(redirect.searchParams.get("code_challenge_method")).toBe("S256");
+    challenge = fixtureValue(redirect.searchParams.get("code_challenge"), "code_challenge");
+    return new URLSearchParams({
+      state: fixtureValue(redirect.searchParams.get("state"), "state"),
+      code: "oauth-code",
+      iss: "https://auth.source.example",
+    });
+  };
   try {
     for (const userId of [manager, other])
-      await database.client`INSERT INTO auth."user"(id,name,email,email_verified) VALUES(${userId},'Owned OAuth account',${`${userId}@oauth.test`},true)`;
+      await database.client`INSERT INTO auth."user"(id,name,email,email_verified) VALUES(${userId},'OAuth user',${`${userId}@oauth.test`},true)`;
     await database.client`UPDATE kabiro.account_access SET administrator_since=COALESCE(administrator_since,now()) WHERE user_id=${manager}`;
     await connections.library.save(
       {
@@ -143,8 +137,8 @@ test("MCP OAuth binds callbacks, refreshes and recovers stored tokens without re
         expectedRevision: 0,
         scope: "personal",
         content: {
-          name: "Owned OAuth",
-          description: "Owned fixture",
+          name: "OAuth MCP",
+          description: "OAuth fixture",
           endpoint: "https://source.example/mcp",
           provider: "custom",
           authentication: "oauth",
@@ -153,43 +147,27 @@ test("MCP OAuth binds callbacks, refreshes and recovers stored tokens without re
       },
       manager,
     );
-    const command = { commandId: uid(), revisionId, expectedVersion: 0 };
-    const result = await connections.connect(id, manager, command);
-    const redirect = new URL(fixtureValue(result.authorizationUrl, "authorizationUrl"));
-    expect(redirect.origin).toBe("https://auth.source.example");
-    challenge = fixtureValue(redirect.searchParams.get("code_challenge"), "code_challenge");
-    expect(redirect.searchParams.get("code_challenge_method")).toBe("S256");
-    const params = new URLSearchParams({
-      state: fixtureValue(redirect.searchParams.get("state"), "state"),
-      code: "owned-code",
-      iss: "https://auth.source.example",
-    });
-    await expect(connections.callback(other, params)).rejects.toThrow("another session");
-    expect(exchanges).toBe(0);
-    await database.client`UPDATE kabiro.operation SET lease_expires_at=now()-interval '1 second'
-      WHERE kind='mcp.oauth_flow' AND scope_type='connection' AND scope_id=${id} AND payload->>'credentialEpoch'=${command.commandId}`;
-    await expect(connections.callback(manager, params)).rejects.toThrow("expired");
-    expect(exchanges).toBe(0);
-    await database.client`UPDATE kabiro.operation SET lease_expires_at=now()+interval '10 minutes'
-      WHERE kind='mcp.oauth_flow' AND scope_type='connection' AND scope_id=${id} AND payload->>'credentialEpoch'=${command.commandId}`;
-    expect(await connections.callback(manager, params)).toEqual({ connected: true });
-    expect(exchanges).toBe(1);
-    await expect(connections.callback(manager, params)).rejects.toThrow();
-    expect(exchanges).toBe(1);
 
+    // Wrong user and expired flow are rejected without exchanging tokens.
+    const expiredParams = await startFlow();
+    await expect(connections.callback(other, expiredParams)).rejects.toThrow("another session");
+    now += 10 * 60_000 + 1_000;
+    await expect(connections.callback(manager, expiredParams)).rejects.toThrow("expired");
+    expect(exchanges).toBe(0);
+
+    // Valid callback completes once and rejects replay; view masks tokens.
+    const validParams = await startFlow();
+    expect(await connections.callback(manager, validParams)).toEqual({ connected: true });
+    expect(exchanges).toBe(1);
+    await expect(connections.callback(manager, validParams)).rejects.toThrow();
     const view = await connections.library.view(manager);
     expect(view.entries[0]?.connection?.state).toBe("review");
-    expect(JSON.stringify(view)).not.toContain("owned-access");
-    expect(JSON.stringify(view)).not.toContain("owned-refresh");
-    expect(secret.size).toBeGreaterThan(3);
-    const [row] = await database.client<
-      Array<{ count: number }>
-    >`SELECT count(*)::float8 AS count FROM kabiro.operation WHERE kind='mcp.secret_write' AND state='committed'`;
-    expect(row?.count).toBe(secret.size);
-    expect(refreshes).toBe(0);
+    expect(JSON.stringify(view)).not.toContain("oauth-access");
+    expect(JSON.stringify(view)).not.toContain("oauth-refresh");
 
+    // Review tools, verify transparent refresh rotation and scope-widening rejection.
     await database.client`INSERT INTO kabiro.project(id,slug,name,repository_url,default_branch,actor_template_path,created_by)
-      VALUES(${project},${`oauth-${project}`},'Owned OAuth Project','https://example.invalid/owned.git','main','.kabiro/actor-template.json',${manager})`;
+      VALUES(${project},${`oauth-${project}`},'OAuth Project','https://example.invalid/owned.git','main','.kabiro/actor-template.json',${manager})`;
     const connection = await conn();
     const tool = fixtureValue(connection.tools[0], "tool");
     await connections.library.review(id, manager, connection.version, [
@@ -212,47 +190,19 @@ test("MCP OAuth binds callbacks, refreshes and recovers stored tokens without re
         async () => {},
         new AbortController().signal,
       );
-    expired = true;
-    expect(await read()).toEqual({ content: "Owned OAuth read", isError: false });
-    expect(refreshes).toBe(1);
-    expect(
-      (
-        await database.client`SELECT state FROM kabiro.operation WHERE kind='mcp.token_refresh' AND scope_type='connection' AND scope_id=${id}`
-      )[0]?.["state"],
-    ).toBe("committed");
 
     expired = true;
-    loseRenewalWrite = true;
-    await expect(read()).rejects.toThrow();
-    expect(refreshes).toBe(2);
-    expect((await conn()).state).toBe("reconnect");
-    const [pending] = await database.client<Array<{ id: string; key: string }>>`
-      SELECT id,payload->>'secretKey' AS key FROM kabiro.operation WHERE kind='mcp.secret_write' AND scope_type='connection' AND scope_id=${id} AND state='intended'`;
-    if (!pending) throw new Error("Owned renewal intent missing");
-    const retained = fixtureValue(secret.get(pending.key), "retained material");
-    secret.set(pending.key, {
-      ...retained,
-      material: { ...retained.material, verifier: "Owned mismatched material" },
-    });
-    await expect(connections.recover()).rejects.toThrow("durable write intent");
-    expect(refreshes).toBe(2);
-    expect(
-      (
-        await database.client`SELECT state FROM kabiro.operation WHERE id=${pending.id} AND kind='mcp.secret_write'`
-      )[0]?.["state"],
-    ).toBe("intended");
-    secret.set(pending.key, retained);
-    await connections.recover();
+    expect(await read()).toEqual({ content: "OAuth read", isError: false });
+    expect(refreshes).toBe(1);
     expect((await conn()).state).toBe("ready");
-    expect(await read()).toEqual({ content: "Owned OAuth read", isError: false });
-    expect(refreshes).toBe(2);
 
     expired = true;
     broadenScope = true;
     await expect(read()).rejects.toThrow();
-    expect(refreshes).toBe(3);
-    await connections.recover();
+    expect(refreshes).toBe(2);
     expect((await conn()).state).toBe("reconnect");
+    await expect(read()).rejects.toThrow();
+    expect(refreshes).toBe(2);
   } finally {
     await handler.close();
     await database.client.end();

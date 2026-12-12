@@ -196,20 +196,3 @@ export function appendEmptyDiagram(draft: TechnicalDesignContent): TechnicalDesi
     diagrams: [...draft.diagrams, { title: "", description: "", source: "@startuml\n\n@enduml" }],
   };
 }
-
-export type TicketChapter = { id: string; label: string };
-
-export function buildTicketChapters(options: {
-  review: boolean;
-  technical: boolean;
-  architecture: boolean;
-  validation: boolean;
-}): TicketChapter[] {
-  return [
-    ...(options.review ? [{ id: "ticket-review", label: "Review" }] : []),
-    { id: "ticket-product", label: "Product" },
-    ...(options.technical ? [{ id: "ticket-technical", label: "Technical design" }] : []),
-    ...(options.architecture ? [{ id: "ticket-architecture", label: "Architecture" }] : []),
-    ...(options.validation ? [{ id: "ticket-validation", label: "Validation" }] : []),
-  ];
-}

@@ -22,9 +22,7 @@ import {
   authUser,
   candidateReview,
   change,
-  changeCommitOperation,
   conversationEntry,
-  deliveryApproval,
   monitoringIncident,
   requirementRevision,
   reviewFeedback,
@@ -548,20 +546,6 @@ export async function collectPlanningSources(
 
 type AgentTurnState = typeof agentTurn.$inferSelect.state;
 
-function currentCommitForChange(db: InboxTransactionDB) {
-  return db
-    .select({ commitSha: changeCommitOperation.commitSha })
-    .from(changeCommitOperation)
-    .where(
-      and(
-        eq(changeCommitOperation.changeId, change.id),
-        eq(changeCommitOperation.state, "succeeded"),
-      ),
-    )
-    .orderBy(desc(changeCommitOperation.sequence))
-    .limit(1);
-}
-
 function latestReviewOrdinal(db: InboxTransactionDB, verificationIdCol: AnyColumn) {
   const newestReview = alias(candidateReview, "newest_review");
   return db
@@ -622,16 +606,13 @@ export async function collectDeliverySources(
         isNull(change.cancelRequestedAt),
         eq(change.sessionState, "committed"),
         eq(change.sessionStopPending, false),
-        inArray(change.writerState, ["agent", "unassigned"]),
-        eq(verification.commitSha, currentCommitForChange(db)),
+        eq(verification.commitSha, change.headSha),
         eq(candidateReview.ordinal, latestReviewOrdinal(db, verification.id)),
         eq(ticket.approvedRequirementRevisionId, latestRequirementRevisionId(db, change.ticketId)),
-        notExists(
-          db
-            .select({ id: deliveryApproval.id })
-            .from(deliveryApproval)
-            .where(eq(deliveryApproval.verificationId, verification.id)),
-        ),
+        sql`NOT EXISTS (
+          SELECT 1 FROM jsonb_array_elements(${change.deliveryApprovals}) AS approval
+          WHERE approval->>'verificationId' = ${verification.id}::text
+        )`,
         notExists(
           db
             .select({ id: reviewFeedback.id })
@@ -645,17 +626,6 @@ export async function collectDeliverySources(
             ),
         ),
         noActiveChangeTurn(db, ["pending", "dispatching", "running", "uncertain"]),
-        notExists(
-          db
-            .select({ id: changeCommitOperation.id })
-            .from(changeCommitOperation)
-            .where(
-              and(
-                eq(changeCommitOperation.changeId, change.id),
-                notInArray(changeCommitOperation.state, ["succeeded", "failed"]),
-              ),
-            ),
-        ),
       ),
     );
   sources.push(...delivery);
@@ -682,7 +652,7 @@ export async function collectDeliverySources(
         eq(change.state, "active"),
         eq(candidateReview.state, "incomplete"),
         eq(candidateReview.ordinal, latestReviewOrdinal(db, candidateReview.verificationId)),
-        eq(candidateReview.commitSha, currentCommitForChange(db)),
+        eq(candidateReview.commitSha, change.headSha),
         noActiveChangeTurn(db, ["pending", "dispatching", "running"]),
       ),
     );
@@ -709,7 +679,7 @@ export async function collectDeliverySources(
         eq(change.state, "active"),
         eq(verification.state, "failed"),
         sql`(${verification.meta}->>'repairPromptedAt') IS NOT NULL`,
-        eq(verification.commitSha, currentCommitForChange(db)),
+        eq(verification.commitSha, change.headSha),
         notExists(
           db
             .select({ id: newerVerification.id })

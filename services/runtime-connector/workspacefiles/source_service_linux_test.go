@@ -62,7 +62,7 @@ func testService(t *testing.T) (*Service, *httptest.Server, Access) {
 	return svc, srv, access
 }
 
-func serviceRequest(t *testing.T, srv *httptest.Server, access Access, op string, body any, writerEpoch ...string) *http.Response {
+func serviceRequest(t *testing.T, srv *httptest.Server, access Access, op string, body any) *http.Response {
 	t.Helper()
 	var payload io.Reader
 	if s, ok := body.(string); ok {
@@ -77,9 +77,6 @@ func serviceRequest(t *testing.T, srv *httptest.Server, access Access, op string
 	req.Header.Set("Authorization", "Bearer "+access.Token)
 	req.Header.Set("X-Kabiro-Source-Service", access.ServiceID)
 	req.Header.Set("X-Kabiro-Source-Epoch", "7")
-	if len(writerEpoch) > 0 && writerEpoch[0] != "" {
-		req.Header.Set("X-Kabiro-Writer-Epoch", writerEpoch[0])
-	}
 	resp, err := srv.Client().Do(req)
 	must(t, err)
 	t.Cleanup(func() { resp.Body.Close() })
@@ -307,66 +304,6 @@ func TestIndependentSourceExplorerOperations(t *testing.T) {
 	}
 	svc.Revoke()
 	call("mkdir", map[string]any{"path": "revoked"}, 403)
-}
-
-func TestWriterFenceRejectsDelayedSaveAfterTakeover(t *testing.T) {
-	svc, srv, access := testService(t)
-	check(t, serviceRequest(t, srv, access, "fence", map[string]any{"writerEpoch": 4, "writable": true}).StatusCode == 200, "fence failed")
-	writeEpoch := func(epoch, content string) int {
-		return serviceRequest(t, srv, access, "write", `{"path":"late.ts","content":"`+content+`"}`, epoch).StatusCode
-	}
-	check(t, writeEpoch("4", "b3JpZ2luYWw=") == 200, "current writer failed")
-	check(t, serviceRequest(t, srv, access, "fence", map[string]any{"writerEpoch": 5, "writable": false}).StatusCode == 200, "takeover fence failed")
-	check(t, writeEpoch("4", "bGF0ZQ==") == 409 && writeEpoch("5", "bGF0ZQ==") == 409, "fenced writer mutated files")
-	cur, err := svc.source.Read("late.ts")
-	check(t, err == nil && string(cur.Content) == "original", "takeover lost source")
-	check(t, serviceRequest(t, srv, access, "fence", map[string]any{"writerEpoch": 4, "writable": true}).StatusCode == 409, "stale fence re-enabled writer")
-}
-
-func TestWriterFenceWaitsForInFlightFilesystemSave(t *testing.T) {
-	svc, srv, access := testService(t)
-	check(t, serviceRequest(t, srv, access, "fence", map[string]any{"writerEpoch": 4, "writable": true}).StatusCode == 200, "initial fence failed")
-	svc.source.writes.Lock()
-	locked := true
-	defer func() {
-		if locked {
-			svc.source.writes.Unlock()
-		}
-	}()
-	doPost := func(op, body, epoch string) int {
-		req, _ := http.NewRequest(http.MethodPost, srv.URL+"/v1/workspaces/"+access.WorkspaceID+"/"+op, strings.NewReader(body))
-		req.Header.Set("Authorization", "Bearer "+access.Token)
-		req.Header.Set("X-Kabiro-Source-Service", access.ServiceID)
-		req.Header.Set("X-Kabiro-Source-Epoch", "7")
-		if epoch != "" {
-			req.Header.Set("X-Kabiro-Writer-Epoch", epoch)
-		}
-		resp, err := srv.Client().Do(req)
-		if err != nil {
-			return 0
-		}
-		defer resp.Body.Close()
-		return resp.StatusCode
-	}
-	saved := make(chan int, 1)
-	go func() { saved <- doPost("write", `{"path":"in-flight.ts","content":"c2F2ZWQ="}`, "4") }()
-	for deadline := time.Now().Add(time.Second); svc.writes.TryLock(); {
-		svc.writes.Unlock()
-		check(t, !time.Now().After(deadline), "save did not enter filesystem op")
-		time.Sleep(time.Millisecond)
-	}
-	fenced := make(chan int, 1)
-	go func() { fenced <- doPost("fence", `{"writerEpoch":5,"writable":false}`, "") }()
-	select {
-	case <-fenced:
-		t.Fatal("handoff acknowledged before in-flight save completed")
-	case <-time.After(25 * time.Millisecond):
-	}
-	svc.source.writes.Unlock()
-	locked = false
-	check(t, <-saved == 200 && <-fenced == 200, "save or fence did not settle")
-	f, err := svc.source.Read("in-flight.ts")
-	check(t, err == nil && string(f.Content) == "saved", "handoff lost completed save")
 }
 
 func TestSourceWatchesHumanAndRuntimeWritesWithoutCompute(t *testing.T) {

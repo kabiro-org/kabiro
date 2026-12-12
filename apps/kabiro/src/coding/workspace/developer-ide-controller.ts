@@ -1,11 +1,6 @@
 import { and, eq, sql as expression, inArray, isNotNull, isNull, ne, type SQL } from "drizzle-orm";
-import {
-  type createDatabase,
-  type DatabaseTransaction,
-  drizzleTransaction,
-  withAdvisoryLock,
-} from "#db/client";
-import { accountAccess, operation, projectMembership } from "#db/schema";
+import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
+import { accountAccess, projectMembership } from "#db/schema";
 import { type DeveloperIDEState, developerIDEIdentity } from "#domain/workspace";
 import {
   createDeveloperIDEClient,
@@ -18,7 +13,6 @@ import { projectDevelopmentAuthorityIn } from "../../platform/access/authority";
 import { reportFailure } from "../../platform/server/failure-log";
 import { CommandError } from "../../shared/command-error";
 
-const DEVELOPER_IDE_KIND = "workspace.developer_ide";
 type Database = ReturnType<typeof createDatabase>;
 type IDEQuery = Database["client"] | DatabaseTransaction;
 interface IDERow {
@@ -39,16 +33,13 @@ export interface DeveloperIDEView {
   readonly failure: string | null;
 }
 
+const ideState = expression<string>`${accountAccess.developerIde}->>'state'`;
+
 const ideRowWhere = (userID: string, ...extra: SQL[]) =>
-  and(
-    eq(operation.kind, DEVELOPER_IDE_KIND),
-    eq(operation.scopeType, "user"),
-    eq(operation.scopeId, userID),
-    ...extra,
-  );
+  and(eq(accountAccess.userId, userID), isNotNull(accountAccess.developerIde), ...extra);
 
 const ideEpochEquals = (epoch: string) =>
-  expression`(${operation.payload}->>'serviceEpoch')::bigint=${epoch}::bigint`;
+  expression`(${accountAccess.developerIde}->>'serviceEpoch')::bigint=${epoch}::bigint`;
 
 async function developerAuthority(sql: IDEQuery, userID: string) {
   const db = drizzleTransaction(sql);
@@ -61,20 +52,17 @@ async function developerAuthority(sql: IDEQuery, userID: string) {
         isNull(accountAccess.disabledAt),
         isNull(accountAccess.directoryDisabledAt),
       ),
-    )
-    .for("share");
+    );
   if (!access) throw new CommandError("forbidden", "Account access is disabled");
   const administrators = await db
     .select({ userID: accountAccess.userId })
     .from(accountAccess)
-    .where(and(eq(accountAccess.userId, userID), isNotNull(accountAccess.administratorSince)))
-    .for("share");
+    .where(and(eq(accountAccess.userId, userID), isNotNull(accountAccess.administratorSince)));
   if (administrators.length) return;
   const memberships = await db
     .select({ userID: projectMembership.userId })
     .from(projectMembership)
-    .where(and(eq(projectMembership.userId, userID), eq(projectMembership.role, "developer")))
-    .for("share");
+    .where(and(eq(projectMembership.userId, userID), eq(projectMembership.role, "developer")));
   if (!memberships.length) throw new CommandError("forbidden", "Developer access required");
 }
 
@@ -84,22 +72,29 @@ export function createDeveloperIDEController(
   now: () => number = () => performance.now(),
 ) {
   const pending = new Map<string, { wakeup: boolean }>();
+  type ReconcileSlot = {
+    current: Promise<boolean | "unavailable">;
+    queued?: Promise<boolean | "unavailable">;
+  };
+  const reconcileSlots = new Map<string, ReconcileSlot>();
   let closed = false;
 
   async function row(userID: string, sql: IDEQuery = database.client) {
     const [current] = await drizzleTransaction(sql)
       .select({
-        userID: operation.scopeId,
-        resourceID: expression<string>`${operation.payload}->>'resourceId'`,
-        epoch: expression<string>`COALESCE(${operation.payload}->>'serviceEpoch','1')`,
-        state: expression<DeveloperIDEState>`${operation.state}`,
-        image: expression<string>`${operation.payload}->>'image'`,
-        namespaceUID: expression<string | null>`${operation.payload}->>'namespaceUid'`,
-        podUID: expression<string | null>`${operation.payload}->>'podUid'`,
-        failure: operation.error,
-        autoRecycled: expression<boolean>`COALESCE((${operation.payload}->>'autoRecycled')::boolean, false)`,
+        userID: accountAccess.userId,
+        resourceID: expression<string>`${accountAccess.developerIde}->>'resourceId'`,
+        epoch: expression<string>`COALESCE(${accountAccess.developerIde}->>'serviceEpoch','1')`,
+        state: expression<DeveloperIDEState>`${accountAccess.developerIde}->>'state'`,
+        image: expression<string>`${accountAccess.developerIde}->>'image'`,
+        namespaceUID: expression<string | null>`${accountAccess.developerIde}->>'namespaceUid'`,
+        podUID: expression<string | null>`${accountAccess.developerIde}->>'podUid'`,
+        failure: expression<
+          string | null
+        >`COALESCE(${accountAccess.developerIde}->>'error', ${accountAccess.developerIde}->>'failure')`,
+        autoRecycled: expression<boolean>`COALESCE((${accountAccess.developerIde}->>'autoRecycled')::boolean, false)`,
       })
-      .from(operation)
+      .from(accountAccess)
       .where(ideRowWhere(userID));
     return current ?? null;
   }
@@ -118,14 +113,16 @@ export function createDeveloperIDEController(
 
   const markStopIntended = (sql: IDEQuery, userID: string, ...extra: SQL[]) =>
     drizzleTransaction(sql)
-      .update(operation)
+      .update(accountAccess)
       .set({
-        state: "stop-intended",
-        payload: expression`${operation.payload} || jsonb_build_object('stopIntendedAt',COALESCE(${operation.payload}->>'stopIntendedAt',now()::text))`,
-        updatedAt: expression`now()`,
+        developerIde: expression`${accountAccess.developerIde} || jsonb_build_object(
+          'state', 'stop-intended',
+          'stopIntendedAt', COALESCE(${accountAccess.developerIde}->>'stopIntendedAt', now()::text),
+          'updatedAt', now()::text
+        )`,
       })
       .where(ideRowWhere(userID, ...extra))
-      .returning({ userID: operation.scopeId });
+      .returning({ userID: accountAccess.userId });
 
   const recordFailure = (
     sql: IDEQuery,
@@ -133,48 +130,53 @@ export function createDeveloperIDEController(
     message: string,
     state: string | SQL,
     ...extra: SQL[]
-  ) =>
-    drizzleTransaction(sql)
-      .update(operation)
+  ) => {
+    const stateExpr = typeof state === "string" ? expression`${state}::text` : state;
+    return drizzleTransaction(sql)
+      .update(accountAccess)
       .set({
-        state,
-        error: message,
-        payload: expression`${operation.payload} || jsonb_build_object('failure',${message}::text)`,
-        updatedAt: expression`now()`,
+        developerIde: expression`${accountAccess.developerIde} || jsonb_build_object(
+          'state', ${stateExpr},
+          'error', ${message}::text,
+          'failure', ${message}::text,
+          'updatedAt', now()::text
+        )`,
       })
       .where(ideRowWhere(userID, ...extra));
+  };
 
   async function record(current: IDERow, observed: DeveloperIDEObservation, sql: IDEQuery) {
     const failure = observed.failed
       ? "Editor preparation failed. Stop and retry the editor."
       : null;
+    const nextState = observed.failed ? "failed" : observed.ready ? "ready" : "preparing";
     const updated = await drizzleTransaction(sql)
-      .update(operation)
+      .update(accountAccess)
       .set({
-        state: observed.failed ? "failed" : observed.ready ? "ready" : "preparing",
-        error: failure,
-        payload: expression`${operation.payload} || jsonb_build_object(
-          'namespaceUid',${observed.namespaceUID}::text,
-          'podUid',${observed.podUID}::text,
-          'failure',${failure}::text,
-          'createObservedAt',COALESCE(${operation.payload}->>'createObservedAt',now()::text)
+        developerIde: expression`${accountAccess.developerIde} || jsonb_build_object(
+          'state', ${nextState}::text,
+          'error', ${failure}::text,
+          'namespaceUid', ${observed.namespaceUID}::text,
+          'podUid', ${observed.podUID}::text,
+          'failure', ${failure}::text,
+          'createObservedAt', COALESCE(${accountAccess.developerIde}->>'createObservedAt', now()::text),
+          'updatedAt', now()::text
         ) || CASE WHEN ${observed.ready} THEN '{"autoRecycled":false}'::jsonb ELSE '{}'::jsonb END`,
-        updatedAt: expression`now()`,
       })
       .where(
         ideRowWhere(
           current.userID,
           ideEpochEquals(current.epoch),
-          inArray(operation.state, ["create-intended", "preparing", "ready"]),
+          inArray(ideState, ["create-intended", "preparing", "ready"]),
         ),
       )
-      .returning({ userID: operation.scopeId });
+      .returning({ userID: accountAccess.userId });
     if (!updated.length)
       throw new CommandError("conflict", "Editor lifecycle changed during preparation");
   }
 
   async function handleReconcileError(userID: string, cause: unknown, sql: IDEQuery) {
-    const activeStates = inArray(operation.state, [
+    const activeStates = inArray(ideState, [
       "create-intended",
       "preparing",
       "ready",
@@ -185,7 +187,7 @@ export function createDeveloperIDEController(
         sql,
         userID,
         "Editor resources conflict with this recorded intent. Existing resources were not changed. Restart the editor to prepare a separate service.",
-        expression`CASE WHEN ${operation.state}='stop-intended' THEN ${operation.state} ELSE 'failed' END`,
+        expression`CASE WHEN ${ideState}='stop-intended' THEN ${ideState} ELSE 'failed' END`,
         activeStates,
       );
       return false as const;
@@ -194,7 +196,7 @@ export function createDeveloperIDEController(
       sql,
       userID,
       "Editor resources are unavailable. Kabiro is checking the recorded intent.",
-      expression`CASE WHEN ${operation.state}='ready' THEN 'preparing' ELSE ${operation.state} END`,
+      expression`CASE WHEN ${ideState}='ready' THEN 'preparing' ELSE ${ideState} END`,
       activeStates,
     );
     return "unavailable" as const;
@@ -220,53 +222,52 @@ export function createDeveloperIDEController(
       podUID: observed.podUID,
     });
     const recycled = await drizzleTransaction(sql)
-      .update(operation)
+      .update(accountAccess)
       .set({
-        state: "create-intended",
-        error: null,
-        completedAt: null,
-        payload: expression`${operation.payload} || jsonb_build_object(
-          'serviceEpoch',(${operation.payload}->>'serviceEpoch')::bigint+1,
-          'namespaceUid',${observed.namespaceUID}::text,
-          'podUid',NULL,
-          'failure',NULL,
-          'autoRecycled',true,
-          'createIntendedAt',now()::text,
-          'createObservedAt',NULL,
-          'stopIntendedAt',NULL,
-          'stoppedAt',NULL,
-          'lastActiveAt',now()::text
+        developerIde: expression`${accountAccess.developerIde} || jsonb_build_object(
+          'state', 'create-intended',
+          'error', NULL::text,
+          'completedAt', NULL::text,
+          'serviceEpoch', (${accountAccess.developerIde}->>'serviceEpoch')::bigint + 1,
+          'namespaceUid', ${observed.namespaceUID}::text,
+          'podUid', NULL::text,
+          'failure', NULL::text,
+          'autoRecycled', true,
+          'createIntendedAt', now()::text,
+          'createObservedAt', NULL::text,
+          'stopIntendedAt', NULL::text,
+          'stoppedAt', NULL::text,
+          'lastActiveAt', now()::text,
+          'updatedAt', now()::text
         )`,
-        updatedAt: expression`now()`,
       })
       .where(
         ideRowWhere(
           current.userID,
           ideEpochEquals(current.epoch),
-          inArray(operation.state, ["create-intended", "preparing"]),
+          inArray(ideState, ["create-intended", "preparing"]),
         ),
       )
-      .returning({ userID: operation.scopeId });
+      .returning({ userID: accountAccess.userId });
     return recycled.length > 0;
   }
 
   async function completeStop(current: IDERow, input: DeveloperIDEResources, sql: IDEQuery) {
     await client.stop(input);
     await drizzleTransaction(sql)
-      .update(operation)
+      .update(accountAccess)
       .set({
-        state: "stopped",
-        error: null,
-        completedAt: expression`now()`,
-        payload: expression`${operation.payload} || jsonb_build_object('failure',NULL,'stoppedAt',now()::text)`,
-        updatedAt: expression`now()`,
+        developerIde: expression`${accountAccess.developerIde} || jsonb_build_object(
+          'state', 'stopped',
+          'error', NULL::text,
+          'failure', NULL::text,
+          'completedAt', now()::text,
+          'stoppedAt', now()::text,
+          'updatedAt', now()::text
+        )`,
       })
       .where(
-        ideRowWhere(
-          current.userID,
-          ideEpochEquals(current.epoch),
-          eq(operation.state, "stop-intended"),
-        ),
+        ideRowWhere(current.userID, ideEpochEquals(current.epoch), eq(ideState, "stop-intended")),
       );
     return false;
   }
@@ -282,7 +283,7 @@ export function createDeveloperIDEController(
         "The recorded editor service is no longer available. Restart the editor to prepare a new service.",
         "failed",
         ideEpochEquals(current.epoch),
-        inArray(operation.state, ["create-intended", "preparing", "ready"]),
+        inArray(ideState, ["create-intended", "preparing", "ready"]),
       );
       return false;
     }
@@ -297,24 +298,49 @@ export function createDeveloperIDEController(
     return !observed.ready && !observed.failed;
   }
 
-  async function reconcile(userID: string) {
-    return withAdvisoryLock(database, `developer-ide:${userID}`, async (sql) => {
+  async function reconcileOnce(userID: string) {
+    const sql = database.client;
+    try {
+      const initial = await row(userID, sql);
+      if (!initial || initial.state === "stopped" || initial.state === "failed") return false;
+      let current: IDERow | null = initial;
       try {
-        const initial = await row(userID, sql);
-        if (!initial || initial.state === "stopped" || initial.state === "failed") return false;
-        let current: IDERow | null = initial;
-        try {
-          await database.client.begin((transaction) => developerAuthority(transaction, userID));
-        } catch (cause) {
-          if (!(cause instanceof CommandError)) throw cause;
-          await markStopIntended(sql, userID, ne(operation.state, "stopped"));
-          current = await row(userID, sql);
-        }
-        return current ? await reconcileActiveRow(current, sql) : false;
+        await database.client.begin((transaction) => developerAuthority(transaction, userID));
       } catch (cause) {
-        return handleReconcileError(userID, cause, sql);
+        if (!(cause instanceof CommandError)) throw cause;
+        await markStopIntended(sql, userID, ne(ideState, "stopped"));
+        current = await row(userID, sql);
       }
-    });
+      return current ? await reconcileActiveRow(current, sql) : false;
+    } catch (cause) {
+      return handleReconcileError(userID, cause, sql);
+    }
+  }
+
+  function runReconcileSlot(userID: string, slot: ReconcileSlot): Promise<boolean | "unavailable"> {
+    const next = reconcileOnce(userID);
+    slot.current = next;
+    delete slot.queued;
+    const cleanup = () => {
+      if (reconcileSlots.get(userID) === slot && !slot.queued && slot.current === next) {
+        reconcileSlots.delete(userID);
+      }
+    };
+    void next.then(cleanup, cleanup);
+    return next;
+  }
+
+  function reconcileNow(userID: string): Promise<boolean | "unavailable"> {
+    const slot = reconcileSlots.get(userID);
+    if (slot) {
+      slot.queued ??= slot.current
+        .catch(() => false as const)
+        .then(() => runReconcileSlot(userID, slot));
+      return slot.queued;
+    }
+    const created: ReconcileSlot = { current: Promise.resolve(false) };
+    reconcileSlots.set(userID, created);
+    return runReconcileSlot(userID, created);
   }
 
   async function runReconcileLoop(userID: string, worker: { wakeup: boolean }) {
@@ -326,7 +352,7 @@ export function createDeveloperIDEController(
       let retry: boolean | "unavailable";
       let currentState: DeveloperIDEState | undefined;
       try {
-        retry = await reconcile(userID);
+        retry = await reconcileNow(userID);
         if (!retry && !worker.wakeup) return;
         const current = await row(userID);
         if (!current || !["create-intended", "preparing", "stop-intended"].includes(current.state))
@@ -349,7 +375,7 @@ export function createDeveloperIDEController(
         userID,
         "Editor resources could not be confirmed. Retry the connection to observe the retained editor.",
         "failed",
-        inArray(operation.state, ["create-intended", "preparing"]),
+        inArray(ideState, ["create-intended", "preparing"]),
       );
   }
 
@@ -370,6 +396,24 @@ export function createDeveloperIDEController(
       .catch(reportFailure("Developer IDE reconciliation failed"));
   }
 
+  async function stopOutdatedIDE(userID: string, outdated: IDERow): Promise<string | undefined> {
+    const stopping = await markStopIntended(
+      database.client,
+      userID,
+      ideEpochEquals(outdated.epoch),
+      inArray(ideState, ["ready", "preparing"]),
+    );
+    const stopDeadline = now() + 60_000;
+    for (;;) {
+      await reconcileNow(userID);
+      if (closed || now() >= stopDeadline || (await row(userID))?.state !== "stop-intended") {
+        break;
+      }
+      await Bun.sleep(300);
+    }
+    return stopping.length ? outdated.epoch : undefined;
+  }
+
   return {
     async ensure(projectID: string, userID: string) {
       const image = process.env["KABIRO_DEVELOPER_IDE_IMAGE"];
@@ -384,17 +428,7 @@ export function createDeveloperIDEController(
         outdated.image !== image &&
         (outdated.state === "ready" || outdated.state === "preparing")
       ) {
-        const stopping = await markStopIntended(
-          database.client,
-          userID,
-          ideEpochEquals(outdated.epoch),
-          inArray(operation.state, ["ready", "preparing"]),
-        );
-        if (stopping.length) restartEpoch = outdated.epoch;
-        schedule(userID);
-        const deadline = now() + 60_000;
-        while (now() < deadline && (await row(userID))?.state === "stop-intended")
-          await Bun.sleep(300);
+        restartEpoch = (await stopOutdatedIDE(userID, outdated)) ?? restartEpoch;
       } else if (
         outdated?.podUID &&
         outdated.image === image &&
@@ -409,78 +443,86 @@ export function createDeveloperIDEController(
       await database.client.begin(async (sql) => {
         const db = drizzleTransaction(sql);
         await projectDevelopmentAuthorityIn(sql, userID, projectID);
-        await sql`SELECT pg_advisory_xact_lock(hashtextextended(${`developer-ide-intent:${userID}`}, 0))`;
+        await db
+          .select({ userID: accountAccess.userId })
+          .from(accountAccess)
+          .where(eq(accountAccess.userId, userID))
+          .for("no key update");
         const current = await row(userID, sql);
         if (!current) {
           const resourceId = crypto.randomUUID();
           const nowIso = new Date().toISOString();
-          await db.insert(operation).values({
-            id: crypto.randomUUID(),
-            kind: DEVELOPER_IDE_KIND,
-            scopeType: "user",
-            scopeId: userID,
-            idempotencyKey: `workspace.developer_ide:${userID}`,
-            activeKey: `workspace.developer_ide.resource:${resourceId}`,
-            state: "create-intended",
-            error: null,
-            createdBy: userID,
-            completedAt: null,
-            payload: {
-              userId: userID,
-              serviceEpoch: 1,
-              image,
-              namespaceUid: null,
-              podUid: null,
-              failure: null,
-              createIntendedAt: nowIso,
-              createObservedAt: null,
-              stopIntendedAt: null,
-              stoppedAt: null,
-              lastActiveAt: nowIso,
-              resourceId,
-            },
-          });
+          await db
+            .update(accountAccess)
+            .set({
+              developerIde: {
+                id: crypto.randomUUID(),
+                userId: userID,
+                resourceId,
+                serviceEpoch: 1,
+                state: "create-intended",
+                image,
+                namespaceUid: null,
+                podUid: null,
+                error: null,
+                failure: null,
+                autoRecycled: false,
+                createIntendedAt: nowIso,
+                createObservedAt: null,
+                stopIntendedAt: null,
+                stoppedAt: null,
+                lastActiveAt: nowIso,
+                updatedAt: nowIso,
+                completedAt: null,
+              },
+            })
+            .where(eq(accountAccess.userId, userID));
         } else if (
           (current.state === "stopped" && current.epoch === restartEpoch) ||
           ((current.state === "ready" || current.state === "failed") &&
             current.epoch === missingEpoch)
         )
           await db
-            .update(operation)
+            .update(accountAccess)
             .set({
-              state: "create-intended",
-              error: null,
-              completedAt: null,
-              payload: expression`${operation.payload} || jsonb_build_object(
-                'serviceEpoch',(${operation.payload}->>'serviceEpoch')::bigint+1,
-                'image',${image}::text,
-                'podUid',NULL,
-                'failure',NULL,
-                'autoRecycled',false,
-                'createIntendedAt',now()::text,
-                'createObservedAt',NULL,
-                'stopIntendedAt',NULL,
-                'stoppedAt',NULL,
-                'lastActiveAt',now()::text
+              developerIde: expression`${accountAccess.developerIde} || jsonb_build_object(
+                'state', 'create-intended',
+                'error', NULL::text,
+                'completedAt', NULL::text,
+                'serviceEpoch', (${accountAccess.developerIde}->>'serviceEpoch')::bigint + 1,
+                'image', ${image}::text,
+                'podUid', NULL::text,
+                'failure', NULL::text,
+                'autoRecycled', false,
+                'createIntendedAt', now()::text,
+                'createObservedAt', NULL::text,
+                'stopIntendedAt', NULL::text,
+                'stoppedAt', NULL::text,
+                'lastActiveAt', now()::text,
+                'updatedAt', now()::text
               )`,
-              updatedAt: expression`now()`,
             })
             .where(ideRowWhere(userID));
         else if (current.state === "failed")
           await db
-            .update(operation)
+            .update(accountAccess)
             .set({
-              state: "preparing",
-              error: null,
-              payload: expression`${operation.payload} || jsonb_build_object('failure',NULL,'lastActiveAt',now()::text)`,
-              updatedAt: expression`now()`,
+              developerIde: expression`${accountAccess.developerIde} || jsonb_build_object(
+                'state', 'preparing',
+                'error', NULL::text,
+                'failure', NULL::text,
+                'lastActiveAt', now()::text,
+                'updatedAt', now()::text
+              )`,
             })
-            .where(ideRowWhere(userID, eq(operation.state, "failed")));
+            .where(ideRowWhere(userID, eq(ideState, "failed")));
         else
           await db
-            .update(operation)
+            .update(accountAccess)
             .set({
-              payload: expression`${operation.payload} || jsonb_build_object('lastActiveAt',now()::text)`,
+              developerIde: expression`${accountAccess.developerIde} || jsonb_build_object(
+                'lastActiveAt', now()::text
+              )`,
             })
             .where(ideRowWhere(userID));
       });
@@ -490,31 +532,24 @@ export function createDeveloperIDEController(
       return view(current);
     },
     async get(userID: string) {
-      return database.client.begin(async (sql) => {
-        await developerAuthority(sql, userID);
-        const current = await row(userID, sql);
-        if (!current) throw new CommandError("not-found", "Editor not prepared");
-        return view(current);
-      });
+      await developerAuthority(database.client, userID);
+      const current = await row(userID, database.client);
+      if (!current) throw new CommandError("not-found", "Editor not prepared");
+      return view(current);
     },
     async connection(userID: string, epoch: number) {
-      const input = await database.client.begin(async (sql) => {
-        await developerAuthority(sql, userID);
-        const current = await row(userID, sql);
-        if (!current || Number(current.epoch) !== epoch || current.state !== "ready")
-          throw new CommandError(
-            "unavailable",
-            "Editor is preparing or its connection has expired",
-          );
-        return resources(current);
-      });
+      await developerAuthority(database.client, userID);
+      const current = await row(userID, database.client);
+      if (!current || Number(current.epoch) !== epoch || current.state !== "ready")
+        throw new CommandError("unavailable", "Editor is preparing or its connection has expired");
+      const input = resources(current);
       return client.endpoint(input).catch((cause: unknown) => {
         if (cause instanceof DeveloperIDEIntentConflict) throw cause;
         throw new CommandError("unavailable", "Editor connection is temporarily unavailable");
       });
     },
     async stop(userID: string) {
-      await markStopIntended(database.client, userID, ne(operation.state, "stopped"));
+      await markStopIntended(database.client, userID, ne(ideState, "stopped"));
       schedule(userID);
     },
     async revokeMember(_projectID: string, userID: string) {
@@ -522,13 +557,12 @@ export function createDeveloperIDEController(
     },
     async recover() {
       const rows = await database.db
-        .select({ userID: operation.scopeId })
-        .from(operation)
+        .select({ userID: accountAccess.userId })
+        .from(accountAccess)
         .where(
           and(
-            eq(operation.kind, DEVELOPER_IDE_KIND),
-            eq(operation.scopeType, "user"),
-            inArray(operation.state, ["create-intended", "preparing", "ready", "stop-intended"]),
+            isNotNull(accountAccess.developerIde),
+            inArray(ideState, ["create-intended", "preparing", "ready", "stop-intended"]),
           ),
         );
       for (const current of rows) schedule(current.userID);
@@ -537,7 +571,8 @@ export function createDeveloperIDEController(
       closed = true;
       client.close();
       const deadline = performance.now() + 5_000;
-      while (pending.size && performance.now() < deadline) await Bun.sleep(10);
+      while ((pending.size || reconcileSlots.size) && performance.now() < deadline)
+        await Bun.sleep(10);
     },
   };
 }

@@ -45,10 +45,18 @@ func TestLifecycleContextUsesNativeBudgetsAndStillHonorsCancellation(t *testing.
 			parent, stop := context.WithCancel(context.Background())
 			ctx, cancel := commandContext(parent, method)
 			defer cancel()
-			_, limited := ctx.Deadline()
+			deadline, limited := ctx.Deadline()
+			if !limited {
+				t.Fatal("missing bounded deadline")
+			}
+			remaining := time.Until(deadline)
 			lifecycle := method == "ResumeActor" || method == "SuspendActor"
-			if limited == lifecycle {
-				t.Fatal("wrong lifecycle/read deadline policy")
+			want := defaultRPCTimeout
+			if lifecycle {
+				want = lifecycleRPCTimeout
+			}
+			if remaining <= want-5*time.Second || remaining > want {
+				t.Fatalf("unexpected deadline budget for %s: remaining=%v want=%v", method, remaining, want)
 			}
 			stop()
 			select {
@@ -58,14 +66,23 @@ func TestLifecycleContextUsesNativeBudgetsAndStillHonorsCancellation(t *testing.
 			}
 		})
 	}
-	parent, stop := context.WithDeadline(context.Background(), time.Now().Add(time.Hour))
-	defer stop()
-	ctx, cancel := commandContext(parent, "SuspendActor")
-	defer cancel()
-	a, _ := parent.Deadline()
-	b, ok := ctx.Deadline()
+	shorterParent, stopShorter := context.WithDeadline(context.Background(), time.Now().Add(time.Minute))
+	defer stopShorter()
+	shorterCtx, cancelShorter := commandContext(shorterParent, "SuspendActor")
+	defer cancelShorter()
+	a, _ := shorterParent.Deadline()
+	b, ok := shorterCtx.Deadline()
 	if !ok || !a.Equal(b) {
-		t.Fatal("explicit caller deadline was changed")
+		t.Fatal("shorter explicit caller deadline was changed")
+	}
+
+	longerParent, stopLonger := context.WithDeadline(context.Background(), time.Now().Add(time.Hour))
+	defer stopLonger()
+	longerCtx, cancelLonger := commandContext(longerParent, "SuspendActor")
+	defer cancelLonger()
+	c, ok := longerCtx.Deadline()
+	if !ok || time.Until(c) > lifecycleRPCTimeout {
+		t.Fatalf("longer caller deadline was not bounded by lifecycle timeout: remaining=%v", time.Until(c))
 	}
 }
 
@@ -82,9 +99,6 @@ func (s *testControl) GetActor(ctx context.Context, r *ate.GetActorRequest) (*at
 func (s *testControl) SuspendActor(_ context.Context, r *ate.SuspendActorRequest) (*ate.SuspendActorResponse, error) {
 	s.suspendMode = r.GetOptions().GetMode()
 	return &ate.SuspendActorResponse{}, nil
-}
-func (s *testControl) RevertActor(_ context.Context, r *ate.RevertActorRequest) (*ate.RevertActorResponse, error) {
-	return &ate.RevertActorResponse{Actor: &ate.Actor{Metadata: &ate.ResourceMetadata{Name: r.GetActor().GetName(), Atespace: r.GetActor().GetAtespace(), Uid: "original-uid", Version: 8}}}, nil
 }
 func (s *testControl) CreateActor(_ context.Context, r *ate.CreateActorRequest) (*ate.Actor, error) {
 	return r.GetActor(), nil
@@ -319,11 +333,6 @@ func TestPublicGRPCTrustTokenRotationAndSafety(t *testing.T) {
 	}
 	if control.suspendMode != ate.DurabilityMode_DURABILITY_MODE_SYNCHRONOUS {
 		t.Fatal("wrong wire durability")
-	}
-	c.Method = "RevertActor"
-	c.Request = json.RawMessage(`{"actor":{"atespace":"owned","name":"original"}}`)
-	if _, err := call(ctx, c); err != nil {
-		t.Fatalf("RevertActor failed: %v", err)
 	}
 	c.Method = "DeleteActor"
 	c.Request = json.RawMessage(`{"actor":{"atespace":"owned","name":"original"}}`)
@@ -617,7 +626,7 @@ func TestActorValidationAndConnPoolEviction(t *testing.T) {
 		{"DeleteActor invalid atespace", "DeleteActor", `{"actor":{"atespace":"BAD_NS","name":"actor-1"},"options":{"uid":"u1","version":"1"}}`},
 		{"SuspendActor invalid name", "SuspendActor", `{"actor":{"atespace":"owned","name":"BAD_ACTOR"},"options":{"mode":"DURABILITY_MODE_SYNCHRONOUS"}}`},
 		{"ResumeActor invalid atespace", "ResumeActor", `{"actor":{"atespace":"BAD_NS","name":"actor-1"}}`},
-		{"RevertActor invalid name", "RevertActor", `{"actor":{"atespace":"owned","name":"../escape"}}`},
+		{"unsupported RevertActor", "RevertActor", `{"actor":{"atespace":"owned","name":"original"}}`},
 		{"CreateActorEgressPolicy mismatched atespace", "CreateActorEgressPolicy", `{"actor":{"atespace":"owned","name":"actor-1"},"egressPolicy":{"metadata":{"atespace":"other","name":"default"}}}`},
 		{"CreateActorEgressPolicy non-default name", "CreateActorEgressPolicy", `{"actor":{"atespace":"owned","name":"actor-1"},"egressPolicy":{"metadata":{"atespace":"owned","name":"custom"}}}`},
 		{"malformed protojson", "GetActor", `{"unknownField":true}`},

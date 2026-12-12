@@ -1,4 +1,3 @@
-import { isDeepStrictEqual } from "node:util";
 import {
   and,
   asc,
@@ -9,57 +8,86 @@ import {
   exists,
   inArray,
   isNotNull,
+  isNull,
   ne,
   notInArray,
   or,
   sql as query,
 } from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
 import type { createDatabase, drizzleTransaction } from "#db/client";
 import {
   agentTurn,
-  auditEvent,
   candidateReview,
-  changeCommitOperation,
   change as changeTable,
   project,
   reviewFeedback,
   runtimeAttempt,
-  stagingPromotion,
   ticket,
   verification as verificationTable,
 } from "#db/schema";
 import type { createForgejoClient } from "#forge/forge";
 import { submittedCandidate } from "../../agents/agent/api";
-import { CommandError } from "../../shared/command-error";
 import type { RuntimeAttemptView } from "../runtime/types";
 import type { createChangeIntegration, createDeliveryCoordination } from "./integration";
 import type { createDeliveryVerification } from "./verification";
 
 type PromotionQueryDB = Pick<
   ReturnType<typeof createDatabase>["db"] | ReturnType<typeof drizzleTransaction>,
-  "selectDistinctOn"
+  "select"
 >;
 
 export function currentPromotionSubquery(db: PromotionQueryDB, aliasName = "promotion") {
-  return db
-    .selectDistinctOn([stagingPromotion.changeId], {
-      id: stagingPromotion.id,
-      changeId: stagingPromotion.changeId,
-      projectId: stagingPromotion.projectId,
-      commitSha: stagingPromotion.commitSha,
-      previousRuntimeAttemptId: stagingPromotion.previousRuntimeAttemptId,
-      replacementRuntimeAttemptId: stagingPromotion.replacementRuntimeAttemptId,
-      state: stagingPromotion.state,
-      lastError: stagingPromotion.lastError,
-      requestedAt: stagingPromotion.requestedAt,
-      updatedAt: stagingPromotion.updatedAt,
-      completedAt: stagingPromotion.completedAt,
-      ordinal: stagingPromotion.ordinal,
-      supersedesId: stagingPromotion.supersedesId,
-      retryCommandId: stagingPromotion.retryCommandId,
+  const promoChange = alias(changeTable, `${aliasName}_change`);
+  const latestEl = db
+    .select({
+      el: query<Record<string, unknown>>`el`.as(`${aliasName}_el`),
     })
-    .from(stagingPromotion)
-    .orderBy(stagingPromotion.changeId, desc(stagingPromotion.ordinal))
+    .from(query`jsonb_array_elements(${promoChange.stagingPromotions}) AS el`)
+    .orderBy(desc(query<number>`(el->>'ordinal')::integer`))
+    .limit(1)
+    .as(`${aliasName}_latest`);
+  return db
+    .select({
+      id: query<string>`(${latestEl.el}->>'id')::uuid`.as(`${aliasName}_id`),
+      changeId: query<string>`${promoChange.id}`.as(`${aliasName}_change_id`),
+      projectId: query<string>`${promoChange.projectId}`.as(`${aliasName}_project_id`),
+      commitSha: query<string>`${latestEl.el}->>'commitSha'`.as(`${aliasName}_commit_sha`),
+      previousRuntimeAttemptId: query<
+        string | null
+      >`(${latestEl.el}->>'previousRuntimeAttemptId')::uuid`.as(
+        `${aliasName}_previous_runtime_attempt_id`,
+      ),
+      replacementRuntimeAttemptId: query<
+        string | null
+      >`(${latestEl.el}->>'replacementRuntimeAttemptId')::uuid`.as(
+        `${aliasName}_replacement_runtime_attempt_id`,
+      ),
+      state: query<string>`${latestEl.el}->>'state'`.as(`${aliasName}_state`),
+      lastError: query<string | null>`${latestEl.el}->>'lastError'`.as(`${aliasName}_last_error`),
+      requestedAt: query<Date>`(${latestEl.el}->>'requestedAt')::timestamptz`.as(
+        `${aliasName}_requested_at`,
+      ),
+      updatedAt: query<Date>`(${latestEl.el}->>'updatedAt')::timestamptz`.as(
+        `${aliasName}_updated_at`,
+      ),
+      completedAt: query<Date | null>`(${latestEl.el}->>'completedAt')::timestamptz`.as(
+        `${aliasName}_completed_at`,
+      ),
+      ordinal: query<number>`(${latestEl.el}->>'ordinal')::integer`.as(`${aliasName}_ordinal`),
+      supersedesId: query<string | null>`(${latestEl.el}->>'supersedesId')::uuid`.as(
+        `${aliasName}_supersedes_id`,
+      ),
+      retryCommandId: query<string | null>`(${latestEl.el}->>'retryCommandId')::uuid`.as(
+        `${aliasName}_retry_command_id`,
+      ),
+      createdBy: query<string | null>`(${latestEl.el}->>'createdBy')::uuid`.as(
+        `${aliasName}_created_by`,
+      ),
+    })
+    .from(promoChange)
+    .innerJoinLateral(latestEl, query`true`)
+    .where(query`jsonb_array_length(${promoChange.stagingPromotions}) > 0`)
     .as(aliasName);
 }
 
@@ -112,62 +140,6 @@ export async function hasActiveAgentTurn(db: DrizzleDB, changeID: string): Promi
   return Boolean(work);
 }
 
-export async function replayPolicyCommand(
-  db: DrizzleDB,
-  params: {
-    commandID: string;
-    scope: string;
-    userID: string;
-    input: Record<string, unknown>;
-    conflictMessage: string;
-  },
-): Promise<boolean> {
-  const dedupeKey = `usage.policy_command:${params.commandID}`;
-  const [replay] = await db
-    .select({
-      scope: auditEvent.scopeId,
-      actor: auditEvent.actorId,
-      input: query<Record<string, unknown>>`${auditEvent.payload}->'input'`,
-    })
-    .from(auditEvent)
-    .where(eq(auditEvent.dedupeKey, dedupeKey));
-  if (!replay) return false;
-  if (
-    replay.scope !== params.scope ||
-    replay.actor !== params.userID ||
-    !isDeepStrictEqual(replay.input, params.input)
-  )
-    throw new CommandError("conflict", params.conflictMessage);
-  return true;
-}
-
-export async function recordPolicyCommand(
-  db: DrizzleDB,
-  params: {
-    commandID: string;
-    scope: string;
-    userID: string;
-    input: Record<string, unknown>;
-    result: Record<string, unknown>;
-  },
-) {
-  await db.insert(auditEvent).values({
-    id: params.commandID,
-    kind: "usage.policy_command",
-    scopeType: "execution_policy",
-    scopeId: params.scope,
-    actorId: params.userID,
-    dedupeKey: `usage.policy_command:${params.commandID}`,
-    payload: {
-      commandId: params.commandID,
-      scope: params.scope,
-      actorId: params.userID,
-      input: params.input,
-      result: params.result,
-    },
-  });
-}
-
 export async function countFailedCorrections(db: DrizzleDB, changeID: string) {
   const failedVerifications = db
     .select({ count: count() })
@@ -199,23 +171,6 @@ export async function countFailedCorrections(db: DrizzleDB, changeID: string) {
 }
 
 export async function readDeliveryChange(db: DrizzleDB, changeID: string) {
-  const commit = db
-    .select({
-      commitSHA: changeCommitOperation.commitSha,
-      integrationBaseSHA: query<
-        string | null
-      >`${changeCommitOperation.meta}->>'integrationBaseSha'`.as("commit_base_sha"),
-    })
-    .from(changeCommitOperation)
-    .where(
-      and(
-        eq(changeCommitOperation.changeId, changeTable.id),
-        eq(changeCommitOperation.state, "succeeded"),
-      ),
-    )
-    .orderBy(desc(changeCommitOperation.sequence))
-    .limit(1)
-    .as("commit");
   const rows = await db
     .select({
       id: changeTable.id,
@@ -224,20 +179,19 @@ export async function readDeliveryChange(db: DrizzleDB, changeID: string) {
       title: ticket.title,
       description: ticket.description,
       branchName: changeTable.branchName,
-      baseSHA: query<string>`COALESCE(${commit.integrationBaseSHA},${changeTable.baseSha})`,
+      baseSHA: query<string>`COALESCE(${changeTable.integrationBaseSha}, ${changeTable.baseSha})`,
       state: changeTable.state,
       trashed: isNotNull(ticket.trashedAt),
       userID: changeTable.createdBy,
       repositoryURL: project.repositoryUrl,
       defaultBranch: project.defaultBranch,
-      commitSHA: commit.commitSHA,
+      commitSHA: changeTable.headSha,
       runtimeAttemptID: changeTable.runtimeAttemptId,
       deliveryWaitingSHA: query<string | null>`${changeTable.meta}->>'deliveryWaitingSha'`,
     })
     .from(changeTable)
     .innerJoin(ticket, eq(ticket.id, changeTable.ticketId))
     .innerJoin(project, eq(project.id, changeTable.projectId))
-    .leftJoinLateral(commit, query`true`)
     .where(eq(changeTable.id, changeID));
   return rows[0] ?? null;
 }
@@ -251,11 +205,11 @@ export async function isChangeBlockedForDelivery(
 ) {
   const [blocked] = await database.client`SELECT change.id AS change_id FROM kabiro.change change
       LEFT JOIN kabiro.agent_turn turn ON turn.id=change.session_active_turn_id
-       WHERE change.id=${changeID} AND change.session_state IS NOT NULL AND (change.session_stop_pending OR (change.session_state IN ('failed','stopped','waiting') AND NOT EXISTS(
-         SELECT id FROM kabiro.change_commit_operation WHERE change_id=${changeID} AND source::text='workspace' AND state='succeeded'
-           AND sequence=(SELECT max(sequence) FROM kabiro.change_commit_operation WHERE change_id=${changeID} AND state='succeeded')))
+       WHERE change.id=${changeID} AND change.session_state IS NOT NULL AND (change.session_stop_pending OR (change.session_state IN ('failed','stopped','waiting') AND NOT (
+         change.meta->>'commitSource' = 'workspace' AND change.meta->'submission'->>'state' = 'succeeded'
+           AND change.meta->'submission'->>'commitSha' = change.head_sha))
         OR (change.session_state IN ('starting','working') AND turn.authority->'review' IS NULL)
-        OR change.writer_state IN ('human','handoff') OR EXISTS(
+        OR EXISTS(
           SELECT 1 FROM kabiro.candidate_review review
           JOIN kabiro.verification verification ON verification.id=review.verification_id
           LEFT JOIN kabiro.agent_turn reviewer ON reviewer.id=review.turn_id
@@ -295,11 +249,10 @@ export async function listReconcilableChanges(db: DrizzleDB) {
       createdAt: query<string>`${changeTable.createdAt}`,
     })
     .from(changeTable)
-    .innerJoin(changeCommitOperation, eq(changeCommitOperation.changeId, changeTable.id))
     .leftJoin(promotion, eq(promotion.changeId, changeTable.id))
     .where(
       and(
-        eq(changeCommitOperation.state, "succeeded"),
+        isNotNull(changeTable.headSha),
         or(
           ne(changeTable.state, "cancelled"),
           exists(
@@ -318,7 +271,11 @@ export async function listReconcilableChanges(db: DrizzleDB) {
               ),
           ),
         ),
-        or(ne(changeTable.state, "delivered"), isNotNull(promotion.lastError)),
+        or(
+          ne(changeTable.state, "delivered"),
+          isNotNull(promotion.lastError),
+          and(eq(promotion.state, "succeeded"), isNull(promotion.completedAt)),
+        ),
       ),
     )
     .orderBy(asc(changeTable.createdAt), asc(changeTable.id));
@@ -326,10 +283,10 @@ export async function listReconcilableChanges(db: DrizzleDB) {
 
 export async function getDeliveryView(database: Database, changeID: string) {
   const rows = await database.client<Array<Record<string, unknown>>>`
-    SELECT (pr.result->>'number')::bigint AS "pullRequestNumber",
+    SELECT (change.meta->'pullRequest'->>'number')::bigint AS "pullRequestNumber",
       verification.id AS "verificationId",
       CASE WHEN change.session_state='stopped' AND NOT change.session_stop_pending
-        AND change.writer_state IN ('agent','unassigned') AND change.cancel_requested_at IS NULL
+        AND change.cancel_requested_at IS NULL
         AND ${submittedCandidate(database.client)}
         AND EXISTS(SELECT 1 FROM kabiro.ticket WHERE id=change.ticket_id AND trashed_at IS NULL)
         AND verification.state<>'cancelled' AND change.state='active'
@@ -337,7 +294,6 @@ export async function getDeliveryView(database: Database, changeID: string) {
       CASE WHEN verification.state='failed' AND change.state='active'
         AND change.cancel_requested_at IS NULL
         AND (change.session_state IS NULL OR (change.session_state='committed' AND NOT change.session_stop_pending))
-        AND change.writer_state IN ('agent','unassigned')
         AND (verification.meta->>'runnerId') IS NULL AND verification.action_run_id IS NOT NULL
         AND verification.completed_at IS NOT NULL AND (verification.meta->>'repairPromptedAt') IS NULL
         AND verification_runtime.state='stopped' AND verification_runtime.verification_id=verification.id
@@ -351,7 +307,8 @@ export async function getDeliveryView(database: Database, changeID: string) {
         AND EXISTS(SELECT 1 FROM kabiro.ticket WHERE id=change.ticket_id AND trashed_at IS NULL)
         THEN verification_runtime.id END AS "checksRetryAttemptId",
       review.id AS "reviewId",
-      pr.result->>'url' AS "pullRequestUrl", pr.state AS "pullRequestState",
+      change.meta->'pullRequest'->>'url' AS "pullRequestUrl",
+      change.meta->'pullRequest'->>'state' AS "pullRequestState",
       verification.commit_sha AS "verificationCommitSha",
       CASE WHEN failed_verification.id IS NOT NULL THEN 'failed'
         ELSE verification.state::text END AS "verificationState",
@@ -368,7 +325,6 @@ export async function getDeliveryView(database: Database, changeID: string) {
         AND verification.state IN ('pending','runner-starting')
         AND change.state='active' AND change.cancel_requested_at IS NULL
         AND change.session_state='committed' AND NOT change.session_stop_pending
-        AND change.writer_state IN ('agent','unassigned')
         AND EXISTS(SELECT 1 FROM auth."user" principal
           JOIN kabiro.account_access access ON access.user_id=principal.id
           WHERE principal.id=verification.created_by
@@ -396,9 +352,15 @@ export async function getDeliveryView(database: Database, changeID: string) {
       approval.monitoring_policy_id AS "monitoringPolicyId",
       autofix.id AS "monitoringIncidentId",autofix.state AS "monitoringState",
       autofix.reason AS "monitoringReason",
-      merge.state AS "mergeState", merge.result->>'mergeSha' AS "mergedCommitSha",
+      CASE WHEN change.meta->'merge'->>'commitSha'=verification.commit_sha
+        THEN change.meta->'merge'->>'state' END AS "mergeState",
+      CASE WHEN change.meta->'merge'->>'commitSha'=verification.commit_sha
+        THEN change.meta->'merge'->>'mergeSha' END AS "mergedCommitSha",
       promotion.id AS "promotionId",promotion.state AS "promotionState",
-      promotion.last_error AS "cleanupError",
+      CASE WHEN promotion.state='succeeded' AND promotion.completed_at IS NULL AND promotion.last_error IS NULL
+        THEN 'Delivery cleanup pending'
+        ELSE promotion.last_error END AS "cleanupError",
+      (promotion.state='succeeded' AND promotion.completed_at IS NULL AND promotion.last_error IS NULL) AS "cleanupPending",
       promotion.replacement_runtime_attempt_id AS "replacementRuntimeAttemptId",
       replacement.state AS "replacementRuntimeState",
       left(replacement.failure,2000) AS "promotionFailure"
@@ -409,14 +371,8 @@ export async function getDeliveryView(database: Database, changeID: string) {
       ORDER BY created_at DESC,id DESC LIMIT 1
     ) latest_turn ON true
     LEFT JOIN LATERAL (
-      SELECT state, result FROM kabiro.operation
-      WHERE kind='delivery.pull_request' AND scope_type='change' AND scope_id=change.id::text
-      ORDER BY created_at DESC, id DESC LIMIT 1
-    ) pr ON true
-    LEFT JOIN LATERAL (
       SELECT * FROM kabiro.verification WHERE change_id = change.id
-        AND commit_sha = (SELECT commit_sha FROM kabiro.change_commit_operation
-          WHERE change_id = change.id AND state = 'succeeded' ORDER BY sequence DESC LIMIT 1)
+        AND commit_sha = change.head_sha
       ORDER BY created_at DESC LIMIT 1
     ) verification ON true
     LEFT JOIN kabiro.runtime_attempt verification_runtime ON verification_runtime.id=verification.runtime_attempt_id
@@ -429,21 +385,27 @@ export async function getDeliveryView(database: Database, changeID: string) {
     ) review ON true
     LEFT JOIN kabiro.agent_turn review_turn ON review_turn.id=review.turn_id
     LEFT JOIN LATERAL (
-      SELECT id, state, payload, result, created_at FROM kabiro.operation
-      WHERE kind='delivery.merge' AND scope_type='change' AND scope_id=change.id::text
-        AND payload->>'commitSha'=verification.commit_sha
-      ORDER BY (state<>'failed') DESC, created_at DESC, id DESC LIMIT 1
-    ) merge ON true
-    LEFT JOIN LATERAL (
-      SELECT * FROM kabiro.delivery_approval WHERE verification_id=verification.id
-        AND ((merge.payload->>'approvalId') IS NULL OR id=(merge.payload->>'approvalId')::uuid)
-      ORDER BY approved_at DESC,id DESC LIMIT 1
+      SELECT
+        (el->>'approvedAt')::timestamptz AS approved_at,
+        (el->>'monitoringPolicyId')::uuid AS monitoring_policy_id
+      FROM jsonb_array_elements(change.delivery_approvals) AS el
+      WHERE el->>'verificationId' = verification.id::text
+        AND (
+          CASE WHEN change.meta->'merge'->>'commitSha' = verification.commit_sha
+            THEN change.meta->'merge'->>'approvalId' END IS NULL
+          OR el->>'id' = change.meta->'merge'->>'approvalId'
+        )
+      ORDER BY (el->>'approvedAt')::timestamptz DESC, (el->>'id')::uuid DESC LIMIT 1
     ) approval ON true
     LEFT JOIN LATERAL (
-      SELECT id, state, last_error, replacement_runtime_attempt_id
-      FROM kabiro.staging_promotion
-      WHERE change_id = change.id
-      ORDER BY ordinal DESC LIMIT 1
+      SELECT
+        (el->>'id')::uuid AS id,
+        el->>'state' AS state,
+        el->>'lastError' AS last_error,
+        (el->>'completedAt')::timestamptz AS completed_at,
+        (el->>'replacementRuntimeAttemptId')::uuid AS replacement_runtime_attempt_id
+      FROM jsonb_array_elements(change.staging_promotions) AS el
+      ORDER BY (el->>'ordinal')::integer DESC LIMIT 1
     ) promotion ON true
     LEFT JOIN kabiro.runtime_attempt replacement
       ON replacement.id = promotion.replacement_runtime_attempt_id

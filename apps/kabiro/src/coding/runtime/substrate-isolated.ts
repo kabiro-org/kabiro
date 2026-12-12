@@ -1,7 +1,5 @@
-import { isDeepStrictEqual } from "node:util";
 import { and, desc, eq, inArray, isNotNull, isNull, sql as query } from "drizzle-orm";
-import { z } from "zod";
-import { type createDatabase, drizzleTransaction, withAdvisoryLock } from "#db/client";
+import { type createDatabase, drizzleTransaction } from "#db/client";
 import { project, runtimeAttempt, substrateProvision } from "#db/schema";
 import {
   runtimeIdentity,
@@ -10,13 +8,14 @@ import {
   substrateRepositoryCloneURL,
 } from "#domain/runtime";
 import type { SystemContract } from "#domain/system-contract";
+import { runtimeVerificationProcess } from "#runtime-kubernetes/agent-process";
 import {
   createPersistentSubstrateControl,
+  type NativeActor,
   nativeActor,
   type SubstrateCall,
   SubstrateRPCError,
 } from "#runtime-kubernetes/substrate-control";
-import { runtimeVerificationProcess } from "#runtime-kubernetes/agent-process";
 import { createCodingRuntimeShutdown } from "../../agents/agent/api";
 import { projectAuthorityIn } from "../../platform/access/authority";
 import { reportFailure } from "../../platform/server/failure-log";
@@ -24,7 +23,6 @@ import { resolveRepositoryRevision } from "./git-http";
 import type { RuntimeHub } from "./hub";
 import {
   createSubstrateExecution,
-  requireSubstrateActor,
   type SubstrateIsolatedConfiguration,
   substrateTemplateSHA256,
 } from "./substrate";
@@ -36,8 +34,8 @@ import {
   declaredAppName,
   type FrozenProjectTemplate,
   nativeProjectConfiguration,
-  previousCrashedOomResources,
   type ProjectConfigurationReader,
+  previousCrashedOomResources,
   provisionAndPrepareBoundResources,
   readProjectEnvironmentIn,
   readProvisionResources,
@@ -51,6 +49,7 @@ import {
   substrateWorkspaceConfiguration,
 } from "./substrate-configuration";
 import { actorRPCIn } from "./substrate-exec-actor";
+import { liveNativeActorWhere, withRuntimeSingleflight } from "./substrate-grant";
 import {
   type SubstrateIsolatedOwner,
   substrateIsolatedAuthorityIn,
@@ -60,30 +59,11 @@ import {
 
 type Database = ReturnType<typeof createDatabase>;
 
-const stagingConfiguration = z.strictObject({
-  actorTemplatePath: z.string().min(1),
-  channels: z
-    .array(
-      z.strictObject({
-        name: z.string(),
-        kind: z.literal("app"),
-        target: z.string(),
-        healthPath: z.string(),
-      }),
-    )
-    .min(1)
-    .max(4),
-  processes: z
-    .array(
-      z.strictObject({
-        name: z.string(),
-        label: z.string().optional(),
-        command: z.array(z.string()).min(1),
-      }),
-    )
-    .min(1)
-    .max(4),
-});
+type StagingDeclaration = {
+  actorTemplatePath: string;
+  channels: ReturnType<typeof buildAppChannels>;
+  processes: Array<{ name: string; label: string; command: string[] }>;
+};
 
 type IsolatedProvision = BoundNativeProvisioningFacts & {
   ownerId: string;
@@ -104,164 +84,27 @@ type IsolatedProvision = BoundNativeProvisioningFacts & {
     jobHandle: string | null;
     version: string | null;
     environment: SubstrateIsolatedConfiguration["environment"];
-    declaration: z.infer<typeof stagingConfiguration> | null;
+    declaration: StagingDeclaration | null;
     templateSHA256: string;
   };
 };
 
-type IsolatedProvisionPhase =
-  | {
-      phase: "fresh-generation";
-      generation: number;
-      attemptID: string;
-      config: SubstrateWorkspaceConfiguration;
-    }
-  | {
-      phase: "continue-existing";
-      generation: number;
-      attemptID: string;
-      config: SubstrateWorkspaceConfiguration;
-      prior: { attemptID: string; generation: number; intent: IsolatedProvision["intent"] };
-    };
+const isUnstartedSuspendedActor = (actor: NativeActor, uid: string | null, version: string) =>
+  actor.metadata.uid === uid &&
+  actor.metadata.version === version &&
+  actor.status.state === "ACTOR_STATE_SUSPENDED" &&
+  !actor.status.workerAssignment &&
+  !actor.status.assignedNode &&
+  !actor.status.lastAssignedGeneration &&
+  !actor.status.snapshots?.length &&
+  actor.sourceTag === undefined;
 
-function classifyIsolatedRecoveryAction(state: string): "stop" | "start" | "recover" {
-  if (["stop-intended", "stopping", "cleanup-failed"].includes(state)) return "stop";
-  return state === "create-intended" ? "start" : "recover";
-}
-
-async function classifyIsolatedProvisionPhase(
-  sql: SubstrateDatabase["client"],
-  config: SubstrateWorkspaceConfiguration,
-  purpose: SubstrateIsolatedOwner,
-): Promise<IsolatedProvisionPhase> {
-  await assertCurrentSubstrateDatabase(
-    sql,
-    config.database,
-    "Native isolated database differs from its installation",
-  );
-  const db = drizzleTransaction(sql);
-  const [previous] = await db
-    .select({
-      attemptID: query<string>`${substrateProvision.runtimeAttemptId}`,
-      generation: substrateProvision.generation,
-      intent: query<IsolatedProvision["intent"]>`${substrateProvision.intent}`,
-    })
-    .from(substrateProvision)
-    .where(
-      and(
-        eq(substrateProvision.ownerId, purpose.isolatedID),
-        eq(substrateProvision.kind, purpose.isolatedKind),
-        eq(substrateProvision.projectId, config.projectID),
-      ),
-    )
-    .orderBy(desc(substrateProvision.generation))
-    .limit(1);
-  const [retired] =
-    previous && purpose.isolatedKind === "staging" && !purpose.promotionID
-      ? await db
-          .select({ id: runtimeAttempt.id })
-          .from(runtimeAttempt)
-          .where(
-            and(
-              eq(runtimeAttempt.id, previous.attemptID),
-              eq(runtimeAttempt.state, "stopped"),
-              isNotNull(runtimeAttempt.deletedAt),
-            ),
-          )
-      : [];
-  if (!previous || retired) {
-    const generation = retired ? (previous?.generation ?? 0) + 1 : 1;
-    const oomStepFrom = retired
-      ? await previousCrashedOomResources(sql, purpose.isolatedID, purpose.isolatedKind)
-      : null;
-    const desired = await resolveProjectSubstrateConfig(sql, config, {
-      applyTier: purpose.isolatedKind === "staging",
-      oomStepFrom,
-    });
-    return {
-      phase: "fresh-generation",
-      generation,
-      attemptID: runtimeIdentity(purpose.isolatedID, generation).attemptID,
-      config: desired,
-    };
-  }
-  const desired = await resolveProjectSubstrateConfig(sql, config);
-  return {
-    phase: "continue-existing",
-    generation: previous.generation,
-    attemptID: runtimeIdentity(purpose.isolatedID, previous.generation).attemptID,
-    config: retainedSubstrateConfiguration(desired, previous.intent.configuration),
-    prior: previous,
-  };
-}
-
-async function ensureStagingPreviewDecision(options: {
-  sql: SubstrateDatabase["client"];
-  projectID: string;
-  userID: string;
-  promotionID: string | undefined;
-  readContract: (repository: string, revision: string) => Promise<SystemContract>;
-}): Promise<
-  | { action: "reuse-active"; attemptID: string }
-  | { action: "retire-failed"; attemptID: string }
-  | { action: "provision" }
-> {
-  const { sql, projectID, userID, promotionID, readContract } = options;
-  await sql.begin((tx) => projectAuthorityIn(tx, userID, projectID));
-  if (promotionID) return { action: "provision" };
-  const db = drizzleTransaction(sql);
-  const [selectedProject] = await db
-    .select({
-      repository: project.repositoryUrl,
-      branch: project.defaultBranch,
-      stagingPreview: project.stagingPreview,
-    })
-    .from(project)
-    .where(eq(project.id, projectID));
-  const preview = selectedProject?.stagingPreview ?? null;
-  if (preview?.runtimeAttemptId) {
-    const [current] = await db
-      .select({ state: runtimeAttempt.state })
-      .from(runtimeAttempt)
-      .where(
-        and(eq(runtimeAttempt.id, preview.runtimeAttemptId), isNotNull(runtimeAttempt.atespace)),
-      );
-    if (!current) throw new Error("Staging must use its original native execution identity");
-    if (current.state === "failed")
-      return { action: "retire-failed", attemptID: preview.runtimeAttemptId };
-    if (!["stopped", "create-intended"].includes(current.state))
-      return { action: "reuse-active", attemptID: preview.runtimeAttemptId };
-  }
-  if (!preview) {
-    if (!selectedProject) throw new Error("Staging Project is unavailable");
-    const revision = await resolveRepositoryRevision(
-      selectedProject.repository,
-      selectedProject.branch,
-    );
-    await readContract(selectedProject.repository, revision);
-    await sql.begin(async (tx) => {
-      await projectAuthorityIn(tx, userID, projectID);
-      await drizzleTransaction(tx)
-        .update(project)
-        .set({
-          stagingPreview: { state: "pending", revision, runtimeAttemptId: null },
-          updatedAt: query`now()`,
-        })
-        .where(and(eq(project.id, projectID), isNull(project.stagingPreview)));
-    });
-  }
-  return { action: "provision" };
-}
-
-function wrapStagingCapacityCall(options: {
-  database: SubstrateDatabase;
-  editor: SubstrateCall;
-  projectID: string;
-  row: IsolatedProvision;
-  bound: SubstrateIsolatedConfiguration;
-  selected: SubstrateWorkspaceConfiguration;
-}): SubstrateCall {
-  const { database, editor, projectID, row, bound, selected } = options;
+function wrapStagingCapacityCall(
+  database: SubstrateDatabase,
+  editor: SubstrateCall,
+  projectID: string,
+  row: IsolatedProvision,
+): SubstrateCall {
   return async (method, request) => {
     try {
       return await editor(method, request);
@@ -272,130 +115,107 @@ function wrapStagingCapacityCall(options: {
         cause instanceof SubstrateRPCError &&
         cause.code === "ResourceExhausted"
       ) {
-        try {
-          await database.client.begin(async (sql) => {
-            const db = drizzleTransaction(sql);
-            await substrateIsolatedGrantIn(
-              sql,
-              projectID,
-              {
-                isolatedID: row.ownerId,
-                isolatedKind: row.kind,
-                promotionID: row.intent.promotionID,
-              },
-              row.runtimeAttemptId,
-              row.intent.createdBy,
-            );
-            const [binding] = await db
-              .select()
-              .from(runtimeAttempt)
-              .where(
-                and(
-                  eq(runtimeAttempt.id, row.runtimeAttemptId),
-                  isNotNull(runtimeAttempt.atespace),
-                ),
-              );
-            const resumed = await actorRPCIn(sql, row.runtimeAttemptId, "resume", "initial");
-            const intent = { ...bound, actorSelector: selected.workerSelector };
-            const meta = binding?.meta ?? {};
-            if (
-              !binding?.atespace ||
-              !meta.actorName ||
-              !isDeepStrictEqual(meta.bindingIntent, intent) ||
-              meta.createRejected ||
-              binding.deleteIntendedAt ||
-              binding.deletedAt ||
-              (meta.checkpoint ?? null) !== null ||
-              !resumed?.attempted ||
-              resumed.outcome !== null ||
-              resumed.originCheckpoint !== null ||
-              resumed.actorUID !== binding.actorUid ||
-              nativeActor.parse(binding.observation).metadata.version !== resumed.nativeVersion ||
-              (await actorRPCIn(sql, row.runtimeAttemptId, "suspend", "initial"))
-            )
-              return;
-            const actor = requireSubstrateActor(
-              await editor("GetActor", {
-                actor: { atespace: binding.atespace, name: meta.actorName },
-              }),
-              {
-                ...binding,
-                atespace: binding.atespace,
-                actorName: meta.actorName,
-                intent,
-                actorUID: binding.actorUid,
-                attemptedAt: meta.createAttemptedAt ?? null,
-              },
-            );
-            if (
-              actor.metadata.version !== resumed.nativeVersion ||
-              actor.status.state !== "ACTOR_STATE_SUSPENDED" ||
-              actor.status.workerAssignment ||
-              actor.status.assignedNode ||
-              actor.status.lastAssignedGeneration ||
-              actor.status.snapshots?.length ||
-              actor.sourceTag !== undefined
-            )
-              return;
-            await db
-              .update(runtimeAttempt)
-              .set({
-                state: "failed",
-                failure:
-                  "Staging could not start because native execution capacity was exhausted. Its original resources are retained; stop them before explicitly retrying.",
-                updatedAt: query`now()`,
-              })
-              .where(
-                and(
-                  eq(runtimeAttempt.id, row.runtimeAttemptId),
-                  eq(runtimeAttempt.state, "starting"),
-                  isNull(runtimeAttempt.readyAt),
-                  isNull(runtimeAttempt.stopIntendedAt),
-                ),
-              );
-          });
-        } catch {
-          // Preserve original RPC error if reclassification fails.
-        }
+        await recordStagingCapacityFailure(database, editor, projectID, row).catch(() => {});
       }
       throw cause;
     }
   };
 }
 
-async function buildIsolatedProvisionPlan(options: {
+async function recordStagingCapacityFailure(
+  database: SubstrateDatabase,
+  editor: SubstrateCall,
+  projectID: string,
+  row: IsolatedProvision,
+) {
+  await database.client.begin(async (sql) => {
+    const db = drizzleTransaction(sql);
+    await substrateIsolatedGrantIn(
+      sql,
+      projectID,
+      { isolatedID: row.ownerId, isolatedKind: row.kind, promotionID: row.intent.promotionID },
+      row.runtimeAttemptId,
+      row.intent.createdBy,
+    );
+    const [binding] = await db
+      .select()
+      .from(runtimeAttempt)
+      .where(
+        and(
+          eq(runtimeAttempt.id, row.runtimeAttemptId),
+          isNotNull(runtimeAttempt.atespace),
+          liveNativeActorWhere(runtimeAttempt),
+        ),
+      );
+    const resumed = await actorRPCIn(sql, row.runtimeAttemptId, "resume", "initial");
+    const meta = binding?.meta ?? {};
+    if (
+      !binding?.atespace ||
+      !meta.actorName ||
+      (meta.checkpoint ?? null) !== null ||
+      !resumed?.attempted ||
+      resumed.outcome !== null ||
+      resumed.originCheckpoint !== null ||
+      resumed.actorUID !== binding.actorUid ||
+      nativeActor.parse(binding.observation).metadata.version !== resumed.nativeVersion ||
+      (await actorRPCIn(sql, row.runtimeAttemptId, "suspend", "initial"))
+    )
+      return;
+    const actor = nativeActor.parse(
+      await editor("GetActor", { actor: { atespace: binding.atespace, name: meta.actorName } }),
+    );
+    if (!isUnstartedSuspendedActor(actor, binding.actorUid, resumed.nativeVersion)) return;
+    await db
+      .update(runtimeAttempt)
+      .set({
+        state: "failed",
+        failure:
+          "Staging could not start because native execution capacity was exhausted. Its original resources are retained; stop them before explicitly retrying.",
+        updatedAt: query`now()`,
+      })
+      .where(
+        and(
+          eq(runtimeAttempt.id, row.runtimeAttemptId),
+          eq(runtimeAttempt.state, "starting"),
+          isNull(runtimeAttempt.readyAt),
+          isNull(runtimeAttempt.stopIntendedAt),
+        ),
+      );
+  });
+}
+
+async function buildIsolatedPlan(opts: {
   sql: SubstrateDatabase["client"];
   secret: string;
-  phase: IsolatedProvisionPhase;
+  selected: SubstrateWorkspaceConfiguration;
+  generation: number;
+  attemptID: string;
   purpose: SubstrateIsolatedOwner;
   userID: string;
   scope: Awaited<ReturnType<typeof substrateIsolatedAuthorityIn>>;
+  priorIntent?: IsolatedProvision["intent"] | undefined;
   readContract: (repository: string, revision: string) => Promise<SystemContract>;
-  readConfiguration: ProjectConfigurationReader | undefined;
+  readConfiguration?: ProjectConfigurationReader | undefined;
 }) {
-  const { sql, secret, phase, purpose, userID, scope, readContract, readConfiguration } = options;
-  const { config: selected, generation, attemptID } = phase;
-  const prior = phase.phase === "continue-existing" ? phase.prior : undefined;
-  const currentEnvironment =
-    purpose.isolatedKind === "staging"
-      ? await readProjectEnvironmentIn(sql, selected.projectID, "main-preview")
-      : undefined;
-  const environment = prior?.intent.environment ?? {
-    environment:
-      purpose.isolatedKind === "staging" ? ("main-preview" as const) : ("development" as const),
-    version: currentEnvironment?.version ?? 0,
-    secretKey: currentEnvironment?.secretKey ?? null,
+  const { sql, secret, selected, generation, attemptID, purpose, userID, scope, priorIntent } =
+    opts;
+  const isStaging = purpose.isolatedKind === "staging";
+  const envRow = isStaging
+    ? await readProjectEnvironmentIn(sql, selected.projectID, "main-preview")
+    : undefined;
+  const environment = priorIntent?.environment ?? {
+    environment: isStaging ? ("main-preview" as const) : ("development" as const),
+    version: envRow?.version ?? 0,
+    secretKey: envRow?.secretKey ?? null,
   };
-  const connectorURL = new URL(selected.connectorURL);
-  const publicOriginURL = new URL(process.env["KABIRO_BASE_URL"] || `https://${connectorURL.host}`);
-  const kabiroOrigin = publicOriginURL.origin;
-  const runtimeAllowedHost = `.runtime.${publicOriginURL.hostname}`;
-  const contract =
-    purpose.isolatedKind === "staging"
-      ? await readContract(scope.repository, scope.revision)
-      : undefined;
-  const declaration = contract
-    ? stagingConfiguration.parse({
+  const publicOriginURL = new URL(
+    selected.publicOrigin ?? `https://${new URL(selected.connectorURL).host}`,
+  );
+  const contract = isStaging
+    ? await opts.readContract(scope.repository, scope.revision)
+    : undefined;
+  const declaration: StagingDeclaration | null = contract
+    ? {
         actorTemplatePath: scope.actorTemplatePath,
         channels: buildAppChannels(contract),
         processes: contract.apps.map((app) => ({
@@ -403,43 +223,37 @@ async function buildIsolatedProvisionPlan(options: {
           label: app.label,
           command: app.command,
         })),
-      })
+      }
     : null;
-  const origins = contract ? runtimeAppOrigins(kabiroOrigin, attemptID, contract) : undefined;
-  const forgeURL =
-    purpose.isolatedKind === "publication"
-      ? new URL(substrateRepositoryCloneURL(scope.repository, selected)).origin
-      : undefined;
-  if (
-    purpose.isolatedKind === "publication" &&
-    (!forgeURL || !scope.runnerUUID || !scope.runnerToken || !scope.jobHandle || !scope.version)
-  )
-    throw new Error("Native publication requires its original bound runner and version");
-  const publicationProcess =
-    forgeURL && scope.runnerUUID && scope.runnerToken && scope.jobHandle && scope.version
-      ? runtimeVerificationProcess({
-          forgeURL,
-          runnerUUID: scope.runnerUUID,
-          runnerToken: scope.runnerToken,
-          runnerLabel: "kabiro-publication",
-          handle: scope.jobHandle,
-          publication: {
-            id: purpose.isolatedID,
-            version: scope.version,
-            credentialURL: substrateKabiroURL(
-              `/internal/releases/${purpose.isolatedID}/credentials`,
-              selected,
-            ),
-            credentialToken: runtimePublicationToken(secret, purpose.isolatedID),
-            registryURL: forgeURL,
-          },
-        })
-      : undefined;
-  if (!declaration && !publicationProcess)
-    throw new Error("Native isolated work requires its original executable owner");
+  const origins = contract
+    ? runtimeAppOrigins(publicOriginURL.origin, attemptID, contract)
+    : undefined;
+  let pubProcess: ReturnType<typeof runtimeVerificationProcess> | undefined;
+  if (!isStaging) {
+    const forgeURL = new URL(substrateRepositoryCloneURL(scope.repository, selected)).origin;
+    if (!scope.runnerUUID || !scope.runnerToken || !scope.jobHandle || !scope.version)
+      throw new Error("Native publication requires its bound runner and version");
+    pubProcess = runtimeVerificationProcess({
+      forgeURL,
+      runnerUUID: scope.runnerUUID,
+      runnerToken: scope.runnerToken,
+      runnerLabel: "kabiro-publication",
+      handle: scope.jobHandle,
+      publication: {
+        id: purpose.isolatedID,
+        version: scope.version,
+        credentialURL: substrateKabiroURL(
+          `/internal/releases/${purpose.isolatedID}/credentials`,
+          selected,
+        ),
+        credentialToken: runtimePublicationToken(secret, purpose.isolatedID),
+        registryURL: forgeURL,
+      },
+    });
+  }
   const nativeProject = await nativeProjectConfiguration(
-    prior?.intent.projectTemplate,
-    readConfiguration,
+    priorIntent?.projectTemplate,
+    opts.readConfiguration,
     scope.repository,
     scope.revision,
     scope.actorTemplatePath,
@@ -463,19 +277,19 @@ async function buildIsolatedProvisionPlan(options: {
       },
     ],
     processes: declaration
-      ? declaration.processes.map((process) => ({
-          ...process,
+      ? declaration.processes.map((p) => ({
+          ...p,
           ...(origins
             ? {
                 env: {
                   KABIRO_APP_ORIGINS: JSON.stringify(origins),
-                  __VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS: runtimeAllowedHost,
+                  __VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS: `.runtime.${publicOriginURL.hostname}`,
                 },
               }
             : {}),
         }))
-      : publicationProcess
-        ? [publicationProcess]
+      : pubProcess
+        ? [pubProcess]
         : [],
     sourceWorkspaceID: attemptID,
   });
@@ -497,8 +311,6 @@ async function buildIsolatedProvisionPlan(options: {
   return { template, intent };
 }
 
-// Kabiro's existing Staging/promotion/publication rows commission these jobs.
-// This records their concrete native creates and uses the same Actor adapter.
 export function createSubstrateIsolated(
   database: Database,
   hub: RuntimeHub,
@@ -515,7 +327,7 @@ export function createSubstrateIsolated(
   const owner = provisionerCall ?? createPersistentSubstrateControl(config.provisioner);
 
   async function saved(attemptID: string, sql = database.client): Promise<IsolatedProvision> {
-    const [selected] = await drizzleTransaction(sql)
+    const [row] = await drizzleTransaction(sql)
       .select({
         ownerId: substrateProvision.ownerId,
         kind: substrateProvision.kind,
@@ -534,34 +346,33 @@ export function createSubstrateIsolated(
         ),
       );
     if (
-      !selected?.runtimeAttemptId ||
-      !selected.projectId ||
-      (selected.kind !== "staging" && selected.kind !== "publication") ||
-      runtimeIdentity(selected.ownerId, selected.generation).attemptID !== selected.runtimeAttemptId
+      !row?.runtimeAttemptId ||
+      !row.projectId ||
+      (row.kind !== "staging" && row.kind !== "publication") ||
+      runtimeIdentity(row.ownerId, row.generation).attemptID !== row.runtimeAttemptId
     )
-      throw new Error("Native isolated identity differs from its immutable provisioning intent");
+      throw new Error("Native isolated identity differs from its provisioning intent");
     const desired = await resolveProjectSubstrateConfig(sql, config);
-    const retained = retainedSubstrateConfiguration(desired, selected.intent.configuration, {
+    const retained = retainedSubstrateConfiguration(desired, row.intent.configuration, {
       allowRevokedEgress: true,
     });
     return {
-      ownerId: selected.ownerId,
-      kind: selected.kind,
-      projectId: selected.projectId,
-      generation: selected.generation,
-      runtimeAttemptId: selected.runtimeAttemptId,
+      ownerId: row.ownerId,
+      kind: row.kind,
+      projectId: row.projectId,
+      generation: row.generation,
+      runtimeAttemptId: row.runtimeAttemptId,
       retained,
-      intent: selected.intent,
-      ...readProvisionResources(selected.resources),
+      intent: row.intent,
+      ...readProvisionResources(row.resources),
     };
   }
 
   function execution(row: IsolatedProvision) {
-    const selected = row.retained;
-    const declaration = row.intent.declaration;
+    const decl = row.intent.declaration;
     const bound: SubstrateIsolatedConfiguration = {
       ...buildBoundSubstrateBase(
-        selected,
+        row.retained,
         { ...row, templateSHA256: row.intent.templateSHA256 },
         "Native isolated provisioning outcome is unconfirmed",
       ),
@@ -569,17 +380,61 @@ export function createSubstrateIsolated(
       isolatedKind: row.kind,
       promotionID: row.intent.promotionID,
       environment: row.intent.environment,
-      ...(declaration ? { declaredApps: declaration.channels.map((channel) => channel.name) } : {}),
+      ...(decl ? { declaredApps: decl.channels.map((c) => c.name) } : {}),
     };
-    const call = wrapStagingCapacityCall({
+    return createSubstrateExecution(
       database,
-      editor,
-      projectID: config.projectID,
-      row,
+      hub,
+      secret,
       bound,
-      selected,
-    });
-    return createSubstrateExecution(database, hub, secret, bound, shutdownCoding, call);
+      shutdownCoding,
+      wrapStagingCapacityCall(database, editor, config.projectID, row),
+    );
+  }
+
+  async function ensureStagingPreview(sql: Database["client"], userID: string) {
+    const db = drizzleTransaction(sql);
+    const [proj] = await db
+      .select({
+        repository: project.repositoryUrl,
+        branch: project.defaultBranch,
+        stagingPreview: project.stagingPreview,
+      })
+      .from(project)
+      .where(eq(project.id, config.projectID));
+    const preview = proj?.stagingPreview ?? null;
+    if (preview?.runtimeAttemptId) {
+      const [cur] = await db
+        .select({
+          state: runtimeAttempt.state,
+          actorState: query<string | null>`${runtimeAttempt.observation}#>>'{status,state}'`,
+        })
+        .from(runtimeAttempt)
+        .where(
+          and(eq(runtimeAttempt.id, preview.runtimeAttemptId), isNotNull(runtimeAttempt.atespace)),
+        );
+      if (!cur) throw new Error("Staging must use its original native execution identity");
+      if (cur.state === "failed" && cur.actorState === "ACTOR_STATE_CRASHED")
+        await execution(await saved(preview.runtimeAttemptId, sql)).stop();
+      else if (!["stopped", "create-intended"].includes(cur.state)) return preview.runtimeAttemptId;
+      return null;
+    }
+    if (!preview) {
+      if (!proj) throw new Error("Staging Project is unavailable");
+      const revision = await resolveRepositoryRevision(proj.repository, proj.branch);
+      await readContract(proj.repository, revision);
+      await sql.begin(async (tx) => {
+        await projectAuthorityIn(tx, userID, config.projectID);
+        await drizzleTransaction(tx)
+          .update(project)
+          .set({
+            stagingPreview: { state: "pending", revision, runtimeAttemptId: null },
+            updatedAt: query`now()`,
+          })
+          .where(and(eq(project.id, config.projectID), isNull(project.stagingPreview)));
+      });
+    }
+    return null;
   }
 
   async function provision(
@@ -587,51 +442,102 @@ export function createSubstrateIsolated(
     userID: string,
     sql: Database["client"],
   ) {
-    const phase = await classifyIsolatedProvisionPhase(sql, config, purpose);
-    const scope = await sql.begin((tx) =>
-      substrateIsolatedAuthorityIn(tx, config.projectID, purpose, userID, phase.attemptID),
+    await assertCurrentSubstrateDatabase(
+      sql,
+      config.database,
+      "Native isolated database differs from its installation",
     );
-    const plan = await buildIsolatedProvisionPlan({
+    const db = drizzleTransaction(sql);
+    const [previous] = await db
+      .select({
+        attemptID: query<string>`${substrateProvision.runtimeAttemptId}`,
+        generation: substrateProvision.generation,
+        intent: query<IsolatedProvision["intent"]>`${substrateProvision.intent}`,
+      })
+      .from(substrateProvision)
+      .where(
+        and(
+          eq(substrateProvision.ownerId, purpose.isolatedID),
+          eq(substrateProvision.kind, purpose.isolatedKind),
+          eq(substrateProvision.projectId, config.projectID),
+        ),
+      )
+      .orderBy(desc(substrateProvision.generation))
+      .limit(1);
+    const [retired] =
+      previous && purpose.isolatedKind === "staging" && !purpose.promotionID
+        ? await db
+            .select({ id: runtimeAttempt.id })
+            .from(runtimeAttempt)
+            .where(
+              and(
+                eq(runtimeAttempt.id, previous.attemptID),
+                eq(runtimeAttempt.state, "stopped"),
+                isNotNull(runtimeAttempt.deletedAt),
+              ),
+            )
+        : [];
+    const fresh = !previous || Boolean(retired);
+    const generation = fresh
+      ? retired
+        ? (previous?.generation ?? 0) + 1
+        : 1
+      : previous.generation;
+    const attemptID = runtimeIdentity(purpose.isolatedID, generation).attemptID;
+    const desired = await resolveProjectSubstrateConfig(sql, config, {
+      applyTier: fresh && purpose.isolatedKind === "staging",
+      oomStepFrom: retired
+        ? await previousCrashedOomResources(sql, purpose.isolatedID, purpose.isolatedKind)
+        : null,
+    });
+    const selected = fresh
+      ? desired
+      : retainedSubstrateConfiguration(desired, previous.intent.configuration);
+    const scope = await sql.begin((tx) =>
+      substrateIsolatedAuthorityIn(tx, config.projectID, purpose, userID, attemptID),
+    );
+    const plan = await buildIsolatedPlan({
       sql,
       secret,
-      phase,
+      selected,
+      generation,
+      attemptID,
       purpose,
       userID,
       scope,
+      priorIntent: fresh ? undefined : previous.intent,
       readContract,
       readConfiguration,
     });
-    if (phase.phase === "fresh-generation")
+    if (fresh) {
       await sql.begin(async (tx) => {
-        await substrateIsolatedAuthorityIn(tx, config.projectID, purpose, userID, phase.attemptID);
+        await substrateIsolatedAuthorityIn(tx, config.projectID, purpose, userID, attemptID);
         await drizzleTransaction(tx).insert(substrateProvision).values({
           ownerId: purpose.isolatedID,
           kind: purpose.isolatedKind,
           projectId: config.projectID,
-          generation: phase.generation,
-          runtimeAttemptId: phase.attemptID,
+          generation,
+          runtimeAttemptId: attemptID,
           intent: plan.intent,
         });
       });
-    const persisted = await saved(phase.attemptID, sql);
-    if (!isDeepStrictEqual(persisted.intent, plan.intent))
-      throw new Error("Native isolated inputs differ from their immutable provisioning intent");
+    }
     return provisionAndPrepareBoundResources(sql, {
       label: "isolated",
-      atespace: substrateAtespaceName(phase.attemptID, phase.config.atespace),
-      ...(phase.config.atespace ? { sharedAtespace: true } : {}),
-      editorPrincipal: phase.config.editorPrincipal,
+      atespace: substrateAtespaceName(attemptID, selected.atespace),
+      ...(selected.atespace ? { sharedAtespace: true } : {}),
+      editorPrincipal: selected.editorPrincipal,
       template: plan.template,
       templateSHA256: plan.intent.templateSHA256,
-      identity: eq(substrateProvision.runtimeAttemptId, phase.attemptID),
+      identity: eq(substrateProvision.runtimeAttemptId, attemptID),
       editor,
       owner,
       authorize: () =>
         sql.begin((tx) =>
-          substrateIsolatedAuthorityIn(tx, config.projectID, purpose, userID, phase.attemptID),
+          substrateIsolatedAuthorityIn(tx, config.projectID, purpose, userID, attemptID),
         ),
-      read: () => saved(phase.attemptID, sql),
-      attemptID: phase.attemptID,
+      read: () => saved(attemptID, sql),
+      attemptID,
       repository: scope.repository,
       revision: scope.revision,
     });
@@ -657,17 +563,12 @@ export function createSubstrateIsolated(
     },
     async stage(userID: string, promotionID?: string) {
       const key = promotionID ? `native-isolated:${promotionID}` : `staging:${config.projectID}`;
-      const outcome = await withAdvisoryLock(database, key, async (sql) => {
-        const decision = await ensureStagingPreviewDecision({
-          sql,
-          projectID: config.projectID,
-          userID,
-          promotionID,
-          readContract,
-        });
-        if (decision.action === "reuse-active") return decision;
-        if (decision.action === "retire-failed") {
-          await execution(await saved(decision.attemptID, sql)).stop();
+      return withRuntimeSingleflight(key, async () => {
+        const sql = database.client;
+        await sql.begin((tx) => projectAuthorityIn(tx, userID, config.projectID));
+        if (!promotionID) {
+          const reused = await ensureStagingPreview(sql, userID);
+          if (reused) return reused;
         }
         const row = await provision(
           {
@@ -678,20 +579,18 @@ export function createSubstrateIsolated(
           userID,
           sql,
         );
-        return { action: "start" as const, row };
+        return execution(row).start(userID);
       });
-      if (outcome.action === "reuse-active") return outcome.attemptID;
-      return execution(outcome.row).start(userID);
     },
     async publish(publicationID: string, userID: string) {
-      const row = await withAdvisoryLock(database, `native-isolated:${publicationID}`, (sql) =>
-        provision(
+      return withRuntimeSingleflight(`native-isolated:${publicationID}`, async () => {
+        const row = await provision(
           { isolatedID: publicationID, isolatedKind: "publication", promotionID: null },
           userID,
-          sql,
-        ),
-      );
-      return execution(row).start(userID);
+          database.client,
+        );
+        return execution(row).start(userID);
+      });
     },
     async recover() {
       const rows = await database.db
@@ -720,9 +619,10 @@ export function createSubstrateIsolated(
       for (const row of rows) {
         try {
           const runtime = await this.forAttempt(row.id);
-          const action = classifyIsolatedRecoveryAction(row.state);
-          if (action === "stop") await runtime?.stop();
-          else if (action === "start") await runtime?.start((await saved(row.id)).intent.createdBy);
+          if (["stop-intended", "stopping", "cleanup-failed"].includes(row.state))
+            await runtime?.stop();
+          else if (row.state === "create-intended")
+            await runtime?.start((await saved(row.id)).intent.createdBy);
           else await runtime?.recover();
         } catch (cause) {
           reportFailure("Isolated runtime recovery skipped an attempt")(cause);

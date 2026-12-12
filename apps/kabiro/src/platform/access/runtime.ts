@@ -25,7 +25,6 @@ import {
   runtimeAttempt,
   ticket,
   userSSHKey,
-  workspaceShare,
 } from "#db/schema";
 import { parseSystemContract } from "#domain/system-contract";
 import { createForgejoClient } from "#forge/forge";
@@ -348,16 +347,6 @@ export function createRuntimeAccess(
         if (grant.userID === userID && ids.has(grant.attemptID)) revoke(token);
       }
     },
-    async revokeWorkspaceMember(workspaceID: string, userID: string) {
-      invalidateUserValidation(userID);
-      const attempts = await drizzleTransaction(database.client)
-        .select({ id: runtimeAttempt.id })
-        .from(runtimeAttempt)
-        .where(eq(runtimeAttempt.workspaceId, workspaceID));
-      const ids = new Set(attempts.map((attempt) => attempt.id));
-      for (const [token, grant] of grants)
-        if (grant.userID === userID && ids.has(grant.attemptID)) revoke(token);
-    },
     async sweep() {
       validationEpoch++;
       validatedUntil.clear();
@@ -509,21 +498,7 @@ export function createProjectAppPreviews(
                     ),
                 ),
               ),
-              or(
-                eq(developmentWorkspace.ownerUserId, userID),
-                exists(
-                  db
-                    .select({ userID: workspaceShare.userId })
-                    .from(workspaceShare)
-                    .where(
-                      and(
-                        eq(workspaceShare.workspaceId, developmentWorkspace.id),
-                        eq(workspaceShare.userId, userID),
-                        isNull(workspaceShare.revokedAt),
-                      ),
-                    ),
-                ),
-              ),
+              eq(developmentWorkspace.ownerUserId, userID),
             ),
           ),
         ),

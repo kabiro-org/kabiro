@@ -1,32 +1,11 @@
-import {
-  and,
-  desc,
-  eq,
-  exists,
-  inArray,
-  isNotNull,
-  isNull,
-  notInArray,
-  sql as query,
-  type SQL,
-} from "drizzle-orm";
-import {
-  type DatabaseTransaction,
-  drizzleTransaction,
-  withCoordinationConnection,
-} from "#db/client";
-import {
-  change as changeTable,
-  deliveryApproval,
-  operation as operationTable,
-  project,
-  stagingPromotion,
-} from "#db/schema";
+import { and, eq, isNull, sql as query, type SQL } from "drizzle-orm";
+import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
+import { change as changeTable, project, type StagingPromotionRecord } from "#db/schema";
 import type { ForgeRepository } from "#forge/contracts";
 import { ForgeAmbiguousWriteError } from "#forge/forge";
 import { forgeRepositoryFromURL } from "#forge/repository";
-import { CommandError } from "../../shared/command-error";
 import { monitoringChangeAuthorityIn } from "../../integrations/monitoring/authority";
+import { CommandError } from "../../shared/command-error";
 import {
   bounded,
   type Database,
@@ -37,35 +16,94 @@ import {
 } from "./controller-projection";
 import { verificationWorkflowPath } from "./verification";
 
-const DELIVERY_PULL_REQUEST_KIND = "delivery.pull_request";
-const DELIVERY_MERGE_KIND = "delivery.merge";
 const DELIVERY_PROMOTION_KIND = "delivery.promotion";
 
-async function updateDeliveryOperation(
+type PullRequestMetaRow = {
+  id: string;
+  state: string;
+  number: number | null;
+  url: string | null;
+};
+
+type MergeMetaRow = {
+  id: string;
+  state: string;
+  commitSha: string;
+  baseSha: string;
+  pullRequestNumber: number | string;
+  approvalId: string;
+};
+
+const delegatedMergeInFlight = new Map<string, Promise<{ headSha: string }>>();
+
+async function withChangeMergeSingleflight(
+  changeID: string,
+  run: () => Promise<{ headSha: string }>,
+): Promise<{ headSha: string }> {
+  const existing = delegatedMergeInFlight.get(changeID);
+  if (existing) return existing;
+  const task = run().finally(() => {
+    if (delegatedMergeInFlight.get(changeID) === task) {
+      delegatedMergeInFlight.delete(changeID);
+    }
+  });
+  delegatedMergeInFlight.set(changeID, task);
+  return task;
+}
+
+async function updateChangeMetaEntry(
   db: DrizzleDB,
-  id: string,
-  kind: string,
-  set: Omit<Partial<typeof operationTable.$inferInsert>, "completedAt"> & {
-    completedAt?: SQL | Date | null;
+  changeID: string,
+  field: "pullRequest" | "merge",
+  entryID: string,
+  patch: Record<string, unknown>,
+  options?: {
+    completedAtNow?: boolean;
+    extraWhere?: SQL;
   },
-  extraWhere?: SQL,
 ) {
+  const timestamps = options?.completedAtNow
+    ? query`jsonb_build_object('completedAt', now()::text, 'updatedAt', now()::text)`
+    : query`jsonb_build_object('updatedAt', now()::text)`;
   await db
-    .update(operationTable)
-    .set({ ...set, updatedAt: query`now()` })
-    .where(and(eq(operationTable.id, id), eq(operationTable.kind, kind), extraWhere));
+    .update(changeTable)
+    .set({
+      meta: query`jsonb_set(
+        ${changeTable.meta},
+        ARRAY[${field}]::text[],
+        (${changeTable.meta}->${field}) || ${JSON.stringify(patch)}::jsonb || ${timestamps}
+      )`,
+    })
+    .where(
+      and(
+        eq(changeTable.id, changeID),
+        query`${changeTable.meta}->${field}->>'id' = ${entryID}::text`,
+        options?.extraWhere,
+      ),
+    );
 }
 
 export async function recoverDeliveryOperations(db: DrizzleDB) {
   await db
-    .update(operationTable)
-    .set({ state: "ambiguous", updatedAt: query`now()` })
-    .where(
-      and(
-        inArray(operationTable.kind, [DELIVERY_PULL_REQUEST_KIND, DELIVERY_MERGE_KIND]),
-        eq(operationTable.state, "executing"),
-      ),
-    );
+    .update(changeTable)
+    .set({
+      meta: query`jsonb_set(
+        ${changeTable.meta},
+        '{pullRequest}',
+        (${changeTable.meta}->'pullRequest') || jsonb_build_object('state', 'ambiguous', 'updatedAt', now()::text)
+      )`,
+    })
+    .where(query`${changeTable.meta}->'pullRequest'->>'state' = 'executing'`);
+  await db
+    .update(changeTable)
+    .set({
+      meta: query`jsonb_set(
+        ${changeTable.meta},
+        '{merge}',
+        (${changeTable.meta}->'merge') || jsonb_build_object('state', 'ambiguous', 'updatedAt', now()::text)
+      )`,
+    })
+    .where(query`${changeTable.meta}->'merge'->>'state' = 'executing'`);
 }
 
 export async function ensurePullRequest(
@@ -79,62 +117,56 @@ export async function ensurePullRequest(
     throw new Error("Project Forge owner is not allowed");
   }
   const selection = {
-    id: operationTable.id,
-    state: operationTable.state,
-    number: query<string | null>`${operationTable.result}->>'number'`,
-    url: query<string | null>`${operationTable.result}->>'url'`,
+    entry: query<PullRequestMetaRow | null>`${changeTable.meta}->'pullRequest'`,
   };
-  const readOperation = () =>
-    db
-      .select(selection)
-      .from(operationTable)
-      .where(
-        and(
-          eq(operationTable.kind, DELIVERY_PULL_REQUEST_KIND),
-          eq(operationTable.scopeType, "change"),
-          eq(operationTable.scopeId, change.id),
-        ),
-      )
-      .limit(1);
-  let operations = await readOperation();
-  if (!operations[0]) {
-    operations = await db
-      .insert(operationTable)
-      .values({
-        id: crypto.randomUUID(),
-        kind: DELIVERY_PULL_REQUEST_KIND,
-        scopeType: "change",
-        scopeId: change.id,
-        idempotencyKey: `${DELIVERY_PULL_REQUEST_KIND}:change:${change.id}:pull-request`,
-        activeKey: `${DELIVERY_PULL_REQUEST_KIND}:${change.id}`,
-        state: "pending",
-        payload: {
-          changeId: change.id,
-          repositoryOwner: repository.owner,
-          repositoryName: repository.name,
-          baseBranch: change.defaultBranch,
-          headBranch: change.branchName,
-          commitSha: change.commitSHA,
-          firstHeadSha: change.commitSHA,
-          title: change.title,
-          body: bounded(change.description, 10_000),
-        },
-        createdBy: change.userID,
+  const readEntry = async () =>
+    (await db.select(selection).from(changeTable).where(eq(changeTable.id, change.id)).limit(1))[0]
+      ?.entry ?? null;
+  let operation = await readEntry();
+  if (!operation) {
+    const initial = {
+      id: crypto.randomUUID(),
+      state: "pending",
+      repositoryOwner: repository.owner,
+      repositoryName: repository.name,
+      baseBranch: change.defaultBranch,
+      headBranch: change.branchName,
+      commitSha: change.commitSHA,
+      firstHeadSha: change.commitSHA,
+      title: change.title,
+      body: bounded(change.description, 10_000),
+      number: null,
+      url: null,
+      error: null,
+      createdBy: change.userID,
+      completedAt: null,
+    };
+    const [inserted] = await db
+      .update(changeTable)
+      .set({
+        meta: query`${changeTable.meta} || jsonb_build_object(
+          'pullRequest',
+          ${JSON.stringify(initial)}::jsonb || jsonb_build_object('createdAt', now()::text, 'updatedAt', now()::text)
+        )`,
       })
-      .onConflictDoNothing({ target: operationTable.idempotencyKey })
+      .where(
+        and(eq(changeTable.id, change.id), query`(${changeTable.meta}->'pullRequest') IS NULL`),
+      )
       .returning(selection);
-    if (!operations[0]) operations = await readOperation();
+    operation = inserted?.entry ?? (await readEntry());
   }
-  const operation = operations[0];
   if (!operation) throw new Error("Pull request intent was not created");
   if (operation.state === "failed") throw new Error("Pull request creation failed");
   if (operation.state !== "succeeded") {
-    await updateDeliveryOperation(
+    await updateChangeMetaEntry(
       db,
+      change.id,
+      "pullRequest",
       operation.id,
-      DELIVERY_PULL_REQUEST_KIND,
       { state: "executing" },
-      inArray(operationTable.state, ["pending", "ambiguous"]),
+      {
+        extraWhere: query`(${changeTable.meta}->'pullRequest'->>'state') IN ('pending', 'ambiguous')`,
+      },
     );
     try {
       const protectedWorkflow = await forge.getFile(
@@ -152,38 +184,48 @@ export async function ensurePullRequest(
         title: change.title,
         body: bounded(change.description, 10_000),
       });
-      await updateDeliveryOperation(
+      await updateChangeMetaEntry(
         db,
+        change.id,
+        "pullRequest",
         operation.id,
-        DELIVERY_PULL_REQUEST_KIND,
         {
           state: "succeeded",
-          activeKey: null,
-          result: { number: pullRequest.number, url: pullRequest.url },
-          completedAt: query`now()`,
+          number: pullRequest.number,
+          url: pullRequest.url,
           error: null,
         },
-        eq(operationTable.state, "executing"),
+        {
+          completedAtNow: true,
+          extraWhere: query`${changeTable.meta}->'pullRequest'->>'state' = 'executing'`,
+        },
       );
       return { repository, pullRequest };
     } catch (cause) {
       const message = failureMessage(cause, "Pull request failed");
       if (cause instanceof ForgeAmbiguousWriteError) {
-        await updateDeliveryOperation(
+        await updateChangeMetaEntry(
           db,
+          change.id,
+          "pullRequest",
           operation.id,
-          DELIVERY_PULL_REQUEST_KIND,
           { state: "ambiguous", error: message },
-          eq(operationTable.state, "executing"),
+          {
+            extraWhere: query`${changeTable.meta}->'pullRequest'->>'state' = 'executing'`,
+          },
         );
         return null;
       }
-      await updateDeliveryOperation(
+      await updateChangeMetaEntry(
         db,
+        change.id,
+        "pullRequest",
         operation.id,
-        DELIVERY_PULL_REQUEST_KIND,
-        { state: "failed", activeKey: null, error: message, completedAt: query`now()` },
-        eq(operationTable.state, "executing"),
+        { state: "failed", error: message },
+        {
+          completedAtNow: true,
+          extraWhere: query`${changeTable.meta}->'pullRequest'->>'state' = 'executing'`,
+        },
       );
       throw cause;
     }
@@ -204,110 +246,105 @@ export async function reconcileMerge(
   change: DeliveryChangeRow,
   repository: ForgeRepository,
 ) {
-  const rows = await db
+  const [row] = await db
     .select({
-      id: operationTable.id,
-      state: operationTable.state,
-      commitSHA: query<string>`${operationTable.payload}->>'commitSha'`,
-      baseSHA: query<string>`${operationTable.payload}->>'baseSha'`,
-      pullRequestNumber: query<string>`${operationTable.payload}->>'pullRequestNumber'`,
-      monitoringIncidentID: deliveryApproval.monitoringIncidentId,
+      merge: query<MergeMetaRow | null>`${changeTable.meta}->'merge'`,
+      deliveryApprovals: changeTable.deliveryApprovals,
     })
-    .from(operationTable)
-    .innerJoin(
-      deliveryApproval,
-      eq(
-        query<string>`${deliveryApproval.id}::text`,
-        query<string>`${operationTable.payload}->>'approvalId'`,
-      ),
-    )
-    .where(
-      and(
-        eq(operationTable.kind, DELIVERY_MERGE_KIND),
-        eq(operationTable.scopeType, "change"),
-        eq(operationTable.scopeId, change.id),
-      ),
-    )
-    .orderBy(
-      desc(query<boolean>`${operationTable.state}<>'failed'`),
-      desc(operationTable.createdAt),
-      desc(operationTable.id),
-    )
+    .from(changeTable)
+    .where(eq(changeTable.id, change.id))
     .limit(1);
-  const operation = rows[0];
+  const merge = row?.merge ?? null;
+  const matchedApproval = merge
+    ? row?.deliveryApprovals.find((a) => a.id === merge.approvalId)
+    : undefined;
+  const operation =
+    merge && matchedApproval
+      ? {
+          id: merge.id,
+          state: merge.state,
+          commitSHA: merge.commitSha,
+          baseSHA: merge.baseSha,
+          pullRequestNumber: String(merge.pullRequestNumber),
+          monitoringIncidentID: matchedApproval.monitoringIncidentId,
+        }
+      : undefined;
   if (!operation || operation.state === "failed") return;
   const ensurePromotion = async (transaction: DatabaseTransaction) => {
     // Imported Projects need not have opened Main Preview before their first
     // Delivery. Initialize only its empty selection, never replace an
     // existing Preview, and persist the Promotion before starting compute.
     const tx = drizzleTransaction(transaction);
-    const confirmedMerge = and(
-      eq(operationTable.id, operation.id),
-      eq(operationTable.kind, DELIVERY_MERGE_KIND),
-      eq(operationTable.state, "succeeded"),
-    );
-    await tx
-      .update(project)
-      .set({
-        stagingPreview: {
-          state: "pending",
-          revision: operation.commitSHA,
-          runtimeAttemptId: null,
-        },
-        updatedAt: query`now()`,
-      })
+    const [confirmed] = await tx
+      .select({ id: changeTable.id })
+      .from(changeTable)
       .where(
         and(
-          eq(project.id, change.projectID),
-          isNull(project.stagingPreview),
-          exists(tx.select({ id: operationTable.id }).from(operationTable).where(confirmedMerge)),
+          eq(changeTable.id, change.id),
+          query`${changeTable.meta}->'merge'->>'id' = ${operation.id}::text`,
+          query`${changeTable.meta}->'merge'->>'state' = 'succeeded'`,
         ),
       );
-    await tx
-      .insert(stagingPromotion)
-      .select(
-        tx
-          .select({
-            id: query<string>`${crypto.randomUUID()}::uuid`.as("id"),
-            changeId: query<string>`${change.id}::uuid`.as("change_id"),
-            projectId: query<string>`${change.projectID}::uuid`.as("project_id"),
-            ordinal: query<number>`1`.as("ordinal"),
-            commitSha: query<string>`${operation.commitSHA}::text`.as("commit_sha"),
-            previousRuntimeAttemptId: query<
-              string | null
-            >`(${project.stagingPreview}->>'runtimeAttemptId')::uuid`.as(
-              "previous_runtime_attempt_id",
-            ),
-            replacementRuntimeAttemptId: query<null>`NULL::uuid`.as(
-              "replacement_runtime_attempt_id",
-            ),
-            supersedesId: query<null>`NULL::uuid`.as("supersedes_id"),
-            retryCommandId: query<null>`NULL::uuid`.as("retry_command_id"),
-            state: query<string>`'pending'::text`.as("state"),
-            lastError: query<null>`NULL::text`.as("last_error"),
-            activeKey: query<string>`${`${DELIVERY_PROMOTION_KIND}:${change.projectID}`}::text`.as(
-              "active_key",
-            ),
-            idempotencyKey: query<string>`${`${DELIVERY_PROMOTION_KIND}:${change.id}:1`}::text`.as(
-              "idempotency_key",
-            ),
-            createdBy: query<string>`${change.userID}::uuid`.as("created_by"),
-            requestedAt: query<Date>`now()`.as("requested_at"),
-            updatedAt: query<Date>`now()`.as("updated_at"),
-            completedAt: query<null>`NULL::timestamptz`.as("completed_at"),
-          })
-          .from(project)
-          .where(
-            and(
-              eq(project.id, change.projectID),
-              isNotNull(project.stagingPreview),
-              exists(
-                tx.select({ id: operationTable.id }).from(operationTable).where(confirmedMerge),
-              ),
-            ),
-          ),
+    if (!confirmed) return;
+    const [projectRow] = await tx
+      .select({ stagingPreview: project.stagingPreview })
+      .from(project)
+      .where(eq(project.id, change.projectID))
+      .for("no key update");
+    if (!projectRow) return;
+    let stagingPreview = projectRow.stagingPreview;
+    if (!stagingPreview) {
+      stagingPreview = {
+        state: "pending",
+        revision: operation.commitSHA,
+        runtimeAttemptId: null,
+      };
+      await tx
+        .update(project)
+        .set({ stagingPreview, updatedAt: query`now()` })
+        .where(and(eq(project.id, change.projectID), isNull(project.stagingPreview)));
+    }
+    const activeKey = `${DELIVERY_PROMOTION_KIND}:${change.projectID}`;
+    const idempotencyKey = `${DELIVERY_PROMOTION_KIND}:${change.id}:1`;
+    const [conflict] = await tx
+      .select({ id: changeTable.id })
+      .from(changeTable)
+      .where(
+        and(
+          eq(changeTable.projectId, change.projectID),
+          query`EXISTS (
+            SELECT 1 FROM jsonb_array_elements(${changeTable.stagingPromotions}) AS el
+            WHERE el->>'activeKey' = ${activeKey}
+               OR (${changeTable.id} = ${change.id} AND ((el->>'ordinal')::integer = 1 OR el->>'idempotencyKey' = ${idempotencyKey}))
+          )`,
+        ),
       )
-      .onConflictDoNothing();
+      .limit(1);
+    if (conflict) return;
+    const now = new Date().toISOString();
+    const record: StagingPromotionRecord = {
+      id: crypto.randomUUID(),
+      ordinal: 1,
+      commitSha: operation.commitSHA,
+      previousRuntimeAttemptId: stagingPreview.runtimeAttemptId ?? null,
+      replacementRuntimeAttemptId: null,
+      supersedesId: null,
+      retryCommandId: null,
+      state: "pending",
+      lastError: null,
+      activeKey,
+      idempotencyKey,
+      createdBy: change.userID,
+      requestedAt: now,
+      updatedAt: now,
+      completedAt: null,
+    };
+    await tx
+      .update(changeTable)
+      .set({
+        stagingPromotions: query`${changeTable.stagingPromotions} || ${JSON.stringify([record])}::jsonb`,
+      })
+      .where(eq(changeTable.id, change.id));
   };
   if (operation.state === "succeeded") {
     // Continue the confirmed outcome without repeating its external merge.
@@ -331,47 +368,63 @@ export async function reconcileMerge(
     if (outcomeUnknown) {
       // A later default-branch commit cannot prove whether the earlier
       // merge happened. Keep the Project fenced rather than replaying it.
-      await updateDeliveryOperation(
+      await updateChangeMetaEntry(
         db,
+        change.id,
+        "merge",
         operation.id,
-        DELIVERY_MERGE_KIND,
         {
           state: "ambiguous",
           error: "Default branch moved before the earlier merge outcome was confirmed",
           completedAt: null,
         },
-        inArray(operationTable.state, ["executing", "ambiguous"]),
+        {
+          extraWhere: query`(${changeTable.meta}->'merge'->>'state') IN ('executing', 'ambiguous')`,
+        },
       );
       return;
     }
-    await updateDeliveryOperation(
-      db,
-      operation.id,
-      DELIVERY_MERGE_KIND,
-      {
-        state: "failed",
-        activeKey: null,
-        error: "Delivery gate moved before merge",
-        completedAt: query`now()`,
-      },
-      notInArray(operationTable.state, ["succeeded", "failed"]),
-    );
-    await db
-      .update(changeTable)
-      .set({
-        state: "active",
-        failure: "Delivery basis changed before merge",
-        version: query`${changeTable.version}+1`,
-      })
-      .where(and(eq(changeTable.id, change.id), eq(changeTable.state, "delivering")));
+    await database.client.begin(async (transaction) => {
+      const tx = drizzleTransaction(transaction);
+      await tx
+        .select({ id: changeTable.id })
+        .from(changeTable)
+        .where(eq(changeTable.id, change.id))
+        .for("update");
+      await updateChangeMetaEntry(
+        tx,
+        change.id,
+        "merge",
+        operation.id,
+        {
+          state: "failed",
+          error: "Delivery gate moved before merge",
+        },
+        {
+          completedAtNow: true,
+          extraWhere: query`(${changeTable.meta}->'merge'->>'state') NOT IN ('succeeded', 'failed')`,
+        },
+      );
+      await tx
+        .update(changeTable)
+        .set({
+          state: "active",
+          failure: "Delivery basis changed before merge",
+          version: query`${changeTable.version}+1`,
+        })
+        .where(and(eq(changeTable.id, change.id), eq(changeTable.state, "delivering")));
+    });
     return;
   }
-  await updateDeliveryOperation(
+  await updateChangeMetaEntry(
     db,
+    change.id,
+    "merge",
     operation.id,
-    DELIVERY_MERGE_KIND,
     { state: "executing" },
-    inArray(operationTable.state, ["pending", "ambiguous"]),
+    {
+      extraWhere: query`(${changeTable.meta}->'merge'->>'state') IN ('pending', 'ambiguous')`,
+    },
   );
   try {
     const pullRequestNumber = operation.pullRequestNumber;
@@ -386,10 +439,11 @@ export async function reconcileMerge(
       );
     }
     async function delegatedMerge() {
-      return withCoordinationConnection(database, (coordination) =>
-        coordination.begin(async (sql) => {
-          // Revocation and this irreversible command serialize on the
-          // same authority rows, without holding the application pool.
+      return withChangeMergeSingleflight(change.id, async () => {
+        // Recheck delegated authority in a short locked transaction before
+        // issuing the external fast-forward merge, without holding a DB
+        // connection across the Forgejo HTTP call.
+        await database.client.begin(async (sql) => {
           await drizzleTransaction(sql)
             .select({ id: changeTable.id })
             .from(changeTable)
@@ -397,9 +451,9 @@ export async function reconcileMerge(
             .for("update");
           if (monitoringIncidentID)
             await monitoringChangeAuthorityIn(database, sql, change.id, monitoringIncidentID);
-          return performMerge();
-        }),
-      );
+        });
+        return performMerge();
+      });
     }
     const merged =
       base.headSha === operation.commitSHA
@@ -409,13 +463,29 @@ export async function reconcileMerge(
           : await performMerge();
     await database.client.begin(async (transaction) => {
       const tx = drizzleTransaction(transaction);
-      await updateDeliveryOperation(tx, operation.id, DELIVERY_MERGE_KIND, {
-        state: "succeeded",
-        activeKey: null,
-        result: { mergeSha: merged.headSha },
-        completedAt: query`now()`,
-        error: null,
-      });
+      // Lock project before change to match promotion.ts lock order.
+      await tx
+        .select({ id: project.id })
+        .from(project)
+        .where(eq(project.id, change.projectID))
+        .for("no key update");
+      await tx
+        .select({ id: changeTable.id })
+        .from(changeTable)
+        .where(eq(changeTable.id, change.id))
+        .for("update");
+      await updateChangeMetaEntry(
+        tx,
+        change.id,
+        "merge",
+        operation.id,
+        {
+          state: "succeeded",
+          mergeSha: merged.headSha,
+          error: null,
+        },
+        { completedAtNow: true },
+      );
       await ensurePromotion(transaction);
       await tx
         .update(changeTable)
@@ -429,20 +499,32 @@ export async function reconcileMerge(
   } catch (cause) {
     const message = failureMessage(cause, "Merge failed");
     if (cause instanceof CommandError && operation.monitoringIncidentID && !outcomeUnknown) {
-      await updateDeliveryOperation(
-        db,
-        operation.id,
-        DELIVERY_MERGE_KIND,
-        { state: "failed", activeKey: null, error: message, completedAt: query`now()` },
-        eq(operationTable.state, "executing"),
-      );
-      await db
-        .update(changeTable)
-        .set({ state: "active", failure: message, version: query`${changeTable.version}+1` })
-        .where(and(eq(changeTable.id, change.id), eq(changeTable.state, "delivering")));
+      await database.client.begin(async (transaction) => {
+        const tx = drizzleTransaction(transaction);
+        await tx
+          .select({ id: changeTable.id })
+          .from(changeTable)
+          .where(eq(changeTable.id, change.id))
+          .for("update");
+        await updateChangeMetaEntry(
+          tx,
+          change.id,
+          "merge",
+          operation.id,
+          { state: "failed", error: message },
+          {
+            completedAtNow: true,
+            extraWhere: query`${changeTable.meta}->'merge'->>'state' = 'executing'`,
+          },
+        );
+        await tx
+          .update(changeTable)
+          .set({ state: "active", failure: message, version: query`${changeTable.version}+1` })
+          .where(and(eq(changeTable.id, change.id), eq(changeTable.state, "delivering")));
+      });
       return;
     }
-    await updateDeliveryOperation(db, operation.id, DELIVERY_MERGE_KIND, {
+    await updateChangeMetaEntry(db, change.id, "merge", operation.id, {
       state: "ambiguous",
       error: message,
       completedAt: null,

@@ -1,18 +1,22 @@
 import { isDeepStrictEqual } from "node:util";
-import { and, asc, desc, eq, inArray, isNull, sql as query } from "drizzle-orm";
 import {
-  type createDatabase,
-  type DatabaseTransaction,
-  drizzleTransaction,
-  withAdvisoryLock,
-} from "#db/client";
+  and,
+  asc,
+  desc,
+  eq,
+  inArray,
+  isNotNull,
+  isNull,
+  notInArray,
+  or,
+  sql as query,
+} from "drizzle-orm";
+import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import {
   agentTurn,
   change,
-  changeCommitOperation,
   developmentWorkspace,
   modelConnectionVersion,
-  operation as operationTable,
   project as projectModel,
   runtimeAttempt,
   substrateProvision,
@@ -54,8 +58,8 @@ import {
   declaredAppName,
   type FrozenProjectTemplate,
   loadValidatedStartupConfiguration,
-  previousCrashedOomResources,
   type ProjectConfigurationReader,
+  previousCrashedOomResources,
   provisionAndPrepareBoundResources,
   readProjectEnvironmentIn,
   readProvisionResources,
@@ -84,6 +88,7 @@ import {
   substrateUnsettledBootstrapIn,
   substrateWorkspaceGrantIn,
   substrateWorkspaceRevisionIn,
+  withRuntimeSingleflight,
 } from "./substrate-grant";
 
 export {
@@ -109,8 +114,6 @@ type WorkspaceProvision = BoundNativeProvisioningFacts & {
     templateSHA256: string;
     environment: { version: number; secretKey: string | null };
     systemContract: SystemContract | null;
-    initialWriterEpoch?: number;
-    initialReadOnly?: boolean;
   };
 };
 
@@ -397,31 +400,11 @@ async function loadApprovedTicketBranch(
   const [ticket] = await db
     .select({
       id: change.ticketId,
-      revision: query<string>`coalesce((${db
-        .select({ sha: changeCommitOperation.commitSha })
-        .from(changeCommitOperation)
-        .where(
-          and(
-            eq(changeCommitOperation.changeId, change.id),
-            eq(changeCommitOperation.state, "succeeded"),
-          ),
-        )
-        .orderBy(desc(changeCommitOperation.sequence))
-        .limit(1)}), ${change.baseSha})`,
+      revision: query<string>`coalesce(${change.headSha}, ${change.baseSha})`,
       branch: change.branchName,
-      writerEpoch: change.writerEpoch,
-      writerState: change.writerState,
     })
     .from(change)
     .innerJoin(ticketModel, eq(ticketModel.id, change.ticketId))
-    .innerJoin(
-      operationTable,
-      and(
-        eq(operationTable.kind, "delivery.branch_create"),
-        eq(operationTable.scopeType, "change"),
-        eq(operationTable.scopeId, query<string>`${change.id}::text`),
-      ),
-    )
     .where(
       and(
         eq(change.id, changeID),
@@ -429,8 +412,11 @@ async function loadApprovedTicketBranch(
         inArray(change.state, ["starting", "active", "failed"]),
         isNull(change.cancelRequestedAt),
         isNull(ticketModel.trashedAt),
-        eq(operationTable.state, "succeeded"),
-        eq(query<string | null>`${operationTable.result}->>'observedHeadSha'`, change.baseSha),
+        query`${change.meta}->'branchCreate'->>'state' = 'succeeded'`,
+        eq(
+          query<string | null>`${change.meta}->'branchCreate'->>'observedHeadSha'`,
+          change.baseSha,
+        ),
       ),
     );
   if (!ticket) throw new CommandError("conflict", "Approved Ticket branch is not ready");
@@ -534,7 +520,7 @@ async function prepareWorkspaceProvisionPlan(options: {
     config,
   );
   const connectorURL = new URL(config.connectorURL);
-  const publicOriginURL = new URL(process.env["KABIRO_BASE_URL"] || `https://${connectorURL.host}`);
+  const publicOriginURL = new URL(config.publicOrigin ?? `https://${connectorURL.host}`);
   const origins =
     systemContract === null
       ? undefined
@@ -560,10 +546,6 @@ async function prepareWorkspaceProvisionPlan(options: {
     })),
     runtimeAgentProcess(agent),
   ];
-  const initialWriterEpoch =
-    prior?.intent.initialWriterEpoch ?? (ticket ? Number(ticket.writerEpoch) : undefined);
-  const initialReadOnly =
-    prior?.intent.initialReadOnly ?? (ticket ? ticket.writerState !== "human" : undefined);
   const template = renderBoundSubstrateTemplate({
     config,
     secret: options.secret,
@@ -579,8 +561,6 @@ async function prepareWorkspaceProvisionPlan(options: {
     sourceWorkspaceID: workspaceID,
     branch,
     ...(agent.browserToolsImage ? { browserToolsImage: agent.browserToolsImage } : {}),
-    ...(initialWriterEpoch !== undefined ? { initialWriterEpoch } : {}),
-    ...(initialReadOnly !== undefined ? { initialReadOnly } : {}),
   });
   const intent: WorkspaceProvision["intent"] = {
     configuration: config,
@@ -592,8 +572,6 @@ async function prepareWorkspaceProvisionPlan(options: {
     templateSHA256: substrateTemplateSHA256(template),
     environment,
     systemContract,
-    ...(initialWriterEpoch !== undefined ? { initialWriterEpoch } : {}),
-    ...(initialReadOnly !== undefined ? { initialReadOnly } : {}),
   };
   await sql.begin(async (tx) => {
     const transaction = drizzleTransaction(tx);
@@ -747,7 +725,8 @@ export function createSubstrateWorkspaces(
     recordStart: ((sql: DatabaseTransaction, workspaceID: string) => Promise<void>) | undefined,
     sourceOnly: boolean,
   ) {
-    return withAdvisoryLock(database, `runtime:${workspaceID}`, async (sql) => {
+    return withRuntimeSingleflight(`runtime:${workspaceID}`, async () => {
+      const sql = database.client;
       const phase = await classifyWorkspaceProvisionPhase({
         database,
         sql,
@@ -878,7 +857,21 @@ export function createSubstrateWorkspaces(
             eq(substrateProvision.generation, runtimeAttempt.generation),
           ),
         )
-        .where(eq(runtimeAttempt.projectId, config.projectID))
+        .where(
+          and(
+            eq(runtimeAttempt.projectId, config.projectID),
+            isNull(runtimeAttempt.deletedAt),
+            or(
+              notInArray(runtimeAttempt.state, ["stopped", "failed"]),
+              isNotNull(runtimeAttempt.deleteIntendedAt),
+              and(
+                eq(runtimeAttempt.state, "failed"),
+                isNull(runtimeAttempt.readyAt),
+                isNotNull(runtimeAttempt.failure),
+              ),
+            ),
+          ),
+        )
         .orderBy(runtimeAttempt.createdAt, runtimeAttempt.id);
       for (const attempt of attempts) {
         try {

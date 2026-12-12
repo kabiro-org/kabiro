@@ -1,11 +1,5 @@
-import { createMemo, createSignal, For, Show } from "solid-js";
-import {
-  buildMastraWiringPrompt,
-  evaluateMastraIntegrationStatus,
-  MASTRA_CHANNEL_CATALOG,
-  type ProjectAgentCapabilities,
-  requiredPackagesForVoice,
-} from "#domain/project-agents";
+import { createSignal, For, Show } from "solid-js";
+import type { ProjectAgentCapabilities } from "#domain/project-agents";
 import { t } from "../../app/i18n/client";
 import { createLiveQuery } from "../../app/realtime/reads";
 import { Button } from "../../app/ui/button";
@@ -19,12 +13,6 @@ import {
 import { serverCall } from "../../platform/server-functions/result";
 import { errorText } from "./agent-detail-helpers";
 
-type PendingWiringItem = {
-  label: string;
-  packages: readonly string[];
-  prompt: string;
-};
-
 export interface AgentSessionActionProps {
   projectID: string;
   space?: "agents" | "system" | undefined;
@@ -34,6 +22,7 @@ export interface AgentSessionActionProps {
   mastraRoot: string;
   hasMastraInRepo: boolean;
   canPublishToRepo: boolean;
+  hasDraftChanges?: boolean | undefined;
   publishing: boolean;
   capabilities: ProjectAgentCapabilities;
   installedMastraPackages: readonly string[];
@@ -41,8 +30,6 @@ export interface AgentSessionActionProps {
   evalSummary?: { passed: number; total: number } | undefined;
   onPublishFastPath: () => Promise<void>;
   onOpenIntegrate: () => void;
-  onBuildInSession?: ((input: { title: string; prompt: string }) => void) | undefined;
-  onRequestDevSync?: ((input: { title: string; description: string }) => void) | undefined;
   onViewOrchestrator?: (() => void) | undefined;
   onOpenTicket?: ((ticketID: string) => void) | undefined;
 }
@@ -77,94 +64,6 @@ export function AgentSessionAction(props: AgentSessionActionProps) {
   const hasCodingError = () => Boolean(codingQuery.error());
   const dirtyFiles = () => codingQuery.data()?.dirtyFiles ?? [];
 
-  const pendingWiring = createMemo<PendingWiringItem[]>(() => {
-    const items: PendingWiringItem[] = [];
-    const caps = props.capabilities;
-    const enabledMcps = caps.mcpServers.filter((s) => s.enabled);
-    if (enabledMcps.length > 0) {
-      const status = evaluateMastraIntegrationStatus({
-        installedPackages: props.installedMastraPackages,
-        configuredEnvKeys: props.configuredEnvKeys,
-        requiredPackages: ["@mastra/mcp"],
-        requiredEnvVars: [],
-      });
-      if (status.status === "needs-package") {
-        items.push({
-          label: `MCP (${enabledMcps.map((m) => m.name).join(", ")})`,
-          packages: status.missingPackages,
-          prompt: buildMastraWiringPrompt({
-            kind: "mcp",
-            agentName: props.agentName,
-            agentSlug: props.agentSlug,
-            mastraRoot: props.mastraRoot,
-            capabilities: caps,
-          }),
-        });
-      }
-    }
-    if (caps.voice && caps.voice.mode !== "off") {
-      const req = requiredPackagesForVoice(caps.voice);
-      const status = evaluateMastraIntegrationStatus({
-        installedPackages: props.installedMastraPackages,
-        configuredEnvKeys: props.configuredEnvKeys,
-        requiredPackages: req.packages,
-        requiredEnvVars: [],
-      });
-      if (status.status === "needs-package") {
-        items.push({
-          label: "Voice",
-          packages: status.missingPackages,
-          prompt: buildMastraWiringPrompt({
-            kind: "voice",
-            agentName: props.agentName,
-            agentSlug: props.agentSlug,
-            mastraRoot: props.mastraRoot,
-            capabilities: caps,
-          }),
-        });
-      }
-    }
-    for (const ch of caps.channels.filter((c) => c.enabled)) {
-      const meta = MASTRA_CHANNEL_CATALOG.find((c) => c.kind === ch.kind);
-      if (!meta?.mastraPackage) continue;
-      const status = evaluateMastraIntegrationStatus({
-        installedPackages: props.installedMastraPackages,
-        configuredEnvKeys: props.configuredEnvKeys,
-        requiredPackages: [meta.mastraPackage],
-        requiredEnvVars: [],
-      });
-      if (status.status === "needs-package") {
-        items.push({
-          label: meta.label,
-          packages: status.missingPackages,
-          prompt: buildMastraWiringPrompt({
-            kind: "channel",
-            agentName: props.agentName,
-            agentSlug: props.agentSlug,
-            mastraRoot: props.mastraRoot,
-            capabilities: caps,
-            channelKind: ch.kind,
-          }),
-        });
-      }
-    }
-    return items;
-  });
-
-  function applyPendingWiring() {
-    const items = pendingWiring();
-    if (items.length === 0 || !props.onBuildInSession) return;
-    const combinedPrompt = [
-      `Wire ${items.length} pending integration(s) for agent **${props.agentName}** in \`${props.mastraRoot}\`:`,
-      ...items.map((item, idx) => `\n${idx + 1}. **${item.label}**\n${item.prompt}`),
-      "\nRun typecheck and unit tests after wiring so this session branch is ready for review.",
-    ].join("\n");
-    props.onBuildInSession({
-      title: `Wire ${items.map((i) => i.label).join(" + ")} for ${props.agentName}`,
-      prompt: combinedPrompt,
-    });
-  }
-
   async function handleSubmitForReview() {
     const workspaceID = props.personalWorkspaceID;
     if (!workspaceID || shipping()) return;
@@ -189,22 +88,7 @@ export function AgentSessionAction(props: AgentSessionActionProps) {
     }
   }
 
-  function requestContributorDevSync() {
-    const items = pendingWiring();
-    if (items.length === 0 || !props.onRequestDevSync) return;
-    props.onRequestDevSync({
-      title: `Wire ${items.map((i) => i.label).join(" + ")} for ${props.agentName}`,
-      description: [
-        `Contributor requested wiring ${items.length} integration(s) for agent **${props.agentName}** (\`${props.mastraRoot}\`):`,
-        "",
-        ...items.map((i) => `- **${i.label}** (packages: \`${i.packages.join("`, `")}\`)`),
-        "",
-        "### Verification",
-        "- Install required Mastra packages and wire into repository",
-        "- Run `typecheck`, unit tests, and agent evals before PR review",
-      ].join("\n"),
-    });
-  }
+  const showDraftPublish = () => props.hasDraftChanges !== false;
 
   return (
     <Show
@@ -254,65 +138,30 @@ export function AgentSessionAction(props: AgentSessionActionProps) {
             when={dirtyFiles().length > 0 && Boolean(props.personalWorkspaceID)}
             fallback={
               <Show
-                when={
-                  pendingWiring().length > 0 &&
-                  (Boolean(props.onBuildInSession && props.personalWorkspaceID) ||
-                    Boolean(props.onRequestDevSync))
-                }
+                when={props.hasMastraInRepo}
                 fallback={
-                  <Show
-                    when={props.hasMastraInRepo}
-                    fallback={
-                      <Button
-                        type="button"
-                        class="primary-button h-7.5 px-3 text-xs"
-                        onClick={props.onOpenIntegrate}
-                      >
-                        <Icon name="agent" />
-                        <span>{t("desktop.agentsIntegrateButton")}</span>
-                      </Button>
-                    }
-                  >
-                    <Show when={props.canPublishToRepo}>
-                      <Button
-                        type="button"
-                        class="primary-button h-7.5 px-3 text-xs"
-                        disabled={props.publishing}
-                        onClick={() => void props.onPublishFastPath()}
-                      >
-                        <Icon name="external" />
-                        <span>
-                          {props.publishing
-                            ? t("desktop.agentsPublishing")
-                            : t("desktop.agentsPublishToRepo")}
-                        </span>
-                      </Button>
-                    </Show>
-                  </Show>
-                }
-              >
-                <Show
-                  when={Boolean(props.personalWorkspaceID && props.onBuildInSession)}
-                  fallback={
-                    <Button
-                      type="button"
-                      class="primary-button h-7.5 px-3 text-xs"
-                      onClick={requestContributorDevSync}
-                    >
-                      <Icon name="agent" />
-                      <span>Request dev sync ({pendingWiring().length})</span>
-                    </Button>
-                  }
-                >
                   <Button
                     type="button"
                     class="primary-button h-7.5 px-3 text-xs"
-                    onClick={applyPendingWiring}
+                    onClick={props.onOpenIntegrate}
                   >
                     <Icon name="agent" />
+                    <span>{t("desktop.agentsIntegrateButton")}</span>
+                  </Button>
+                }
+              >
+                <Show when={props.canPublishToRepo && showDraftPublish()}>
+                  <Button
+                    type="button"
+                    class="primary-button h-7.5 px-3 text-xs"
+                    disabled={props.publishing}
+                    onClick={() => void props.onPublishFastPath()}
+                  >
+                    <Icon name="external" />
                     <span>
-                      Apply {pendingWiring().length}{" "}
-                      {pendingWiring().length === 1 ? "change" : "changes"}
+                      {props.publishing
+                        ? t("desktop.agentsPublishing")
+                        : t("desktop.agentsPublishToRepo")}
                     </span>
                   </Button>
                 </Show>

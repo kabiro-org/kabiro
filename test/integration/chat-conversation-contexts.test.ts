@@ -8,7 +8,6 @@ import {
 } from "../../apps/kabiro/src/agents/conversations/store";
 import { createProjectAgentController } from "../../apps/kabiro/src/agents/orchestrator/controller";
 import { persistProjectOutput } from "../../apps/kabiro/src/agents/orchestrator/turn-publication";
-import { claimAgentWriterIn } from "../../apps/kabiro/src/platform/access/change-writer";
 import { buildModelID, fixture } from "../fixtures/change-agent-turns";
 import { fixtureValue } from "../fixtures/value";
 
@@ -221,7 +220,6 @@ test("the first Build creates its shared conversation before parallel research c
     const store = createAgentTurnStore(owned.database);
     const coding = await store.claimPending(build.turn.id);
     if (!coding?.ownerToken) throw new Error("Owned Coding lease missing");
-    await owned.writers.prepareAgent(owned.changeID, coding.id);
     const context = await createProjectAgentController(owned.database).newConversation(
       owned.projectID,
       owned.ticketID,
@@ -251,7 +249,6 @@ test("the first Build creates its shared conversation before parallel research c
           store.validateExecution(research.id, research.ownerToken),
         ]),
       ).toEqual([true, true]);
-    expect((await owned.writers.status(owned.changeID, owned.userID)).actor?.kind).toBe("agent");
     expect(owned.requests()).toBe(0);
   });
 });
@@ -276,7 +273,6 @@ test("adding conversations cannot invalidate an already admitted unversioned Cod
         modelId: buildModelID,
         conversationVersion: null,
       },
-      (sql, record) => claimAgentWriterIn(sql, owned.changeID, record.id, owned.userID),
     );
     const owner = await store.claimPending(admitted.turn.id);
     if (!owner?.ownerToken) throw new Error("Owned retained lease missing");

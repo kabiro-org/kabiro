@@ -33,12 +33,12 @@ type nativeSourceService struct {
 	http.Handler
 }
 
-func startNativeSource(ctx context.Context, workspaceID string, generation, writerEpoch uint64, readOnly bool, directory string, failed context.CancelFunc) (*nativeSourceService, func(), error) {
+func startNativeSource(ctx context.Context, workspaceID string, generation uint64, directory string, failed context.CancelFunc) (*nativeSourceService, func(), error) {
 	var token [32]byte
 	if _, err := rand.Read(token[:]); err != nil {
 		return nil, nil, errors.New("native Source identity is unavailable")
 	}
-	access := workspacefiles.Access{WorkspaceID: workspaceID, ServiceID: "source-" + strings.ReplaceAll(workspaceID, "-", ""), Epoch: generation, Token: hex.EncodeToString(token[:]), WriterEpoch: writerEpoch, ReadOnly: readOnly}
+	access := workspacefiles.Access{WorkspaceID: workspaceID, ServiceID: "source-" + strings.ReplaceAll(workspaceID, "-", ""), Epoch: generation, Token: hex.EncodeToString(token[:])}
 	info, err := os.Lstat(directory)
 	var owner *syscall.Stat_t
 	known := false
@@ -173,7 +173,7 @@ func RunSubstrateSource(ctx context.Context) error {
 	var access workspacefiles.Access
 	decoder := json.NewDecoder(io.LimitReader(os.Stdin, 8193))
 	decoder.DisallowUnknownFields()
-	if decoder.Decode(&access) != nil || decoder.Decode(new(any)) != io.EOF || access.WriterEpoch == 0 {
+	if decoder.Decode(&access) != nil || decoder.Decode(new(any)) != io.EOF {
 		return errors.New("native Source assignment is invalid")
 	}
 	file := os.NewFile(3, "native-source-listener")

@@ -1164,6 +1164,63 @@ test("Hub status observer: retries terminal/readiness safely, cancels on revoke,
   await Promise.all([t1, t2, t3]);
 });
 
+test("Hub status observer: bounds retries with exponential backoff and disposeAttempt wakes waiters", async () => {
+  const scheduledDelays: number[] = [];
+  const callbacks: Array<() => void> = [];
+  let calls = 0;
+  const timerSpy = spyOn(globalThis, "setTimeout").mockImplementation(((
+    fn: () => void,
+    ms?: number,
+  ) => {
+    scheduledDelays.push(ms ?? 0);
+    callbacks.push(fn);
+    return { unref() {} } as unknown as Timer;
+  }) as unknown as typeof setTimeout);
+  const errorSpy = spyOn(console, "error").mockImplementation(() => {});
+  try {
+    await withHub(
+      {
+        p: true,
+        actor: "",
+        onStatus: async () => {
+          calls++;
+          throw new Error("db down");
+        },
+      },
+      async (f) => {
+        f.status(f.parent, "stopped");
+        // Drain up to 15 iterations to ensure retries terminate after 10 retries.
+        for (let i = 0; i < 15; i++) {
+          await Promise.resolve();
+          await Promise.resolve();
+          const next = callbacks.shift();
+          if (!next) break;
+          next();
+        }
+        expect(calls).toBe(11);
+        expect(scheduledDelays).toEqual([
+          1_000, 2_000, 4_000, 8_000, 16_000, 30_000, 30_000, 30_000, 30_000, 30_000,
+        ]);
+      },
+    );
+  } finally {
+    timerSpy.mockRestore();
+    errorSpy.mockRestore();
+  }
+
+  await withHub({ p: true, c: true }, async (f) => {
+    let woken = false;
+    const waiter = f.hub.waitForUpdate("attempt", 60_000).then(() => {
+      woken = true;
+    });
+    f.hub.revoke("attempt");
+    await waiter;
+    expect(woken).toBe(true);
+    expect(f.hub.connected("attempt")).toBe(false);
+    expect(f.hub.processes("attempt")).toEqual([]);
+  });
+});
+
 test("Idle admission: commands, terminals, freshness, quiet/IDE grace, and HTTP read vs write", async () => {
   await withHub({ p: true, c: true }, (f) => {
     f.helloC([], { terminalCount: 0, terminalBusy: 0, terminalRevision: 1, commandCount: 1 });

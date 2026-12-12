@@ -368,13 +368,7 @@ if (process.argv.includes("--serve")) {
           })
           .parse(JSON.parse(Buffer.from(frame.data, "base64").toString()));
         const [owner] = path
-          ? await database.client<
-              {
-                attemptID: string;
-                epoch: number;
-                state: string;
-              }[]
-            >`SELECT attempt.id AS "attemptID",writer.writer_epoch::float8 AS epoch,writer.writer_state AS state
+          ? await database.client<{ attemptID: string }[]>`SELECT attempt.id AS "attemptID"
           FROM kabiro.development_workspace workspace JOIN kabiro.runtime_attempt attempt
             ON attempt.workspace_id=workspace.id
           JOIN kabiro.change writer ON writer.id=workspace.change_id
@@ -384,10 +378,7 @@ if (process.argv.includes("--serve")) {
             AND attempt.state='ready' AND attempt.stop_intended_at IS NULL
             AND attempt.delete_intended_at IS NULL AND attempt.deleted_at IS NULL`
           : [];
-        const confirmed =
-          !!owner &&
-          body.writerEpoch === owner.epoch &&
-          body.writable === (owner.state === "human");
+        const confirmed = Boolean(owner);
         if (confirmed && owner && path?.[1])
           sourceFences.push({ attemptID: owner.attemptID, workspaceID: path[1], ...body });
         socket.send(

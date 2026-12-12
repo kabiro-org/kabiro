@@ -11,7 +11,6 @@ import {
   observeActorRPCIn,
 } from "../../apps/kabiro/src/coding/runtime/substrate-exec-actor";
 import { createWorkspaceLifecycle } from "../../apps/kabiro/src/coding/workspace/developer-ide-runtime";
-import { claimAgentWriterIn } from "../../apps/kabiro/src/platform/access/change-writer";
 import { buildModelID } from "../fixtures/change-agent-turns";
 import { envForgejoClient } from "../fixtures/forge";
 import { nativeInstallationFixture } from "../fixtures/native-project";
@@ -184,9 +183,8 @@ test.each(["idle", "working", "uncertain-turn"] as const)(
         await sql`UPDATE kabiro.agent_turn SET state='uncertain',owner_token=NULL,owner_expires_at=NULL WHERE id=${turn.id}`;
       }
       const workspaceRow =
-        await sql`SELECT id,source_branch,source_revision,collaboration_enabled FROM kabiro.development_workspace WHERE id=${f.workspaceID}`;
-      const writer =
-        await sql`SELECT writer_state,writer_epoch,writer_user_id,writer_fence_attempt_id,writer_requested_by,writer_updated_at,meta FROM kabiro.change WHERE id=${f.changeID}`;
+        await sql`SELECT id,source_branch,source_revision FROM kabiro.development_workspace WHERE id=${f.workspaceID}`;
+      const changeMeta = await sql`SELECT meta FROM kabiro.change WHERE id=${f.changeID}`;
       const lifecycle = createWorkspaceLifecycle(f.database, runtime);
       const command = { workspaceID: f.workspaceID, requestID: crypto.randomUUID() };
       if (coding !== "idle") {
@@ -215,11 +213,9 @@ test.each(["idle", "working", "uncertain-turn"] as const)(
       expect(calls).not.toContain("DeleteActor");
       expect(calls).not.toContain("ResumeActor");
       expect(actor.metadata.uid).toBe(originalUID);
+      expect(await sql`SELECT meta FROM kabiro.change WHERE id=${f.changeID}`).toEqual(changeMeta);
       expect(
-        await sql`SELECT writer_state,writer_epoch,writer_user_id,writer_fence_attempt_id,writer_requested_by,writer_updated_at,meta FROM kabiro.change WHERE id=${f.changeID}`,
-      ).toEqual(writer);
-      expect(
-        await sql`SELECT id,source_branch,source_revision,collaboration_enabled FROM kabiro.development_workspace WHERE id=${f.workspaceID}`,
+        await sql`SELECT id,source_branch,source_revision FROM kabiro.development_workspace WHERE id=${f.workspaceID}`,
       ).toEqual(workspaceRow);
       const [retained] =
         await sql`SELECT stop_intended_at,delete_intended_at,deleted_at FROM kabiro.runtime_attempt WHERE id=${f.attemptID}`;
@@ -327,7 +323,6 @@ test.each([false, true])(
             conversationVersion: null,
             requirementRevisionId: approval.revision,
           },
-          (tx, record) => claimAgentWriterIn(tx, f.changeID, record.id, f.userID),
         );
         failedTurnID = turn.id;
         const promptID = `msg_owned_failed_${turn.id.replaceAll("-", "")}`;

@@ -288,6 +288,7 @@ async function admitMessageEntry(
       projectContext,
       ...(command.intent ? { intent: command.intent } : {}),
       ...(command.studioFocus ? { studioFocus: command.studioFocus } : {}),
+      ...(command.locale ? { locale: command.locale } : {}),
       ...(command.sourceCommit
         ? { sourceCommit: command.sourceCommit, visibility: "developer" }
         : {}),
@@ -371,6 +372,7 @@ async function admitAnswerEntry(
       commandId: command.commandId,
       turnId: record.id,
       projectContext,
+      ...(command.locale ? { locale: command.locale } : {}),
       ...(found.payload["visibility"] === "developer" ? { visibility: "developer" } : {}),
       ...(ticketContext ? { ticketContext } : {}),
     },

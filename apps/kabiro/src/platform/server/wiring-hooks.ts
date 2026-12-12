@@ -1,12 +1,5 @@
 import type { DatabaseTransaction } from "#db/client";
-import type { PendingWriterHandoff } from "../../agents/agent/api";
-import type { createChangeWriterController } from "../../coding/writer/writer-controller";
 import { CommandError } from "../../shared/command-error";
-
-export type WriterAccess = Pick<
-  ReturnType<typeof createChangeWriterController>,
-  "view" | "takeOver" | "activity" | "release" | "takeIdle"
->;
 
 export type AdmitTechnicalInput = {
   commandID: string;
@@ -54,9 +47,6 @@ export function createWiringHooks() {
     createLateBinding<(attemptID: string, phase: string, error?: string) => Promise<void>>(
       "runtimeStatus",
     );
-  const supportsInitialSourceRole = createLateBinding<
-    (attemptID: string, sql: DatabaseTransaction) => Promise<boolean>
-  >("supportsInitialSourceRole");
   const wakeForAccess =
     createLateBinding<
       (
@@ -72,14 +62,10 @@ export function createWiringHooks() {
   const agentRuntimeReady =
     createLateBinding<(attemptID: string) => Promise<void>>("agentRuntimeReady");
   const runtimeActivity = createLateBinding<() => void>("onRuntimeActivity");
-  const stopCoding =
-    createLateBinding<(changeID: string, handoff?: PendingWriterHandoff) => Promise<unknown>>(
-      "stopCoding",
-    );
+  const stopCoding = createLateBinding<(changeID: string) => Promise<unknown>>("stopCoding");
   const dispatchPendingCoding =
     createLateBinding<(changeID: string) => Promise<void>>("dispatchPendingCoding");
 
-  const writerAccessSlot = createLateBinding<WriterAccess>("writerAccess");
   const admitTechnical =
     createLateBinding<(sql: DatabaseTransaction, input: AdmitTechnicalInput) => Promise<unknown>>(
       "admitTechnical",
@@ -92,19 +78,9 @@ export function createWiringHooks() {
   const voiceRevocation = createLateBinding<(userID: string) => void>("revokeVoiceUser");
   const sessionInvalidationListeners: Array<() => Promise<void>> = [];
 
-  const writerAccess: WriterAccess = {
-    view: (changeID, userID) => writerAccessSlot.get().view(changeID, userID),
-    takeOver: (...args) => writerAccessSlot.get().takeOver(...args),
-    activity: (changeID, userID, epoch, kind) =>
-      writerAccessSlot.get().activity(changeID, userID, epoch, kind),
-    release: (...args) => writerAccessSlot.get().release(...args),
-    takeIdle: (...args) => writerAccessSlot.get().takeIdle(...args),
-  };
-
   return {
     registerRuntime(handlers: {
       runtimeStatus: (attemptID: string, phase: string, error?: string) => Promise<void>;
-      supportsInitialSourceRole: (attemptID: string, sql: DatabaseTransaction) => Promise<boolean>;
       wakeForAccess: (
         workspaceID: string,
         userID: string,
@@ -113,7 +89,6 @@ export function createWiringHooks() {
       ) => Promise<string | undefined>;
     }) {
       runtimeStatus.bind(handlers.runtimeStatus);
-      supportsInitialSourceRole.bind(handlers.supportsInitialSourceRole);
       wakeForAccess.bind(handlers.wakeForAccess);
     },
 
@@ -121,12 +96,8 @@ export function createWiringHooks() {
       browserRuntimeReady.bind(handler);
     },
 
-    registerWriterAccess(writers: WriterAccess) {
-      writerAccessSlot.bind(writers);
-    },
-
     registerAgent(handlers: {
-      stopCoding: (changeID: string, handoff?: PendingWriterHandoff) => Promise<unknown>;
+      stopCoding: (changeID: string) => Promise<unknown>;
       onRuntimeActivity: () => void;
       onRuntimeReady: (attemptID: string) => Promise<void>;
       dispatchPendingCoding: (changeID: string) => Promise<void>;
@@ -165,10 +136,6 @@ export function createWiringHooks() {
       return runtimeStatus.get()(attemptID, phase, error);
     },
 
-    supportsInitialSourceRole(attemptID: string, sql: DatabaseTransaction) {
-      return supportsInitialSourceRole.get()(attemptID, sql);
-    },
-
     wakeForAccess(workspaceID: string, userID: string, signal?: AbortSignal, write = true) {
       return wakeForAccess.get()(workspaceID, userID, signal, write);
     },
@@ -184,12 +151,12 @@ export function createWiringHooks() {
       if (browserReady) await browserReady(attemptID);
     },
 
-    async stopCoding(changeID: string, handoff?: PendingWriterHandoff) {
+    async stopCoding(changeID: string) {
       const stop = stopCoding.peek();
       if (!stop) {
         throw new CommandError("unavailable", "Coding Stop is not ready; compute was retained");
       }
-      await stop(changeID, handoff);
+      await stop(changeID);
     },
 
     stopAgent(changeID: string) {
@@ -205,8 +172,6 @@ export function createWiringHooks() {
     async dispatchPendingCoding(changeID: string) {
       await dispatchPendingCoding.peek()?.(changeID);
     },
-
-    writerAccess,
 
     admitTechnical(sql: DatabaseTransaction, input: AdmitTechnicalInput) {
       return admitTechnical.get()(sql, input);

@@ -746,8 +746,15 @@ export type UnifiedAgentFlow = {
   workflow?: RepoWorkflowSummary | undefined;
 };
 
-function summarizeFlowChannels(caps: ProjectAgentCapabilities): string {
-  const parts: string[] = ["Web Chat"];
+function buildFlowChannelNodes(
+  caps: ProjectAgentCapabilities,
+  nextIds: readonly string[],
+): RepoWorkflowNode[] {
+  const entries: Array<{ id: string; label: string; description: string }> = [];
+  const hasExplicitWeb = caps.channels.some((c) => c.enabled && c.kind === "web");
+  if (hasExplicitWeb || caps.channels.filter((c) => c.enabled).length === 0) {
+    entries.push({ id: "__channel__:web", label: "Web Chat", description: "Interactive chat" });
+  }
   if (caps.voice && caps.voice.mode !== "off") {
     const provider =
       caps.voice.mode === "realtime"
@@ -755,16 +762,38 @@ function summarizeFlowChannels(caps: ProjectAgentCapabilities): string {
             (p) => p.id === (caps.voice?.provider ?? "google-gemini-live"),
           )?.label
         : `${caps.voice.inputProvider ?? "STT"} ↔ ${caps.voice.outputProvider ?? "TTS"}`;
-    parts.push(`Voice (${provider ?? caps.voice.mode})`);
+    entries.push({
+      id: "__channel__:voice",
+      label: caps.voice.speaker ? `Voice · ${caps.voice.speaker}` : "Voice",
+      description: provider ?? caps.voice.mode,
+    });
   }
   for (const ch of caps.channels) {
     if (!ch.enabled || ch.kind === "web") continue;
-    const label = MASTRA_CHANNEL_CATALOG.find((c) => c.kind === ch.kind)?.label ?? ch.kind;
-    parts.push(label);
+    const meta = MASTRA_CHANNEL_CATALOG.find((c) => c.kind === ch.kind);
+    entries.push({
+      id: `__channel__:${ch.kind}`,
+      label: meta?.label ?? ch.kind,
+      description: meta?.description ?? "Messaging channel",
+    });
   }
-  if (caps.a2a.enabled) parts.push("A2A");
-  if (caps.schedules.length > 0) parts.push(`${caps.schedules.length} schedule`);
-  return parts.join(" · ");
+  if (caps.a2a.enabled) {
+    entries.push({ id: "__channel__:a2a", label: "A2A", description: "Agent-to-Agent protocol" });
+  }
+  if (caps.schedules.length > 0) {
+    entries.push({
+      id: "__channel__:schedules",
+      label: `${caps.schedules.length} Schedule${caps.schedules.length === 1 ? "" : "s"}`,
+      description: caps.schedules[0]?.cron ?? "Cron trigger",
+    });
+  }
+  return entries.map((entry) => ({
+    id: entry.id,
+    label: entry.label,
+    description: entry.description,
+    kind: "start",
+    nextIds: [...nextIds],
+  }));
 }
 
 function summarizeFlowGuardrails(caps: ProjectAgentCapabilities): string | null {
@@ -793,27 +822,32 @@ function findLinkedWorkflowForAgent(
  *   (Channels -> [Guardrails] -> Agent -> [Tools/MCPs] -> Output).
  */
 export function buildUnifiedAgentFlow(input: AgentFlowInput): UnifiedAgentFlow {
-  const channelSummary = summarizeFlowChannels(input.capabilities);
   const reasoningLabel = input.reasoningEffort || "auto";
   const agentDesc = `${input.modelLabel} · reasoning: ${reasoningLabel}`;
 
   const linked = findLinkedWorkflowForAgent(input.agentSlug, input.repoWorkflows);
   if (linked) {
     const normSlug = slugifyAgentName(input.agentSlug);
-    const enrichedNodes = linked.nodes.map((node): RepoWorkflowNode => {
-      if (node.kind === "start") {
-        return { ...node, label: "Channels", description: channelSummary };
-      }
-      if (
-        node.kind === "agent" &&
-        node.referencedAgentId &&
-        slugifyAgentName(node.referencedAgentId) === normSlug
-      ) {
-        return { ...node, description: agentDesc };
-      }
-      return node;
-    });
-    return { nodes: enrichedNodes, isRealWorkflow: true, workflow: linked };
+    const startNode = linked.nodes.find((n) => n.kind === "start");
+    const nonStartNodes = linked.nodes
+      .filter((n) => n.kind !== "start")
+      .map((node): RepoWorkflowNode => {
+        if (
+          node.kind === "agent" &&
+          node.referencedAgentId &&
+          slugifyAgentName(node.referencedAgentId) === normSlug
+        ) {
+          return { ...node, description: agentDesc };
+        }
+        return node;
+      });
+    const entryTargets = startNode?.nextIds.length
+      ? startNode.nextIds
+      : nonStartNodes[0]
+        ? [nonStartNodes[0].id]
+        : [];
+    const channelNodes = buildFlowChannelNodes(input.capabilities, entryTargets);
+    return { nodes: [...channelNodes, ...nonStartNodes], isRealWorkflow: true, workflow: linked };
   }
 
   const nodes: RepoWorkflowNode[] = [];
@@ -848,13 +882,7 @@ export function buildUnifiedAgentFlow(input: AgentFlowInput): UnifiedAgentFlow {
   }
 
   const afterChannels = guardrailsSummary ? "__guardrails__" : "__agent__";
-  nodes.push({
-    id: "__channels__",
-    label: "Channels",
-    description: channelSummary,
-    kind: "start",
-    nextIds: [afterChannels],
-  });
+  nodes.push(...buildFlowChannelNodes(input.capabilities, [afterChannels]));
 
   if (guardrailsSummary) {
     nodes.push({

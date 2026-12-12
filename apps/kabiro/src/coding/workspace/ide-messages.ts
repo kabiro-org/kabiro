@@ -112,6 +112,7 @@ export type EditorPhase =
       kind: "ready";
       attachment: EditorAttachment;
       selectedWorkspaceID?: string | undefined;
+      selectionStalled?: boolean | undefined;
       state?: DeveloperIDEState | undefined;
     }
   | {
@@ -182,18 +183,31 @@ export function markEditorWorkspaceSelected(
   prev: EditorPhase,
   workspaceID: string | undefined,
 ): EditorPhase {
-  return prev.kind === "ready" ? { ...prev, selectedWorkspaceID: workspaceID } : prev;
+  return prev.kind === "ready"
+    ? { ...prev, selectedWorkspaceID: workspaceID, selectionStalled: false }
+    : prev;
 }
 
-export function resetEditorToLoadingFrame(prev: EditorPhase): EditorPhase {
-  if (!prev.attachment) return prev;
-  return {
-    kind: "loading-frame",
-    attachment: prev.attachment,
-    state: prev.state,
-    slow: false,
-    reconnecting: false,
-  };
+export function setEditorSelectionStalled(prev: EditorPhase, stalled: boolean): EditorPhase {
+  return prev.kind === "ready" && Boolean(prev.selectionStalled) !== stalled
+    ? { ...prev, selectionStalled: stalled }
+    : prev;
+}
+
+export function isEditorSelectionStalled(phase: EditorPhase): boolean {
+  return phase.kind === "ready" && Boolean(phase.selectionStalled);
+}
+
+export function restartEditorFrame(prev: EditorPhase): EditorPhase {
+  return prev.attachment
+    ? {
+        kind: "loading-frame",
+        attachment: prev.attachment,
+        state: prev.state,
+        slow: false,
+        reconnecting: false,
+      }
+    : prev;
 }
 
 export function markEditorRestartFailed(prev: EditorPhase, message: string): EditorPhase {
@@ -419,8 +433,6 @@ export function applySourceObserved(
       },
     };
   }
-  // An unavailable owner needs an explicit check, not repeated polling
-  // presented as preparation or a silent attempt to change its writer.
   if (source.failure) {
     return {
       done: true,

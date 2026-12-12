@@ -103,7 +103,7 @@ async function entryFixture(
       await freezeRuntimeEnvironment(sql, attemptID);
       await sql`UPDATE kabiro.runtime_attempt SET state='starting' WHERE id=${attemptID}`;
       if (f.kind === "ticket") {
-        await sql`UPDATE kabiro.change SET runtime_attempt_id=${attemptID},writer_state='human',writer_user_id=${f.userID},writer_epoch=2
+        await sql`UPDATE kabiro.change SET runtime_attempt_id=${attemptID}
           WHERE id=${f.changeID}`;
       }
     });
@@ -200,17 +200,16 @@ async function isolatedEntryFixture(
           WHERE id=${f.projectID}`;
       else {
         const attemptCommandID = crypto.randomUUID();
-        await sql`INSERT INTO kabiro.project_release(id,project_id,command_id,version,commit_sha,notes,state,created_by)
-          VALUES(${releaseID},${f.projectID},${crypto.randomUUID()},'1.0.0',${"a".repeat(40)},'Owned publication','running',${f.userID})`;
-        await sql`INSERT INTO kabiro.operation(id,kind,scope_type,scope_id,idempotency_key,active_key,state,payload,created_by)
-          VALUES(${ownerID},'releases.attempt','project_release',${releaseID},${`releases.attempt:${attemptCommandID}`},
-            ${`releases.attempt.ordinal:${releaseID}:1`},'running',
+        const nowIso = new Date().toISOString();
+        await sql`INSERT INTO kabiro.project_release(id,project_id,command_id,version,commit_sha,notes,state,attempt,created_by)
+          VALUES(${releaseID},${f.projectID},${crypto.randomUUID()},'1.0.0',${"a".repeat(40)},'Owned publication','running',
             ${JSON.stringify({
               id: ownerID,
               releaseId: releaseID,
               commandId: attemptCommandID,
               ordinal: 1,
-              dispatchIntendedAt: new Date().toISOString(),
+              state: "running",
+              dispatchIntendedAt: nowIso,
               runId: 1,
               runnerId: null,
               runnerUuid: runnerUUID,
@@ -218,6 +217,8 @@ async function isolatedEntryFixture(
               jobHandle: "owned-entry-job",
               runtimeAttemptId: null,
               cleanedAt: null,
+              completedAt: null,
+              updatedAt: nowIso,
             })}::jsonb,${f.userID})`;
       }
       const atespace = { metadata: { uid: crypto.randomUUID() } };
@@ -275,9 +276,9 @@ async function isolatedEntryFixture(
       if (kind === "verification")
         await sql`UPDATE kabiro.verification SET runtime_attempt_id=${attemptID} WHERE id=${ownerID}`;
       else if (kind === "publication")
-        await sql`UPDATE kabiro.operation
-          SET payload=jsonb_set(payload,'{runtimeAttemptId}',to_jsonb(${attemptID}::text)), updated_at=now()
-          WHERE id=${ownerID} AND kind='releases.attempt'`;
+        await sql`UPDATE kabiro.project_release
+          SET attempt=jsonb_set(attempt,'{runtimeAttemptId}',to_jsonb(${attemptID}::text))
+          WHERE attempt->>'id'=${ownerID}`;
       else
         await sql`UPDATE kabiro.project
           SET staging_preview=jsonb_set(jsonb_set(staging_preview,'{state}','"attached"'::jsonb),'{runtimeAttemptId}',to_jsonb(${attemptID}::text)),
@@ -671,32 +672,6 @@ test.each([
   30_000,
 );
 
-test("native entry uses the current Ticket writer rather than the immutable creator", async () => {
-  const f = await entryFixture({ kind: "ticket" });
-  try {
-    expect((await f.entry()).status).toBe(200);
-    const currentUser = crypto.randomUUID();
-    await f.database.client.begin(async (sql) => {
-      await sql`INSERT INTO auth."user"(id,name,email,email_verified)
-        VALUES(${currentUser},'Current native writer',${`${currentUser}@kabiro.test`},true)`;
-      await sql`INSERT INTO kabiro.project_membership(project_id,user_id,role,updated_by)
-        VALUES(${f.projectID},${currentUser},'developer',${f.userID})`;
-      await sql`UPDATE kabiro.change SET writer_user_id=${currentUser},writer_epoch=writer_epoch+1
-        WHERE id=${f.changeID}`;
-      await sql`DELETE FROM kabiro.project_membership WHERE project_id=${f.projectID} AND user_id=${f.userID}`;
-    });
-    expect((await f.entry()).status).toBe(200);
-    await f.database
-      .client`UPDATE kabiro.change SET writer_state='unassigned',writer_user_id=NULL,writer_epoch=writer_epoch+1
-      WHERE id=${f.changeID}`;
-    const reads = f.reads();
-    expect((await f.entry()).status).toBe(403);
-    expect(f.reads()).toBe(reads);
-  } finally {
-    await f.dispose();
-  }
-}, 30_000);
-
 test("native entry preserves stored environment fingerprint, command and manifest checks", async () => {
   const f = await entryFixture();
   try {
@@ -817,7 +792,7 @@ test.each(["verification", "staging", "publication"] as const)(
           WHERE id=${f.projectID}`;
       else if (kind === "publication")
         await f.database
-          .client`UPDATE kabiro.operation SET state='failed', updated_at=now() WHERE id=${f.ownerID} AND kind='releases.attempt'`;
+          .client`UPDATE kabiro.project_release SET attempt = attempt || '{"state":"failed"}'::jsonb WHERE attempt->>'id'=${f.ownerID}`;
       const reads = f.reads();
       expect((await f.entry()).status).toBe(403);
       // Disconnection cannot turn revoked authority into a retryable wait.

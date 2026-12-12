@@ -14,9 +14,7 @@ import {
 import type { createDatabase, drizzleTransaction } from "#db/client";
 import {
   agentTurn,
-  auditEvent,
   candidateReview,
-  changeCommitOperation,
   conversationEntry,
   libraryItem,
   libraryRevision,
@@ -196,15 +194,15 @@ async function collectTurnBuildEvidence(
 ): Promise<boolean> {
   const [commit] = await db
     .select({
-      id: changeCommitOperation.id,
-      sha: changeCommitOperation.commitSha,
-      parent: typedSQL<string>`${changeCommitOperation.meta}->>'expectedParentSha'`,
-      state: changeCommitOperation.state,
-      changeId: changeCommitOperation.changeId,
+      id: agentTurn.id,
+      sha: typedSQL<string | null>`${agentTurn.meta}->>'committedSha'`,
+      parent: typedSQL<string | null>`${agentTurn.meta}->>'parentSha'`,
+      state: agentTurn.state,
+      changeId: agentTurn.changeId,
     })
-    .from(changeCommitOperation)
-    .where(eq(changeCommitOperation.id, turnId));
-  if (commit?.sha) {
+    .from(agentTurn)
+    .where(eq(agentTurn.id, turnId));
+  if (commit?.sha && commit.changeId) {
     const checks = await db
       .select({
         id: verification.id,
@@ -264,13 +262,16 @@ async function collectTurnBuildEvidence(
       body: reviewMessage.body,
       commit: reviewFeedback.commitSha,
     })
-    .from(auditEvent)
+    .from(agentTurn)
     .innerJoin(
       reviewFeedback,
-      eq(reviewFeedback.id, typedSQL<string>`(${auditEvent.payload}->>'feedbackId')::uuid`),
+      typedSQL`${reviewFeedback.id} IN (
+        SELECT (entry->>'id')::uuid
+        FROM jsonb_array_elements(COALESCE(${agentTurn.meta}->'reviewFeedbackBatch', '[]'::jsonb)) AS entry
+      )`,
     )
     .innerJoin(reviewMessage, eq(reviewMessage.feedbackId, reviewFeedback.id))
-    .where(eq(auditEvent.dedupeKey, `review.feedback_turn:${turnId}`))
+    .where(and(eq(agentTurn.id, turnId), typedSQL`${agentTurn.meta} ? 'reviewFeedbackBatch'`))
     .orderBy(asc(reviewMessage.createdAt))
     .limit(3);
   for (const item of feedback) collector.add(`feedback:${item.id}`, "feedback", item, 2_000);
@@ -507,13 +508,16 @@ export async function collectTurnEvidence(
           eq(candidateReview.turnId, turn.id),
           exists(
             db
-              .select({ id: changeCommitOperation.id })
-              .from(changeCommitOperation)
+              .select({ id: agentTurn.id })
+              .from(agentTurn)
               .where(
                 and(
-                  eq(changeCommitOperation.id, turn.id),
-                  eq(changeCommitOperation.changeId, candidateReview.changeId),
-                  eq(changeCommitOperation.commitSha, candidateReview.commitSha),
+                  eq(agentTurn.id, turn.id),
+                  eq(agentTurn.changeId, candidateReview.changeId),
+                  eq(
+                    typedSQL<string>`${agentTurn.meta}->>'committedSha'`,
+                    candidateReview.commitSha,
+                  ),
                 ),
               ),
           ),

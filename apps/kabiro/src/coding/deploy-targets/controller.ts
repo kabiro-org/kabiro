@@ -3,12 +3,12 @@ import { deployTarget } from "#db/schema";
 import {
   type DeployPromotionView,
   type DeployTargetConnectionTestResult,
-  deployTargetSaveInput,
   type DeployTargetSaveInput,
-  deployTargetSlug,
-  deployTargetVerifyDraftInput,
   type DeployTargetVerifyDraftInput,
   type DeployTargetView,
+  deployTargetSaveInput,
+  deployTargetSlug,
+  deployTargetVerifyDraftInput,
   generatePulumiStarterFiles,
   type StoredTargetPayload,
 } from "#domain/deploy-targets";
@@ -429,12 +429,16 @@ async function mergeTargetSecrets(
     return { secretRevisionId, hasProviderSecret, mergedSecretKeys };
   }
   if (!ctx.secrets.configured) {
+    if (trimmedNewToken || newRuntimeSecrets.length > 0) {
+      throw new CommandError(
+        "unavailable",
+        "Secret storage is not configured; cannot save deploy target credentials",
+      );
+    }
     return {
       secretRevisionId,
-      hasProviderSecret: Boolean(trimmedNewToken) || hasProviderSecret,
-      mergedSecretKeys: [
-        ...new Set([...mergedSecretKeys, ...newRuntimeSecrets.map((s) => s.name)]),
-      ].sort(),
+      hasProviderSecret,
+      mergedSecretKeys,
     };
   }
 

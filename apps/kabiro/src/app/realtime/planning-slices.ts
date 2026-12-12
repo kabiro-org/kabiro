@@ -27,7 +27,7 @@ import {
   type PlanningTransport,
   planningRowKey,
 } from "./planning-types";
-import { observeKabiroRead } from "./reads";
+import { observeKabiroRead, type ReadScope } from "./reads";
 
 export interface PlanningSliceRuntime {
   readonly transport: () => PlanningTransport;
@@ -38,13 +38,31 @@ export interface PlanningSliceRuntime {
   readonly onUnauthorized: () => void;
 }
 
-export function createTicketListSlice<TParams extends { readonly projectId: string }>(options: {
+type AbortableSliceChangeControls = {
+  readonly observed: boolean;
+  readonly cancelIfKeyDiffers: (nextKey: string) => void;
+  readonly setHydrated: (value: boolean) => void;
+  readonly setCompleteness: (value: PlanningQueryCompleteness) => void;
+  readonly setError: (value: PlanningQueryError | undefined) => void;
+  readonly refresh: () => void;
+};
+
+function createAbortableSlice<TParams, TData, TContext = undefined>(options: {
   readonly runtime: PlanningSliceRuntime;
-  readonly fetch: (params: TParams, signal: AbortSignal) => Promise<{ tickets: PlanningTicket[] }>;
-  readonly paramsChanged: (previous: TParams, next: TParams) => boolean;
+  readonly keyOf: (params: TParams) => string;
+  readonly cloneParams: (params: TParams) => TParams;
+  readonly readSource: (params: TParams) => ReadScope;
+  readonly beforeFetch?: (params: TParams) => TContext;
+  readonly fetch: (params: TParams, signal: AbortSignal) => Promise<TData>;
+  readonly onData: (params: TParams, data: TData, context: TContext) => boolean;
+  readonly onClear: () => void;
+  readonly onParamsChange: (
+    previous: TParams | null,
+    target: TParams,
+    controls: AbortableSliceChangeControls,
+  ) => void;
 }) {
   const { runtime } = options;
-  const [store, setStore] = createStore<{ tickets: PlanningTicket[] }>({ tickets: [] });
   const [paramsRef, setParamsRef] = createSignal<
     { readonly read: Accessor<TParams | null> } | undefined
   >(undefined);
@@ -54,33 +72,44 @@ export function createTicketListSlice<TParams extends { readonly projectId: stri
   const [error, setError] = createSignal<PlanningQueryError | undefined>(undefined);
   let fetchSeq = 0;
   let abort: AbortController | undefined;
-  let abortProjectId: string | undefined;
+  let abortKey: string | undefined;
+
+  function cancelInFlight(nextKey?: string) {
+    if (nextKey !== undefined && abortKey === nextKey) return;
+    abort?.abort();
+    abort = undefined;
+    abortKey = undefined;
+  }
 
   async function refresh(signal?: AbortSignal) {
     const target = untrack(activeParams);
     if (!target || runtime.isDisposed() || untrack(runtime.authFailed)) return;
+    const targetKey = options.keyOf(target);
     const epoch = runtime.identityEpoch();
     const seq = ++fetchSeq;
+    const context = options.beforeFetch?.(target) as TContext;
 
     abort?.abort();
     const controller = new AbortController();
     abort = controller;
-    abortProjectId = target.projectId;
+    abortKey = targetKey;
     const onExternalAbort = () => controller.abort();
     signal?.addEventListener("abort", onExternalAbort, { once: true });
 
     try {
       const data = await options.fetch(target, controller.signal);
+      const current = untrack(activeParams);
       if (
         runtime.isDisposed() ||
         epoch !== runtime.identityEpoch() ||
         seq !== fetchSeq ||
         untrack(runtime.authFailed) ||
-        untrack(activeParams)?.projectId !== target.projectId
+        !current ||
+        options.keyOf(current) !== targetKey
       ) {
         return;
       }
-      setStore(reconcile(data, planningRowKey));
+      if (options.onData(target, data, context) === false) return;
       setHydrated(true);
       setCompleteness("complete");
       setError(undefined);
@@ -98,67 +127,59 @@ export function createTicketListSlice<TParams extends { readonly projectId: stri
       }
       setError({
         message: plainErrorFor(cause),
-        retry: () => void refresh(),
+        retry: () => void refresh().catch(() => {}),
       });
       throw cause;
     } finally {
       signal?.removeEventListener("abort", onExternalAbort);
       if (abort === controller) {
         abort = undefined;
-        abortProjectId = undefined;
+        abortKey = undefined;
       }
     }
   }
+
+  const retry = () => void refresh().catch(() => {});
 
   let observed = false;
   let prevParams: TParams | null = null;
   createEffect(activeParams, (target) => {
     const previous = prevParams;
-    prevParams = target ? { ...target } : null;
+    prevParams = target ? options.cloneParams(target) : null;
     if (!target) {
-      abort?.abort();
-      abort = undefined;
-      abortProjectId = undefined;
-      setStore(reconcile({ tickets: [] }, planningRowKey));
+      cancelInFlight();
+      options.onClear();
       setHydrated(false);
       setCompleteness("unknown");
       setError(undefined);
       return;
     }
-    if (previous?.projectId !== target.projectId) {
-      if (abortProjectId !== target.projectId) {
-        abort?.abort();
-        abort = undefined;
-        abortProjectId = undefined;
-      }
-      setStore(reconcile({ tickets: [] }, planningRowKey));
-      setHydrated(false);
-      setCompleteness("unknown");
-      setError(undefined);
-      if (!observed) void refresh().catch(() => {});
-      return;
-    }
-    if (previous && options.paramsChanged(previous, target)) {
-      setCompleteness("unknown");
-      setError(undefined);
-      void refresh().catch(() => {});
-    }
+    options.onParamsChange(previous, target, {
+      observed,
+      cancelIfKeyDiffers: (nextKey) => cancelInFlight(nextKey),
+      setHydrated,
+      setCompleteness,
+      setError,
+      refresh: retry,
+    });
   });
 
   observed = observeKabiroRead(
     () => {
       const target = activeParams();
-      return target
-        ? { projectId: target.projectId, scope: "planning", resourceId: target.projectId }
-        : null;
+      return target ? options.readSource(target) : null;
     },
     (signal) => refresh(signal),
   );
 
-  const retry = () => void refresh().catch(() => {});
-
   return {
-    useSlice(params: Accessor<TParams | null>): PlanningQueryResult<PlanningTicket[] | undefined> {
+    activeParams,
+    hydrated,
+    completeness,
+    bind<TResult>(
+      params: Accessor<TParams | null>,
+      readData: () => TResult,
+    ): PlanningQueryResult<TResult | undefined> {
       const ref = { read: params };
       setParamsRef(ref);
       onCleanup(() => {
@@ -166,19 +187,18 @@ export function createTicketListSlice<TParams extends { readonly projectId: stri
       });
       const isActive = () => Boolean(activeParams());
       return {
-        data: () => (isActive() && hydrated() ? store.tickets : undefined),
+        data: () => (isActive() ? readData() : undefined),
         completeness: () => (isActive() ? completeness() : "unknown"),
         error: () => (isActive() ? error() : undefined),
         retry,
       };
     },
     refreshIfActive() {
-      if (untrack(activeParams)) void refresh().catch(() => {});
+      if (untrack(activeParams)) retry();
     },
     reset() {
-      abort?.abort();
-      abort = undefined;
-      setStore(reconcile({ tickets: [] }, planningRowKey));
+      cancelInFlight();
+      options.onClear();
       setHydrated(false);
       setCompleteness("unknown");
       setError(undefined);
@@ -186,21 +206,63 @@ export function createTicketListSlice<TParams extends { readonly projectId: stri
   };
 }
 
+export function createTicketListSlice<TParams extends { readonly projectId: string }>(options: {
+  readonly runtime: PlanningSliceRuntime;
+  readonly fetch: (params: TParams, signal: AbortSignal) => Promise<{ tickets: PlanningTicket[] }>;
+  readonly paramsChanged: (previous: TParams, next: TParams) => boolean;
+}) {
+  const [store, setStore] = createStore<{ tickets: PlanningTicket[] }>({ tickets: [] });
+  const clearStore = () => setStore(reconcile({ tickets: [] }, planningRowKey));
+
+  const slice = createAbortableSlice<TParams, { tickets: PlanningTicket[] }>({
+    runtime: options.runtime,
+    keyOf: (target) => target.projectId,
+    cloneParams: (target) => ({ ...target }),
+    readSource: (target) => ({
+      projectId: target.projectId,
+      scope: "planning",
+      resourceId: target.projectId,
+    }),
+    fetch: options.fetch,
+    onData: (_target, data) => {
+      setStore(reconcile(data, planningRowKey));
+      return true;
+    },
+    onClear: clearStore,
+    onParamsChange: (previous, target, controls) => {
+      if (previous?.projectId !== target.projectId) {
+        controls.cancelIfKeyDiffers(target.projectId);
+        clearStore();
+        controls.setHydrated(false);
+        controls.setCompleteness("unknown");
+        controls.setError(undefined);
+        if (!controls.observed) controls.refresh();
+        return;
+      }
+      if (previous && options.paramsChanged(previous, target)) {
+        controls.setCompleteness("unknown");
+        controls.setError(undefined);
+        controls.refresh();
+      }
+    },
+  });
+
+  return {
+    useSlice(params: Accessor<TParams | null>): PlanningQueryResult<PlanningTicket[] | undefined> {
+      return slice.bind(params, () => (slice.hydrated() ? store.tickets : undefined));
+    },
+    refreshIfActive: slice.refreshIfActive,
+    reset: slice.reset,
+  };
+}
+
 export function createKnowledgeSlices(runtime: PlanningSliceRuntime) {
   const [outlineStore, setOutlineStore] = createStore<PlanningKnowledgeOutlineSnapshot>({
     pages: [],
   });
-  const [outlineProjectRef, setOutlineProjectRef] = createSignal<
-    { readonly read: Accessor<string | null> } | undefined
-  >(undefined);
-  const activeOutlineProjectId = () =>
-    runtime.authFailed() ? null : (outlineProjectRef()?.read() ?? null);
-  const [outlineHydrated, setOutlineHydrated] = createSignal(false);
-  const [outlineCompleteness, setOutlineCompleteness] =
-    createSignal<PlanningQueryCompleteness>("unknown");
-  const [outlineError, setOutlineError] = createSignal<PlanningQueryError | undefined>(undefined);
-  let outlineFetchSeq = 0;
-  let outlineAbort: AbortController | undefined;
+  const [pageStore, setPageStore] = createStore<{ page: PlanningKnowledgePage | undefined }>({
+    page: undefined,
+  });
 
   const outlineCache = new Map<
     string,
@@ -210,130 +272,87 @@ export function createKnowledgeSlices(runtime: PlanningSliceRuntime) {
   const activeKnowledgeMutations = new Map<string, number>();
   const knowledgeMutationEpoch = new Map<string, number>();
   const pendingKnowledgeRefresh = new Set<string>();
-
-  const [pageStore, setPageStore] = createStore<{ page: PlanningKnowledgePage | undefined }>({
-    page: undefined,
-  });
-  const [pageParamsRef, setPageParamsRef] = createSignal<
-    { readonly read: Accessor<PlanningKnowledgePageQueryParams | null> } | undefined
-  >(undefined);
-  const activePageParams = () => (runtime.authFailed() ? null : (pageParamsRef()?.read() ?? null));
-  const [pageCompleteness, setPageCompleteness] =
-    createSignal<PlanningQueryCompleteness>("unknown");
-  const [pageError, setPageError] = createSignal<PlanningQueryError | undefined>(undefined);
   const pageCache = new Map<string, PlanningKnowledgePage>();
-  let pageFetchSeq = 0;
-  let outlineAbortProjectId: string | undefined;
-  let pageAbort: AbortController | undefined;
-  let pageAbortKey: string | undefined;
 
-  function persistCurrentOutlineSnapshot(projectId: string) {
-    if (untrack(activeOutlineProjectId) !== projectId) return;
-    const data = structuredClone(snapshot(outlineStore));
-    outlineCache.set(projectId, { snapshot: data, updatedAt: Date.now() });
-    void runtime.localCache().write(`knowledge-outline:${projectId}`, data);
-  }
+  const hasPendingMutation = (projectId: string, startMutationEpoch: number) => {
+    if (
+      (activeKnowledgeMutations.get(projectId) ?? 0) > 0 ||
+      (knowledgeMutationEpoch.get(projectId) ?? 0) !== startMutationEpoch
+    ) {
+      pendingKnowledgeRefresh.add(projectId);
+      return true;
+    }
+    return false;
+  };
 
-  async function refreshKnowledgeOutline(signal?: AbortSignal) {
-    const projectId = untrack(activeOutlineProjectId);
-    if (!projectId || runtime.isDisposed() || untrack(runtime.authFailed)) return;
-    const epoch = runtime.identityEpoch();
-    const seq = ++outlineFetchSeq;
-    const startMutationEpoch = knowledgeMutationEpoch.get(projectId) ?? 0;
-
-    outlineAbort?.abort();
-    const controller = new AbortController();
-    outlineAbort = controller;
-    outlineAbortProjectId = projectId;
-    const onExternalAbort = () => controller.abort();
-    signal?.addEventListener("abort", onExternalAbort, { once: true });
-
-    try {
-      const data = await runtime.transport().listKnowledgeOutline(projectId, controller.signal);
-      if (
-        runtime.isDisposed() ||
-        epoch !== runtime.identityEpoch() ||
-        seq !== outlineFetchSeq ||
-        untrack(runtime.authFailed) ||
-        untrack(activeOutlineProjectId) !== projectId
-      ) {
-        return;
-      }
-      if (
-        (activeKnowledgeMutations.get(projectId) ?? 0) > 0 ||
-        (knowledgeMutationEpoch.get(projectId) ?? 0) !== startMutationEpoch
-      ) {
-        pendingKnowledgeRefresh.add(projectId);
-        return;
-      }
+  const outlineSlice = createAbortableSlice<string, PlanningKnowledgeOutlineSnapshot, number>({
+    runtime,
+    keyOf: (projectId) => projectId,
+    cloneParams: (projectId) => projectId,
+    readSource: (projectId) => ({ projectId, scope: "knowledge", resourceId: projectId }),
+    beforeFetch: (projectId) => knowledgeMutationEpoch.get(projectId) ?? 0,
+    fetch: (projectId, signal) => runtime.transport().listKnowledgeOutline(projectId, signal),
+    onData: (projectId, data, startMutationEpoch) => {
+      if (hasPendingMutation(projectId, startMutationEpoch)) return false;
       setOutlineStore(reconcile(data, planningRowKey));
-      setOutlineHydrated(true);
-      setOutlineCompleteness("complete");
-      setOutlineError(undefined);
       outlineCache.set(projectId, { snapshot: data, updatedAt: Date.now() });
       void runtime.localCache().write(`knowledge-outline:${projectId}`, data);
-    } catch (cause) {
-      if (
-        isAbortError(cause, controller.signal) ||
-        runtime.isDisposed() ||
-        epoch !== runtime.identityEpoch()
-      ) {
-        return;
+      return true;
+    },
+    onClear: () => setOutlineStore(reconcile({ pages: [] }, planningRowKey)),
+    onParamsChange: (previous, projectId, controls) => {
+      if (previous === projectId) return;
+      controls.cancelIfKeyDiffers(projectId);
+      controls.setCompleteness("unknown");
+      controls.setError(undefined);
+      const cached = outlineCache.get(projectId);
+      if (cached) {
+        setOutlineStore(reconcile(cached.snapshot, planningRowKey));
+        controls.setHydrated(true);
+      } else {
+        setOutlineStore(reconcile({ pages: [] }, planningRowKey));
+        controls.setHydrated(false);
+        const epoch = runtime.identityEpoch();
+        void runtime
+          .localCache()
+          .read<PlanningKnowledgeOutlineSnapshot>(`knowledge-outline:${projectId}`)
+          .then((stored) => {
+            if (
+              runtime.isDisposed() ||
+              epoch !== runtime.identityEpoch() ||
+              untrack(runtime.authFailed) ||
+              untrack(outlineSlice.activeParams) !== projectId ||
+              untrack(outlineSlice.completeness) === "complete"
+            ) {
+              return;
+            }
+            if (!stored) return;
+            setOutlineStore(reconcile(stored, planningRowKey));
+            controls.setHydrated(true);
+          });
       }
-      if (isUnauthenticated(cause)) {
-        runtime.onUnauthorized();
-        return;
-      }
-      setOutlineError({
-        message: plainErrorFor(cause),
-        retry: () => void refreshKnowledgeOutline(),
-      });
-      throw cause;
-    } finally {
-      signal?.removeEventListener("abort", onExternalAbort);
-      if (outlineAbort === controller) {
-        outlineAbort = undefined;
-        outlineAbortProjectId = undefined;
-      }
-    }
-  }
+      if (!controls.observed) controls.refresh();
+    },
+  });
 
-  async function refreshKnowledgePage(signal?: AbortSignal) {
-    const target = untrack(activePageParams);
-    if (!target || runtime.isDisposed() || untrack(runtime.authFailed)) return;
-    const epoch = runtime.identityEpoch();
-    const seq = ++pageFetchSeq;
-    const startMutationEpoch = knowledgeMutationEpoch.get(target.projectId) ?? 0;
-
-    pageAbort?.abort();
-    const controller = new AbortController();
-    pageAbort = controller;
-    pageAbortKey = `${target.projectId}:${target.pageId}`;
-    const onExternalAbort = () => controller.abort();
-    signal?.addEventListener("abort", onExternalAbort, { once: true });
-
-    try {
-      const data = await runtime
-        .transport()
-        .getKnowledgePage(target.projectId, target.pageId, controller.signal);
-      const current = untrack(activePageParams);
-      if (
-        runtime.isDisposed() ||
-        epoch !== runtime.identityEpoch() ||
-        seq !== pageFetchSeq ||
-        untrack(runtime.authFailed) ||
-        current?.projectId !== target.projectId ||
-        current?.pageId !== target.pageId
-      ) {
-        return;
-      }
-      if (
-        (activeKnowledgeMutations.get(target.projectId) ?? 0) > 0 ||
-        (knowledgeMutationEpoch.get(target.projectId) ?? 0) !== startMutationEpoch
-      ) {
-        pendingKnowledgeRefresh.add(target.projectId);
-        return;
-      }
+  const pageSlice = createAbortableSlice<
+    PlanningKnowledgePageQueryParams,
+    PlanningKnowledgePage | null,
+    number
+  >({
+    runtime,
+    keyOf: (target) => `${target.projectId}:${target.pageId}`,
+    cloneParams: (target) => ({ ...target }),
+    readSource: (target) => ({
+      projectId: target.projectId,
+      scope: "knowledge",
+      resourceId: target.projectId,
+    }),
+    beforeFetch: (target) => knowledgeMutationEpoch.get(target.projectId) ?? 0,
+    fetch: (target, signal) =>
+      runtime.transport().getKnowledgePage(target.projectId, target.pageId, signal),
+    onData: (target, data, startMutationEpoch) => {
+      if (hasPendingMutation(target.projectId, startMutationEpoch)) return false;
       const cacheKey = `${target.projectId}:${target.pageId}`;
       if (data) {
         pageCache.set(cacheKey, data);
@@ -346,144 +365,36 @@ export function createKnowledgeSlices(runtime: PlanningSliceRuntime) {
           draft.page = undefined;
         });
       }
-      setPageCompleteness("complete");
-      setPageError(undefined);
-    } catch (cause) {
-      if (
-        isAbortError(cause, controller.signal) ||
-        runtime.isDisposed() ||
-        epoch !== runtime.identityEpoch()
-      ) {
-        return;
-      }
-      if (isUnauthenticated(cause)) {
-        runtime.onUnauthorized();
-        return;
-      }
-      setPageError({
-        message: plainErrorFor(cause),
-        retry: () => void refreshKnowledgePage(),
-      });
-      throw cause;
-    } finally {
-      signal?.removeEventListener("abort", onExternalAbort);
-      if (pageAbort === controller) {
-        pageAbort = undefined;
-        pageAbortKey = undefined;
-      }
-    }
-  }
-
-  let outlineObserved = false;
-  let pageObserved = false;
-
-  let prevOutlineProjectId: string | null = null;
-  createEffect(activeOutlineProjectId, (projectId) => {
-    const previous = prevOutlineProjectId;
-    prevOutlineProjectId = projectId;
-    if (!projectId) {
-      outlineAbort?.abort();
-      outlineAbort = undefined;
-      outlineAbortProjectId = undefined;
-      setOutlineStore(reconcile({ pages: [] }, planningRowKey));
-      setOutlineHydrated(false);
-      setOutlineCompleteness("unknown");
-      setOutlineError(undefined);
-      return;
-    }
-    if (previous !== projectId) {
-      if (outlineAbortProjectId !== projectId) {
-        outlineAbort?.abort();
-        outlineAbort = undefined;
-        outlineAbortProjectId = undefined;
-      }
-      setOutlineCompleteness("unknown");
-      setOutlineError(undefined);
-      const cached = outlineCache.get(projectId);
-      if (cached) {
-        setOutlineStore(reconcile(cached.snapshot, planningRowKey));
-        setOutlineHydrated(true);
-      } else {
-        setOutlineStore(reconcile({ pages: [] }, planningRowKey));
-        setOutlineHydrated(false);
-        const epoch = runtime.identityEpoch();
-        void runtime
-          .localCache()
-          .read<PlanningKnowledgeOutlineSnapshot>(`knowledge-outline:${projectId}`)
-          .then((stored) => {
-            if (
-              runtime.isDisposed() ||
-              epoch !== runtime.identityEpoch() ||
-              untrack(runtime.authFailed) ||
-              untrack(activeOutlineProjectId) !== projectId ||
-              untrack(outlineCompleteness) === "complete"
-            ) {
-              return;
-            }
-            if (!stored) return;
-            setOutlineStore(reconcile(stored, planningRowKey));
-            setOutlineHydrated(true);
-          });
-      }
-      if (!outlineObserved) void refreshKnowledgeOutline().catch(() => {});
-    }
-  });
-
-  let prevPageParams: PlanningKnowledgePageQueryParams | null = null;
-  createEffect(activePageParams, (target) => {
-    const previous = prevPageParams;
-    prevPageParams = target ? { ...target } : null;
-    if (!target) {
-      pageAbort?.abort();
-      pageAbort = undefined;
-      pageAbortKey = undefined;
+      return true;
+    },
+    onClear: () =>
       setPageStore((draft) => {
         draft.page = undefined;
-      });
-      setPageCompleteness("unknown");
-      setPageError(undefined);
-      return;
-    }
-    const projectChanged = previous?.projectId !== target.projectId;
-    const pageChanged = previous?.pageId !== target.pageId;
-    if (projectChanged || pageChanged) {
+      }),
+    onParamsChange: (previous, target, controls) => {
+      const projectChanged = previous?.projectId !== target.projectId;
+      const pageChanged = previous?.pageId !== target.pageId;
+      if (!projectChanged && !pageChanged) return;
       const nextKey = `${target.projectId}:${target.pageId}`;
-      if (pageAbortKey !== nextKey) {
-        pageAbort?.abort();
-        pageAbort = undefined;
-        pageAbortKey = undefined;
-      }
+      controls.cancelIfKeyDiffers(nextKey);
       const cached = pageCache.get(nextKey);
       setPageStore((draft) => {
         draft.page = cached;
       });
-      setPageCompleteness("unknown");
-      setPageError(undefined);
+      controls.setCompleteness("unknown");
+      controls.setError(undefined);
       // When only pageId changes within the same project, observeKabiroRead's
       // source scope did not change so we fetch the newly selected page directly.
-      if (!pageObserved || !projectChanged) {
-        void refreshKnowledgePage().catch(() => {});
-      }
-    }
+      if (!controls.observed || !projectChanged) controls.refresh();
+    },
   });
 
-  outlineObserved = observeKabiroRead(
-    () => {
-      const projectId = activeOutlineProjectId();
-      return projectId ? { projectId, scope: "knowledge", resourceId: projectId } : null;
-    },
-    (signal) => refreshKnowledgeOutline(signal),
-  );
-
-  pageObserved = observeKabiroRead(
-    () => {
-      const target = activePageParams();
-      return target
-        ? { projectId: target.projectId, scope: "knowledge", resourceId: target.projectId }
-        : null;
-    },
-    (signal) => refreshKnowledgePage(signal),
-  );
+  function persistCurrentOutlineSnapshot(projectId: string) {
+    if (untrack(outlineSlice.activeParams) !== projectId) return;
+    const data = structuredClone(snapshot(outlineStore));
+    outlineCache.set(projectId, { snapshot: data, updatedAt: Date.now() });
+    void runtime.localCache().write(`knowledge-outline:${projectId}`, data);
+  }
 
   function beginKnowledgeMutation(projectId: string) {
     activeKnowledgeMutations.set(projectId, (activeKnowledgeMutations.get(projectId) ?? 0) + 1);
@@ -496,12 +407,8 @@ export function createKnowledgeSlices(runtime: PlanningSliceRuntime) {
     else activeKnowledgeMutations.set(projectId, nextCount);
     knowledgeMutationEpoch.set(projectId, (knowledgeMutationEpoch.get(projectId) ?? 0) + 1);
     if (nextCount === 0 && pendingKnowledgeRefresh.delete(projectId)) {
-      if (untrack(activeOutlineProjectId) === projectId) {
-        void refreshKnowledgeOutline().catch(() => {});
-      }
-      if (untrack(activePageParams)?.projectId === projectId) {
-        void refreshKnowledgePage().catch(() => {});
-      }
+      if (untrack(outlineSlice.activeParams) === projectId) outlineSlice.refreshIfActive();
+      if (untrack(pageSlice.activeParams)?.projectId === projectId) pageSlice.refreshIfActive();
     }
   }
 
@@ -533,9 +440,6 @@ export function createKnowledgeSlices(runtime: PlanningSliceRuntime) {
       });
   }
 
-  const retryOutline = () => void refreshKnowledgeOutline().catch(() => {});
-  const retryPage = () => void refreshKnowledgePage().catch(() => {});
-
   const mutatorDeps: PlanningKnowledgeMutatorDeps = {
     transport: runtime.transport,
     onUnauthorized: runtime.onUnauthorized,
@@ -543,7 +447,7 @@ export function createKnowledgeSlices(runtime: PlanningSliceRuntime) {
     setOutlineStore,
     pageStore,
     setPageStore,
-    activeOutlineProjectId,
+    activeOutlineProjectId: outlineSlice.activeParams,
     pageCache,
     pendingKnowledgeRefresh,
     persistCurrentOutlineSnapshot,
@@ -555,67 +459,34 @@ export function createKnowledgeSlices(runtime: PlanningSliceRuntime) {
     useKnowledgeOutline(
       projectId: Accessor<string | null>,
     ): PlanningQueryResult<PlanningKnowledgePageOutline[] | undefined> {
-      const ref = { read: projectId };
-      setOutlineProjectRef(ref);
-      onCleanup(() => {
-        if (untrack(outlineProjectRef) === ref) setOutlineProjectRef(undefined);
-      });
-      const isActive = () => Boolean(activeOutlineProjectId());
-      return {
-        data: () => (isActive() && outlineHydrated() ? outlineStore.pages : undefined),
-        completeness: () => (isActive() ? outlineCompleteness() : "unknown"),
-        error: () => (isActive() ? outlineError() : undefined),
-        retry: retryOutline,
-      };
+      return outlineSlice.bind(projectId, () =>
+        outlineSlice.hydrated() ? outlineStore.pages : undefined,
+      );
     },
 
     useKnowledgePage(
       params: Accessor<PlanningKnowledgePageQueryParams | null>,
     ): PlanningQueryResult<PlanningKnowledgePage | undefined> {
-      const ref = { read: params };
-      setPageParamsRef(ref);
-      onCleanup(() => {
-        if (untrack(pageParamsRef) === ref) setPageParamsRef(undefined);
-      });
-      const isActive = () => Boolean(activePageParams());
-      return {
-        data: () => (isActive() ? pageStore.page : undefined),
-        completeness: () => (isActive() ? pageCompleteness() : "unknown"),
-        error: () => (isActive() ? pageError() : undefined),
-        retry: retryPage,
-      };
+      return pageSlice.bind(params, () => pageStore.page);
     },
 
     preloadKnowledgeOutline,
     mutatorDeps,
 
     refreshIfActive() {
-      if (untrack(activeOutlineProjectId)) void refreshKnowledgeOutline().catch(() => {});
-      if (untrack(activePageParams)) void refreshKnowledgePage().catch(() => {});
+      outlineSlice.refreshIfActive();
+      pageSlice.refreshIfActive();
     },
 
     reset() {
-      outlineAbort?.abort();
-      outlineAbort = undefined;
-      pageAbort?.abort();
-      pageAbort = undefined;
       outlineCache.clear();
       preloadOutlineInFlight.clear();
       activeKnowledgeMutations.clear();
       knowledgeMutationEpoch.clear();
       pendingKnowledgeRefresh.clear();
       pageCache.clear();
-
-      setOutlineStore(reconcile({ pages: [] }, planningRowKey));
-      setOutlineHydrated(false);
-      setOutlineCompleteness("unknown");
-      setOutlineError(undefined);
-
-      setPageStore((draft) => {
-        draft.page = undefined;
-      });
-      setPageCompleteness("unknown");
-      setPageError(undefined);
+      outlineSlice.reset();
+      pageSlice.reset();
     },
   };
 }

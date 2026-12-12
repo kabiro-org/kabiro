@@ -39,7 +39,6 @@ export async function candidateReviewFixture(
   );
   const owner = await turns.claimPending(initial.turn.id);
   if (!owner?.ownerToken) throw new Error("Missing owned initial lease");
-  await owned.writers.prepareAgent(owned.changeID, initial.turn.id);
   await turns.beginDispatch(initial.turn.id, owner.ownerToken);
   await turns.settle(
     initial.turn.id,
@@ -51,21 +50,22 @@ export async function candidateReviewFixture(
   const verificationID = crypto.randomUUID();
   const reviewID = crypto.randomUUID();
   await owned.database.client`UPDATE kabiro.change SET
+    head_sha=${commit},
     meta=meta || jsonb_build_object(
+      'committedAt', now()::text,
+      'commitSource', 'agent',
       'sessionImplementationSessionId', opencode_session_id,
       'sessionImplementationSessionConfirmedAt', meta->>'sessionNativeSessionConfirmedAt'
     ),
     session_active_turn_id=${initial.turn.id}
     WHERE id=${owned.changeID}`;
-  await owned.database.client`INSERT INTO kabiro.change_commit_operation(
-    id,change_id,runtime_attempt_id,sequence,commit_sha,idempotency_key,state,created_by,completed_at,meta)
-    SELECT ${initial.turn.id},id,runtime_attempt_id,1,${commit},
-      ${crypto.randomUUID()},'succeeded',created_by,now(),
-      jsonb_build_object(
-        'branchName',branch_name,'expectedParentSha',base_sha,
-        'observedRemoteSha',${commit}::text,'commitMessage','Owned review candidate'
-      )
-    FROM kabiro.change WHERE id=${owned.changeID}`;
+  await owned.database.client`UPDATE kabiro.agent_turn SET
+    meta=meta || jsonb_build_object(
+      'committedSha', ${commit}::text,
+      'parentSha', ${"a".repeat(40)}::text,
+      'committedAt', now()::text
+    )
+    WHERE id=${initial.turn.id}`;
   await owned.database
     .client`INSERT INTO kabiro.verification(id,change_id,commit_sha,pull_request_number,
     action_run_id,created_by,state,summary,completed_at)
@@ -81,7 +81,6 @@ export async function candidateReviewFixture(
     );
     const turn = await turns.claimPending(accepted.turn.id);
     if (!turn?.ownerToken) throw new Error("Missing owned review lease");
-    await owned.writers.prepareAgent(owned.changeID, turn.id);
     const [intent] = await owned.database.client<{ session: string }[]>`
       SELECT coding_session_id AS session FROM kabiro.agent_turn WHERE id=${turn.id} AND coding_prompt_id IS NOT NULL`;
     if (!intent) throw new Error("Missing owned review intent");

@@ -3,7 +3,6 @@ import { type createDatabase, type DatabaseTransaction, drizzleTransaction } fro
 import { agentTurn, change as changeTable, runtimeAttempt, ticket } from "#db/schema";
 import type { createRuntimeController, RuntimeHub } from "../../coding/runtime/api";
 import type { RuntimeAttemptView } from "../../coding/runtime/types";
-import type { createChangeWriterController } from "../../coding/writer/api";
 import type { createRecordedOpenCodeUsage } from "../../platform/usage/record-opencode";
 import { CommandError } from "../../shared/command-error";
 import { observedNativeSkillIds } from "../skills/api";
@@ -31,6 +30,7 @@ export type AgentRow = {
   ticketTitle: string;
   branchName: string;
   baseSHA: string;
+  headSHA: string | null;
   runtimeAttemptID: string;
   runtimeState: string;
   state: "starting" | "working" | "waiting" | "stopped" | "failed" | "committed";
@@ -46,10 +46,6 @@ export type AgentRow = {
 };
 
 export type AgentBrowser = ReturnType<typeof createBuildBrowserController>;
-export type AgentWriters = Pick<
-  ReturnType<typeof createChangeWriterController>,
-  "prepareAgent" | "confirmSource"
->;
 
 export type AgentAdmission = ReturnType<typeof createChangeAdmission>;
 export type AgentTurnStore = ReturnType<typeof createAgentTurnStore>;
@@ -130,6 +126,7 @@ export async function readAgentRow(
       ticketTitle: ticket.title,
       branchName: changeTable.branchName,
       baseSHA: changeTable.baseSha,
+      headSHA: changeTable.headSha,
       runtimeAttemptID: changeTable.sessionRuntimeAttemptId,
       runtimeState: runtimeAttempt.state,
       state: changeTable.sessionState,

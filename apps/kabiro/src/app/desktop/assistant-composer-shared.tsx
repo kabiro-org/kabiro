@@ -5,13 +5,13 @@ import { insertDictatedText, VoiceInputButton } from "../../integrations/voice/c
 import { readAttachmentContent } from "../../planning/attachments/composer";
 import { type TranslationKey, t } from "../i18n/client";
 import { createChangeEffect } from "../realtime/reads";
-import { Icon } from "../ui/icon";
 import {
   COMPOSER_FORM_CLASS,
   COMPOSER_PRIMARY_BUTTON_CLASS,
   COMPOSER_TEXTAREA_CLASS,
   resizeComposer,
 } from "../ui/client";
+import { Icon } from "../ui/icon";
 import { buildAgentHint } from "./kabiro-agent-state";
 import type {
   AssistantPanelModel,
@@ -168,7 +168,6 @@ function isBuildErrorVisible(model: AssistantPanelModel): boolean {
 }
 
 export function buildTextareaPlaceholder(model: AssistantPanelModel): string {
-  if (model.codingWriterBlocked()) return t("desktop.placeholderWriterBlocked");
   const state = model.agent().state;
   if (state === "failed") return t("desktop.placeholderBuildFailed");
   if (state === "stopped") return t("desktop.placeholderBuildDefault");
@@ -185,11 +184,11 @@ function buildSubmitAriaLabel(model: AssistantPanelModel): string {
 
 function isBuildSubmitDisabled(model: AssistantPanelModel): boolean {
   const agent = model.agent();
-  if (model.pending() || model.assistantContextLoading() || model.codingWriterBlocked()) {
+  if (model.pending() || model.assistantContextLoading()) {
     return true;
   }
   if (!model.agentViewLoaded() || model.agentNeedsResolution()) return true;
-  if (agent.commitOperation || agent.stopPending) return true;
+  if (agent.stopPending) return true;
   if (!model.canPromptBuild() && !model.modelRelayConfigured()) return true;
   return model.blockersFor(model.assistantTicketID() ?? "").length > 0;
 }

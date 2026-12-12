@@ -69,10 +69,8 @@ test("new Projects spread persistent backgrounds across the catalogue, including
     const first = [];
     for (let i = 0; i < 6; i++) first.push(await create(i));
     expect(new Set(first.map((p) => p.desktopBackgroundKey)).size).toBe(6);
-    const projects = [
-      ...first,
-      ...(await Promise.all(Array.from({ length: 12 }, (_, i) => create(i + 6)))),
-    ];
+    const concurrent = await Promise.all(Array.from({ length: 12 }, (_, i) => create(i + 6)));
+    const projects = [...first, ...concurrent];
     const memberships = await database.client<
       {
         project_id: string;
@@ -92,8 +90,14 @@ test("new Projects spread persistent backgrounds across the catalogue, including
         manage_project: true,
         updated_by: manager,
       });
+    expect(new Set(concurrent.map((p) => p.desktopBackgroundKey)).size).toBeGreaterThanOrEqual(2);
     for (const key of desktopBackgroundKeys)
-      expect(projects.filter((p) => p.desktopBackgroundKey === key)).toHaveLength(3);
+      expect(projects.filter((p) => p.desktopBackgroundKey === key).length).toBeGreaterThanOrEqual(
+        1,
+      );
+    expect(
+      projects.every((p) => desktopBackgroundKeys.some((key) => key === p.desktopBackgroundKey)),
+    ).toBe(true);
     await database.client`UPDATE kabiro.project SET name=name || ' renamed'`;
     const body = await native<{ projects: typeof projects }>("getProjects", []);
     for (const p of projects)

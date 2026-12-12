@@ -14,7 +14,7 @@ import {
   uuid,
 } from "drizzle-orm/pg-core";
 import { authUser } from "./auth";
-import { agentTurn, buildBrowserSession } from "./coding";
+import { agentTurn } from "./coding";
 import { change, verification } from "./delivery";
 import { kabiroSchema } from "./namespaces";
 import { runtimeAttempt } from "./runtime";
@@ -136,6 +136,7 @@ export const reviewFeedback = kabiroSchema.table(
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
   },
   (table): PgTableExtraConfigValue[] => [
+    index("review_feedback_change_idx").on(table.changeId, table.createdAt),
     index("review_feedback_delivery")
       .using("btree", table.changeId.asc().nullsLast())
       .where(sql`((${table.kind} = 'thread'::text) AND (${table.state} <> 'resolved'::text))`),
@@ -211,11 +212,6 @@ export const reviewMedia = kabiroSchema.table(
       table.kind.asc().nullsLast(),
       table.state.asc().nullsLast(),
     ),
-    foreignKey({
-      columns: [table.browserSessionId],
-      foreignColumns: [buildBrowserSession.id],
-      name: "review_media_browser_session_id_fkey",
-    }),
     foreignKey({
       columns: [table.changeId],
       foreignColumns: [change.id],

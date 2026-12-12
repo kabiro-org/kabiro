@@ -1,5 +1,5 @@
 import { and, eq, isNotNull } from "drizzle-orm";
-import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
+import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import {
   accountAccess,
   authUser,
@@ -12,9 +12,11 @@ import {
 import { projectCapabilities } from "#domain/project";
 import { CommandError } from "../../shared/command-error";
 
-export async function requireActiveAccountIn(sql: DatabaseTransaction, userID: string) {
+type AuthoritySQL = DatabaseTransaction | ReturnType<typeof createDatabase>["client"];
+
+export async function requireActiveAccountIn(sql: AuthoritySQL, userID: string, lock = false) {
   const db = drizzleTransaction(sql);
-  const [account] = await db
+  const query = db
     .select({
       id: authUser.id,
       disabledAt: accountAccess.disabledAt,
@@ -23,19 +25,19 @@ export async function requireActiveAccountIn(sql: DatabaseTransaction, userID: s
     })
     .from(authUser)
     .innerJoin(accountAccess, eq(accountAccess.userId, authUser.id))
-    .where(eq(authUser.id, userID))
-    .for("share");
+    .where(eq(authUser.id, userID));
+  const [account] = lock ? await query.for("share") : await query;
   if (!account || account.disabledAt || account.directoryDisabledAt)
     throw new CommandError("forbidden", "Account access is disabled");
   return { systemManager: Boolean(account.administratorSince) };
 }
 
-export async function administratorIn(sql: DatabaseTransaction, userID: string) {
-  const [row] = await drizzleTransaction(sql)
+export async function administratorIn(sql: AuthoritySQL, userID: string, lock = false) {
+  const query = drizzleTransaction(sql)
     .select({ userId: accountAccess.userId })
     .from(accountAccess)
-    .where(and(eq(accountAccess.userId, userID), isNotNull(accountAccess.administratorSince)))
-    .for("share");
+    .where(and(eq(accountAccess.userId, userID), isNotNull(accountAccess.administratorSince)));
+  const [row] = lock ? await query.for("share") : await query;
   return Boolean(row);
 }
 
@@ -44,19 +46,24 @@ export async function requireSystemManagerIn(
   userID: string,
   message = "System Manager access required",
 ) {
-  const { systemManager } = await requireActiveAccountIn(sql, userID);
+  const { systemManager } = await requireActiveAccountIn(sql, userID, true);
   if (!systemManager) throw new CommandError("forbidden", message);
 }
 
-export async function projectAccessIn(sql: DatabaseTransaction, userID: string, projectID: string) {
-  const { systemManager } = await requireActiveAccountIn(sql, userID);
+export async function projectAccessIn(
+  sql: AuthoritySQL,
+  userID: string,
+  projectID: string,
+  lock = false,
+) {
+  const { systemManager } = await requireActiveAccountIn(sql, userID, lock);
   const db = drizzleTransaction(sql);
+  const memberQuery = db
+    .select({ role: projectMembership.role, manageProject: projectMembership.manageProject })
+    .from(projectMembership)
+    .where(and(eq(projectMembership.projectId, projectID), eq(projectMembership.userId, userID)));
   const [[member], [row]] = await Promise.all([
-    db
-      .select({ role: projectMembership.role, manageProject: projectMembership.manageProject })
-      .from(projectMembership)
-      .where(and(eq(projectMembership.projectId, projectID), eq(projectMembership.userId, userID)))
-      .for("share"),
+    lock ? memberQuery.for("share") : memberQuery,
     db.select({ id: project.id }).from(project).where(eq(project.id, projectID)),
   ]);
   if (!row || (!member && !systemManager)) throw new CommandError("not-found", "Project not found");
@@ -72,18 +79,19 @@ export async function projectAuthorityIn(
   projectID: string,
   manage = false,
 ) {
-  const access = await projectAccessIn(sql, userID, projectID);
+  const access = await projectAccessIn(sql, userID, projectID, true);
   if (manage && !access.manage)
     throw new CommandError("forbidden", "Project Manager access required");
   return access.manage;
 }
 
 export async function projectDevelopmentAuthorityIn(
-  sql: DatabaseTransaction,
+  sql: AuthoritySQL,
   userID: string,
   projectID: string,
+  lock = false,
 ) {
-  if (!(await projectAccessIn(sql, userID, projectID)).develop)
+  if (!(await projectAccessIn(sql, userID, projectID, lock)).develop)
     throw new CommandError("forbidden", "Developer access required");
 }
 

@@ -20,7 +20,7 @@ import {
 } from "../../platform/server-functions/conversations";
 import { serverCall } from "../../platform/server-functions/result";
 import { plainErrorMessage } from "../../shared/command-error";
-import { t } from "../i18n/client";
+import { resolvedLocale, t } from "../i18n/client";
 import type { DesktopMutation, ReadTicketDetail, TicketDetail } from "./contracts";
 import {
   clearProvisionalUserMessage as clearActiveProvisionalUserMessage,
@@ -197,7 +197,7 @@ export function createConversationCommands(dependencies: ConversationCommandsDep
       intent === "full-planning"
         ? "Plan this Ticket: clarify the product requirements first, then prepare the technical design after I confirm them."
         : intent === "technical-planning"
-          ? "Prepare the technical design for the saved product specification. Research the existing code and include focused PlantUML diagrams when they help."
+          ? "Prepare the technical design for the saved product specification."
           : "Start a requirements interview for this Ticket.",
       undefined,
       intent,
@@ -383,6 +383,7 @@ export function createConversationCommands(dependencies: ConversationCommandsDep
         ...conversationScopePayload(ticketID, space, contextID),
         text,
         commandId,
+        locale: resolvedLocale(),
         ...(intent ? { intent } : {}),
         ...(studioFocus ? { studioFocus } : {}),
       };
@@ -467,6 +468,7 @@ export function createConversationCommands(dependencies: ConversationCommandsDep
                   questionEntryId: questionEntryID,
                   commandId,
                   answer,
+                  locale: resolvedLocale(),
                   ...(contextID ? { contextId: contextID } : {}),
                 },
               ],

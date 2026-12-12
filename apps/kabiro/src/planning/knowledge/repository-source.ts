@@ -1,6 +1,6 @@
-import { and, desc, eq, sql as expression } from "drizzle-orm";
-import type { createDatabase } from "#db/client";
-import { operation, project as projectTable } from "#db/schema";
+import { eq } from "drizzle-orm";
+import { type createDatabase, drizzleTransaction } from "#db/client";
+import { project as projectTable } from "#db/schema";
 import type { WikiPageSnapshot } from "#domain/knowledge";
 import type { createForgejoClient } from "#forge/forge";
 import { createAccessController } from "../../platform/access/api";
@@ -132,12 +132,186 @@ export function isMarkdownDocument(file: { path: string; size: number }) {
   return /\.mdx?$/i.test(file.path) && file.size <= 250_000;
 }
 
-export function projectGenerationWhere(projectID: string) {
-  return and(
-    eq(operation.kind, "knowledge.generation"),
-    eq(operation.scopeType, "project"),
-    eq(operation.scopeId, projectID),
+type KnowledgeGenerationState = "pending" | "running" | "succeeded" | "failed";
+
+export type KnowledgeGenerationRecord = {
+  id: string;
+  projectId: string;
+  state: KnowledgeGenerationState;
+  sourceCommitSha: string;
+  pageCount: number | null;
+  conflictCount: number | null;
+  failure: string | null;
+  createdBy: string;
+  modelId: string | null;
+  attemptId: string | null;
+  modelConnectionId: string | null;
+  modelConnectionVersion: number | null;
+  progress: Record<string, unknown> | null;
+  revisionIds?: string[];
+  createdAt: string;
+  updatedAt: string;
+  completedAt: string | null;
+};
+
+type KnowledgeSourceUpdateState = "create-intended" | "ready" | "failed";
+
+export type KnowledgeSourceUpdateRecord = {
+  id: string;
+  projectId: string;
+  state: KnowledgeSourceUpdateState;
+  targetUrl: string;
+  hookId: number | null;
+  eventVersion: string;
+  handledVersion: string;
+  nextAttemptAt: string;
+  error: string | null;
+  leaseOwner: string | null;
+  leaseExpiresAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+};
+
+export type ProjectKnowledgeState = {
+  generations: KnowledgeGenerationRecord[];
+  sourceUpdates: KnowledgeSourceUpdateRecord[];
+};
+
+const MAX_RETAINED_GENERATIONS = 20;
+const MAX_RETAINED_SOURCE_UPDATES = 20;
+
+export function parseKnowledgeState(raw: unknown): ProjectKnowledgeState {
+  const value =
+    raw && typeof raw === "object" && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
+  const generations = Array.isArray(value["generations"])
+    ? (value["generations"] as KnowledgeGenerationRecord[])
+    : [];
+  const sourceUpdates = Array.isArray(value["sourceUpdates"])
+    ? (value["sourceUpdates"] as KnowledgeSourceUpdateRecord[])
+    : [];
+  return { generations: [...generations], sourceUpdates: [...sourceUpdates] };
+}
+
+export function pruneKnowledgeState(state: ProjectKnowledgeState): ProjectKnowledgeState {
+  const generations = pruneGenerations(state.generations);
+  const sourceUpdates = pruneSourceUpdates(state.sourceUpdates);
+  return { generations, sourceUpdates };
+}
+
+function pruneGenerations(list: readonly KnowledgeGenerationRecord[]): KnowledgeGenerationRecord[] {
+  if (list.length <= MAX_RETAINED_GENERATIONS) return [...list];
+  const indexed = list.map((entry, index) => ({
+    entry,
+    index,
+    time: Date.parse(entry.createdAt) || 0,
+  }));
+  const activeIds = new Set(
+    indexed
+      .filter(({ entry }) => entry.state === "pending" || entry.state === "running")
+      .map(({ entry }) => entry.id),
   );
+  const recentIds = new Set(
+    [...indexed]
+      .sort((a, b) => b.time - a.time || b.index - a.index)
+      .slice(0, MAX_RETAINED_GENERATIONS)
+      .map(({ entry }) => entry.id),
+  );
+  return list.filter((entry) => activeIds.has(entry.id) || recentIds.has(entry.id));
+}
+
+function pruneSourceUpdates(
+  list: readonly KnowledgeSourceUpdateRecord[],
+): KnowledgeSourceUpdateRecord[] {
+  if (list.length <= MAX_RETAINED_SOURCE_UPDATES) return [...list];
+  const indexed = list.map((entry, index) => ({
+    entry,
+    index,
+    time: Date.parse(entry.updatedAt) || 0,
+  }));
+  const keepIds = new Set(
+    [...indexed]
+      .sort((a, b) => b.time - a.time || b.index - a.index)
+      .slice(0, MAX_RETAINED_SOURCE_UPDATES)
+      .map(({ entry }) => entry.id),
+  );
+  return list.filter(
+    (entry) =>
+      keepIds.has(entry.id) ||
+      entry.state === "create-intended" ||
+      BigInt(entry.handledVersion || "0") < BigInt(entry.eventVersion || "0"),
+  );
+}
+
+function latestSucceededCommitSha(
+  generations: readonly KnowledgeGenerationRecord[],
+): string | undefined {
+  let commit: string | undefined;
+  let latestCompletedAt = -Infinity;
+  for (const generation of generations) {
+    if (generation.state !== "succeeded") continue;
+    const completedAt = generation.completedAt ? Date.parse(generation.completedAt) : 0;
+    if (commit === undefined || completedAt >= latestCompletedAt) {
+      commit = generation.sourceCommitSha;
+      latestCompletedAt = completedAt;
+    }
+  }
+  return commit;
+}
+
+export function latestKnowledgeGeneration(
+  generations: readonly KnowledgeGenerationRecord[],
+): KnowledgeGenerationRecord | undefined {
+  let latest: KnowledgeGenerationRecord | undefined;
+  let latestTime = -Infinity;
+  for (const entry of generations) {
+    const time = Date.parse(entry.createdAt) || 0;
+    if (!latest || time >= latestTime) {
+      latest = entry;
+      latestTime = time;
+    }
+  }
+  return latest;
+}
+
+export type KnowledgeDb = KnowledgeDatabase["db"] | ReturnType<typeof drizzleTransaction>;
+
+export async function readProjectKnowledgeState(
+  db: KnowledgeDb,
+  projectID: string,
+): Promise<ProjectKnowledgeState> {
+  const [row] = await db
+    .select({ knowledgeState: projectTable.knowledgeState })
+    .from(projectTable)
+    .where(eq(projectTable.id, projectID));
+  return parseKnowledgeState(row?.knowledgeState);
+}
+
+export async function mutateProjectKnowledgeState<T>(
+  database: KnowledgeDatabase,
+  projectID: string,
+  mutate: (
+    state: ProjectKnowledgeState,
+  ) => { state: ProjectKnowledgeState; result: T } | { skip: true; result: T },
+  options?: { tx?: KnowledgeDb; lock?: "no key update" | "update" },
+): Promise<T | undefined> {
+  const run = async (db: KnowledgeDb): Promise<T | undefined> => {
+    const [row] = await db
+      .select({ knowledgeState: projectTable.knowledgeState })
+      .from(projectTable)
+      .where(eq(projectTable.id, projectID))
+      .for(options?.lock ?? "no key update");
+    if (!row) return undefined;
+    const outcome = mutate(parseKnowledgeState(row.knowledgeState));
+    if ("skip" in outcome) return outcome.result;
+    await db
+      .update(projectTable)
+      .set({ knowledgeState: pruneKnowledgeState(outcome.state) })
+      .where(eq(projectTable.id, projectID));
+    return outcome.result;
+  };
+  return options?.tx
+    ? run(options.tx)
+    : database.client.begin((transaction) => run(drizzleTransaction(transaction)));
 }
 
 export function createKnowledgeRepository(
@@ -229,15 +403,11 @@ export function createKnowledgeRepository(
   }
 
   async function sourceBundle(projectID: string, commitSha: string, pages: WikiPageSnapshot[]) {
-    const [current, [previous]] = await Promise.all([
+    const [current, knowledgeState] = await Promise.all([
       inventory(projectID, commitSha),
-      database.db
-        .select({ commit: expression<string>`${operation.payload}->>'sourceCommitSha'` })
-        .from(operation)
-        .where(and(projectGenerationWhere(projectID), eq(operation.state, "succeeded")))
-        .orderBy(desc(operation.completedAt))
-        .limit(1),
+      readProjectKnowledgeState(database.db, projectID),
     ]);
+    const previousCommit = latestSucceededCommitSha(knowledgeState.generations);
     const candidates = current.files.filter(
       (file) =>
         file.size <= 512_000 &&
@@ -247,7 +417,7 @@ export function createKnowledgeRepository(
     );
     if (candidates.length > 16_000 || JSON.stringify(pages).length > 480_000)
       throw new Error("Project exceeds the bounded Wiki analysis size");
-    const previousFiles = previous ? (await inventory(projectID, previous.commit)).files : [];
+    const previousFiles = previousCommit ? (await inventory(projectID, previousCommit)).files : [];
     const old = new Map(previousFiles.map((file) => [file.path, file.sha]));
     const next = new Map(current.files.map((file) => [file.path, file.sha]));
     const changedPaths = [

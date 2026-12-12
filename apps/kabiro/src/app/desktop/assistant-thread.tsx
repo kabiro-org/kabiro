@@ -1,4 +1,4 @@
-import { createMemo, For, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
 import { z } from "zod";
 import type { StudioFocus } from "#domain/conversation";
 import { requirementContentInput } from "#domain/requirement";
@@ -9,6 +9,11 @@ import {
   ConversationEntryCard,
   MARKDOWN_BODY_CLASS,
 } from "../../agents/conversations/conversation-components";
+import {
+  ASSISTANT_BUBBLE_BASE,
+  USER_BUBBLE_BASE,
+  USER_MARKDOWN_BODY_CLASS,
+} from "../../agents/conversations/conversation-message-parts";
 import type { ConversationView } from "../../agents/orchestrator/contracts";
 import type { PersonalCodingMessage, PersonalCodingSpace } from "../../coding/workspace/contracts";
 import { markdownHTML } from "../../planning/editor/client";
@@ -17,15 +22,11 @@ import { ticketReference } from "../../planning/projects/contracts";
 import { t } from "../i18n/client";
 import { Icon } from "../ui/icon";
 import { followConversation } from "./assistant-interaction";
+import { resolveWorkerBroadcastState, type WorkerBroadcastGate } from "./assistant-presentation";
 import { resolveTimelineItemChapter, type TicketNarrativeStage } from "./desktop-space-state";
 import { buildAgentActivityStopped, buildAgentEmptyMessage } from "./kabiro-agent-state";
 import type { AssistantPanelModel, InterviewReplyTarget } from "./kabiro-view-models";
-import { OrchestratorActionCards } from "./orchestrator-chrome";
-import {
-  extractReferencedTickets,
-  OrchestratorPulseWelcome,
-  OrchestratorTicketCardRow,
-} from "./orchestrator-objects";
+import { extractReferencedTickets, OrchestratorTicketCardRow } from "./orchestrator-objects";
 import { StudioFocusChip } from "./studio-focus-chip";
 import { spaceIconFor } from "./window-header";
 
@@ -151,7 +152,7 @@ function replyProgressLabel(model: AssistantPanelModel) {
 
 interface WorkerBroadcastPayload {
   ticketId: string;
-  gate: "needs-reply" | "ready-for-review" | "blocked" | "delivered";
+  gate: WorkerBroadcastGate;
   summary: string;
 }
 
@@ -159,7 +160,7 @@ interface WorkerBroadcastStatus {
   tone: string;
   dot: string;
   tag: string;
-  cta: string;
+  cta?: string | undefined;
   resolved: boolean;
   onClick: () => void;
 }
@@ -175,7 +176,7 @@ function parseWorkerBroadcast(
   }
   return {
     ticketId: raw.ticketId,
-    gate: raw.gate as WorkerBroadcastPayload["gate"],
+    gate: raw.gate as WorkerBroadcastGate,
     summary: typeof raw.summary === "string" ? raw.summary : entry.body,
   };
 }
@@ -183,55 +184,35 @@ function parseWorkerBroadcast(
 function resolveWorkerBroadcastStatus(
   payload: WorkerBroadcastPayload,
   model: AssistantPanelModel,
+  hasLaterMessages: boolean,
 ): WorkerBroadcastStatus {
   const ticket = model.ticketList().find((candidate) => candidate.id === payload.ticketId);
-  const pendingInbox = model.needsYouItems().find((item) => item.ticketId === payload.ticketId);
-  if (payload.gate === "delivered" || ticket?.state === "done") {
-    return {
-      tone: "is-done",
-      dot: "is-ready",
-      tag: t("desktop.statusDelivered"),
-      cta: t("desktop.ctaOpenExternal"),
-      resolved: true,
-      onClick: () => model.selectTicket(payload.ticketId),
-    };
-  }
-  if (payload.gate === "ready-for-review") {
-    const active = pendingInbox?.target === "review";
-    return {
-      tone: active ? "is-ready" : "is-done",
-      dot: "is-ready",
-      tag: active ? t("desktop.statusReadyForReview") : t("desktop.statusReviewed"),
-      cta: active ? t("desktop.ctaReview") : t("desktop.ctaOpenExternal"),
-      resolved: !active,
-      onClick: () => {
-        if (pendingInbox && pendingInbox.target === "review") {
-          void model.openInboxItem(pendingInbox, false);
+  const needsYou = model.needsYouItems();
+  const state = resolveWorkerBroadcastState(payload, ticket?.state, needsYou, hasLaterMessages);
+  const reviewInbox = needsYou.find(
+    (item) => item.ticketId === payload.ticketId && item.target === "review",
+  );
+  return {
+    tone: state.tone,
+    dot: state.dot,
+    tag: t(state.tagKey),
+    cta: state.showCta && state.ctaKey ? t(state.ctaKey) : undefined,
+    resolved: state.resolved,
+    onClick: () => {
+      if (payload.gate === "ready-for-review") {
+        if (reviewInbox) {
+          void model.openInboxItem(reviewInbox, false);
           return;
         }
         model.selectTicket(payload.ticketId);
-      },
-    };
-  }
-  if (payload.gate === "blocked") {
-    const active = Boolean(pendingInbox);
-    return {
-      tone: active ? "is-attention" : "is-done",
-      dot: active ? "is-amber" : "is-ready",
-      tag: active ? t("desktop.statusNeedsAttention") : t("desktop.statusResolved"),
-      cta: active ? t("desktop.ctaCheckBuild") : t("desktop.ctaOpenThread"),
-      resolved: !active,
-      onClick: () => model.openTicketThread(payload.ticketId),
-    };
-  }
-  const stillWaiting = Boolean(pendingInbox && pendingInbox.target !== "review");
-  return {
-    tone: stillWaiting ? "is-attention" : "is-done",
-    dot: stillWaiting ? "is-amber" : "is-ready",
-    tag: stillWaiting ? t("desktop.statusNeedsYourReply") : t("desktop.statusAnswered"),
-    cta: stillWaiting ? t("desktop.ctaReply") : t("desktop.ctaThread"),
-    resolved: !stillWaiting,
-    onClick: () => model.openTicketThread(payload.ticketId),
+        return;
+      }
+      if (payload.gate === "delivered" || ticket?.state === "done") {
+        model.selectTicket(payload.ticketId);
+        return;
+      }
+      model.openTicketThread(payload.ticketId);
+    },
   };
 }
 
@@ -265,10 +246,22 @@ function WorkerBroadcastBubble(props: {
       onClick={props.status.onClick}
     >
       <span class="orchestrator-broadcast-eyebrow flex items-center gap-1.5 min-w-0">
-        <span
-          class={`chat-thread-dot ${props.status.dot} flex-none size-[7px] rounded-full ${broadcastDotClass(props.status.dot)}`}
-          aria-hidden="true"
-        />
+        <Show
+          when={props.status.resolved}
+          fallback={
+            <span
+              class={`chat-thread-dot ${props.status.dot} flex-none size-[7px] rounded-full ${broadcastDotClass(props.status.dot)}`}
+              aria-hidden="true"
+            />
+          }
+        >
+          <span
+            class="inline-grid flex-none place-items-center text-success [&_svg]:size-3"
+            aria-hidden="true"
+          >
+            <Icon name="check" />
+          </span>
+        </Show>
         <span class="orchestrator-broadcast-ref flex-none text-river-deep font-mono text-[11px] font-semibold leading-none">
           {ticketReference(props.payload.ticketId)}
         </span>
@@ -279,13 +272,13 @@ function WorkerBroadcastBubble(props: {
       <span class="orchestrator-broadcast-body text-ink font-sans text-sm font-medium leading-[1.42] [overflow-wrap:anywhere]">
         {props.body.trim() || props.payload.summary}
       </span>
-      <span
-        class={`orchestrator-broadcast-cta font-sans text-xs font-semibold leading-[1.2] ${
-          props.status.resolved ? "text-ink-faint" : "text-river-deep"
-        }`}
-      >
-        {props.status.cta}
-      </span>
+      <Show when={props.status.cta}>
+        {(cta) => (
+          <span class="orchestrator-broadcast-cta font-sans text-xs font-semibold leading-[1.2] text-river-deep">
+            {cta()}
+          </span>
+        )}
+      </Show>
     </button>
   );
 }
@@ -326,6 +319,30 @@ export function AssistantThread(props: {
   model: AssistantPanelModel;
   onRequestCustomReply?: (target: InterviewReplyTarget) => void;
 }) {
+  const [showColdLoading, setShowColdLoading] = createSignal(false);
+  let coldLoadTimer: ReturnType<typeof setTimeout> | undefined;
+  const clearColdLoadTimer = () => {
+    if (coldLoadTimer !== undefined) {
+      clearTimeout(coldLoadTimer);
+      coldLoadTimer = undefined;
+    }
+  };
+  createEffect(
+    () => props.model.assistantContextLoading(),
+    (loading) => {
+      clearColdLoadTimer();
+      if (!loading) {
+        setShowColdLoading(false);
+        return;
+      }
+      coldLoadTimer = setTimeout(() => {
+        coldLoadTimer = undefined;
+        setShowColdLoading(true);
+      }, 150);
+    },
+  );
+  onCleanup(clearColdLoadTimer);
+
   const reviewTicketID = () => {
     const next = props.model.nextInboxItem?.();
     return next && next.target === "review" && next.ticketId ? next.ticketId : undefined;
@@ -406,7 +423,7 @@ export function AssistantThread(props: {
       }}
     >
       <For each={chapteredItems()} keyed={(entry) => entry.item.id}>
-        {(entryItem) => {
+        {(entryItem, itemIndex) => {
           const item = () => entryItem().item;
           const chapterDivider = () => entryItem().divider;
           const conversationEntry = () => {
@@ -481,7 +498,12 @@ export function AssistantThread(props: {
                   const broadcastData = () => {
                     const payload = parseWorkerBroadcast(entry());
                     if (!payload) return undefined;
-                    return { payload, status: resolveWorkerBroadcastStatus(payload, props.model) };
+                    const hasLaterMessages =
+                      itemIndex() < chapteredItems().length - 1 || provisionalUsers().length > 0;
+                    return {
+                      payload,
+                      status: resolveWorkerBroadcastStatus(payload, props.model, hasLaterMessages),
+                    };
                   };
                   return (
                     <Show
@@ -619,7 +641,6 @@ export function AssistantThread(props: {
           </article>
         )}
       </For>
-      <OrchestratorActionCards model={props.model} />
       <Show when={props.model.streamedAnswer()}>
         <article
           class="agent-message assistant relative min-w-0 shrink-0 block box-border w-fit max-w-[84%] self-start mt-2 first:mt-0 py-2.5 px-3.5 border border-glass-border rounded-[var(--radius-lg)_var(--radius-lg)_var(--radius-lg)_var(--radius-xs)] bg-card [background-image:var(--glass-sheen)] text-ink shadow-control animate-[window-in_var(--duration-fast)_var(--ease-enter)] motion-reduce:animate-none"
@@ -633,21 +654,16 @@ export function AssistantThread(props: {
         </article>
       </Show>
       <Show when={isThreadWorking(props.model)}>
-        <article
-          class="agent-message assistant is-working-bubble relative min-w-0 shrink-0 inline-flex items-center gap-2 box-border w-fit max-w-[84%] self-start mt-2 first:mt-0 py-2 px-3 border border-glass-border rounded-[var(--radius-lg)_var(--radius-lg)_var(--radius-lg)_var(--radius-xs)] bg-card [background-image:var(--glass-sheen)] text-ink-muted text-xs shadow-control animate-[window-in_var(--duration-fast)_var(--ease-enter)] motion-reduce:animate-none"
+        <div
+          class="agent-message assistant is-working-bubble inline-flex items-center gap-2 self-start mt-2 first:mt-0 px-1 py-1 text-xs"
           role="status"
           aria-label={t("desktop.assistantWorkingAria")}
           aria-busy="true"
         >
-          <span class="chat-working-dots inline-flex items-center gap-1" aria-hidden="true">
-            <span class="size-[5px] rounded-full bg-river-deep animate-[activity-pulse_1.2s_ease-in-out_infinite] motion-reduce:animate-none" />
-            <span class="size-[5px] rounded-full bg-river-deep animate-[activity-pulse_1.2s_ease-in-out_infinite] [animation-delay:0.16s] motion-reduce:animate-none" />
-            <span class="size-[5px] rounded-full bg-river-deep animate-[activity-pulse_1.2s_ease-in-out_infinite] [animation-delay:0.32s] motion-reduce:animate-none" />
-          </span>
-          <span class="chat-working-label text-ink-muted font-medium">
+          <span class="chat-working-label text-shimmer font-medium">
             {workingBubbleLabel(props.model)}
           </span>
-        </article>
+        </div>
       </Show>
       <Show
         when={
@@ -660,27 +676,26 @@ export function AssistantThread(props: {
         }
       >
         <Show
-          when={
-            !props.model.assistantContextLoading() &&
-            props.model.conversationMode() === "plan" &&
-            !props.model.assistantTicketID()
-          }
+          when={!props.model.assistantContextLoading()}
           fallback={
-            <div class="agent-empty compact flex-1 flex! flex-col! items-center! justify-center! gap-3 py-5 px-4 text-center [&>svg]:size-10! [&>svg]:p-2.5 [&>svg]:rounded-pill [&>svg]:bg-accent [&>svg]:text-river-deep! [&>p]:max-w-[34ch]! [&>p]:m-0 [&>p]:text-ink-muted [&>p]:text-sm [&>p]:leading-[1.5]!">
-              <Icon name="agent" />
-              <p>{emptyThreadMessage(props.model)}</p>
-            </div>
+            <Show when={showColdLoading()}>
+              <div class="agent-empty compact flex-1 flex! flex-col! items-center! justify-center! gap-2 py-5 px-4 text-center">
+                <p class="text-shimmer m-0 text-xs font-medium">
+                  {t("desktop.loadingConversation")}
+                </p>
+              </div>
+            </Show>
           }
         >
-          <OrchestratorPulseWelcome model={props.model} />
+          <div class="agent-empty compact flex-1 flex! flex-col! items-center! justify-center! gap-2.5 py-6 px-4 text-center [&>svg]:size-9! [&>svg]:p-2 [&>svg]:rounded-pill [&>svg]:bg-accent [&>svg]:text-river-deep! [&>p]:max-w-[34ch]! [&>p]:m-0 [&>p]:text-ink-muted [&>p]:text-sm [&>p]:leading-[1.5]!">
+            <Icon name="agent" />
+            <p>{emptyThreadMessage(props.model)}</p>
+          </div>
         </Show>
       </Show>
     </div>
   );
 }
-
-const USER_BUBBLE_CLASS =
-  "self-end max-w-[min(86%,38rem)] ml-auto px-3.5 py-2.5 rounded-[18px] rounded-br-[6px] bg-river-deep text-white text-sm leading-relaxed shadow-[0_1px_2px_rgba(0,0,0,0.08)]";
 
 function emptyStateCopy(space: PersonalCodingSpace): { heading: string; description: string } {
   if (space === "system") {
@@ -703,7 +718,7 @@ function emptyStateCopy(space: PersonalCodingSpace): { heading: string; descript
 
 function AssistantMessageArticle(props: { message: PersonalCodingMessage }) {
   return (
-    <article class="flex flex-col gap-1.5 text-sm leading-relaxed text-ink">
+    <article class={`${ASSISTANT_BUBBLE_BASE} mt-2 flex flex-col gap-1.5`}>
       <Show when={props.message.tools.length > 0}>
         <div class="flex flex-wrap gap-1">
           <For each={props.message.tools}>
@@ -727,10 +742,7 @@ function AssistantMessageArticle(props: { message: PersonalCodingMessage }) {
         </div>
       </Show>
       <Show when={props.message.text}>
-        <div
-          class="prose-compact text-sm leading-relaxed text-ink [&_p]:my-1.5 [&_pre]:overflow-x-auto [&_pre]:rounded-md [&_pre]:bg-code [&_pre]:p-2.5 [&_code]:font-mono [&_code]:text-[12px]"
-          innerHTML={markdownHTML(props.message.text)}
-        />
+        <div class={MARKDOWN_BODY_CLASS} innerHTML={markdownHTML(props.message.text)} />
       </Show>
     </article>
   );
@@ -748,7 +760,10 @@ export function PersonalCodingThread(props: {
   const emptyCopy = () => emptyStateCopy(props.space);
 
   return (
-    <div ref={props.ref} class="flex-1 min-h-0 overflow-y-auto px-4 py-4 flex flex-col gap-3">
+    <div
+      ref={props.ref}
+      class="agent-messages conversation-history flex min-h-0 flex-1 flex-col gap-1.5 overflow-auto overflow-x-hidden overscroll-y-contain pt-3.5 px-4 pb-8 [scrollbar-gutter:stable] [scrollbar-width:thin] [scrollbar-color:var(--line-strong)_transparent] [mask-image:linear-gradient(to_bottom,#000_0%,#000_calc(100%-26px),rgb(0_0_0/28%)_100%)]"
+    >
       <Show when={props.shippedResult}>
         {(shipped) => (
           <div class="flex flex-wrap items-center justify-between gap-2 rounded-[8px] border border-line-subtle bg-success-surface px-3 py-2 text-xs text-[var(--color-success)]">
@@ -772,7 +787,7 @@ export function PersonalCodingThread(props: {
         when={props.messages.length > 0 || props.pendingWhileWaking}
         fallback={
           <div class="my-auto flex flex-col items-center justify-center gap-2 text-center px-4 py-8">
-            <span class="inline-grid place-items-center size-10 rounded-full bg-accent text-river-deep [&_svg]:size-5">
+            <span class="inline-grid place-items-center size-9 rounded-full bg-accent text-river-deep [&_svg]:size-4">
               <Icon name={spaceIconFor(props.space)} />
             </span>
             <h3 class="m-0 text-sm font-semibold text-ink">{emptyCopy().heading}</h3>
@@ -785,11 +800,11 @@ export function PersonalCodingThread(props: {
         <For each={props.messages}>
           {(msg) => (
             <Show when={msg.role === "user"} fallback={<AssistantMessageArticle message={msg} />}>
-              <article class={USER_BUBBLE_CLASS}>
+              <article class={`${USER_BUBBLE_BASE} mt-2`}>
                 <Show when={msg.studioFocus}>
                   {(focus) => <StudioFocusChip focus={focus()} inline />}
                 </Show>
-                <div class="whitespace-pre-wrap">{msg.text}</div>
+                <div class={`${USER_MARKDOWN_BODY_CLASS} whitespace-pre-wrap`}>{msg.text}</div>
               </article>
             </Show>
           )}
@@ -797,24 +812,25 @@ export function PersonalCodingThread(props: {
 
         <Show when={props.pendingWhileWaking}>
           {(queued) => (
-            <div class="flex flex-col items-end gap-1">
-              <article class={`${USER_BUBBLE_CLASS} opacity-80`}>
+            <div class="flex flex-col items-end gap-1 mt-2">
+              <article class={`${USER_BUBBLE_BASE} opacity-80`}>
                 <Show when={queued().focus}>
                   {(focus) => <StudioFocusChip focus={focus()} inline />}
                 </Show>
-                <div class="whitespace-pre-wrap">{queued().text}</div>
+                <div class={`${USER_MARKDOWN_BODY_CLASS} whitespace-pre-wrap`}>{queued().text}</div>
               </article>
-              <span class="font-mono text-[11px] text-ink-faint">
-                {t("desktop.workspaceWaking")}
-              </span>
+              <span class="text-shimmer font-mono text-[11px]">{t("desktop.workspaceWaking")}</span>
             </div>
           )}
         </Show>
 
         <Show when={props.isWorking}>
-          <div class="flex items-center gap-2 text-xs text-ink-muted">
-            <span class="size-2 rounded-full bg-river-deep animate-pulse" />
-            <span>{t("desktop.workspaceWorking")}</span>
+          <div
+            class="agent-message assistant is-working-bubble inline-flex items-center gap-2 self-start mt-2 px-1 py-1 text-xs"
+            role="status"
+            aria-busy="true"
+          >
+            <span class="text-shimmer font-medium">{t("desktop.workspaceWorking")}</span>
           </div>
         </Show>
       </Show>

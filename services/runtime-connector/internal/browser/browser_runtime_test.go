@@ -318,14 +318,22 @@ func TestBrowserAuthorityRejectsExpiredOverlongChangedAndUnknownScope(t *testing
 }
 
 func TestBrowserAuthorityEndsOnLeaseExpiryOrScopeReplacement(t *testing.T) {
-	for _, repl := range []bool{false, true} {
-		t.Run(map[bool]string{false: "expiry", true: "scope replacement"}[repl], func(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		initial time.Duration
+		replace bool
+	}{
+		{"expiry", 150 * time.Millisecond, false},
+		{"scope replacement", 150 * time.Millisecond, true},
+		{"long lease scope replacement", 5 * time.Second, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "authority.json")
-			writeAuthorityAtomic(t, path, "browser-proof", 150*time.Millisecond)
+			writeAuthorityAtomic(t, path, "browser-proof", tc.initial)
 			ctx, cancel, err := browserAuthorityContext(context.Background(), path)
 			mustOK(t, err)
 			defer cancel()
-			if repl {
+			if tc.replace {
 				writeAuthorityAtomic(t, path, "different-browser", time.Second)
 			}
 			awaitSig(t, ctx.Done(), time.Second, "authority survived expiry or replacement")

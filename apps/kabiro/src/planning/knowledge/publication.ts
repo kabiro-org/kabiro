@@ -1,20 +1,8 @@
-import {
-  and,
-  asc,
-  desc,
-  eq,
-  exists,
-  sql as expression,
-  isNotNull,
-  lte,
-  ne,
-  type SQL,
-} from "drizzle-orm";
-import { alias } from "drizzle-orm/pg-core";
+import { and, asc, eq, exists, sql as expression } from "drizzle-orm";
 import { kabiroSigningSecret } from "#auth/signing-secret";
 import { bindAttachmentReferencesIn } from "#db/attachment-binding";
 import { type createDatabase, drizzleTransaction } from "#db/client";
-import { knowledgePage, knowledgeRevision, operation, project } from "#db/schema";
+import { knowledgePage, knowledgeRevision, project } from "#db/schema";
 import {
   mergeGeneratedDocument,
   type WikiGenerationOutput,
@@ -29,22 +17,15 @@ import { installationPlanningConnection } from "../../agents/models/resolver";
 import { projectAuthorityIn } from "../../platform/access/authority";
 import { readTextBlob, storeTextBlob } from "../../platform/storage/objects";
 import { WikiHumanEditConflict } from "./generation-failure";
-import { type KnowledgeDatabase, projectGenerationWhere } from "./repository-source";
+import {
+  type KnowledgeDatabase,
+  type KnowledgeGenerationRecord,
+  parseKnowledgeState,
+  pruneKnowledgeState,
+  readProjectKnowledgeState,
+} from "./repository-source";
 
 export type ModelSettingsController = ReturnType<typeof createModelSettingsController>;
-
-export function attemptWhere(
-  generationID: string,
-  attemptId: string,
-  ...extra: Array<SQL | undefined>
-) {
-  return and(
-    eq(operation.id, generationID),
-    eq(operation.kind, "knowledge.generation"),
-    eq(expression<string>`${operation.payload}->>'attemptId'`, attemptId),
-    ...extra,
-  );
-}
 
 export async function completedPublications(
   database: KnowledgeDatabase,
@@ -54,55 +35,36 @@ export async function completedPublications(
   commitSha: string,
 ) {
   const db = database.db;
-  const candidate = alias(operation, "candidate");
-  const previous = db
-    .select({
-      state: candidate.state,
-      pageCount: expression<number | null>`(${candidate.payload}->>'pageCount')::int`.as(
-        "page_count",
-      ),
-      sourceCommitSha: expression<string>`${candidate.payload}->>'sourceCommitSha'`.as(
-        "source_commit_sha",
-      ),
-    })
-    .from(candidate)
-    .where(
-      and(
-        eq(candidate.kind, "knowledge.generation"),
-        eq(candidate.scopeType, "project"),
-        eq(candidate.scopeId, operation.scopeId),
-        ne(candidate.id, operation.id),
-        lte(candidate.createdAt, operation.createdAt),
-      ),
-    )
-    .orderBy(desc(candidate.createdAt), desc(candidate.id))
-    .limit(1)
-    .as("previous");
-  const [progress] = await db
-    .select({
-      pageCount: expression<number>`coalesce((${operation.payload}->>'pageCount')::int,0)`,
-      previousState: previous.state,
-      previousCount: previous.pageCount,
-      previousCommit: previous.sourceCommitSha,
-    })
-    .from(operation)
-    .leftJoinLateral(previous, expression`true`)
-    .where(
-      attemptWhere(
-        generationID,
-        attemptID,
-        projectGenerationWhere(projectID),
-        eq(operation.state, "running"),
-        eq(expression<string>`${operation.payload}->>'sourceCommitSha'`, commitSha),
-      ),
-    );
-  if (!progress) throw new Error("Wiki execution no longer owns analysis");
+  const { generations } = await readProjectKnowledgeState(db, projectID);
+  const currentIndex = generations.findIndex(
+    (entry) =>
+      entry.id === generationID &&
+      entry.attemptId === attemptID &&
+      entry.state === "running" &&
+      entry.sourceCommitSha === commitSha,
+  );
+  const current = currentIndex >= 0 ? generations[currentIndex] : undefined;
+  if (!current) throw new Error("Wiki execution no longer owns analysis");
+  const currentTime = Date.parse(current.createdAt) || 0;
+  let previous: KnowledgeGenerationRecord | undefined;
+  let previousTime = -Infinity;
+  for (let index = 0; index < generations.length; index++) {
+    const candidate = generations[index];
+    if (!candidate || candidate.id === generationID) continue;
+    const candidateTime = Date.parse(candidate.createdAt) || 0;
+    if (candidateTime > currentTime) continue;
+    if (candidateTime === currentTime && index > currentIndex) continue;
+    if (!previous || candidateTime >= previousTime) {
+      previous = candidate;
+      previousTime = candidateTime;
+    }
+  }
   if (
-    !progress.pageCount &&
+    !(current.pageCount ?? 0) &&
     !(
-      progress.previousState === "failed" &&
-      progress.previousCommit === commitSha &&
-      Number(progress.previousCount) > 0
+      previous?.state === "failed" &&
+      previous.sourceCommitSha === commitSha &&
+      Number(previous.pageCount) > 0
     )
   )
     return [];
@@ -122,7 +84,6 @@ export async function completedPublications(
               and(
                 eq(knowledgeRevision.pageId, knowledgePage.id),
                 eq(knowledgeRevision.kind, "generated"),
-                isNotNull(knowledgeRevision.generationId),
                 eq(knowledgeRevision.sourceCommitSha, commitSha),
               ),
             ),
@@ -155,32 +116,39 @@ export async function resolveGenerationConnection(
     throw new Error("Wiki model is no longer approved");
   const reference = await database.client.begin(async (sql) => {
     const db = drizzleTransaction(sql);
-    const [current] = await db
-      .select({
-        connectionID: expression<string | null>`${operation.payload}->>'modelConnectionId'`,
-        version: expression<
-          number | null
-        >`(${operation.payload}->>'modelConnectionVersion')::bigint::float8`,
-      })
-      .from(operation)
-      .where(attemptWhere(generationID, attemptId))
-      .for("update");
+    const [row] = await db
+      .select({ knowledgeState: project.knowledgeState })
+      .from(project)
+      .where(eq(project.id, generation.projectID))
+      .for("no key update");
+    const state = parseKnowledgeState(row?.knowledgeState);
+    const current = state.generations.find(
+      (entry) => entry.id === generationID && entry.attemptId === attemptId,
+    );
     if (!current) throw new Error("Wiki execution changed");
     const pinned =
-      current.connectionID && current.version
-        ? { connectionID: current.connectionID, version: current.version }
+      current.modelConnectionId && current.modelConnectionVersion
+        ? { connectionID: current.modelConnectionId, version: current.modelConnectionVersion }
         : await modelConnections.reference("planning", sql);
+    const now = new Date().toISOString();
+    const nextState = {
+      ...state,
+      generations: state.generations.map((entry) =>
+        entry.id === generationID && entry.attemptId === attemptId
+          ? {
+              ...entry,
+              modelId,
+              modelConnectionId: pinned?.connectionID ?? null,
+              modelConnectionVersion: pinned?.version ?? null,
+              updatedAt: now,
+            }
+          : entry,
+      ),
+    };
     await db
-      .update(operation)
-      .set({
-        payload: expression`${operation.payload} || ${JSON.stringify({
-          modelId,
-          modelConnectionId: pinned?.connectionID ?? null,
-          modelConnectionVersion: pinned?.version ?? null,
-        })}::jsonb`,
-        updatedAt: expression`now()`,
-      })
-      .where(attemptWhere(generationID, attemptId));
+      .update(project)
+      .set({ knowledgeState: pruneKnowledgeState(nextState) })
+      .where(eq(project.id, generation.projectID));
     return pinned;
   });
   const connection = reference
@@ -386,12 +354,12 @@ async function publishGeneratedPage(params: {
   locked: readonly LockedWikiPage[];
   identity: (slug: string) => string;
   cache: GeneratedBodyCache;
-}): Promise<boolean> {
+}): Promise<string | null> {
   const { db, input, generated, locked, identity, cache } = params;
   const page = input.pages.find((entry) => entry.id === generated.id);
   const previous = locked.find((entry) => entry.id === generated.id);
   const merged = mergePublicationPage(previous, generated.body);
-  if (page && page.title === generated.title && page.body === merged.body) return false;
+  if (page && page.title === generated.title && page.body === merged.body) return null;
   const pageID = page?.id ?? identity(generated.slug);
   const revisionID = crypto.randomUUID();
   const citations = generated.sources.map((path) => ({ path, commitSha: input.commitSha }));
@@ -407,7 +375,7 @@ async function publishGeneratedPage(params: {
         body: expression<string>`${merged.body}`.as("body"),
         sourceCommitSha: expression<string>`${input.commitSha}`.as("source_commit_sha"),
         citations: expression<unknown>`${JSON.stringify(citations)}::jsonb`.as("citations"),
-        generationId: expression<string>`${input.generationID}::uuid`.as("generation_id"),
+        generationId: expression<null>`NULL::uuid`.as("generation_id"),
         createdBy: expression<string>`${input.userID}::uuid`.as("created_by"),
         createdAt: expression<Date>`now()`.as("created_at"),
       })
@@ -436,7 +404,7 @@ async function publishGeneratedPage(params: {
       updatedAt: expression`now()`,
     })
     .where(eq(knowledgePage.id, pageID));
-  return true;
+  return revisionID;
 }
 
 export async function publishWikiPackage(
@@ -448,21 +416,18 @@ export async function publishWikiPackage(
   const rawSnapshots = await database.client.begin(async (transaction) => {
     await projectAuthorityIn(transaction, input.userID, input.projectID);
     const db = drizzleTransaction(transaction);
-    await db
-      .select({ id: project.id })
+    const [projectRow] = await db
+      .select({ id: project.id, knowledgeState: project.knowledgeState })
       .from(project)
       .where(eq(project.id, input.projectID))
-      .for("update");
-    const runningAttempt = attemptWhere(
-      input.generationID,
-      input.attemptID,
-      eq(operation.state, "running"),
+      .for("no key update");
+    const knowledgeState = parseKnowledgeState(projectRow?.knowledgeState);
+    const intent = knowledgeState.generations.find(
+      (entry) =>
+        entry.id === input.generationID &&
+        entry.attemptId === input.attemptID &&
+        entry.state === "running",
     );
-    const [intent] = await db
-      .select({ id: operation.id })
-      .from(operation)
-      .where(runningAttempt)
-      .for("update");
     if (!intent) throw new WikiPublicationConflict("Wiki execution no longer owns publication");
     const rawLocked = await db
       .select({
@@ -493,35 +458,54 @@ export async function publishWikiPackage(
       return id;
     };
     await insertNewWikiPages(db, input, identity, cache);
-    let count = 0;
+    const publishedRevisionIds: string[] = [];
     for (const generated of input.output.pages) {
-      if (await publishGeneratedPage({ db, input, generated, locked, identity, cache })) count++;
+      const revisionID = await publishGeneratedPage({
+        db,
+        input,
+        generated,
+        locked,
+        identity,
+        cache,
+      });
+      if (revisionID) publishedRevisionIds.push(revisionID);
     }
+    const count = publishedRevisionIds.length;
+    const now = new Date().toISOString();
+    const nextState = {
+      ...knowledgeState,
+      generations: knowledgeState.generations.map((entry) => {
+        if (
+          entry.id !== input.generationID ||
+          entry.attemptId !== input.attemptID ||
+          entry.state !== "running"
+        )
+          return entry;
+        const nextProgress =
+          input.complete && entry.progress
+            ? {
+                ...entry.progress,
+                phase: "done",
+                topicsDone: entry.progress["topicsTotal"],
+                currentTopic: null,
+              }
+            : entry.progress;
+        return {
+          ...entry,
+          pageCount: (entry.pageCount ?? 0) + count,
+          conflictCount: 0,
+          progress: nextProgress,
+          revisionIds: [...(entry.revisionIds ?? []), ...publishedRevisionIds],
+          updatedAt: now,
+          state: input.complete ? ("succeeded" as const) : entry.state,
+          completedAt: input.complete ? now : entry.completedAt,
+        };
+      }),
+    };
     await db
-      .update(operation)
-      .set({
-        payload: input.complete
-          ? expression`${operation.payload} || jsonb_build_object(
-              'pageCount', coalesce((${operation.payload}->>'pageCount')::int, 0) + ${count}::int,
-              'conflictCount', 0,
-              'progress', CASE WHEN NULLIF(${operation.payload}->'progress', 'null'::jsonb) IS NOT NULL
-                THEN (${operation.payload}->'progress') || jsonb_build_object(
-                  'phase', 'done',
-                  'topicsDone', ${operation.payload}->'progress'->'topicsTotal',
-                  'currentTopic', NULL
-                )
-                ELSE ${operation.payload}->'progress' END
-            )`
-          : expression`${operation.payload} || jsonb_build_object(
-              'pageCount', coalesce((${operation.payload}->>'pageCount')::int, 0) + ${count}::int,
-              'conflictCount', 0
-            )`,
-        updatedAt: expression`now()`,
-        state: input.complete ? "succeeded" : operation.state,
-        activeKey: input.complete ? null : operation.activeKey,
-        completedAt: input.complete ? expression`now()` : operation.completedAt,
-      })
-      .where(runningAttempt);
+      .update(project)
+      .set({ knowledgeState: pruneKnowledgeState(nextState) })
+      .where(eq(project.id, input.projectID));
     return selectRawPublicationSnapshotsIn(db, input.projectID);
   });
   if (!rawSnapshots) return false;

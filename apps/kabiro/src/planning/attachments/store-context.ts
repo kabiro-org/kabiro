@@ -1,11 +1,11 @@
-import { and, asc, desc, eq, sql as expression, inArray, like, lte, ne, not } from "drizzle-orm";
+import { and, asc, desc, eq, sql as expression, inArray, like, ne, not } from "drizzle-orm";
 import { z } from "zod";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import {
   agentTurn,
   attachment,
   attachmentReference,
-  changeCommitOperation,
+  change,
   conversationEntry,
   requirementRevision,
   ticket,
@@ -206,39 +206,33 @@ async function reviewInheritedSourcesIn(
   changeId: string,
   commitSha: string,
 ): Promise<ContextSource[]> {
-  const producer = db.$with("producer").as(
-    db
-      .select({ id: changeCommitOperation.id, completedAt: changeCommitOperation.completedAt })
-      .from(changeCommitOperation)
-      .where(
-        and(
-          eq(changeCommitOperation.changeId, changeId),
-          eq(changeCommitOperation.commitSha, commitSha),
-          eq(changeCommitOperation.state, "succeeded"),
-        ),
-      )
-      .orderBy(desc(changeCommitOperation.sequence))
-      .limit(1),
-  );
   const exactTurn = db
     .select({ id: agentTurn.id })
     .from(agentTurn)
     .where(
       and(
-        eq(agentTurn.id, db.select({ id: producer.id }).from(producer)),
         eq(agentTurn.changeId, changeId),
         not(expression`${agentTurn.authority} ? 'review'`),
+        eq(expression<string>`${agentTurn.meta}->>'committedSha'`, commitSha),
       ),
-    );
+    )
+    .orderBy(desc(agentTurn.createdAt), desc(agentTurn.id))
+    .limit(1);
+  const cutoff = db
+    .select({
+      at: expression<Date>`(${change.meta}->>'committedAt')::timestamptz`,
+    })
+    .from(change)
+    .where(and(eq(change.id, changeId), expression`(${change.meta}->>'committedAt') IS NOT NULL`))
+    .limit(1);
   const precedingTurn = db
     .select({ id: agentTurn.id })
     .from(agentTurn)
-    .crossJoin(producer)
     .where(
       and(
         eq(agentTurn.changeId, changeId),
         not(expression`${agentTurn.authority} ? 'review'`),
-        lte(agentTurn.createdAt, producer.completedAt),
+        expression`((${cutoff}) IS NULL OR ${agentTurn.createdAt} <= (${cutoff}))`,
       ),
     )
     .orderBy(desc(agentTurn.createdAt), desc(agentTurn.id))
@@ -246,7 +240,6 @@ async function reviewInheritedSourcesIn(
   // Keep producer selection and its fallback in one PostgreSQL snapshot.
   // Timestamp comparison stays in SQL, including sub-millisecond lineage.
   const [inherited] = await db
-    .with(producer)
     .select({
       attachmentContexts: expression<
         Record<string, string> | BlobRef | null

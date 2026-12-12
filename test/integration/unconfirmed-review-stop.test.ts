@@ -18,7 +18,6 @@ async function waitingReview(bind = true, failedReview?: "pending" | "incomplete
     const accepted = await createReviewAdmission(f.database)(f.changeID, f.reviewID, f.userID);
     const turn = await f.turns.claimPending(accepted.turn.id);
     if (!turn?.ownerToken) throw new Error("Missing owned pending review");
-    await f.writers.prepareAgent(f.changeID, turn.id);
     const [intent] = await f.database.client<{ sessionID: string }[]>`
       SELECT coding_session_id AS "sessionID" FROM kabiro.agent_turn WHERE id=${turn.id} AND coding_prompt_id IS NOT NULL`;
     if (!intent) throw new Error("Missing review intent");
@@ -283,10 +282,13 @@ test("failed maintenance rolls its no-input proof publication back with unrelate
   const f = await waitingReview();
   try {
     const generationID = crypto.randomUUID();
-    await f.database
-      .client`INSERT INTO kabiro.operation(id,kind,scope_type,scope_id,idempotency_key,active_key,state,created_by,payload)
-      VALUES(${generationID},'knowledge.generation','project',${f.projectID},${`knowledge.generation:${generationID}`},${`knowledge.generation:${f.projectID}`},'pending',${f.userID},
-        ${JSON.stringify({ id: generationID, projectId: f.projectID, sourceCommitSha: f.commit, pageCount: null, conflictCount: null, failure: null, createdBy: f.userID, modelId: null, attemptId: null, modelConnectionId: null, modelConnectionVersion: null, progress: null })}::jsonb)`;
+    await f.database.client`UPDATE kabiro.project
+      SET knowledge_state = jsonb_build_object(
+        'generations', jsonb_build_array(
+          ${JSON.stringify({ id: generationID, projectId: f.projectID, state: "pending", sourceCommitSha: f.commit, pageCount: null, conflictCount: null, failure: null, createdBy: f.userID, modelId: null, attemptId: null, modelConnectionId: null, modelConnectionVersion: null, progress: null, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), completedAt: null })}::jsonb
+        )
+      )
+      WHERE id = ${f.projectID}`;
     const before = await f.session();
     await expect(beginInstallationMaintenance(f.database)).rejects.toThrow(
       "Finish or explicitly stop",
@@ -295,7 +297,7 @@ test("failed maintenance rolls its no-input proof publication back with unrelate
     expect(await f.session()).toEqual(before);
   } finally {
     await f.database
-      .client`DELETE FROM kabiro.operation WHERE kind='knowledge.generation' AND scope_type='project' AND scope_id=${f.projectID}`;
+      .client`UPDATE kabiro.project SET knowledge_state = '{}'::jsonb WHERE id = ${f.projectID}`;
     await f.dispose();
   }
 });

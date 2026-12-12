@@ -6,10 +6,8 @@ import { runProcess } from "../owned-client-process";
 // Native lane tests run against real external services/binaries. Suffix `*.native.test.ts`
 // and `opencode-*.test.ts` match structurally; these legacy names predate the `.native` suffix.
 const nativeIntegrationExceptions = new Set([
-  "agent-native-commit-recovery",
   "attachment-s3",
   "build-browser",
-  "change-writer-source",
   "native-enterprise-identity",
   "native-forge-issuer",
   "native-project-releases",
@@ -33,7 +31,6 @@ const selfContainedIntegrationExceptions = new Set([
   "workspace-commands.test.ts",
   "workspace-container-files.test.ts",
   "workspace-pause-command.test.ts",
-  "workspace-sharing.test.ts",
 ]);
 
 // `server-function-*.test.ts` proofs are self-contained with respect to PostgreSQL except these.

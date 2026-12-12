@@ -511,3 +511,55 @@ export function browserWarmupEnvironment(): WarmupEnvironment {
     },
   };
 }
+
+export type RuntimeContextGroup = "project" | "ticket" | "other";
+export type RuntimeContextStatusTone = "success" | "warning" | "danger";
+
+export interface RuntimeContextSubOption {
+  id: string;
+  label: string;
+  badge?: string | undefined;
+  detail?: string | undefined;
+  statusTone?: RuntimeContextStatusTone | undefined;
+}
+
+export interface RuntimeContextOption {
+  id: string;
+  label: string;
+  triggerLabel?: string | undefined;
+  badge?: string | undefined;
+  detail?: string | undefined;
+  group: RuntimeContextGroup;
+  statusTone?: RuntimeContextStatusTone | undefined;
+  children?: readonly RuntimeContextSubOption[] | undefined;
+}
+
+export interface ResolvedRuntimeContext {
+  option: RuntimeContextOption;
+  child?: RuntimeContextSubOption | undefined;
+}
+
+export function resolveSelectedRuntimeContext(
+  options: readonly RuntimeContextOption[],
+  selectedID: string,
+  hasFallbackLabel: boolean,
+): ResolvedRuntimeContext | undefined {
+  for (const option of options) {
+    const child = option.children?.find((candidate) => candidate.id === selectedID);
+    if (child) return { option, child };
+  }
+  const exact = options.find((option) => option.id === selectedID);
+  if (exact) {
+    return {
+      option: exact,
+      child: exact.children?.length === 1 ? exact.children[0] : undefined,
+    };
+  }
+  if (hasFallbackLabel || options.length === 0) return undefined;
+  const first = options[0];
+  return first ? { option: first, child: first.children?.[0] } : undefined;
+}
+
+export function countRuntimeContextChoices(options: readonly RuntimeContextOption[]): number {
+  return options.reduce((total, option) => total + Math.max(1, option.children?.length ?? 0), 0);
+}

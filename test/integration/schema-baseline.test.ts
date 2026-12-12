@@ -213,10 +213,6 @@ for (const kind of ["staging", "publication", "verification"] as const)
         const manifest = {
           variables: [{ name: "PRIVATE_VALUE", runtime: true, verification: false }],
         };
-        await tx`INSERT INTO kabiro.operation
-          (id,kind,scope_type,scope_id,idempotency_key,state,payload,created_by,completed_at)
-          VALUES(${crypto.randomUUID()},'environments.write','project_environment',${`${projectID}:${environment}`},${`environments.write:${secretKey}`},'committed',
-            ${tx.json({ projectID, environment, baseVersion: 6, fingerprint: "e".repeat(64), manifest, secretKey })},${actorID},now())`;
         await tx`INSERT INTO kabiro.project_environment
           (project_id,environment,version,manifest,secret_key)
           VALUES(${projectID},${environment},7,${tx.json(manifest)},${secretKey})`;
@@ -227,19 +223,17 @@ for (const kind of ["staging", "publication", "verification"] as const)
         } else if (kind === "publication") {
           const releaseID = crypto.randomUUID();
           const attemptCommandID = crypto.randomUUID();
+          const nowIso = new Date().toISOString();
           await tx`INSERT INTO kabiro.project_release
-            (id,project_id,command_id,version,commit_sha,notes,state,created_by)
-            VALUES(${releaseID},${projectID},${crypto.randomUUID()},'1.0.0',${revision},'','running',${actorID})`;
-          await tx`INSERT INTO kabiro.operation
-            (id,kind,scope_type,scope_id,idempotency_key,active_key,state,payload)
-            VALUES(${ownerID},'releases.attempt','project_release',${releaseID},
-              ${`releases.attempt:${attemptCommandID}`},${`releases.attempt.ordinal:${releaseID}:1`},'running',
+            (id,project_id,command_id,version,commit_sha,notes,state,attempt,created_by)
+            VALUES(${releaseID},${projectID},${crypto.randomUUID()},'1.0.0',${revision},'','running',
               ${tx.json({
                 id: ownerID,
                 releaseId: releaseID,
                 commandId: attemptCommandID,
                 ordinal: 1,
-                dispatchIntendedAt: new Date().toISOString(),
+                state: "running",
+                dispatchIntendedAt: nowIso,
                 runId: 1,
                 runnerId: null,
                 runnerUuid: intent.runnerUUID ?? null,
@@ -247,7 +241,9 @@ for (const kind of ["staging", "publication", "verification"] as const)
                 jobHandle: intent.jobHandle ?? null,
                 runtimeAttemptId: null,
                 cleanedAt: null,
-              })})`;
+                completedAt: null,
+                updatedAt: nowIso,
+              })},${actorID})`;
         } else {
           const ticketID = crypto.randomUUID();
           const changeID = crypto.randomUUID();
@@ -643,6 +639,11 @@ test("fresh concurrent initialization and repeated startup preserve the native s
       "verification_compute_placement",
       "project_image_preparation",
       "substrate_prebuild",
+      "project_setup_draft",
+      "release_access_grant",
+      "delivery_approval",
+      "staging_promotion",
+      "build_browser_session",
     ])
       expect([...(await sql`SELECT to_regclass(${`kabiro.${table}`}) AS relation`)]).toEqual([
         { relation: null },

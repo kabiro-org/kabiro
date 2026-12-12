@@ -2,10 +2,8 @@ import { createMemo, createSignal, For, onCleanup, Show } from "solid-js";
 import { ticketBoardStatus } from "#domain/interface";
 import type { ConversationView } from "../../agents/orchestrator/contracts";
 import type { Ticket } from "../../coding/change/contracts";
-import type { InboxItem } from "../../planning/inbox/contracts";
 import { ticketReference } from "../../planning/projects/contracts";
-import { formatPlural, t } from "../i18n/client";
-import { Icon } from "../ui/icon";
+import { t } from "../i18n/client";
 import {
   TriggerMenu,
   TriggerMenuContent,
@@ -14,7 +12,6 @@ import {
   TriggerMenuList,
   textFieldAdapter,
 } from "../ui/trigger-menu";
-import type { AssistantPanelModel } from "./kabiro-view-models";
 import { writeDockDragPayload } from "./top-dock";
 
 const STAGE_DOT_CLASS =
@@ -28,114 +25,7 @@ export interface OrchestratorTicketStageInfo {
   readonly status: string;
 }
 
-interface OrchestratorPulseGroup {
-  readonly stage: "review" | "building" | "spec" | "ideas";
-  readonly label: string;
-  readonly count: number;
-  readonly tickets: readonly Ticket[];
-}
-
-export interface ProjectPulseSummary {
-  readonly groups: readonly OrchestratorPulseGroup[];
-  readonly activeCount: number;
-  readonly totalCount: number;
-  readonly doneCount: number;
-  readonly pulseLine: string;
-  readonly spotlightTickets: readonly Ticket[];
-  readonly reviewTicketID: string | undefined;
-}
-
 const TICKET_REF_PATTERN = /\bTCK-([A-Z0-9]{4,10})\b/gi;
-
-export interface ContextualStarter {
-  readonly label: string;
-  readonly prompt: string;
-}
-
-/**
- * Generates dynamic, project-state-aware starter prompts rather than generic static chips.
- */
-function buildContextualStarters(
-  pulse: ProjectPulseSummary,
-  projectName?: string,
-): ContextualStarter[] {
-  const starters: ContextualStarter[] = [];
-  const reviewGroup = pulse.groups.find((group) => group.stage === "review");
-  const buildingGroup = pulse.groups.find((group) => group.stage === "building");
-  const specGroup = pulse.groups.find((group) => group.stage === "spec");
-  const ideasGroup = pulse.groups.find((group) => group.stage === "ideas");
-
-  if (reviewGroup?.tickets[0]) {
-    const ticket = reviewGroup.tickets[0];
-    const ref = ticketReference(ticket.id);
-    starters.push({
-      label: t("desktop.starterReviewLabel", { ref }),
-      prompt: t("desktop.starterReviewPrompt", { ref, title: ticket.title }),
-    });
-  }
-  if (buildingGroup && buildingGroup.count > 0) {
-    starters.push({
-      label: formatPlural(buildingGroup.count, {
-        one: "desktop.starterCheckBuildsOne",
-        other: "desktop.starterCheckBuildsOther",
-      }),
-      prompt: t("desktop.starterCheckBuildsPrompt"),
-    });
-  }
-  if (specGroup?.tickets[0]) {
-    const ticket = specGroup.tickets[0];
-    const ref = ticketReference(ticket.id);
-    starters.push({
-      label: t("desktop.starterRefineSpecLabel", { ref }),
-      prompt: t("desktop.starterRefineSpecPrompt", { ref, title: ticket.title }),
-    });
-  }
-  if (ideasGroup && ideasGroup.count > 0) {
-    starters.push({
-      label: formatPlural(ideasGroup.count, {
-        one: "desktop.starterPrioritizeIdeasOne",
-        other: "desktop.starterPrioritizeIdeasOther",
-      }),
-      prompt: t("desktop.starterPrioritizeIdeasPrompt"),
-    });
-  }
-  if (pulse.activeCount === 0 && pulse.doneCount > 0) {
-    starters.push(
-      {
-        label: t("desktop.starterPlanNextLabel"),
-        prompt: t("desktop.starterPlanNextPrompt", {
-          project: projectName ?? t("desktop.thisProject"),
-        }),
-      },
-      {
-        label: t("desktop.starterSummarizeDeliveriesLabel"),
-        prompt: t("desktop.starterSummarizeDeliveriesPrompt"),
-      },
-    );
-  }
-  if (starters.length < 4) {
-    for (const fallback of [
-      {
-        label: t("desktop.starterNewFeatureLabel"),
-        prompt: t("desktop.starterNewFeaturePrompt"),
-      },
-      {
-        label: t("desktop.starterFixBugLabel"),
-        prompt: t("desktop.starterFixBugPrompt"),
-      },
-      {
-        label: t("desktop.starterExplainLabel"),
-        prompt: t("desktop.starterExplainPrompt"),
-      },
-    ]) {
-      if (starters.length >= 4) break;
-      if (!starters.some((item) => item.label === fallback.label)) {
-        starters.push(fallback);
-      }
-    }
-  }
-  return starters.slice(0, 4);
-}
 
 function resolveOrchestratorTicketStage(
   ticket: Ticket,
@@ -257,86 +147,6 @@ export function insertTicketIntoComposer(textarea: HTMLTextAreaElement, ticket: 
   textarea.setSelectionRange(cursor, cursor);
 }
 
-function summarizeProjectPulse(
-  tickets: readonly Ticket[],
-  nextInboxItem?: InboxItem,
-): ProjectPulseSummary {
-  const visible = tickets.filter((ticket) => !ticket.trashedAt && !ticket.convertedToEpicId);
-  const reviewTicketID =
-    nextInboxItem && nextInboxItem.target === "review" && nextInboxItem.ticketId
-      ? nextInboxItem.ticketId
-      : undefined;
-
-  const review: Ticket[] = [];
-  const building: Ticket[] = [];
-  const spec: Ticket[] = [];
-  const ideas: Ticket[] = [];
-  let doneCount = 0;
-
-  for (const ticket of visible) {
-    if (ticket.state === "done") {
-      doneCount += 1;
-      continue;
-    }
-    if (ticket.state === "cancelled") continue;
-    const { stage } = resolveOrchestratorTicketStage(ticket, reviewTicketID);
-    if (stage === "review") review.push(ticket);
-    else if (stage === "building") building.push(ticket);
-    else if (stage === "spec") spec.push(ticket);
-    else ideas.push(ticket);
-  }
-
-  const allGroups: OrchestratorPulseGroup[] = [
-    { stage: "review", label: t("desktop.stageReview"), count: review.length, tickets: review },
-    {
-      stage: "building",
-      label: t("desktop.stageBuilding"),
-      count: building.length,
-      tickets: building,
-    },
-    { stage: "spec", label: t("desktop.stageSpec"), count: spec.length, tickets: spec },
-    { stage: "ideas", label: t("desktop.stageIdeas"), count: ideas.length, tickets: ideas },
-  ];
-  const groups = allGroups.filter((group) => group.count > 0);
-  const activeCount = review.length + building.length + spec.length + ideas.length;
-
-  const countFragments: string[] = [];
-  if (review.length > 0) countFragments.push(t("desktop.pulseInReview", { count: review.length }));
-  if (building.length > 0)
-    countFragments.push(t("desktop.pulseBuilding", { count: building.length }));
-  if (spec.length > 0) countFragments.push(t("desktop.pulseInSpec", { count: spec.length }));
-  if (ideas.length > 0) {
-    countFragments.push(
-      formatPlural(ideas.length, {
-        one: "desktop.pulseIdeasOne",
-        other: "desktop.pulseIdeasOther",
-      }),
-    );
-  }
-
-  const pulseLine =
-    countFragments.length > 0
-      ? countFragments.join(" · ")
-      : doneCount > 0
-        ? formatPlural(doneCount, {
-            one: "desktop.pulseDeliveredOne",
-            other: "desktop.pulseDeliveredOther",
-          })
-        : t("desktop.emptyProjectChat");
-
-  const spotlightTickets = [...review, ...building, ...spec, ...ideas].slice(0, 3);
-
-  return {
-    groups,
-    activeCount,
-    totalCount: visible.length,
-    doneCount,
-    pulseLine,
-    spotlightTickets,
-    reviewTicketID,
-  };
-}
-
 function OrchestratorTicketCard(props: {
   ticket: Ticket;
   reviewTicketID?: string | undefined;
@@ -412,106 +222,6 @@ export function OrchestratorTicketCardRow(props: {
         </For>
       </section>
     </Show>
-  );
-}
-
-export function OrchestratorPulseWelcome(props: { model: AssistantPanelModel }) {
-  const pulse = createMemo(() =>
-    summarizeProjectPulse(props.model.ticketList(), props.model.nextInboxItem?.()),
-  );
-  const starters = createMemo(() =>
-    buildContextualStarters(pulse(), props.model.selectedProject()?.name),
-  );
-  const allCaughtUp = createMemo(
-    () =>
-      pulse().activeCount === 0 &&
-      pulse().doneCount > 0 &&
-      props.model.needsYouItems().length === 0,
-  );
-
-  return (
-    <div class="orchestrator-welcome flex-1 flex flex-col items-center justify-center gap-5 w-full pt-5 px-2 pb-4 text-center @max-[520px]:gap-4 @max-[520px]:pt-4 @max-[520px]:px-1 @max-[520px]:pb-3">
-      <div class="orchestrator-welcome-header grid justify-items-center gap-1.5 max-w-[34rem]">
-        <span
-          class="orchestrator-welcome-emblem inline-grid place-items-center size-10 border border-line-accent rounded-pill text-river-deep bg-accent shadow-card [&_svg]:size-[1.15rem]"
-          aria-hidden="true"
-        >
-          <Icon name="agent" />
-        </span>
-        <h2 class="orchestrator-welcome-title mt-1 mb-0 mx-0 text-ink font-sans text-xl font-semibold tracking-[-0.02em] leading-[1.2]">
-          {props.model.selectedProject()?.name ?? t("desktop.kabiroAssistant")}
-        </h2>
-        <Show when={allCaughtUp()}>
-          <span
-            class="orchestrator-all-caught-up inline-flex items-center gap-1 py-0.5 px-2 rounded-pill bg-[color-mix(in_srgb,var(--color-success)_14%,transparent)] text-success font-sans text-xs font-semibold leading-[1.3] [&_svg]:size-3"
-            role="status"
-          >
-            <Icon name="check" />
-            <span>{t("desktop.allCaughtUp")}</span>
-          </span>
-        </Show>
-        <p class="orchestrator-welcome-pulse m-0 text-ink-muted text-sm leading-[1.45]">
-          {pulse().pulseLine}
-        </p>
-      </div>
-
-      <Show when={pulse().spotlightTickets.length > 0}>
-        <section
-          class="orchestrator-welcome-active grid gap-2 w-full max-w-[40rem] text-left"
-          aria-label={t("desktop.activeTicketsAria")}
-        >
-          <div class="orchestrator-welcome-section-label py-0 px-0.5 text-ink-faint font-mono text-[10.5px] font-medium leading-[1.2] tracking-[var(--tracking-label)] uppercase">
-            {t("desktop.activeWork")}
-          </div>
-          <div class="orchestrator-welcome-cards grid grid-cols-[repeat(auto-fit,minmax(min(190px,100%),1fr))] gap-2">
-            <For each={pulse().spotlightTickets} keyed={(ticket) => ticket.id}>
-              {(ticket) => (
-                <OrchestratorTicketCard
-                  ticket={ticket()}
-                  reviewTicketID={pulse().reviewTicketID}
-                  selected={props.model.selectedTicketID() === ticket().id}
-                  compact
-                  onOpen={(ticketID) => props.model.selectTicket(ticketID)}
-                  onAsk={(target) =>
-                    props.model.requestComposer({
-                      text: t("desktop.aboutTicketPrefill", {
-                        ref: ticketReference(target.id),
-                        title: target.title,
-                      }),
-                      replace: true,
-                      focus: true,
-                    })
-                  }
-                />
-              )}
-            </For>
-          </div>
-        </section>
-      </Show>
-
-      <fieldset
-        class="chat-starter-chips flex flex-wrap justify-center gap-2 max-w-[34rem] m-0 p-0 border-0"
-        aria-label={t("desktop.nextWorkPromptsAria")}
-      >
-        <For each={starters()}>
-          {(starter) => (
-            <button
-              type="button"
-              class="chat-starter-chip min-h-[34px] pointer-coarse:min-h-11 py-0 px-3 border border-line-subtle rounded-pill text-ink bg-card shadow-control text-sm font-medium transition-[background-color,border-color,color,transform,box-shadow] duration-[var(--duration-fast)] ease-standard hover:border-line-accent hover:text-river-deep hover:bg-accent hover:-translate-y-px hover:shadow-control-active motion-reduce:hover:transform-none"
-              onClick={() =>
-                props.model.requestComposer({
-                  text: starter.prompt,
-                  replace: true,
-                  focus: true,
-                })
-              }
-            >
-              {starter.label}
-            </button>
-          )}
-        </For>
-      </fieldset>
-    </div>
   );
 }
 

@@ -18,7 +18,6 @@ import type { createRuntimeService } from "../../coding/runtime/service";
 import type { createSystemTopologyController } from "../../coding/system-topology/controller";
 import type { createWorkspaceService } from "../../coding/workspace/service";
 import type { createWorkspaceSSHGateway } from "../../coding/workspace/ssh-gateway";
-import type { createWriterService } from "../../coding/writer/writer-service";
 import type { createMCPService } from "../../integrations/mcp/connections";
 import type { createMonitoringService } from "../../integrations/monitoring/controller";
 import type { createRepositoryMirrorController } from "../../integrations/repository-mirrors/controller";
@@ -49,7 +48,6 @@ export type KabiroServices = {
   skills: ReturnType<typeof createSkillService>;
   mcp: ReturnType<typeof createMCPService>;
   monitoring: ReturnType<typeof createMonitoringService>;
-  writer: ReturnType<typeof createWriterService>;
   review: ReturnType<typeof createReviewService>;
   attachments: Pick<ReturnType<typeof createAttachmentStore>, "usage" | "metadata" | "begin">;
   workspaces: ReturnType<typeof createWorkspaceService>;

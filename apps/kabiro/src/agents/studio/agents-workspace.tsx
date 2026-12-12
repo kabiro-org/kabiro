@@ -30,7 +30,6 @@ import {
 } from "./agents-workspace-catalog";
 import { ActivityCatalogView } from "./studio-activity-view";
 import { ToolsAndMcpsCatalogView } from "./studio-catalog-views";
-import { WorkflowGraphView } from "./workflow-graph-view";
 
 export type AgentsStudioTarget = {
   kind: "agent" | "workflow";
@@ -61,6 +60,7 @@ export interface AgentsWorkspaceProps {
   onOpenPreview?: (() => void) | undefined;
   onOpenIDE?: ((target?: { path: string; line?: number }) => void) | undefined;
   onRequestCapability?: ((input: { title: string; description: string }) => void) | undefined;
+  onCloseWindow?: (() => void) | undefined;
 }
 
 function findWorkflowMatch(
@@ -195,13 +195,9 @@ export function AgentsWorkspace(props: AgentsWorkspaceProps) {
   const [section, setSection] = createSignal<StudioSection>("agents");
   const [actionError, setActionError] = createSignal("");
   const [selectedAgentKey, setSelectedAgentKey] = createSignal<string | null>(null);
-  const [selectedWorkflowId, setSelectedWorkflowId] = createSignal<string | undefined>(undefined);
   const [replayPrompt, setReplayPrompt] = createSignal<{ id: string; text: string } | undefined>(
     undefined,
   );
-  const [replayWorkflowInput, setReplayWorkflowInput] = createSignal<
-    { id: string; inputJson: string } | undefined
-  >(undefined);
   const [creating, setCreating] = createSignal(false);
   const [retainedSnapshot, setRetainedSnapshot] = createSignal<
     ProjectAgentsStudioSnapshot | undefined
@@ -362,9 +358,7 @@ export function AgentsWorkspace(props: AgentsWorkspaceProps) {
       abortEnrichment();
       setActionError("");
       setSelectedAgentKey(null);
-      setSelectedWorkflowId(undefined);
       setReplayPrompt(undefined);
-      setReplayWorkflowInput(undefined);
       setSection("agents");
     },
     { defer: true },
@@ -467,12 +461,13 @@ export function AgentsWorkspace(props: AgentsWorkspaceProps) {
       const targetKey = `${target.kind}:${target.id}:${target.nonce ?? 0}`;
       if (targetKey === lastAppliedTargetKey) return;
       if (target.kind === "workflow") {
-        setSelectedAgentKey(null);
-        setSection("workflows");
         const match = findWorkflowMatch(snap.repoWorkflows, target.id);
-        if (match || snap.repoWorkflows.length > 0 || HYDRATED_SLICE_CACHE.has(snap.projectId)) {
+        if (match?.path && props.onOpenIDE) {
           lastAppliedTargetKey = targetKey;
-          setSelectedWorkflowId(match?.id ?? snap.repoWorkflows[0]?.id);
+          props.onOpenIDE({ path: match.path });
+        } else {
+          lastAppliedTargetKey = targetKey;
+          setSection("agents");
         }
       } else if (openAgentBySlugOrId(target.id) || HYDRATED_SLICE_CACHE.has(snap.projectId)) {
         lastAppliedTargetKey = targetKey;
@@ -530,47 +525,6 @@ export function AgentsWorkspace(props: AgentsWorkspaceProps) {
     );
   };
 
-  function requestNewCapability(kind: "workflow" | "tool") {
-    if (props.onRequestCapability) {
-      props.onRequestCapability(
-        kind === "workflow"
-          ? {
-              title: "New Mastra workflow",
-              description: [
-                "Design and implement a new Mastra workflow in this repository.",
-                "",
-                "### Requirements",
-                "- Describe the trigger, steps, branching logic, and referenced agents/tools",
-                "- Typed input/output Zod schemas with error handling",
-                "- Unit tests and `typecheck` passing before PR review",
-              ].join("\n"),
-            }
-          : {
-              title: "New Mastra tool",
-              description: [
-                "Implement a new typed Mastra tool in this repository.",
-                "",
-                "### Requirements",
-                "- Describe the API / data source, required environment variables, and parameters",
-                "- Strict Zod input/output schemas & error handling",
-                "- Unit tests and `typecheck` passing before PR review",
-              ].join("\n"),
-            },
-      );
-      return;
-    }
-    props.onBuildWithOrchestrator({
-      title:
-        kind === "workflow"
-          ? t("desktop.agentsWorkflowsBuildNew")
-          : t("desktop.agentsBuildCodeTool"),
-      prompt:
-        kind === "workflow"
-          ? t("desktop.agentsWorkflowsBuildPrompt")
-          : t("desktop.agentsBuildCodeToolPrompt"),
-    });
-  }
-
   async function updateAgentMcpFromCatalog(input: {
     agentSlug: string;
     serverId: string;
@@ -611,7 +565,6 @@ export function AgentsWorkspace(props: AgentsWorkspaceProps) {
         <AgentsStudioTopNav
           section={section()}
           agentCount={unifiedAgents().length}
-          workflowCount={snapshot()?.repoWorkflows.length ?? 0}
           toolsAndMcpsCount={toolsAndMcpsCount()}
           failedActivityCount={failedActivityCount()}
           onSelectSection={(next) => {
@@ -622,6 +575,7 @@ export function AgentsWorkspace(props: AgentsWorkspaceProps) {
             setSection("agents");
             setSelectedAgentKey(NEW_AGENT_KEY);
           }}
+          onCloseWindow={props.onCloseWindow}
         />
       </Show>
 
@@ -688,6 +642,7 @@ export function AgentsWorkspace(props: AgentsWorkspaceProps) {
                       orchestratorOpen={props.orchestratorOpen}
                       personalWorkspaceID={props.personalWorkspaceID}
                       onOpenTicket={props.onOpenTicket}
+                      onCloseWindow={props.onCloseWindow}
                       onBack={() => {
                         setSelectedAgentKey(null);
                         setReplayPrompt(undefined);
@@ -719,17 +674,6 @@ export function AgentsWorkspace(props: AgentsWorkspaceProps) {
                           input,
                         )
                       }
-                      onBuildStepInBackground={(input) =>
-                        openOrchestrator(
-                          {
-                            studio: "agents",
-                            kind: "agent",
-                            id: entry().slug,
-                            label: entry().name,
-                          },
-                          { ...input, autoSend: true, background: true },
-                        )
-                      }
                       onViewOrchestrator={() =>
                         openOrchestrator(
                           {
@@ -755,10 +699,6 @@ export function AgentsWorkspace(props: AgentsWorkspaceProps) {
                           },
                         )
                       }
-                      onOpenSection={(targetSection) => {
-                        setSelectedAgentKey(null);
-                        setSection(targetSection);
-                      }}
                       onOpenSystem={props.onOpenSystem}
                       onOpenPreview={props.onOpenPreview}
                       onOpenSettings={props.onOpenSettings}
@@ -767,32 +707,6 @@ export function AgentsWorkspace(props: AgentsWorkspaceProps) {
                     />
                   )}
                 </Show>
-              </Match>
-
-              <Match when={section() === "workflows"}>
-                <WorkflowGraphView
-                  projectID={props.projectID}
-                  workflows={snap().repoWorkflows}
-                  selectedWorkflowId={selectedWorkflowId()}
-                  replayInput={replayWorkflowInput()}
-                  onSelectWorkflow={setSelectedWorkflowId}
-                  onWorkflowRunCompleted={refresh}
-                  onBackToStudio={() => {
-                    setSection("agents");
-                    setSelectedAgentKey(null);
-                    setReplayWorkflowInput(undefined);
-                  }}
-                  onBuildWorkflow={() => requestNewCapability("workflow")}
-                  onEditStepWithAI={(input) =>
-                    openOrchestrator(
-                      { studio: "agents", kind: "step", id: input.title, label: input.title },
-                      input,
-                    )
-                  }
-                  onOpenReferencedAgent={openAgentBySlugOrId}
-                  onOpenPreview={props.onOpenPreview}
-                  onOpenIDE={props.onOpenIDE}
-                />
               </Match>
 
               <Match when={section() === "tools"}>
@@ -845,15 +759,11 @@ export function AgentsWorkspace(props: AgentsWorkspaceProps) {
                     setReplayPrompt({ id: crypto.randomUUID(), text: prompt });
                     openAgentBySlugOrId(agentID);
                   }}
-                  onReplayWorkflow={(workflowIdentifier, inputJson) => {
+                  onReplayWorkflow={(workflowIdentifier) => {
                     const match = findWorkflowMatch(snap().repoWorkflows, workflowIdentifier);
-                    setSelectedWorkflowId(match?.id ?? snap().repoWorkflows[0]?.id);
-                    setReplayWorkflowInput({
-                      id: crypto.randomUUID(),
-                      inputJson: inputJson || "{}",
-                    });
-                    setSelectedAgentKey(null);
-                    setSection("workflows");
+                    if (match?.path && props.onOpenIDE) {
+                      props.onOpenIDE({ path: match.path });
+                    }
                   }}
                   onRefresh={refresh}
                   onInvestigateWithAI={(input) =>

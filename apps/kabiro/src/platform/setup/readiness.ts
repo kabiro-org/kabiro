@@ -1,13 +1,49 @@
 import { createHmac } from "node:crypto";
-import { and, eq, exists, sql as expression, isNull, or } from "drizzle-orm";
-import { alias } from "drizzle-orm/pg-core";
-import { type createDatabase, drizzleTransaction, withTryAdvisoryLock } from "#db/client";
-import { operation, type ProjectSetupReadinessEntry, project, runtimeAttempt } from "#db/schema";
+import { and, eq, sql as expression, or } from "drizzle-orm";
+import { type createDatabase, drizzleTransaction } from "#db/client";
+import { type ProjectSetupReadinessEntry, project, runtimeAttempt } from "#db/schema";
 import { type SetupTask, setupTask } from "#domain/project";
 import type { createEnvironmentController } from "../../coding/environments/api";
 import { createAccessController } from "../access/api";
 import { projectAuthorityIn } from "../access/authority";
 import { reportFailure } from "../server/failure-log";
+
+const activeProjectReadiness = new Set<string>();
+
+function resolveWikiRetryUpdate(
+  wikiEntry: ProjectSetupReadinessEntry | undefined,
+  knowledgeState: Record<string, unknown> | undefined,
+  generationID: string,
+): ProjectSetupReadinessEntry | null {
+  if (!wikiEntry) return null;
+  const generations = Array.isArray(knowledgeState?.["generations"])
+    ? (knowledgeState["generations"] as Array<{ id?: string; state?: string }>)
+    : [];
+  const generation = generations.find((entry) => entry.id === generationID);
+  if (!generation?.id) return null;
+  const previousID =
+    typeof wikiEntry.result?.["operationId"] === "string" ? wikiEntry.result["operationId"] : null;
+  const previousFailed =
+    wikiEntry.state === "running" &&
+    previousID !== null &&
+    generations.some((entry) => entry.id === previousID && entry.state === "failed");
+  if (wikiEntry.state !== "failed" && !previousFailed) return null;
+  const now = new Date().toISOString();
+  const state =
+    generation.state === "succeeded"
+      ? "ready"
+      : generation.state === "failed"
+        ? "failed"
+        : "running";
+  return {
+    ...wikiEntry,
+    result: { operationId: generation.id },
+    state,
+    error: generation.state === "failed" ? "Wiki generation needs retry." : null,
+    completedAt: generation.state === "succeeded" || generation.state === "failed" ? now : null,
+    updatedAt: now,
+  };
+}
 
 export function createSetupReadiness(input: {
   database: ReturnType<typeof createDatabase>;
@@ -34,27 +70,31 @@ export function createSetupReadiness(input: {
   async function status(projectID: string, userID: string) {
     await access.requireProject(userID, projectID);
     // Observe the admitted operation, never an unrelated newer generation.
-    const generation = alias(operation, "generation");
     await Promise.all([
       db
         .update(project)
         .set({
-          setupReadiness: expression`jsonb_set(${project.setupReadiness}, '{wiki}', (${project.setupReadiness}->'wiki') || jsonb_build_object(
-            'state', CASE ${generation.state} WHEN 'succeeded' THEN 'ready' WHEN 'failed' THEN 'failed' ELSE 'running' END,
-            'error', CASE WHEN ${generation.state} = 'failed' THEN 'Wiki generation needs retry.' ELSE NULL END,
-            'completedAt', CASE WHEN ${generation.state} IN ('succeeded','failed') THEN COALESCE(${project.setupReadiness}->'wiki'->>'completedAt', now()::text) ELSE NULL END,
-            'updatedAt', now()::text
+          setupReadiness: expression`jsonb_set(${project.setupReadiness}, '{wiki}', (${project.setupReadiness}->'wiki') || (
+            SELECT jsonb_build_object(
+              'state', CASE gen->>'state' WHEN 'succeeded' THEN 'ready' WHEN 'failed' THEN 'failed' ELSE 'running' END,
+              'error', CASE WHEN gen->>'state' = 'failed' THEN 'Wiki generation needs retry.' ELSE NULL END,
+              'completedAt', CASE WHEN gen->>'state' IN ('succeeded','failed') THEN COALESCE(${project.setupReadiness}->'wiki'->>'completedAt', now()::text) ELSE NULL END,
+              'updatedAt', now()::text
+            )
+            FROM jsonb_array_elements(COALESCE(${project.knowledgeState}->'generations', '[]'::jsonb)) AS gen
+            WHERE gen->>'id' = ${project.setupReadiness}->'wiki'->'result'->>'operationId'
+            LIMIT 1
           ))`,
         })
-        .from(generation)
         .where(
           and(
             eq(project.id, projectID),
             expression`${project.setupReadiness}->'wiki'->>'state' = 'running'`,
-            eq(generation.kind, "knowledge.generation"),
-            eq(generation.scopeType, "project"),
-            eq(generation.scopeId, projectID),
-            expression`${generation.id}::text = ${project.setupReadiness}->'wiki'->'result'->>'operationId'`,
+            expression`EXISTS (
+              SELECT 1
+              FROM jsonb_array_elements(COALESCE(${project.knowledgeState}->'generations', '[]'::jsonb)) AS gen
+              WHERE gen->>'id' = ${project.setupReadiness}->'wiki'->'result'->>'operationId'
+            )`,
           ),
         ),
       db
@@ -98,53 +138,29 @@ export function createSetupReadiness(input: {
   async function observeWikiRetry(projectID: string, userID: string, generationID: string) {
     await sql.begin(async (transaction) => {
       const tx = drizzleTransaction(transaction);
-      const generation = alias(operation, "generation");
-      const previous = alias(operation, "previous");
       await projectAuthorityIn(transaction, userID, projectID);
+      const [row] = await tx
+        .select({
+          setupReadiness: project.setupReadiness,
+          knowledgeState: project.knowledgeState,
+        })
+        .from(project)
+        .where(eq(project.id, projectID))
+        .for("no key update");
       // Only the authenticated retry's returned operation can replace a failed
       // setup observation. Ordinary reads and newer background work cannot.
+      const updatedEntry = resolveWikiRetryUpdate(
+        row?.setupReadiness?.["wiki"],
+        row?.knowledgeState,
+        generationID,
+      );
+      if (!updatedEntry) return;
       await tx
         .update(project)
         .set({
-          setupReadiness: expression`jsonb_set(${project.setupReadiness}, '{wiki}', (${project.setupReadiness}->'wiki') || jsonb_build_object(
-            'result', jsonb_build_object('operationId', ${generation.id}::text),
-            'state', CASE ${generation.state} WHEN 'succeeded' THEN 'ready' WHEN 'failed' THEN 'failed' ELSE 'running' END,
-            'error', CASE WHEN ${generation.state} = 'failed' THEN 'Wiki generation needs retry.' ELSE NULL END,
-            'completedAt', CASE WHEN ${generation.state} IN ('succeeded','failed') THEN now()::text ELSE NULL END,
-            'updatedAt', now()::text
-          ))`,
+          setupReadiness: expression`jsonb_set(${project.setupReadiness}, '{wiki}', ${JSON.stringify(updatedEntry)}::jsonb)`,
         })
-        .from(generation)
-        .where(
-          and(
-            eq(project.id, projectID),
-            expression`(${project.setupReadiness}->'wiki') IS NOT NULL`,
-            eq(generation.kind, "knowledge.generation"),
-            eq(generation.scopeType, "project"),
-            eq(generation.scopeId, projectID),
-            eq(generation.id, generationID),
-            or(
-              expression`${project.setupReadiness}->'wiki'->>'state' = 'failed'`,
-              and(
-                expression`${project.setupReadiness}->'wiki'->>'state' = 'running'`,
-                exists(
-                  tx
-                    .select({ id: previous.id })
-                    .from(previous)
-                    .where(
-                      and(
-                        eq(previous.kind, "knowledge.generation"),
-                        eq(previous.scopeType, "project"),
-                        eq(previous.scopeId, projectID),
-                        expression`${previous.id}::text = ${project.setupReadiness}->'wiki'->'result'->>'operationId'`,
-                        eq(previous.state, "failed"),
-                      ),
-                    ),
-                ),
-              ),
-            ),
-          ),
-        );
+        .where(eq(project.id, projectID));
     });
   }
 
@@ -327,10 +343,10 @@ export function createSetupReadiness(input: {
     recovering: boolean,
     retryWiki: boolean,
   ) {
-    // Coordination must not consume the pool used by the tasks it protects.
-    await withTryAdvisoryLock(input.database, `project-readiness:${projectID}`, async () => {
+    if (activeProjectReadiness.has(projectID)) return;
+    activeProjectReadiness.add(projectID);
+    try {
       await seed(projectID, userID);
-      // Owning this lock proves there is no live coordinator in another process.
       // Missing acknowledgements never authorize another paid generation.
       if (recovering)
         await db
@@ -396,7 +412,9 @@ export function createSetupReadiness(input: {
       if (isReady("preview-secrets")) {
         await task(projectID, userID, "main-preview", () => input.preview(projectID, userID));
       }
-    });
+    } finally {
+      activeProjectReadiness.delete(projectID);
+    }
   }
 
   function start(
@@ -454,29 +472,20 @@ export function createSetupReadiness(input: {
   }
   async function recover() {
     if (stopping) return;
-    const repoIntent = alias(operation, "repo_intent");
     const projects = await db
       .select({
         id: project.id,
-        userID: expression<string>`COALESCE(${repoIntent.createdBy},${project.createdBy})`,
-        starter: expression<boolean>`COALESCE((${repoIntent.payload}->>'kind')='starter',false)`,
+        userID: expression<string>`COALESCE((${project.setupState}->'repositoryIntent'->>'userID')::uuid, ${project.createdBy})`,
+        starter: expression<boolean>`COALESCE((${project.setupState}->'repositoryIntent'->>'kind') = 'starter', false)`,
       })
       .from(project)
-      .leftJoin(
-        repoIntent,
-        and(
-          eq(repoIntent.kind, "projects.repository_intent"),
-          eq(repoIntent.scopeType, "project"),
-          eq(
-            repoIntent.idempotencyKey,
-            expression<string>`'projects.repository_intent:' || ${project.id}::text`,
-          ),
-        ),
-      )
       .where(
         or(
-          eq(repoIntent.state, "committed"),
-          and(isNull(repoIntent.id), expression`${project.setupReadiness} <> '{}'::jsonb`),
+          expression`${project.setupState}->'repositoryIntent'->>'state' = 'committed'`,
+          and(
+            expression`(${project.setupState}->'repositoryIntent') IS NULL`,
+            expression`${project.setupReadiness} <> '{}'::jsonb`,
+          ),
         ),
       );
     for (const project of projects)

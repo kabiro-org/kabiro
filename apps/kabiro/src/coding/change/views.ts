@@ -10,20 +10,17 @@ import {
   lt,
   ne,
   notExists,
-  notInArray,
   or,
   sql as query,
+  type SQL,
 } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import type { createDatabase } from "#db/client";
 import {
   accountAccess,
   agentTurn,
-  changeCommitOperation,
   change as changeTable,
-  deliveryApproval,
   developmentWorkspace,
-  operation as operationTable,
   projectMembership,
   runtimeAttempt,
   verification,
@@ -75,25 +72,7 @@ function currentBuildTurn(db: Database["db"]) {
     .orderBy(desc(agentTurn.createdAt), desc(agentTurn.id))
     .limit(1)
     .as("turn");
-  const submitted = db
-    .select({
-      id: changeCommitOperation.id,
-      source: changeCommitOperation.source,
-      state: changeCommitOperation.state,
-      commitSha: changeCommitOperation.commitSha,
-      observedRemoteSha: query<
-        string | null
-      >`${changeCommitOperation.meta}->>'observedRemoteSha'`.as("remote_sha"),
-      completedAt: changeCommitOperation.completedAt,
-      runtimeAttemptId: changeCommitOperation.runtimeAttemptId,
-    })
-    .from(changeCommitOperation)
-    .where(eq(changeCommitOperation.changeId, changeTable.id))
-    .orderBy(desc(changeCommitOperation.sequence))
-    .limit(1)
-    .as("submitted");
   const codingRuntime = alias(runtimeAttempt, "coding_runtime");
-  const submissionOp = alias(operationTable, "workspace_submission");
   return db
     .select({
       state: turn.state,
@@ -104,39 +83,20 @@ function currentBuildTurn(db: Database["db"]) {
     .where(
       notExists(
         db
-          .select({ id: submitted.id })
-          .from(submitted)
-          .innerJoin(
-            submissionOp,
-            and(
-              eq(submissionOp.id, submitted.id),
-              eq(submissionOp.kind, "workspace.submission"),
-              eq(submissionOp.scopeType, "workspace"),
-            ),
-          )
-          .innerJoin(
-            developmentWorkspace,
-            and(
-              eq(
-                developmentWorkspace.id,
-                query<string>`(${submissionOp.payload}->>'workspaceId')::uuid`,
-              ),
-              eq(developmentWorkspace.changeId, changeTable.id),
-            ),
-          )
+          .select({ id: developmentWorkspace.id })
+          .from(developmentWorkspace)
           .where(
             and(
               eq(
-                changeTable.writerEpoch,
-                query<number>`(${submissionOp.payload}->>'writerEpoch')::bigint`,
+                developmentWorkspace.id,
+                query<string>`(${changeTable.meta}->'submission'->>'workspaceId')::uuid`,
               ),
-              eq(changeTable.writerState, "unassigned"),
-              query`NOT COALESCE((${changeTable.meta}->>'writerFenceRequired')::boolean, false)`,
-              eq(submitted.source, "workspace"),
-              eq(submitted.state, "succeeded"),
-              eq(submitted.commitSha, submitted.observedRemoteSha),
-              isNotNull(submitted.completedAt),
-              eq(submitted.runtimeAttemptId, changeTable.runtimeAttemptId),
+              eq(developmentWorkspace.changeId, changeTable.id),
+              query`${changeTable.meta}->>'commitSource' = 'workspace'`,
+              query`${changeTable.meta}->'submission'->>'state' = 'succeeded'`,
+              query`${changeTable.meta}->'submission'->>'commitSha' = ${changeTable.headSha}`,
+              query`(${changeTable.meta}->'submission'->>'completedAt') IS NOT NULL`,
+              query`(${changeTable.meta}->'submission'->>'attemptId')::uuid = ${changeTable.runtimeAttemptId}`,
               exists(
                 db
                   .select({ id: codingRuntime.id })
@@ -161,11 +121,20 @@ function currentBuildTurn(db: Database["db"]) {
                 query`(${changeTable.meta}->>'sessionStopTurnId') IS NULL`,
                 query`(${changeTable.meta}->>'sessionStopTurnId')::uuid = ${turn.id}`,
               ),
-              gte(changeTable.sessionUpdatedAt, submitted.completedAt),
+              gte(
+                changeTable.sessionUpdatedAt,
+                query<Date>`(${changeTable.meta}->'submission'->>'completedAt')::timestamptz`,
+              ),
               ne(query<string>`${turn.input}->>'kind'`, "change-review"),
               inArray(turn.state, ["completed", "failed", "stopped"]),
-              lt(turn.createdAt, submissionOp.createdAt),
-              lt(turn.updatedAt, submissionOp.createdAt),
+              lt(
+                turn.createdAt,
+                query<Date>`(${changeTable.meta}->'submission'->>'createdAt')::timestamptz`,
+              ),
+              lt(
+                turn.updatedAt,
+                query<Date>`(${changeTable.meta}->'submission'->>'createdAt')::timestamptz`,
+              ),
               isNull(changeTable.cancelRequestedAt),
               notExists(
                 db
@@ -178,17 +147,6 @@ function currentBuildTurn(db: Database["db"]) {
                     ),
                   ),
               ),
-              notExists(
-                db
-                  .select({ id: changeCommitOperation.id })
-                  .from(changeCommitOperation)
-                  .where(
-                    and(
-                      eq(changeCommitOperation.changeId, changeTable.id),
-                      notInArray(changeCommitOperation.state, ["succeeded", "failed"]),
-                    ),
-                  ),
-              ),
             ),
           ),
       ),
@@ -196,19 +154,8 @@ function currentBuildTurn(db: Database["db"]) {
     .as("build");
 }
 
-function changeViewQuery(db: Database["db"]) {
+function changeViewQuery(db: Database["db"], filter?: SQL) {
   const build = currentBuildTurn(db);
-  const committed = db
-    .select({ commitSha: changeCommitOperation.commitSha })
-    .from(changeCommitOperation)
-    .where(
-      and(
-        eq(changeCommitOperation.changeId, changeTable.id),
-        eq(changeCommitOperation.state, "succeeded"),
-      ),
-    )
-    .orderBy(desc(changeCommitOperation.sequence))
-    .limit(1);
   const verified = db
     .select({
       id: verification.id,
@@ -217,46 +164,16 @@ function changeViewQuery(db: Database["db"]) {
       runtimeAttemptId: verification.runtimeAttemptId,
     })
     .from(verification)
-    .where(and(eq(verification.changeId, changeTable.id), eq(verification.commitSha, committed)))
+    .where(
+      and(
+        eq(verification.changeId, changeTable.id),
+        eq(verification.commitSha, changeTable.headSha),
+      ),
+    )
     .orderBy(desc(verification.createdAt))
     .limit(1)
     .as("verification");
   const failedVerification = alias(runtimeAttempt, "failed_verification");
-  const branchOp = alias(operationTable, "branch_op");
-  const mergeOp = alias(operationTable, "merge_op");
-  const merge = db
-    .select({
-      state: mergeOp.state,
-      deliveryApprovalId: query<string>`(${mergeOp.payload}->>'approvalId')::uuid`.as(
-        "delivery_approval_id",
-      ),
-    })
-    .from(mergeOp)
-    .where(
-      and(
-        eq(mergeOp.kind, "delivery.merge"),
-        eq(mergeOp.scopeType, "change"),
-        eq(mergeOp.scopeId, query<string>`${changeTable.id}::text`),
-        eq(query<string>`${mergeOp.payload}->>'commitSha'`, verified.commitSha),
-      ),
-    )
-    .orderBy(desc(ne(mergeOp.state, "failed")), desc(mergeOp.createdAt), desc(mergeOp.id))
-    .limit(1)
-    .as("merge");
-  const approval = db
-    .select({
-      approvedAt: query<string>`${deliveryApproval.approvedAt}::text`.as("approved_at"),
-    })
-    .from(deliveryApproval)
-    .where(
-      and(
-        eq(deliveryApproval.verificationId, verified.id),
-        or(isNull(merge.deliveryApprovalId), eq(deliveryApproval.id, merge.deliveryApprovalId)),
-      ),
-    )
-    .orderBy(desc(deliveryApproval.approvedAt), desc(deliveryApproval.id))
-    .limit(1)
-    .as("approval");
   const promotion = currentPromotionSubquery(db);
   return db
     .select({
@@ -271,27 +188,32 @@ function changeViewQuery(db: Database["db"]) {
       version: query<number>`${changeTable.version}`,
       runtimeAttemptId: changeTable.runtimeAttemptId,
       failure: changeTable.failure,
-      branchState: branchOp.state,
-      branchHeadSha: query<string | null>`${branchOp.result}->>'observedHeadSha'`,
+      branchState: query<string>`${changeTable.meta}->'branchCreate'->>'state'`,
+      branchHeadSha: query<string | null>`${changeTable.meta}->'branchCreate'->>'observedHeadSha'`,
       runtimeState: runtimeAttempt.state,
       verificationState: query<string | null>`CASE WHEN ${isNotNull(failedVerification.id)}
         THEN 'failed' ELSE ${verified.state}::text END`,
       buildTurnState: build.state,
       buildTurnPurpose: build.purpose,
       implementationState: changeTable.sessionState,
-      deliveryApprovedAt: approval.approvedAt,
-      mergeState: merge.state,
+      deliveryApprovedAt: query<string | null>`(
+        SELECT ((el->>'approvedAt')::timestamptz)::text
+        FROM jsonb_array_elements(${changeTable.deliveryApprovals}) AS el
+        WHERE el->>'verificationId' = ${verified.id}::text
+          AND (
+            CASE WHEN ${changeTable.meta}->'merge'->>'commitSha' = ${verified.commitSha}
+              THEN ${changeTable.meta}->'merge'->>'approvalId' END IS NULL
+            OR el->>'id' = ${changeTable.meta}->'merge'->>'approvalId'
+          )
+        ORDER BY (el->>'approvedAt')::timestamptz DESC, (el->>'id')::uuid DESC
+        LIMIT 1
+      )`,
+      mergeState: query<string | null>`CASE
+        WHEN ${changeTable.meta}->'merge'->>'commitSha' = ${verified.commitSha}
+        THEN ${changeTable.meta}->'merge'->>'state' END`,
       promotionState: promotion.state,
     })
     .from(changeTable)
-    .innerJoin(
-      branchOp,
-      and(
-        eq(branchOp.kind, "delivery.branch_create"),
-        eq(branchOp.scopeType, "change"),
-        eq(branchOp.scopeId, query<string>`${changeTable.id}::text`),
-      ),
-    )
     .leftJoin(runtimeAttempt, eq(runtimeAttempt.id, changeTable.runtimeAttemptId))
     .leftJoinLateral(build, query`true`)
     .leftJoinLateral(verified, query`true`)
@@ -306,16 +228,15 @@ function changeViewQuery(db: Database["db"]) {
         ),
       ),
     )
-    .leftJoinLateral(merge, query`true`)
-    .leftJoinLateral(approval, query`true`)
-    .leftJoin(promotion, eq(promotion.changeId, changeTable.id));
+    .leftJoin(promotion, eq(promotion.changeId, changeTable.id))
+    .where(and(query`(${changeTable.meta}->'branchCreate'->>'state') IS NOT NULL`, filter));
 }
 
 export async function getChangeView(
   database: Database,
   changeID: string,
 ): Promise<ChangeView | null> {
-  const rows: ChangeView[] = await changeViewQuery(database.db).where(eq(changeTable.id, changeID));
+  const rows: ChangeView[] = await changeViewQuery(database.db, eq(changeTable.id, changeID));
   return rows[0] ?? null;
 }
 
@@ -324,35 +245,34 @@ export async function listChangeViews(
   projectID: string | undefined,
   userID: string,
 ): Promise<ChangeView[]> {
-  const rows: ChangeView[] = await changeViewQuery(database.db)
-    .where(
-      and(
-        projectID === undefined || projectID === null
-          ? undefined
-          : eq(changeTable.projectId, projectID),
-        or(
-          exists(
-            database.db
-              .select({ userId: accountAccess.userId })
-              .from(accountAccess)
-              .where(
-                and(eq(accountAccess.userId, userID), isNotNull(accountAccess.administratorSince)),
+  const rows: ChangeView[] = await changeViewQuery(
+    database.db,
+    and(
+      projectID === undefined || projectID === null
+        ? undefined
+        : eq(changeTable.projectId, projectID),
+      or(
+        exists(
+          database.db
+            .select({ userId: accountAccess.userId })
+            .from(accountAccess)
+            .where(
+              and(eq(accountAccess.userId, userID), isNotNull(accountAccess.administratorSince)),
+            ),
+        ),
+        exists(
+          database.db
+            .select({ userId: projectMembership.userId })
+            .from(projectMembership)
+            .where(
+              and(
+                eq(projectMembership.projectId, changeTable.projectId),
+                eq(projectMembership.userId, userID),
               ),
-          ),
-          exists(
-            database.db
-              .select({ userId: projectMembership.userId })
-              .from(projectMembership)
-              .where(
-                and(
-                  eq(projectMembership.projectId, changeTable.projectId),
-                  eq(projectMembership.userId, userID),
-                ),
-              ),
-          ),
+            ),
         ),
       ),
-    )
-    .orderBy(desc(changeTable.createdAt));
+    ),
+  ).orderBy(desc(changeTable.createdAt));
   return rows;
 }

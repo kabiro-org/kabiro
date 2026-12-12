@@ -2,6 +2,7 @@ import { planningDesign, planningProduct } from "../../../test/fixtures/technica
 import {
   applicationFixPath,
   canonicalRequirementContent,
+  requirementFormattingKey,
   technicalDesignContentInput,
   validateTechnicalDesignCoverage,
 } from "./requirement";
@@ -47,4 +48,37 @@ test("requirement revisions, technical design coverage, and autofix path bounds"
     "src/AGENTS.md docs/SKILL.md package.json bun.lock src/credentials.ts secrets/read.ts " +
     "migrations/001.sql vite.config.ts test/setup.ts .devcontainer/devcontainer.json src/auth-policy.ts";
   for (const p of bad.split(" ")) expect(applicationFixPath(p), p).toBe(false);
+});
+
+test.each([
+  [
+    "whitespace and blank-line formatting tweaks keep identical formatting key",
+    canonicalRequirementContent({
+      summary: "Export invoices.\n\nKeep headers.",
+      acceptanceCriteria: ["CSV downloads cleanly"],
+      nonGoals: [],
+    }),
+    canonicalRequirementContent({
+      summary: "Export  invoices.\r\n\r\n\r\nKeep headers.  ",
+      acceptanceCriteria: ["CSV   downloads cleanly"],
+      nonGoals: [],
+    }),
+    true,
+  ],
+  [
+    "meaningful acceptance criterion edit produces a different formatting key",
+    canonicalRequirementContent({
+      summary: "Export invoices.",
+      acceptanceCriteria: ["CSV downloads cleanly"],
+      nonGoals: [],
+    }),
+    canonicalRequirementContent({
+      summary: "Export invoices.",
+      acceptanceCriteria: ["CSV downloads cleanly", "Includes tax column"],
+      nonGoals: [],
+    }),
+    false,
+  ],
+])("requirementFormattingKey: %s", (_name, before, after, same) => {
+  expect(requirementFormattingKey(before) === requirementFormattingKey(after)).toBe(same);
 });

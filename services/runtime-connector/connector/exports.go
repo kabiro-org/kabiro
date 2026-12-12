@@ -23,7 +23,6 @@ import (
 	"kabiro.dev/services/runtime-connector/internal/sshserver"
 	"kabiro.dev/services/runtime-connector/internal/terminal"
 	"kabiro.dev/services/runtime-connector/internal/trust"
-	"kabiro.dev/services/runtime-connector/internal/writergate"
 )
 
 // Exported API re-exports preserving compatibility for cmd/* and callers.
@@ -99,8 +98,7 @@ type (
 	environmentBundle   = procutil.EnvironmentBundle
 	runtimeEnvironment  = procutil.RuntimeEnvironment
 
-	nativeProjectWriterGate = writergate.Gate
-	nativeProjectTemplate   = trust.ProjectTemplate
+	nativeProjectTemplate = trust.ProjectTemplate
 
 	containerFileManager = containerfiles.Manager
 

@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"kabiro.dev/services/runtime-connector/internal/protocol"
-	"kabiro.dev/services/runtime-connector/internal/writergate"
 )
 
 func must(t testing.TB, err error) {
@@ -23,7 +22,7 @@ func TestTerminalCommandUsesExistingPTYWithoutStealingBrowserAttachment(t *testi
 	mgr := NewManager(ctx, protocol.Assignment{WorkspaceFolder: t.TempDir()}, func(protocol.Message) error { return nil })
 	t.Cleanup(func() { cancel(); mgr.CloseAll() })
 	id := "20000000-0000-4000-8000-000000000001"
-	in := protocol.CommandRequest{ID: id, Digest: strings.Repeat("a", 64)}
+	in := protocol.CommandRequest{ID: id}
 	opened, err := mgr.OpenCommand(in)
 	if err != nil || opened.State != "running" || opened.PID <= 0 {
 		t.Fatal("PTY did not open", err)
@@ -72,7 +71,7 @@ func TestTerminalCommandUsesExistingPTYWithoutStealingBrowserAttachment(t *testi
 func TestTerminalCommandScrollbackPagesReportMissingHistory(t *testing.T) {
 	mgr := NewManager(context.Background(), protocol.Assignment{}, func(protocol.Message) error { return nil })
 	id := "20000000-0000-4000-8000-000000000002"
-	mgr.completed[id] = protocol.CommandView{ID: id, Digest: strings.Repeat("b", 64), State: "exited", Stdout: []byte(strings.Repeat("x", maxTerminalScrollback)), StdoutFrom: 100, StdoutNext: 100 + maxTerminalScrollback}
+	mgr.completed[id] = protocol.CommandView{ID: id, State: "exited", Stdout: []byte(strings.Repeat("x", maxTerminalScrollback)), StdoutFrom: 100, StdoutNext: 100 + maxTerminalScrollback}
 	first, err := mgr.ReadCommand(protocol.CommandRead{ID: id})
 	if err != nil || !first.OutputLost || first.StdoutFrom != 100 || len(first.Stdout) != 16384 {
 		t.Fatal("terminal page lost its bounds", err)
@@ -119,43 +118,4 @@ func TestTerminalAttachReleasesMutexBeforeClosingReplacedStream(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("replacement Attach did not finish")
 	}
-}
-
-func TestTerminalStartReleasesMutexDuringStartNativeWriter(t *testing.T) {
-	t.Setenv("SHELL", "/bin/sh")
-	ctx, cancel := context.WithCancel(context.Background())
-	gate := writergate.NewGate(nil)
-	a := protocol.Assignment{WorkspaceFolder: t.TempDir()}
-	a.SetNativeWriters(gate)
-	mgr := NewManager(ctx, a, func(protocol.Message) error { return nil })
-	t.Cleanup(func() { cancel(); mgr.CloseAll() })
-	held, release, gateDone := make(chan struct{}), make(chan struct{}), make(chan struct{})
-	go func() { defer close(gateDone); _ = gate.Start(func() error { close(held); <-release; return nil }) }()
-	<-held
-	id := "20000000-0000-4000-8000-000000000099"
-	openDone := make(chan error, 1)
-	go func() { _, err := mgr.OpenCommand(protocol.CommandRequest{ID: id, Digest: strings.Repeat("f", 64)}); openDone <- err }()
-	for d := time.Now().Add(3 * time.Second); time.Now().Before(d); time.Sleep(5 * time.Millisecond) {
-		mgr.mutex.Lock()
-		_, ok := mgr.starting[id]
-		mgr.mutex.Unlock()
-		if ok {
-			break
-		}
-	}
-	countDone := make(chan int, 1)
-	go func() { countDone <- mgr.SessionCount() }()
-	select {
-	case c := <-countDone:
-		if c != 0 {
-			close(release)
-			t.Fatalf("expected 0 started sessions while blocked in StartNativeWriter, got %d", c)
-		}
-	case <-time.After(time.Second):
-		close(release)
-		t.Fatal("OpenCommand held manager.mutex across StartNativeWriter")
-	}
-	close(release)
-	<-gateDone
-	must(t, <-openDone)
 }

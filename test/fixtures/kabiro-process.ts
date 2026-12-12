@@ -448,9 +448,7 @@ async function readResetResources(database: ReturnType<typeof createDatabase>) {
     const unsettled = await sql`SELECT id AS change_id FROM kabiro.change
       WHERE session_stop_pending OR session_state IN ('starting','working')
       UNION ALL SELECT change_id FROM kabiro.agent_turn
-      WHERE state IN ('pending','dispatching','running','uncertain')
-      UNION ALL SELECT change_id FROM kabiro.change_commit_operation
-      WHERE state NOT IN ('succeeded','failed') LIMIT 1`;
+      WHERE state IN ('pending','dispatching','running','uncertain') LIMIT 1`;
     if (pending.length || unsettled.length)
       throw new Error("Reset refused: finish active runtimes and unconfirmed Coding Stop first");
     const uncertain = await sql`SELECT 1 FROM kabiro.runtime_attempt
@@ -484,10 +482,10 @@ async function readResetResources(database: ReturnType<typeof createDatabase>) {
       intent#>'{configuration,connection}' AS connection FROM kabiro.substrate_provision
       WHERE kind='workspace'`;
     const editors = await sql<{ userID: string; resourceID: string; epoch: number }[]>`
-      SELECT scope_id AS "userID",payload->>'resourceId' AS "resourceID",
-        (payload->>'serviceEpoch')::float8 AS epoch
-      FROM kabiro.operation
-      WHERE kind='workspace.developer_ide' AND scope_type='user'`;
+      SELECT user_id AS "userID",developer_ide->>'resourceId' AS "resourceID",
+        (developer_ide->>'serviceEpoch')::float8 AS epoch
+      FROM kabiro.account_access
+      WHERE developer_ide IS NOT NULL`;
     const pools = await sql<{ namespace: string; name: string }[]>`
       SELECT payload#>>'{payload,intent,pool,metadata,namespace}' AS namespace,
         payload#>>'{payload,intent,pool,metadata,name}' AS name FROM kabiro.installation_setting

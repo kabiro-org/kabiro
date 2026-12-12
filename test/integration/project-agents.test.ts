@@ -95,10 +95,18 @@ async function withAgentsDb<T>(
 test("Project Agents Studio controller supports CRUD, knowledge conversion, evals, and role boundaries", async () => {
   await withAgentsDb("agents", async ({ db, ctrl, mgr, pid, addUser }) => {
     const contrib = await addUser("Product Contributor", "product-contributor", false);
+    const devOnly = await addUser("Pure Developer", "developer", false);
     const outsider = await addUser("Outsider");
     await expect(ctrl.snapshot(outsider, pid)).rejects.toThrow(/Project not found/i);
 
-    const created = await ctrl.createAgent(contrib, pid, {
+    await expect(
+      ctrl.createAgent(contrib, pid, {
+        name: "Unauthorized Agent",
+        instructions: "Should be blocked for contributors.",
+      }),
+    ).rejects.toMatchObject({ code: "forbidden", status: 403 });
+
+    const created = await ctrl.createAgent(devOnly, pid, {
       name: "Kunden-Support Agent",
       description: "Answers policy questions",
       instructions: "Always cite our return policy.",
@@ -107,13 +115,19 @@ test("Project Agents Studio controller supports CRUD, knowledge conversion, eval
     expect(created.slug).toBe("kunden-support-agent");
     expect([created.skills.length, created.revisions.length]).toEqual([1, 1]);
 
+    await expect(
+      ctrl.updateAgent(contrib, pid, created.id, {
+        instructions: "Contributor update must be rejected.",
+      }),
+    ).rejects.toMatchObject({ code: "forbidden", status: 403 });
+
     const voice = {
       mode: "realtime" as const,
       provider: "google-gemini-live" as const,
       speaker: "Puck",
       language: "de-DE",
     };
-    const revised = await ctrl.updateAgent(contrib, pid, created.id, {
+    const revised = await ctrl.updateAgent(devOnly, pid, created.id, {
       instructions: "Always cite our return policy and escalate above 500 EUR.",
       capabilities: {
         tools: ["fuel-prices"],
@@ -134,7 +148,15 @@ test("Project Agents Studio controller supports CRUD, knowledge conversion, eval
     const dup = await ctrl.createAgent(mgr, pid, { name: "Kunden-Support Agent" });
     expect(dup.slug).toBe("kunden-support-agent-2");
 
-    const withKnow = await ctrl.uploadKnowledge(contrib, pid, created.id, {
+    await expect(
+      ctrl.uploadKnowledge(contrib, pid, created.id, {
+        fileName: "refund-policy.md",
+        mediaType: "text/markdown",
+        base64: Buffer.from("# Refunds\n").toString("base64"),
+      }),
+    ).rejects.toMatchObject({ code: "forbidden", status: 403 });
+
+    const withKnow = await ctrl.uploadKnowledge(devOnly, pid, created.id, {
       fileName: "refund-policy.md",
       mediaType: "text/markdown",
       base64: Buffer.from("# Refunds\n\nCustomers may return items within 30 days.\n").toString(
@@ -144,25 +166,58 @@ test("Project Agents Studio controller supports CRUD, knowledge conversion, eval
     expect(withKnow.knowledgeDocs).toHaveLength(1);
     expect(withKnow.knowledgeDocs[0]?.content).toContain("30 days");
 
-    const evalCase = await ctrl.createEval(contrib, pid, created.id, {
+    await expect(
+      ctrl.createEval(contrib, pid, created.id, {
+        name: "Unauthorized eval",
+        prompt: "Test",
+        expected: "Test",
+      }),
+    ).rejects.toMatchObject({ code: "forbidden", status: 403 });
+
+    const evalCase = await ctrl.createEval(devOnly, pid, created.id, {
       name: "Refund window check",
       prompt: "How many days do I have for a refund?",
       expected: "Mentions 30 days",
     });
     expect(evalCase.lastStatus).toBe("pending");
+    await expect(ctrl.runEvals(contrib, pid, created.id, evalCase.id)).rejects.toMatchObject({
+      code: "forbidden",
+      status: 403,
+    });
+    await expect(ctrl.chat(contrib, pid, created.id, { message: "Hello" })).rejects.toMatchObject({
+      code: "forbidden",
+      status: 403,
+    });
+
     const snap = await ctrl.snapshot(contrib, pid);
     expect([snap.agents.length, snap.evals.length, snap.canPublishToRepo]).toEqual([2, 1, false]);
+    await expect(ctrl.publishToRepo(contrib, pid, created.id)).rejects.toMatchObject({
+      code: "forbidden",
+      status: 403,
+    });
     await expect(ctrl.publishToRepo(contrib, pid, created.id)).rejects.toThrow(
       /Developer or Project Manager/i,
     );
 
     const docId = withKnow.knowledgeDocs[0]?.id;
     if (!docId) throw new Error("Expected knowledge document");
+    await expect(ctrl.deleteKnowledge(contrib, pid, created.id, docId)).rejects.toMatchObject({
+      code: "forbidden",
+      status: 403,
+    });
+    await expect(ctrl.deleteEval(contrib, pid, evalCase.id)).rejects.toMatchObject({
+      code: "forbidden",
+      status: 403,
+    });
+    await expect(ctrl.deleteAgent(contrib, pid, created.id)).rejects.toMatchObject({
+      code: "forbidden",
+      status: 403,
+    });
     expect(
-      (await ctrl.deleteKnowledge(contrib, pid, created.id, docId)).knowledgeDocs,
+      (await ctrl.deleteKnowledge(devOnly, pid, created.id, docId)).knowledgeDocs,
     ).toHaveLength(0);
-    await ctrl.deleteEval(contrib, pid, evalCase.id);
-    await ctrl.deleteAgent(mgr, pid, created.id);
+    await ctrl.deleteEval(devOnly, pid, evalCase.id);
+    await ctrl.deleteAgent(devOnly, pid, created.id);
     await ctrl.deleteAgent(mgr, pid, dup.id);
     const finalSnap = await ctrl.snapshot(mgr, pid);
     expect([finalSnap.agents.length, finalSnap.evals.length]).toEqual([0, 0]);
@@ -248,7 +303,6 @@ test("Project Agents Studio controller supports CRUD, knowledge conversion, eval
       inputText: "Refund for [redacted-email]?",
     });
 
-    const devOnly = await addUser("Pure Developer", "developer", false);
     const topo = createSystemTopologyController({ database: db });
     await expect(topo.snapshot(contrib, pid)).rejects.toThrow(/Developer or Project Manager/i);
     expect(
@@ -265,22 +319,45 @@ test("Project Agents Studio controller supports CRUD, knowledge conversion, eval
       }),
     ).rejects.toThrow(/Project Manager/i);
 
+    await expect(
+      targets.save(mgr, pid, {
+        name: "Prod EU",
+        provider: "kubernetes",
+        environment: "production",
+        runtimeSecrets: [{ name: "SLACK_BOT_TOKEN", value: "xoxb-secret-never-returned" }],
+      }),
+    ).rejects.toThrow("Secret storage is not configured; cannot save deploy target credentials");
+    await expect(
+      targets.save(mgr, pid, {
+        name: "Prod EU",
+        provider: "cloudflare",
+        environment: "production",
+        providerToken: "cf-secret-token",
+      }),
+    ).rejects.toThrow("Secret storage is not configured; cannot save deploy target credentials");
+
     const prodTarget = await targets.save(mgr, pid, {
       name: "Prod EU",
       provider: "kubernetes",
       environment: "production",
-      runtimeSecrets: [{ name: "SLACK_BOT_TOKEN", value: "xoxb-secret-never-returned" }],
     });
     expect(prodTarget).toMatchObject({
       stateBackendMode: "garage",
-      secretKeys: ["SLACK_BOT_TOKEN"],
+      secretKeys: [],
     });
     const prodPlan = await targets.plan(devOnly, pid, prodTarget.id);
     expect(prodPlan.state).toBe("plan_ready");
     expect(prodPlan.planHash).toBeTruthy();
+    await expect(targets.plan(devOnly, pid, prodTarget.id)).rejects.toThrow(
+      "Another deployment promotion is already active for this target",
+    );
     await expect(
       targets.approveAndApply(mgr, pid, prodPlan.id, prodPlan.planHash ?? ""),
     ).rejects.toThrow(/dry-run preview/i);
+    const cancelledPlan = await targets.cancelPromotion(devOnly, pid, prodPlan.id);
+    expect(cancelledPlan.state).toBe("cancelled");
+    const replannedAfterCancel = await targets.plan(devOnly, pid, prodTarget.id);
+    expect(replannedAfterCancel.state).toBe("plan_ready");
 
     await db.client`UPDATE kabiro.project SET repository_url='http://forge.local/kabiro/demo.git' WHERE id=${pid}`;
     const openBaoMem = new Map<
@@ -289,7 +366,8 @@ test("Project Agents Studio controller supports CRUD, knowledge conversion, eval
     >();
     let otelUrl: string | null = null,
       otelTok: string | null = null,
-      applyMode: "uncertain" | "ok" = "uncertain";
+      applyMode: "uncertain" | "ok" = "uncertain",
+      applyRunCount = 0;
     const iso = createDeployTargetsController({
       database: db,
       kabiroOrigin: "https://kabiro.local",
@@ -313,6 +391,7 @@ test("Project Agents Studio controller supports CRUD, knowledge conversion, eval
             otelTok = req.otelToken;
             return pulumiPlan(true, "pulumi refresh + preview ok", "Changed: image");
           }
+          applyRunCount += 1;
           if (applyMode === "uncertain")
             return {
               status: "uncertain",
@@ -424,10 +503,28 @@ test("Project Agents Studio controller supports CRUD, knowledge conversion, eval
     applyMode = "ok";
     const recPlan = await iso.reconcile(devOnly, pid, uncApply.promotion.id);
     expect(recPlan.state).toBe("plan_ready");
-    const liveApply = await iso.approveAndApply(devOnly, pid, recPlan.id, recPlan.planHash ?? "");
+    const beforeRaceCount = applyRunCount;
+    const raceResults = await Promise.allSettled([
+      iso.approveAndApply(devOnly, pid, recPlan.id, recPlan.planHash ?? ""),
+      iso.approveAndApply(devOnly, pid, recPlan.id, recPlan.planHash ?? ""),
+    ]);
+    const fulfilled = raceResults.filter((r) => r.status === "fulfilled");
+    const rejected = raceResults.filter((r) => r.status === "rejected");
+    expect(fulfilled).toHaveLength(1);
+    expect(rejected).toHaveLength(1);
+    expect(String((rejected[0] as PromiseRejectedResult).reason)).toContain(
+      "Promotion is no longer awaiting approval",
+    );
+    expect(applyRunCount - beforeRaceCount).toBe(1);
+    const liveApply = (
+      fulfilled[0] as PromiseFulfilledResult<Awaited<ReturnType<typeof iso.approveAndApply>>>
+    ).value;
     expect(liveApply.promotion.state).toBe("succeeded");
     expect(liveApply.target.liveUrls).toEqual(["https://demo.example.com"]);
     expect(liveApply.promotion.logs).toContain("pulumi up succeeded");
+    // Terminal succeeded state cleared activeKey so a new plan for the same target succeeds
+    const nextPlan = await iso.plan(devOnly, pid, staging.id);
+    expect(nextPlan.state).toBe("plan_ready");
 
     const aws = await iso.save(mgr, pid, {
       name: "AWS Enterprise",
@@ -618,4 +715,147 @@ test.each<[string, Record<string, unknown>]>([
   ["non-boolean a2a enabled flag", { a2a: { enabled: "true" } }],
 ])("Mastra capabilities validation rejects %s", (_label, capabilities) => {
   expect(projectAgentUpdateInput.safeParse({ capabilities }).success).toBe(false);
+});
+
+test("Deploy Targets controller rejects unconfigured secret writes, enforces activeKey uniqueness, and serializes concurrent approveAndApply", async () => {
+  await withAgentsDb("deploy-lock", async ({ db, mgr, pid, addUser }) => {
+    const dev = await addUser("Deploy Dev", "developer", false);
+    const unconfigured = createDeployTargetsController({ database: db });
+    await expect(
+      unconfigured.save(mgr, pid, {
+        name: "No Bao Token",
+        provider: "cloudflare",
+        environment: "staging",
+        providerToken: "cf-secret-token",
+      }),
+    ).rejects.toThrow("Secret storage is not configured; cannot save deploy target credentials");
+    await expect(
+      unconfigured.save(mgr, pid, {
+        name: "No Bao Runtime Secret",
+        provider: "kubernetes",
+        environment: "staging",
+        runtimeSecrets: [{ name: "API_KEY", value: "sec-1" }],
+      }),
+    ).rejects.toThrow("Secret storage is not configured; cannot save deploy target credentials");
+
+    await db.client`UPDATE kabiro.project SET repository_url='http://forge.local/kabiro/demo.git' WHERE id=${pid}`;
+    let planOutcome: "ok" | "failed" = "failed";
+    let applyOutcome: "failed" | "uncertain" | "ok" = "failed";
+    let applyCalls = 0;
+    const controller = createDeployTargetsController({
+      database: db,
+      kabiroOrigin: "https://kabiro.local",
+      runtimeSecret: "test-signing-key",
+      secrets: {
+        configured: true,
+        read: async () => undefined,
+        create: async () => {},
+      },
+      runner: {
+        configured: true,
+        mode: "kubernetes-pod",
+        async execute(req) {
+          if (req.mode === "plan") {
+            if (planOutcome === "failed") {
+              return {
+                status: "failed",
+                executionMode: "kubernetes-pod",
+                error: "pulumi preview failed",
+                logs: "",
+              };
+            }
+            return pulumiPlan(false, "pulumi preview ok");
+          }
+          applyCalls += 1;
+          await Bun.sleep(40);
+          if (applyOutcome === "failed") {
+            return {
+              status: "failed",
+              executionMode: "kubernetes-pod",
+              error: "pulumi up failed",
+              logs: "",
+            };
+          }
+          if (applyOutcome === "uncertain") {
+            return {
+              status: "uncertain",
+              executionMode: "kubernetes-pod",
+              error: "pulumi up timed out",
+              logs: "",
+            };
+          }
+          return pulumiPlan(false, "pulumi up succeeded");
+        },
+      },
+    });
+
+    const target = await controller.save(mgr, pid, {
+      name: "Race Target",
+      provider: "kubernetes",
+      environment: "staging",
+    });
+
+    // plan_failed clears activeKey so a retry can immediately plan
+    const failedPlan = await controller.plan(dev, pid, target.id);
+    expect(failedPlan.state).toBe("plan_failed");
+
+    planOutcome = "ok";
+    const readyPlan = await controller.plan(dev, pid, target.id);
+    expect(readyPlan.state).toBe("plan_ready");
+
+    // Duplicate active plan for same target is rejected by deploy_promotion_active_key_key
+    await expect(controller.plan(dev, pid, target.id)).rejects.toThrow(
+      "Another deployment promotion is already active for this target",
+    );
+
+    // cancelled clears activeKey
+    const cancelled = await controller.cancelPromotion(dev, pid, readyPlan.id);
+    expect(cancelled.state).toBe("cancelled");
+
+    // failed apply clears activeKey
+    const planForFail = await controller.plan(dev, pid, target.id);
+    const failedApply = await controller.approveAndApply(
+      dev,
+      pid,
+      planForFail.id,
+      planForFail.planHash ?? "",
+    );
+    expect(failedApply.promotion.state).toBe("failed");
+
+    // uncertain apply clears activeKey
+    applyOutcome = "uncertain";
+    const planForUncertain = await controller.plan(dev, pid, target.id);
+    const uncertainApply = await controller.approveAndApply(
+      dev,
+      pid,
+      planForUncertain.id,
+      planForUncertain.planHash ?? "",
+    );
+    expect(uncertainApply.promotion.state).toBe("uncertain");
+
+    // Concurrent double-apply race: only 1 caller succeeds and runner spawns once
+    applyOutcome = "ok";
+    const planForRace = await controller.plan(dev, pid, target.id);
+    const beforeRace = applyCalls;
+    const settled = await Promise.allSettled([
+      controller.approveAndApply(dev, pid, planForRace.id, planForRace.planHash ?? ""),
+      controller.approveAndApply(dev, pid, planForRace.id, planForRace.planHash ?? ""),
+    ]);
+    const wins = settled.filter((r) => r.status === "fulfilled");
+    const losses = settled.filter((r) => r.status === "rejected");
+    expect(wins).toHaveLength(1);
+    expect(losses).toHaveLength(1);
+    expect(String((losses[0] as PromiseRejectedResult).reason)).toContain(
+      "Promotion is no longer awaiting approval",
+    );
+    expect(applyCalls - beforeRace).toBe(1);
+    expect(
+      (wins[0] as PromiseFulfilledResult<Awaited<ReturnType<typeof controller.approveAndApply>>>)
+        .value.promotion.state,
+    ).toBe("succeeded");
+
+    // succeeded clears activeKey so next plan works
+    const afterSuccess = await controller.plan(dev, pid, target.id);
+    expect(afterSuccess.state).toBe("plan_ready");
+  });
 });

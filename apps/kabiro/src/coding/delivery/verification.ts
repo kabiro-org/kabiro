@@ -18,11 +18,10 @@ import {
   broadcastWorkerGateForChangeIn,
 } from "../../agents/conversations/api";
 import { projectDevelopmentAuthorityIn } from "../../platform/access/authority";
-import { lockChangeWriterIn } from "../../platform/access/change-writer";
+import { lockChangeIn } from "../../platform/access/workspace";
 import { reportFailure } from "../../platform/server/failure-log";
 import { CommandError } from "../../shared/command-error";
 import type { RuntimeAttemptView } from "../runtime/types";
-import { recordPolicyCommand, replayPolicyCommand } from "./controller-projection";
 
 // Retry only a queued workflow whose environment failed before accepting work.
 // Forgejo still owns the original run; this does not retry executed checks.
@@ -30,41 +29,22 @@ export async function retryVerificationBootstrap(
   database: ReturnType<typeof createDatabase>,
   changeID: string,
   userID: string,
-  commandID: string,
+  _commandID: string,
   verificationID: string,
   runtimeAttemptID: string,
 ) {
   return database.client.begin(async (sql) => {
     const db = drizzleTransaction(sql);
-    const writer = await lockChangeWriterIn(sql, changeID);
-    await projectDevelopmentAuthorityIn(sql, userID, writer.projectID);
-    const scope = `checks-bootstrap-retry:${changeID}`;
-    const input = { changeID, verificationID, runtimeAttemptID };
-    if (
-      await replayPolicyCommand(db, {
-        commandID,
-        scope,
-        userID,
-        input,
-        conflictMessage: "Checks retry changed target",
-      })
-    )
-      return false;
+    const locked = await lockChangeIn(sql, changeID);
+    await projectDevelopmentAuthorityIn(sql, userID, locked.projectID);
     const [candidate] = await sql<
       {
         diagnosis: unknown;
-        summary: string | null;
-        actionRunID: string;
-        completedAt: Date;
       }[]
-    >`SELECT NULLIF(verification.meta->'diagnosis', 'null'::jsonb) AS diagnosis,verification.summary,
-        verification.action_run_id AS "actionRunID",verification.completed_at AS "completedAt"
+    >`SELECT NULLIF(verification.meta->'diagnosis', 'null'::jsonb) AS diagnosis
       FROM kabiro.verification verification
       JOIN kabiro.change change ON change.id=verification.change_id
-      JOIN LATERAL (
-        SELECT id,commit_sha FROM kabiro.change_commit_operation
-        WHERE change_id=change.id AND state='succeeded' ORDER BY sequence DESC LIMIT 1
-      ) commit ON commit.commit_sha=verification.commit_sha
+        AND change.head_sha=verification.commit_sha
       JOIN kabiro.runtime_attempt attempt ON attempt.id=verification.runtime_attempt_id
         AND attempt.verification_id=verification.id AND attempt.state='stopped'
       WHERE verification.id=${verificationID} AND change.id=${changeID}
@@ -80,8 +60,7 @@ export async function retryVerificationBootstrap(
       FOR UPDATE OF verification`;
     const diagnosis = verificationDiagnosisInput.safeParse(candidate?.diagnosis);
     if (
-      !writer.available ||
-      !["agent", "unassigned"].includes(writer.state) ||
+      !locked.available ||
       !candidate ||
       !diagnosis.success ||
       diagnosis.data.kind !== "execution-failed" ||
@@ -92,23 +71,6 @@ export async function retryVerificationBootstrap(
         "conflict",
         "Retry checks only after the failed queued environment is cleaned up and the current implementation is submitted",
       );
-    // Keep the failed outcome and its exact Runtime identity with the explicit
-    // decision before releasing the Verification's pending bootstrap reference.
-    await recordPolicyCommand(db, {
-      commandID,
-      scope,
-      userID,
-      input,
-      result: {
-        verificationID,
-        runtimeAttemptID,
-        actionRunID: candidate.actionRunID,
-        state: "failed",
-        summary: candidate.summary,
-        diagnosis: diagnosis.data,
-        completedAt: candidate.completedAt,
-      },
-    });
     await db
       .update(verificationTable)
       .set({
@@ -118,7 +80,8 @@ export async function retryVerificationBootstrap(
         meta: query`${verificationTable.meta} || jsonb_build_object(
           'runnerUuid', NULL::text,
           'runnerToken', NULL::text,
-          'diagnosis', NULL::jsonb
+          'diagnosis', NULL::jsonb,
+          'retryablePredecessorAttemptId', ${runtimeAttemptID}::text
         )`,
         completedAt: null,
         updatedAt: query`now()`,
@@ -269,8 +232,7 @@ export function createDeliveryVerification(
         JOIN kabiro.ticket ticket ON ticket.id = change.ticket_id
         WHERE verification.id = ${verificationID}
           AND verification.state NOT IN ('succeeded', 'cancelled')
-          AND verification.commit_sha=(SELECT commit_sha FROM kabiro.change_commit_operation
-            WHERE change_id=change.id AND state='succeeded' ORDER BY sequence DESC LIMIT 1)
+          AND verification.commit_sha = change.head_sha
           AND change.state = 'active' AND change.cancel_requested_at IS NULL AND ticket.trashed_at IS NULL
           AND change.session_state IS DISTINCT FROM 'stopped' AND NOT change.session_stop_pending) AS active
     `;
@@ -817,9 +779,7 @@ export function createDeliveryVerification(
           query`(${keepCommitSHA}::text IS NULL OR (
           ${verificationTable.commitSha} <> ${keepCommitSHA}
           AND ${keepCommitSHA} = (
-            SELECT commit.commit_sha FROM kabiro.change_commit_operation commit
-            WHERE commit.change_id = ${verificationTable.changeId} AND commit.state = 'succeeded'
-            ORDER BY commit.sequence DESC LIMIT 1
+            SELECT head_sha FROM kabiro.change WHERE id = ${verificationTable.changeId}
           )
         ))`,
           query`(${verificationTable.state} IN ('pending', 'runner-starting', 'running') OR (

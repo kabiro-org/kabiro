@@ -4,14 +4,11 @@ import type { LearningFlowPipelineItem, LearningFlowRecord } from "./flow";
 
 export const PAGE_SIZE = 4;
 export const BATCH_CAPACITY = 6;
-
 export const FLOW_TONE_CLASSES =
   "[--flow-active:var(--color-river-deep)] data-[tone=applied]:[--flow-active:color-mix(in_srgb,var(--color-success)_85%,var(--color-ink))] data-[tone=pending]:[--flow-active:color-mix(in_srgb,var(--color-warning)_82%,var(--color-ink))] data-[tone=quiet]:[--flow-active:var(--color-river-deep)] data-[tone=attention]:[--flow-active:var(--color-danger)]";
 
-type LoopStageId = "anchor:observed" | "anchor:live" | "stage:review" | "stage:adopt";
-
 export type LoopStage = {
-  id: LoopStageId;
+  id: "anchor:observed" | "anchor:live" | "stage:review" | "stage:adopt";
   step: "01" | "02" | "03" | "04";
   isAnchor: boolean;
   eyebrow: string;
@@ -23,21 +20,16 @@ export type LoopStage = {
   action?: "review-now" | "resume" | "history" | undefined;
   queueFilled?: number | undefined;
 };
-
 export type LoopStages = {
   observe: LoopStage;
   queue: LoopStage;
   review: LoopStage;
   adopt: LoopStage;
 };
-
-type LearningFlowAnchorItem = Extract<LearningFlowPipelineItem, { kind: "anchor" }>;
 export type LearningFlowEventItem = Extract<LearningFlowPipelineItem, { kind: "event" }>;
-
 export type SelectedDetail =
   | { kind: "stage"; stage: LoopStage }
   | { kind: "event"; item: LearningFlowEventItem };
-
 export type CadenceDay = {
   date: string;
   observed: number;
@@ -45,13 +37,11 @@ export type CadenceDay = {
   problems: number;
   empty: boolean;
 };
-
 export type CenterStatus = {
   eyebrow: string;
   headline: string;
   tone: "quiet" | "pending" | "applied";
 };
-
 export type DetailSummary = {
   isEvent: boolean;
   tone: LoopStage["tone"];
@@ -64,9 +54,13 @@ export type DetailSummary = {
   eventDetailId: string | undefined;
 };
 
+type AnchorItem = Extract<LearningFlowPipelineItem, { kind: "anchor" }>;
+type PluralKey = Parameters<typeof formatPlural>[1]["one"];
+const plural = (n: number, one: PluralKey, other: PluralKey) =>
+  formatPlural(n, { one, other }, { count: formatNumber(n) });
+
 export const formatFlowDay = (value: string) =>
   formatDate(value, { month: "short", day: "numeric", timeZone: "UTC" });
-
 export const formatFlowTimestamp = (value: string) =>
   formatDateTime(value, {
     month: "short",
@@ -76,175 +70,101 @@ export const formatFlowTimestamp = (value: string) =>
     minute: "2-digit",
     timeZone: "UTC",
   });
+export const shortFlowTitle = (v: string) =>
+  v.length <= 36 ? v : `${v.slice(0, 33).replace(/\s+\S*$/, "")}…`;
+export const trimFlowDescription = (v: string) =>
+  v.length <= 360 ? v : `${v.slice(0, 356).trimEnd()}…`;
 
-export const shortFlowTitle = (value: string) => {
-  if (value.length <= 36) return value;
-  return `${value.slice(0, 33).replace(/\s+\S*$/, "")}…`;
-};
-
-export const trimFlowDescription = (value: string) =>
-  value.length <= 360 ? value : `${value.slice(0, 356).trimEnd()}…`;
-
-function findAnchor(
-  items: readonly LearningFlowPipelineItem[],
-  id: "anchor:observed" | "anchor:live",
-): LearningFlowAnchorItem | undefined {
-  return items.find(
-    (item): item is LearningFlowAnchorItem => item.kind === "anchor" && item.id === id,
-  );
-}
-
-function buildObserveStage(observedAnchor: LearningFlowAnchorItem | undefined): LoopStage {
-  return {
-    id: "anchor:observed",
-    step: "01",
-    isAnchor: true,
-    eyebrow: observedAnchor?.target ?? t("knowledge.learningFlowLast28Days"),
-    title: observedAnchor?.title ?? t("knowledge.learningFlowObservedWork"),
-    status: observedAnchor?.status ?? t("knowledge.learningFlowWaitingForWork"),
-    target: observedAnchor?.target ?? t("knowledge.learningFlowLast28Days"),
-    tone: observedAnchor?.tone ?? "quiet",
-    description: observedAnchor?.description ?? t("knowledge.learningFlowObservedDesc"),
-    action: observedAnchor?.action,
-  };
-}
-
-function buildQueueStage(
-  liveAnchor: LearningFlowAnchorItem | undefined,
-  waiting: number,
-): LoopStage {
-  return {
-    id: "anchor:live",
-    step: "02",
-    isAnchor: true,
-    eyebrow: liveAnchor?.target ?? t("knowledge.learningFlowNextBatch"),
-    title: liveAnchor?.title ?? t("knowledge.learningFlowListening"),
-    status: liveAnchor?.status ?? t("knowledge.learningFlowQueuedZero"),
-    target: liveAnchor?.target ?? t("knowledge.learningFlowNextBatch"),
-    tone: liveAnchor?.tone ?? "quiet",
-    description: liveAnchor?.description ?? t("knowledge.learningFlowQueueDesc"),
-    action: liveAnchor?.action,
-    queueFilled: Math.min(BATCH_CAPACITY, Math.max(0, waiting)),
-  };
-}
-
-function resolveReviewTone(view: LearningView, proposedCount: number): LoopStage["tone"] {
-  if (view.calibration.state === "closed" || view.calibration.state === "unconfirmed") {
-    return "attention";
-  }
-  if (view.reviewRunning || proposedCount > 0 || view.calibration.state === "retrying") {
-    return "pending";
-  }
-  return "quiet";
-}
-
-function resolveReviewTitle(view: LearningView, proposedCount: number): string {
-  if (view.reviewRunning) return t("knowledge.learningFlowReviewRunning");
-  if (proposedCount > 0) {
-    return formatPlural(
-      proposedCount,
-      {
-        one: "knowledge.learningFlowProposalCountOne",
-        other: "knowledge.learningFlowProposalCountOther",
-      },
-      { count: formatNumber(proposedCount) },
-    );
-  }
-  return t("knowledge.learningFlowReviewCompare");
-}
-
-function resolveReviewStatus(
-  view: LearningView,
-  proposedCount: number,
-  completedReviews: number,
-): string {
-  if (view.reviewRunning) return t("knowledge.learningFlowGradingBatch");
-  if (proposedCount > 0) return t("knowledge.learningFlowReadyForDecision");
-  if (completedReviews > 0) {
-    return formatPlural(
-      completedReviews,
-      {
-        one: "knowledge.learningFlowReviewsRetainedOne",
-        other: "knowledge.learningFlowReviewsRetainedOther",
-      },
-      { count: formatNumber(completedReviews) },
-    );
-  }
-  return t("knowledge.learningFlowAwaitingFirstBatch");
-}
-
-function resolveReviewDescription(view: LearningView, proposedCount: number): string {
-  if (proposedCount > 0) {
-    return formatPlural(
-      proposedCount,
-      {
-        one: "knowledge.learningFlowProposalsReadyOne",
-        other: "knowledge.learningFlowProposalsReadyOther",
-      },
-      { count: formatNumber(proposedCount) },
-    );
-  }
-  return view.reviewRunning
-    ? t("knowledge.learningFlowGradingDesc")
-    : t("knowledge.learningFlowReviewDesc");
-}
-
-function buildReviewStage(
-  view: LearningView,
-  proposedCount: number,
-  completedReviews: number,
-): LoopStage {
+function reviewStage(view: LearningView): LoopStage {
+  const proposed = view.proposals.filter((i) => i.state === "proposed").length;
+  const completed = view.reviews.filter((i) => i.kind === "work" && i.state === "completed").length;
+  const cal = view.calibration.state;
+  const tone: LoopStage["tone"] =
+    cal === "closed" || cal === "unconfirmed"
+      ? "attention"
+      : view.reviewRunning || proposed > 0 || cal === "retrying"
+        ? "pending"
+        : "quiet";
+  const title = view.reviewRunning
+    ? t("knowledge.learningFlowReviewRunning")
+    : proposed > 0
+      ? plural(
+          proposed,
+          "knowledge.learningFlowProposalCountOne",
+          "knowledge.learningFlowProposalCountOther",
+        )
+      : t("knowledge.learningFlowReviewCompare");
+  const status = view.reviewRunning
+    ? t("knowledge.learningFlowGradingBatch")
+    : proposed > 0
+      ? t("knowledge.learningFlowReadyForDecision")
+      : completed > 0
+        ? plural(
+            completed,
+            "knowledge.learningFlowReviewsRetainedOne",
+            "knowledge.learningFlowReviewsRetainedOther",
+          )
+        : t("knowledge.learningFlowAwaitingFirstBatch");
+  const description =
+    proposed > 0
+      ? plural(
+          proposed,
+          "knowledge.learningFlowProposalsReadyOne",
+          "knowledge.learningFlowProposalsReadyOther",
+        )
+      : t(
+          view.reviewRunning
+            ? "knowledge.learningFlowGradingDesc"
+            : "knowledge.learningFlowReviewDesc",
+        );
   return {
     id: "stage:review",
     step: "03",
     isAnchor: false,
-    eyebrow:
-      view.calibration.state === "passed"
-        ? t("knowledge.learningFlowJudgeCalibrated")
-        : t("knowledge.learningFlowReviewCompare"),
-    title: resolveReviewTitle(view, proposedCount),
-    status: resolveReviewStatus(view, proposedCount, completedReviews),
+    eyebrow: t(
+      cal === "passed"
+        ? "knowledge.learningFlowJudgeCalibrated"
+        : "knowledge.learningFlowReviewCompare",
+    ),
+    title,
+    status,
     target: t("knowledge.learningFlowEvidenceReview"),
-    tone: resolveReviewTone(view, proposedCount),
-    description: resolveReviewDescription(view, proposedCount),
+    tone,
+    description,
     action: view.reviews.length > 0 ? "history" : undefined,
   };
 }
 
-function resolveAdoptStatus(activeAppliedCount: number, totalApplications: number): string {
-  if (activeAppliedCount > 0) {
-    return t("knowledge.learningFlowActiveCount", { count: formatNumber(activeAppliedCount) });
-  }
-  if (totalApplications > 0) {
-    return t("knowledge.learningFlowRevertedCount", { count: formatNumber(totalApplications) });
-  }
-  return t("knowledge.learningFlowNoneActive");
-}
-
-function buildAdoptStage(view: LearningView, activeAppliedCount: number): LoopStage {
+function adoptStage(view: LearningView): LoopStage {
+  const active = view.applications.filter((i) => i.state !== "reverted").length;
+  const total = view.applications.length;
   return {
     id: "stage:adopt",
     step: "04",
     isAnchor: false,
-    eyebrow: view.automaticSkills
-      ? t("knowledge.learningFlowAutoAdoptOn")
-      : t("knowledge.learningFlowHumanApproval"),
+    eyebrow: t(
+      view.automaticSkills
+        ? "knowledge.learningFlowAutoAdoptOn"
+        : "knowledge.learningFlowHumanApproval",
+    ),
     title: t("knowledge.learningFlowAdoptedChanges"),
-    status: resolveAdoptStatus(activeAppliedCount, view.applications.length),
+    status:
+      active > 0
+        ? t("knowledge.learningFlowActiveCount", { count: formatNumber(active) })
+        : total > 0
+          ? t("knowledge.learningFlowRevertedCount", { count: formatNumber(total) })
+          : t("knowledge.learningFlowNoneActive"),
     target: t("knowledge.learningFlowActiveRules"),
-    tone: activeAppliedCount > 0 ? "applied" : "quiet",
+    tone: active > 0 ? "applied" : "quiet",
     description:
-      activeAppliedCount > 0
-        ? formatPlural(
-            activeAppliedCount,
-            {
-              one: "knowledge.learningFlowAdoptedActiveOne",
-              other: "knowledge.learningFlowAdoptedActiveOther",
-            },
-            { count: formatNumber(activeAppliedCount) },
+      active > 0
+        ? plural(
+            active,
+            "knowledge.learningFlowAdoptedActiveOne",
+            "knowledge.learningFlowAdoptedActiveOther",
           )
         : t("knowledge.learningFlowAdoptedDesc"),
-    action: view.applications.length > 0 ? "history" : undefined,
+    action: total > 0 ? "history" : undefined,
   };
 }
 
@@ -252,31 +172,53 @@ export function buildLoopStages(
   view: LearningView,
   items: readonly LearningFlowPipelineItem[],
 ): LoopStages {
-  const proposedCount = view.proposals.filter((item) => item.state === "proposed").length;
-  const activeAppliedCount = view.applications.filter((item) => item.state !== "reverted").length;
-  const completedReviews = view.reviews.filter(
-    (item) => item.kind === "work" && item.state === "completed",
-  ).length;
+  const anchor = (id: "anchor:observed" | "anchor:live") =>
+    items.find((i): i is AnchorItem => i.kind === "anchor" && i.id === id);
+  const obs = anchor("anchor:observed");
+  const live = anchor("anchor:live");
   return {
-    observe: buildObserveStage(findAnchor(items, "anchor:observed")),
-    queue: buildQueueStage(findAnchor(items, "anchor:live"), view.waiting),
-    review: buildReviewStage(view, proposedCount, completedReviews),
-    adopt: buildAdoptStage(view, activeAppliedCount),
+    observe: {
+      id: "anchor:observed",
+      step: "01",
+      isAnchor: true,
+      eyebrow: obs?.target ?? t("knowledge.learningFlowLast28Days"),
+      title: obs?.title ?? t("knowledge.learningFlowObservedWork"),
+      status: obs?.status ?? t("knowledge.learningFlowWaitingForWork"),
+      target: obs?.target ?? t("knowledge.learningFlowLast28Days"),
+      tone: obs?.tone ?? "quiet",
+      description: obs?.description ?? t("knowledge.learningFlowObservedDesc"),
+      action: obs?.action,
+    },
+    queue: {
+      id: "anchor:live",
+      step: "02",
+      isAnchor: true,
+      eyebrow: live?.target ?? t("knowledge.learningFlowNextBatch"),
+      title: live?.title ?? t("knowledge.learningFlowListening"),
+      status: live?.status ?? t("knowledge.learningFlowQueuedZero"),
+      target: live?.target ?? t("knowledge.learningFlowNextBatch"),
+      tone: live?.tone ?? "quiet",
+      description: live?.description ?? t("knowledge.learningFlowQueueDesc"),
+      action: live?.action,
+      queueFilled: Math.min(BATCH_CAPACITY, Math.max(0, view.waiting)),
+    },
+    review: reviewStage(view),
+    adopt: adoptStage(view),
   };
 }
 
 export function buildCadenceDays(days: LearningView["days"]): CadenceDay[] {
-  const recent = days.slice(-28).map((entry) => ({
-    date: entry.date,
-    observed: entry.observed,
-    reviewed: entry.reviewed,
-    problems: entry.problems,
+  const recent = days.slice(-28).map(({ date, observed, reviewed, problems }) => ({
+    date,
+    observed,
+    reviewed,
+    problems,
     empty: false,
   }));
-  if (recent.length >= 28) return recent;
+  const pad = Math.max(0, 28 - recent.length);
   return [
-    ...Array.from({ length: 28 - recent.length }, (_, idx) => ({
-      date: `pad-${idx}`,
+    ...Array.from({ length: pad }, (_, i) => ({
+      date: `pad-${i}`,
       observed: 0,
       reviewed: 0,
       problems: 0,
@@ -286,39 +228,40 @@ export function buildCadenceDays(days: LearningView["days"]): CadenceDay[] {
   ];
 }
 
-export function cadenceDayTone(entry: CadenceDay): string {
-  if (entry.empty) return "bg-[color-mix(in_srgb,var(--color-ink)_7%,transparent)] h-1.5";
-  if (entry.problems > 0) return "bg-warning h-3";
-  if (entry.reviewed > 0) return "bg-river-deep h-2.5";
-  if (entry.observed > 0) return "bg-[color-mix(in_srgb,var(--color-ink)_36%,transparent)] h-2";
-  return "bg-[color-mix(in_srgb,var(--color-ink)_10%,transparent)] h-1.5";
-}
+export const cadenceDayTone = (e: CadenceDay) =>
+  e.empty
+    ? "bg-[color-mix(in_srgb,var(--color-ink)_7%,transparent)] h-1.5"
+    : e.problems > 0
+      ? "bg-warning h-3"
+      : e.reviewed > 0
+        ? "bg-river-deep h-2.5"
+        : e.observed > 0
+          ? "bg-[color-mix(in_srgb,var(--color-ink)_36%,transparent)] h-2"
+          : "bg-[color-mix(in_srgb,var(--color-ink)_10%,transparent)] h-1.5";
 
-export function cadenceDayTip(entry: CadenceDay): string | undefined {
-  if (entry.empty) return undefined;
-  return t("knowledge.learningFlowCadenceTip", {
-    date: formatFlowDay(entry.date),
-    observed: formatNumber(entry.observed),
-    reviewed: formatNumber(entry.reviewed),
-  });
-}
+export const cadenceDayTip = (e: CadenceDay) =>
+  e.empty
+    ? undefined
+    : t("knowledge.learningFlowCadenceTip", {
+        date: formatFlowDay(e.date),
+        observed: formatNumber(e.observed),
+        reviewed: formatNumber(e.reviewed),
+      });
 
 export function buildCenterStatus(view: LearningView): CenterStatus {
-  if (view.reviewRunning) {
+  if (view.reviewRunning)
     return {
       eyebrow: t("knowledge.learningFlowActivePass"),
       headline: t("knowledge.learningFlowReviewingBatch"),
       tone: "pending",
     };
-  }
-  if (!view.enabled) {
+  if (!view.enabled)
     return {
       eyebrow: t("knowledge.learningFlowLoopPaused"),
       headline: t("knowledge.learningFlowPaused"),
       tone: "quiet",
     };
-  }
-  if (view.waiting > 0) {
+  if (view.waiting > 0)
     return {
       eyebrow: t("knowledge.learningFlowBatchQueued"),
       headline: t("knowledge.learningFlowQueuedOf", {
@@ -327,36 +270,22 @@ export function buildCenterStatus(view: LearningView): CenterStatus {
       }),
       tone: "pending",
     };
-  }
-  const activeCount = view.applications.filter((item) => item.state !== "reverted").length;
-  if (activeCount > 0) {
-    return {
-      eyebrow: t("knowledge.learningFlowClosedLoopActive"),
-      headline: formatPlural(
-        activeCount,
-        {
-          one: "knowledge.learningFlowActiveRulesOne",
-          other: "knowledge.learningFlowActiveRulesOther",
-        },
-        { count: formatNumber(activeCount) },
-      ),
-      tone: "applied",
-    };
-  }
-  return {
-    eyebrow: t("knowledge.learningFlowClosedLoopActive"),
-    headline: t("knowledge.learningFlowListening"),
-    tone: "quiet",
-  };
-}
-
-function findEventById(
-  items: readonly LearningFlowPipelineItem[],
-  id: string,
-): LearningFlowEventItem | undefined {
-  return items.find(
-    (item): item is LearningFlowEventItem => item.kind === "event" && item.record.id === id,
-  );
+  const active = view.applications.filter((i) => i.state !== "reverted").length;
+  return active > 0
+    ? {
+        eyebrow: t("knowledge.learningFlowClosedLoopActive"),
+        headline: plural(
+          active,
+          "knowledge.learningFlowActiveRulesOne",
+          "knowledge.learningFlowActiveRulesOther",
+        ),
+        tone: "applied",
+      }
+    : {
+        eyebrow: t("knowledge.learningFlowClosedLoopActive"),
+        headline: t("knowledge.learningFlowListening"),
+        tone: "quiet",
+      };
 }
 
 export function resolveSelectedDetail(
@@ -366,45 +295,46 @@ export function resolveSelectedDetail(
   items: readonly LearningFlowPipelineItem[],
   records: readonly LearningFlowRecord[],
 ): SelectedDetail {
-  const allStages = [stages.observe, stages.queue, stages.review, stages.adopt];
+  const findEv = (id: string) =>
+    items.find((i): i is LearningFlowEventItem => i.kind === "event" && i.record.id === id);
   if (picked?.scope === scope) {
-    const stage = allStages.find((item) => item.id === picked.id);
+    const stage = [stages.observe, stages.queue, stages.review, stages.adopt].find(
+      (s) => s.id === picked.id,
+    );
     if (stage) return { kind: "stage", stage };
-    const eventItem = findEventById(items, picked.id);
-    if (eventItem) return { kind: "event", item: eventItem };
+    const ev = findEv(picked.id);
+    if (ev) return { kind: "event", item: ev };
   }
-  const lastEvent = records.at(-1);
-  if (lastEvent) {
-    const found = findEventById(items, lastEvent.id);
-    if (found) return { kind: "event", item: found };
-  }
-  return { kind: "stage", stage: stages.queue };
+  const last = records.at(-1);
+  const found = last ? findEv(last.id) : undefined;
+  return found ? { kind: "event", item: found } : { kind: "stage", stage: stages.queue };
 }
 
 export function summarizeSelectedDetail(detail: SelectedDetail): DetailSummary {
   if (detail.kind === "stage") {
+    const { tone, target, status, title, description, action } = detail.stage;
     return {
       isEvent: false,
-      tone: detail.stage.tone,
-      target: detail.stage.target,
-      status: detail.stage.status,
-      title: detail.stage.title,
-      description: detail.stage.description,
-      stageAction: detail.stage.action,
+      tone,
+      target,
+      status,
+      title,
+      description,
+      stageAction: action,
       eventAt: undefined,
       eventDetailId: undefined,
     };
   }
-  const record = detail.item.record;
+  const { tone, target, status, title, description, at, detailId } = detail.item.record;
   return {
     isEvent: true,
-    tone: record.tone,
-    target: record.target,
-    status: record.status,
-    title: record.title,
-    description: record.description,
+    tone,
+    target,
+    status,
+    title,
+    description,
     stageAction: undefined,
-    eventAt: record.at,
-    eventDetailId: record.detailId,
+    eventAt: at,
+    eventDetailId: detailId,
   };
 }

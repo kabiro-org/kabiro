@@ -26,6 +26,52 @@ export type RuntimeComputeWaitReason =
   | "coding-budget-used"
   | "finish-reserve-used";
 
+export type BuildBrowserSessionMeta = {
+  createConfirmedAt?: string | null;
+  cleanupIntendedAt?: string | null;
+  cleanupConfirmedAt?: string | null;
+  outcomeSummary?: string | null;
+  inspectionContext?: Record<string, unknown> | null;
+  reopenAllowed?: boolean;
+};
+
+export type BuildBrowserNativeState = {
+  state: "intended" | "active" | "closed";
+  atespace: string;
+  actorName: string;
+  cpuMilli: number;
+  memoryMiB: number;
+  reservedCpuMilli?: number;
+  reservedMemoryMiB?: number;
+  intent: Record<string, unknown>;
+  templateAttemptedAt: string | null;
+  templateUid: string | null;
+  templateVersion: string | null;
+  actorAttemptedAt: string | null;
+  actorUid: string | null;
+  resumeAttemptedAt: string | null;
+  resumeConfirmedAt: string | null;
+  connectAttemptedAt: string | null;
+  actorDeletedAt: string | null;
+  templateDeletedAt: string | null;
+  oomCrashed?: boolean;
+  completedAt?: string | null;
+};
+
+export type BuildBrowserSessionRecord = {
+  id: string;
+  turnId: string;
+  changeId: string;
+  generation: number;
+  agentSessionId: string;
+  ownerId: string;
+  ordinal: number;
+  state: "intended" | "active" | "closing" | "closed";
+  createdAt: string;
+  meta: BuildBrowserSessionMeta;
+  native?: BuildBrowserNativeState | null;
+};
+
 export type RuntimeAttemptMeta = {
   parentConnectorTokenHash?: string | null;
   createIntendedAt?: string | null;
@@ -64,6 +110,11 @@ export const runtimeAttempt = kabiroSchema.table(
     deletedAt: timestamp("deleted_at", { withTimezone: true }),
     observation: jsonb("observation"),
     meta: jsonb("meta").$type<RuntimeAttemptMeta>().default({}).notNull(),
+    browserSessions: jsonb("browser_sessions")
+      .$type<BuildBrowserSessionRecord[]>()
+      .default([])
+      .notNull(),
+    previewDesktop: jsonb("preview_desktop").$type<Record<string, unknown> | null>(),
   },
   (table): PgTableExtraConfigValue[] => [
     index("runtime_attempt_active_isolated_idx")
@@ -92,6 +143,11 @@ export const runtimeAttempt = kabiroSchema.table(
     uniqueIndex("runtime_attempt_workspace_generation_uidx")
       .using("btree", table.workspaceId.asc().nullsLast(), table.generation.asc().nullsLast())
       .where(sql`(${table.workspaceId} IS NOT NULL)`),
+    uniqueIndex("runtime_attempt_atespace_uidx")
+      .on(table.atespace)
+      .where(sql`${table.atespace} LIKE 'fa-%'`),
+    index("runtime_attempt_state_updated_at_idx").on(table.state, table.updatedAt),
+    index("runtime_attempt_project_created_at_idx").on(table.projectId, table.createdAt),
     foreignKey({
       columns: [table.changeId, table.projectId],
       foreignColumns: [change.id, change.projectId],
@@ -123,10 +179,7 @@ export const runtimeAttempt = kabiroSchema.table(
       name: "runtime_attempt_workspace_project_fk",
     }),
     unique("runtime_attempt_id_change_id_key").on(table.id, table.changeId),
-    unique("runtime_attempt_id_project_id_key").on(table.id, table.projectId),
-    unique("runtime_attempt_id_workspace_id_key").on(table.id, table.workspaceId),
     unique("runtime_attempt_verification_identity_unique").on(table.id, table.verificationId),
-    unique("runtime_attempt_atespace_key").on(table.atespace),
     unique("runtime_attempt_actor_uid_key").on(table.actorUid),
     check(
       "runtime_attempt_binding_delete_check",
@@ -144,6 +197,14 @@ export const runtimeAttempt = kabiroSchema.table(
       ) IS TRUE`,
     ),
     check("runtime_attempt_meta_object_check", sql`jsonb_typeof(${table.meta}) = 'object'::text`),
+    check(
+      "runtime_attempt_browser_sessions_array_check",
+      sql`jsonb_typeof(${table.browserSessions}) = 'array'::text`,
+    ),
+    check(
+      "runtime_attempt_preview_desktop_object_check",
+      sql`(${table.previewDesktop} IS NULL) OR (jsonb_typeof(${table.previewDesktop}) = 'object'::text)`,
+    ),
   ],
 );
 

@@ -96,6 +96,7 @@ export function PreviewReview(props: {
       setError(t("workspace.previewSelectionUnavailable"));
       setPopover({ kind: "composer" });
       setBridgeMode({ kind: "idle" });
+      send({ type: "kabiro-review-select", mode: "" });
     }, 3_000);
     props.frame()?.focus();
   }
@@ -139,31 +140,41 @@ export function PreviewReview(props: {
       return;
     const message = parsePreviewBridgeMessage(event.data);
     if (!message) return;
-    if (message.type === "ready") {
-      clearTimeout(readiness);
-      setPreviewDoc({ kind: "loaded", documentID: message.documentId, page: message.page });
-      setBridgeMode({ kind: "selecting" });
-    } else if (message.type === "cancel") {
-      stop();
-      toggle?.focus({ preventScroll: true });
-    } else if (message.type === "open-feedback") {
-      const doc = previewDoc();
-      if (doc.kind === "loaded" && message.documentId === doc.documentID)
-        openFeedback(message.feedbackId);
-    } else if (message.type === "context-image") {
-      setDraft((prev) =>
-        attachPreviewContextImage(prev, message.selectionId, message.documentId, message.frame),
-      );
-    } else if (message.type === "selection") {
-      if (!commenting() || !props.active || draft().dirty) return;
-      const value = message.payload;
-      setPreviewDoc({ kind: "loaded", documentID: value.documentId, page: value.page });
-      setDraft((prev) => ({
-        ...prev,
-        capture: createPreviewCapture(value, props.attemptID),
-      }));
-      positionPopup();
-      setPopover({ kind: "composer" });
+    switch (message.type) {
+      case "ready":
+        clearTimeout(readiness);
+        setPreviewDoc({ kind: "loaded", documentID: message.documentId, page: message.page });
+        setBridgeMode((current) =>
+          current.kind === "connecting" ? { kind: "selecting" } : current,
+        );
+        return;
+      case "cancel":
+        stop();
+        toggle?.focus({ preventScroll: true });
+        return;
+      case "open-feedback": {
+        const doc = previewDoc();
+        if (doc.kind === "loaded" && message.documentId === doc.documentID)
+          openFeedback(message.feedbackId);
+        return;
+      }
+      case "context-image":
+        setDraft((prev) =>
+          attachPreviewContextImage(prev, message.selectionId, message.documentId, message.frame),
+        );
+        return;
+      case "selection": {
+        if (!commenting() || !props.active || draft().dirty) return;
+        const value = message.payload;
+        setPreviewDoc({ kind: "loaded", documentID: value.documentId, page: value.page });
+        setDraft((prev) => ({
+          ...prev,
+          capture: createPreviewCapture(value, props.attemptID),
+        }));
+        positionPopup();
+        setPopover({ kind: "composer" });
+        return;
+      }
     }
   }
 

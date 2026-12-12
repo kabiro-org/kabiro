@@ -3,7 +3,6 @@ import { and, asc, count, desc, eq, inArray, lt, or, sql as query } from "drizzl
 import type { z } from "zod";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import {
-  auditEvent,
   monitoringHook,
   monitoringIncident,
   project,
@@ -515,65 +514,6 @@ function hookWebhookUrl(origin: string, signingKey: string, id: string, commandI
   return `${origin}/hooks/inputs/${id}/${hookKey(signingKey, id, commandId)}`;
 }
 
-async function replayCommandIn(
-  sql: DatabaseTransaction,
-  userId: string,
-  projectId: string,
-  hookId: string,
-  commandId: string,
-  action: string,
-  input: unknown,
-) {
-  const db = drizzleTransaction(sql);
-  await db.execute(
-    query`SELECT pg_advisory_xact_lock(hashtextextended(${`monitoring-command:${commandId}`}, 0))`,
-  );
-  const [old] = await db
-    .select({
-      userId: auditEvent.actorId,
-      projectId: auditEvent.scopeId,
-      payload: auditEvent.payload,
-    })
-    .from(auditEvent)
-    .where(eq(auditEvent.dedupeKey, `monitoring.command:${commandId}`));
-  if (
-    old &&
-    (old.userId !== userId ||
-      old.projectId !== projectId ||
-      old.payload["hookId"] !== hookId ||
-      old.payload["action"] !== action ||
-      old.payload["inputDigest"] !== monitoringDigest(input))
-  )
-    throw new CommandError("conflict", "Webhook command identity was reused with different input");
-  return Boolean(old);
-}
-
-async function recordCommandIn(
-  sql: DatabaseTransaction,
-  userId: string,
-  projectId: string,
-  hookId: string,
-  commandId: string,
-  action: "save" | "rotate" | "disable",
-  input: unknown,
-) {
-  await drizzleTransaction(sql)
-    .insert(auditEvent)
-    .values({
-      id: commandId,
-      kind: "monitoring.command",
-      scopeType: "project",
-      scopeId: projectId,
-      dedupeKey: `monitoring.command:${commandId}`,
-      actorId: userId,
-      payload: {
-        hookId,
-        action,
-        inputDigest: monitoringDigest(input),
-      },
-    });
-}
-
 async function isDelegationCurrent(
   database: MonitoringDatabase,
   sql: DatabaseTransaction,
@@ -692,34 +632,13 @@ async function saveMonitoringHook(
   return deps.database.client.begin(async (sql) => {
     const db = drizzleTransaction(sql);
     await manageMonitoringIn(sql, userId, projectId, input.delegation);
-    const replay = await replayCommandIn(
-      sql,
-      userId,
-      projectId,
-      input.id,
-      input.commandId,
-      "save",
-      input,
-    );
     const [old] = await db
-      .select({
-        projectId: monitoringHook.projectId,
-        version: monitoringHook.version,
-        digest: monitoringHook.secretDigest,
-      })
+      .select({ projectId: monitoringHook.projectId, version: monitoringHook.version })
       .from(monitoringHook)
       .where(eq(monitoringHook.id, input.id))
       .for("update");
     if (old && old.projectId !== projectId)
       throw new CommandError("not-found", "Webhook not found");
-    const secret = hookKey(deps.signingKey, input.id, input.commandId);
-    if (replay)
-      return {
-        url:
-          old?.digest === monitoringDigest(secret)
-            ? hookWebhookUrl(deps.origin, deps.signingKey, input.id, input.commandId)
-            : null,
-      };
     if ((old?.version ?? 0) !== input.expectedVersion)
       throw new CommandError("conflict", "Webhook changed. Reload before saving");
     const assignments = await inputAssignmentsIn(
@@ -732,7 +651,7 @@ async function saveMonitoringHook(
     if (input.delegation === "application-fix-and-delivery" && !assignments.length)
       throw new CommandError("conflict", "Automatic fixes require a connected read-only source");
     const policyId = crypto.randomUUID();
-    if (old)
+    if (old) {
       await db
         .update(monitoringHook)
         .set({
@@ -748,26 +667,25 @@ async function saveMonitoringHook(
           version: query<number>`${monitoringHook.version}+1`,
         })
         .where(eq(monitoringHook.id, input.id));
-    else
-      await db.insert(monitoringHook).values({
-        id: input.id,
-        projectId,
-        name: input.name,
-        enabled: input.enabled,
-        version: 1,
-        secretDigest: monitoringDigest(secret),
-        policyId,
-        delegatedBy: userId,
-        delegation: input.delegation,
-        instructions: input.instructions,
-        captureOtelPayloads: input.captureOtelPayloads,
-        sourceIds: input.connectionIds,
-        sourceAssignments: assignments,
-      });
-    await recordCommandIn(sql, userId, projectId, input.id, input.commandId, "save", input);
-    return {
-      url: old ? null : hookWebhookUrl(deps.origin, deps.signingKey, input.id, input.commandId),
-    };
+      return { url: null };
+    }
+    const secret = hookKey(deps.signingKey, input.id, input.commandId);
+    await db.insert(monitoringHook).values({
+      id: input.id,
+      projectId,
+      name: input.name,
+      enabled: input.enabled,
+      version: 1,
+      secretDigest: monitoringDigest(secret),
+      policyId,
+      delegatedBy: userId,
+      delegation: input.delegation,
+      instructions: input.instructions,
+      captureOtelPayloads: input.captureOtelPayloads,
+      sourceIds: input.connectionIds,
+      sourceAssignments: assignments,
+    });
+    return { url: hookWebhookUrl(deps.origin, deps.signingKey, input.id, input.commandId) };
   });
 }
 
@@ -783,31 +701,15 @@ async function changeMonitoringHook(
   return deps.database.client.begin(async (sql) => {
     const db = drizzleTransaction(sql);
     await projectAuthorityIn(sql, userId, projectId, true);
-    const replay = await replayCommandIn(
-      sql,
-      userId,
-      projectId,
-      id,
-      input.commandId,
-      action,
-      input,
-    );
     const [old] = await db
       .select({ version: monitoringHook.version, digest: monitoringHook.secretDigest })
       .from(monitoringHook)
       .where(and(eq(monitoringHook.id, id), eq(monitoringHook.projectId, projectId)))
       .for("update");
     if (!old) throw new CommandError("not-found", "Webhook not found");
-    const secret = hookKey(deps.signingKey, id, input.commandId);
-    if (replay)
-      return {
-        url:
-          action === "rotate" && old.digest === monitoringDigest(secret)
-            ? hookWebhookUrl(deps.origin, deps.signingKey, id, input.commandId)
-            : null,
-      };
     if (old.version !== input.expectedVersion)
       throw new CommandError("conflict", "Webhook changed. Reload before changing it");
+    const secret = hookKey(deps.signingKey, id, input.commandId);
     // Rotation also disables execution. A fresh explicit save/delegation is
     // required, rather than carrying queued work across a leaked key.
     await db
@@ -818,7 +720,6 @@ async function changeMonitoringHook(
         secretDigest: action === "rotate" ? monitoringDigest(secret) : old.digest,
       })
       .where(eq(monitoringHook.id, id));
-    await recordCommandIn(sql, userId, projectId, id, input.commandId, action, input);
     return {
       url:
         action === "rotate"

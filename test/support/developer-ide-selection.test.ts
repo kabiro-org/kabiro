@@ -1,14 +1,6 @@
 import { expect, mock, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import ts from "typescript";
-import {
-  workspaceResource,
-  workspaceScheme,
-} from "../../deploy/theia-ide/kabiro-ide-extension/lib/browser/kabiro-workspace-files";
-import {
-  requestedWorkspace,
-  selectedWorkspaceLocation,
-} from "../../deploy/theia-ide/kabiro-ide-extension/lib/browser/kabiro-workspace-location";
 import { authorizedKabiroOrigin } from "../../deploy/theia-ide/kabiro-ide-extension/src/browser/kabiro-parent-context";
 import {
   Disposable,
@@ -18,6 +10,14 @@ import { Emitter } from "../../deploy/theia-ide/node_modules/@theia/core/lib/com
 import { Deferred } from "../../deploy/theia-ide/node_modules/@theia/core/lib/common/promise-util";
 import URI from "../../deploy/theia-ide/node_modules/@theia/core/lib/common/uri";
 import Ajv from "../../deploy/theia-ide/node_modules/@theia/core/shared/ajv/index.cjs";
+import {
+  workspaceResource,
+  workspaceScheme,
+} from "../../deploy/theia-ide/kabiro-ide-extension/lib/browser/kabiro-workspace-files";
+import {
+  requestedWorkspace,
+  selectedWorkspaceLocation,
+} from "../../deploy/theia-ide/kabiro-ide-extension/lib/browser/kabiro-workspace-location";
 import { FileStat } from "../../deploy/theia-ide/node_modules/@theia/filesystem/lib/common/files";
 import type { WorkspaceNode } from "../../deploy/theia-ide/node_modules/@theia/navigator/lib/browser/navigator-tree";
 
@@ -297,6 +297,13 @@ class WorkspaceServiceFixture {
   }
 }
 
+const noopDecorator = () => () => {};
+mock.module("@theia/core/shared/inversify", () => ({
+  inject: noopDecorator,
+  injectable: noopDecorator,
+  named: noopDecorator,
+  postConstruct: noopDecorator,
+}));
 mock.module(
   "../../deploy/theia-ide/node_modules/@theia/workspace/lib/browser/workspace-service",
   () => ({

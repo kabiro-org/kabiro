@@ -1,25 +1,9 @@
 import { createHash, createHmac } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import {
-  and,
-  eq,
-  sql as expression,
-  gt,
-  inArray,
-  isNotNull,
-  isNull,
-  notExists,
-  or,
-} from "drizzle-orm";
-import { type AnyPgColumn, alias } from "drizzle-orm/pg-core";
+import { and, eq, sql as expression, inArray, isNotNull, isNull, or } from "drizzle-orm";
 import { z } from "zod";
-import {
-  type createDatabase,
-  type DatabaseTransaction,
-  drizzleTransaction,
-  withAdvisoryLock,
-} from "#db/client";
-import { operation as operationTable, runtimeAttempt } from "#db/schema";
+import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
+import { runtimeAttempt } from "#db/schema";
 import {
   hashConnectorToken,
   resolveActorEgressRules,
@@ -51,6 +35,7 @@ import {
   substrateTicketSourcePauseIn,
   substrateUnsettledBootstrapIn,
   substrateWorkspaceGrantIn,
+  withRuntimeSingleflight,
 } from "./substrate-grant";
 import { substrateIsolatedGrantIn } from "./substrate-isolated-grant";
 import { substrateResourceReservation, substrateResources } from "./substrate-resources";
@@ -463,24 +448,6 @@ function requirePauseContinuity(actor: NativeActor, saved: Binding) {
   if (retained && current) assertUnchangedPauseSnapshot(retained, current);
 }
 
-export function noNewerWorkspaceAttempt(
-  db: ReturnType<typeof drizzleTransaction>,
-  workspaceColumn: AnyPgColumn = runtimeAttempt.workspaceId,
-) {
-  const newer = alias(runtimeAttempt, "newer");
-  return notExists(
-    db
-      .select({ id: newer.id })
-      .from(newer)
-      .where(
-        and(
-          eq(newer.workspaceId, workspaceColumn),
-          gt(newer.generation, runtimeAttempt.generation),
-        ),
-      ),
-  );
-}
-
 export async function insertAttemptIntentIn(
   ctx: SubstrateExecContext,
   tx: DatabaseTransaction,
@@ -573,12 +540,7 @@ export function locked<T>(
   action: (sql: Database["client"]) => Promise<T>,
 ) {
   return trackNativeOperation(
-    withAdvisoryLock(ctx.database, `runtime:${ctx.ownerID}`, async (sql) => {
-      const [db] = await sql<{ name: string }[]>`SELECT current_database() AS name`;
-      if (db?.name !== ctx.config.database)
-        throw new Error("Native adapter is limited to its explicitly owned database");
-      return await action(sql);
-    }),
+    withRuntimeSingleflight(`runtime:${ctx.ownerID}`, () => action(ctx.database.client)),
   );
 }
 
@@ -817,16 +779,60 @@ export type ActorRPC = {
   outcome: unknown;
 };
 
-const actorRPCKey = (attemptID: string, action: ActorRPC["action"], originKey: string) =>
-  `runtime.actor_rpc:${attemptID}:${action}:${originKey}`;
+type StoredActorRPC = {
+  action: ActorRPC["action"];
+  originKey: string;
+  originCheckpoint: unknown;
+  actorUid: string;
+  nativeVersion: string;
+  state: "intended" | "attempted" | "completed";
+  intendedAt: string;
+  attemptedAt: string | null;
+  outcome: unknown;
+  completedAt: string | null;
+  updatedAt: string;
+};
+type ActorRPCMap = Record<string, StoredActorRPC>;
 
-const actorRPCWhere = (attemptID: string, action: ActorRPC["action"], originKey: string) =>
-  and(
-    eq(operationTable.idempotencyKey, actorRPCKey(attemptID, action, originKey)),
-    eq(operationTable.kind, "runtime.actor_rpc"),
-    eq(operationTable.scopeType, "runtime_attempt"),
-    eq(operationTable.scopeId, attemptID),
-  );
+const actorRPCKey = (action: ActorRPC["action"], originKey: string) => `${action}:${originKey}`;
+const toActorRPC = (entry: StoredActorRPC): ActorRPC => ({
+  action: entry.action,
+  originKey: entry.originKey,
+  originCheckpoint: entry.originCheckpoint ?? null,
+  actorUID: entry.actorUid,
+  nativeVersion: entry.nativeVersion,
+  attempted: entry.attemptedAt !== null,
+  outcome: entry.outcome ?? null,
+});
+
+async function mutateActorRPCsIn<T>(
+  sql: ActorRPCSQL,
+  attemptID: string,
+  mutate: (actorRpcs: ActorRPCMap, found: boolean) => { next?: ActorRPCMap; result: T },
+): Promise<T> {
+  const run = async (tx: ActorRPCSQL) => {
+    const db = drizzleTransaction(tx);
+    const [row] = await db
+      .select({
+        actorRpcs: expression<ActorRPCMap | null>`NULLIF(${runtimeAttempt.meta}->'actorRpcs', 'null'::jsonb)`,
+      })
+      .from(runtimeAttempt)
+      .where(eq(runtimeAttempt.id, attemptID))
+      .for("no key update");
+    const current = row?.actorRpcs && typeof row.actorRpcs === "object" ? row.actorRpcs : {};
+    const outcome = mutate(current, Boolean(row));
+    if (outcome.next !== undefined && row)
+      await db
+        .update(runtimeAttempt)
+        .set({
+          meta: expression`jsonb_set(${runtimeAttempt.meta}, '{actorRpcs}', ${JSON.stringify(outcome.next)}::jsonb, true)`,
+          updatedAt: expression`now()`,
+        })
+        .where(eq(runtimeAttempt.id, attemptID));
+    return outcome.result;
+  };
+  return "options" in sql ? sql.begin((tx) => run(tx)) : run(sql);
+}
 
 export function actorRPCOrigin(checkpoint: unknown) {
   return checkpoint === null ? "initial" : z.object({ uuid: z.uuid() }).parse(checkpoint).uuid;
@@ -837,20 +843,15 @@ export async function actorRPCIn(
   attemptID: string,
   action: ActorRPC["action"],
   originKey: string,
-) {
+): Promise<ActorRPC | null> {
+  const key = actorRPCKey(action, originKey);
   const [row] = await drizzleTransaction(sql)
     .select({
-      action: expression<ActorRPC["action"]>`${operationTable.payload}->>'action'`,
-      originKey: expression<string>`${operationTable.payload}->>'originKey'`,
-      originCheckpoint: expression<unknown>`NULLIF(${operationTable.payload}->'originCheckpoint', 'null'::jsonb)`,
-      actorUID: expression<string>`${operationTable.payload}->>'actorUid'`,
-      nativeVersion: expression<string>`${operationTable.payload}->>'nativeVersion'`,
-      attempted: expression<boolean>`(${operationTable.payload}->>'attemptedAt') IS NOT NULL`,
-      outcome: expression<unknown>`${operationTable.result}`,
+      entry: expression<StoredActorRPC | null>`NULLIF(${runtimeAttempt.meta}->'actorRpcs'->${key}, 'null'::jsonb)`,
     })
-    .from(operationTable)
-    .where(actorRPCWhere(attemptID, action, originKey));
-  return row ?? null;
+    .from(runtimeAttempt)
+    .where(eq(runtimeAttempt.id, attemptID));
+  return row?.entry ? toActorRPC(row.entry) : null;
 }
 
 // These are dispatch/outcome facts under the existing runtime lock. Substrate
@@ -863,48 +864,55 @@ export async function intendActorRPCIn(
   actor: NativeActor,
 ) {
   const originKey = actorRPCOrigin(checkpoint);
-  await drizzleTransaction(sql)
-    .insert(operationTable)
-    .values({
-      id: crypto.randomUUID(),
-      kind: "runtime.actor_rpc",
-      scopeType: "runtime_attempt",
-      scopeId: attemptID,
-      idempotencyKey: actorRPCKey(attemptID, action, originKey),
+  const key = actorRPCKey(action, originKey);
+  const row = await mutateActorRPCsIn(sql, attemptID, (actorRpcs, found) => {
+    if (!found) throw new Error("Native lifecycle intent differs from the original Actor");
+    const existing = actorRpcs[key];
+    if (existing) return { result: toActorRPC(existing) };
+    const nowIso = new Date().toISOString();
+    const created: StoredActorRPC = {
+      action,
+      originKey,
+      originCheckpoint: checkpoint ?? null,
+      actorUid: actor.metadata.uid,
+      nativeVersion: actor.metadata.version,
       state: "intended",
-      payload: {
-        runtimeAttemptId: attemptID,
-        action,
-        originKey,
-        actorUid: actor.metadata.uid,
-        nativeVersion: actor.metadata.version,
-        originCheckpoint: checkpoint ?? null,
-      },
-    })
-    .onConflictDoNothing({ target: operationTable.idempotencyKey });
-  const row = await actorRPCIn(sql, attemptID, action, originKey);
-  if (!row || row.actorUID !== actor.metadata.uid)
+      intendedAt: nowIso,
+      attemptedAt: null,
+      outcome: null,
+      completedAt: null,
+      updatedAt: nowIso,
+    };
+    const next: ActorRPCMap = Object.fromEntries(
+      Object.entries(actorRpcs).filter(
+        ([, entry]) =>
+          !(entry.action === action && entry.originKey !== originKey && entry.outcome != null),
+      ),
+    );
+    next[key] = created;
+    return { next, result: toActorRPC(created) };
+  });
+  if (row.actorUID !== actor.metadata.uid)
     throw new Error("Native lifecycle intent differs from the original Actor");
   return row;
 }
 
 export async function dispatchActorRPCIn(sql: ActorRPCSQL, attemptID: string, operation: ActorRPC) {
-  const result = await drizzleTransaction(sql)
-    .update(operationTable)
-    .set({
-      state: "attempted",
-      payload: expression`${operationTable.payload} || jsonb_build_object('attemptedAt', now())`,
-      updatedAt: expression`now()`,
-    })
-    .where(
-      and(
-        actorRPCWhere(attemptID, operation.action, operation.originKey),
-        expression`${operationTable.payload}->>'actorUid' = ${operation.actorUID}`,
-        expression`(${operationTable.payload}->>'attemptedAt') IS NULL`,
-      ),
-    )
-    .returning({ originKey: expression<string>`${operationTable.payload}->>'originKey'` });
-  if (result.length !== 1)
+  const key = actorRPCKey(operation.action, operation.originKey);
+  const dispatched = await mutateActorRPCsIn(sql, attemptID, (actorRpcs, found) => {
+    const existing = found ? actorRpcs[key] : undefined;
+    if (!existing || existing.actorUid !== operation.actorUID || existing.attemptedAt !== null)
+      return { result: false };
+    const nowIso = new Date().toISOString();
+    return {
+      next: {
+        ...actorRpcs,
+        [key]: { ...existing, state: "attempted", attemptedAt: nowIso, updatedAt: nowIso },
+      },
+      result: true,
+    };
+  });
+  if (!dispatched)
     throw new CommandError(
       "unavailable",
       `Recorded native ${operation.action} remains unconfirmed; its RPC was not repeated`,
@@ -918,26 +926,29 @@ export async function observeActorRPCIn(
   actor: NativeActor,
   checkpoint?: unknown,
 ) {
+  const key = actorRPCKey(operation.action, operation.originKey);
   const outcome = {
     actorUID: actor.metadata.uid,
     version: actor.metadata.version,
     state: actor.status.state,
     ...(checkpoint ? { checkpoint } : {}),
   };
-  await drizzleTransaction(sql)
-    .update(operationTable)
-    .set({
-      state: "completed",
-      result: outcome,
-      completedAt: expression`now()`,
-      updatedAt: expression`now()`,
-    })
-    .where(
-      and(
-        actorRPCWhere(attemptID, operation.action, operation.originKey),
-        expression`${operationTable.payload}->>'actorUid' = ${operation.actorUID}`,
-        expression`(${operationTable.payload}->>'attemptedAt') IS NOT NULL`,
-        isNull(operationTable.result),
-      ),
-    );
+  await mutateActorRPCsIn(sql, attemptID, (actorRpcs, found) => {
+    const existing = found ? actorRpcs[key] : undefined;
+    if (
+      !existing ||
+      existing.actorUid !== operation.actorUID ||
+      existing.attemptedAt === null ||
+      existing.outcome !== null
+    )
+      return { result: undefined };
+    const nowIso = new Date().toISOString();
+    return {
+      next: {
+        ...actorRpcs,
+        [key]: { ...existing, state: "completed", outcome, completedAt: nowIso, updatedAt: nowIso },
+      },
+      result: undefined,
+    };
+  });
 }

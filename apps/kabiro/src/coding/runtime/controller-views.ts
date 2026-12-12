@@ -22,7 +22,6 @@ import {
   runtimeAttempt,
   substrateProvision,
   verification as verificationModel,
-  workspaceShare,
 } from "#db/schema";
 import { nativeLifecycleWindowMS } from "#domain/runtime";
 import { parseSystemContract, SystemContractError } from "#domain/system-contract";
@@ -220,6 +219,24 @@ function buildObservedAttemptUpdate(
   };
 }
 
+const RECONNECT_WAITING_MESSAGE = "Waiting for runtime connectors";
+
+function resolveObservedFailure(
+  ready: boolean,
+  reconnecting: boolean,
+  phase: string,
+  observedState: string,
+  error: string | undefined,
+) {
+  if (ready) return null;
+  if (reconnecting && phase === "disconnected" && observedState === "ACTOR_STATE_RUNNING") {
+    return RECONNECT_WAITING_MESSAGE;
+  }
+  if (error) return error;
+  if (reconnecting) return RECONNECT_WAITING_MESSAGE;
+  return `Native observation: ${observedState}; Connector ${phase}`;
+}
+
 export function createStatusObserver(
   database: Database,
   hub: RuntimeHub,
@@ -237,7 +254,7 @@ export function createStatusObserver(
     if (reconnects.has(attemptID)) return;
     const timer = setTimeout(() => {
       reconnects.delete(attemptID);
-      void status(attemptID, "disconnected", "Waiting for runtime connectors").catch(
+      void observe(attemptID, "disconnected", RECONNECT_WAITING_MESSAGE, false).catch(
         reportFailure("Runtime reconnect observation is unavailable"),
       );
     }, 15_000);
@@ -245,7 +262,12 @@ export function createStatusObserver(
     reconnects.set(attemptID, timer);
   }
 
-  async function status(attemptID: string, phase: string, error?: string) {
+  async function observe(
+    attemptID: string,
+    phase: string,
+    error: string | undefined,
+    allowReconnectFollowUp: boolean,
+  ) {
     const native = await execution(attemptID);
     // A retained Source Parent can finish its recorded pause without a Child,
     // a new Build grant, or a fresh native Resume.
@@ -259,9 +281,7 @@ export function createStatusObserver(
     const ready =
       kind === "ready" && observed.state === "ACTOR_STATE_RUNNING" && hub.ready(attemptID);
     const healthy = ready ? collectHealthyApps(hub, attemptID) : {};
-    const failure = ready
-      ? null
-      : (error ?? `Native observation: ${observed.state}; Connector ${phase}`);
+    const failure = resolveObservedFailure(ready, reconnecting, phase, observed.state, error);
     const changed = await database.db
       .update(runtimeAttempt)
       .set(buildObservedAttemptUpdate(ready, kind, healthy, failure))
@@ -280,7 +300,15 @@ export function createStatusObserver(
         .update(changeModel)
         .set({ state: "active", version: query`${changeModel.version} + 1` })
         .where(and(eq(changeModel.runtimeAttemptId, attemptID), eq(changeModel.state, "starting")));
-    } else if (reconnecting) observeReconnectLater(attemptID);
+    } else if (kind === "failed") {
+      clearReconnect(attemptID);
+    } else if (reconnecting && allowReconnectFollowUp && phase === "reconnecting") {
+      observeReconnectLater(attemptID);
+    }
+  }
+
+  async function status(attemptID: string, phase: string, error?: string) {
+    return observe(attemptID, phase, error, true);
   }
 
   hub.onAppRunning((attemptID, app) => {
@@ -379,30 +407,6 @@ export async function listRuntimeAttempts(
         or(
           query`${developmentWorkspace.kind} IS DISTINCT FROM 'personal'`,
           eq(developmentWorkspace.ownerUserId, userID),
-          exists(
-            database.db
-              .select({ id: workspaceShare.workspaceId })
-              .from(workspaceShare)
-              .where(
-                and(
-                  eq(workspaceShare.workspaceId, developmentWorkspace.id),
-                  eq(workspaceShare.userId, userID),
-                  isNull(workspaceShare.revokedAt),
-                  exists(
-                    database.db
-                      .select({ id: projectMembership.projectId })
-                      .from(projectMembership)
-                      .where(
-                        and(
-                          eq(projectMembership.projectId, runtimeAttempt.projectId),
-                          eq(projectMembership.userId, userID),
-                          eq(projectMembership.role, "developer"),
-                        ),
-                      ),
-                  ),
-                ),
-              ),
-          ),
         ),
         or(
           exists(

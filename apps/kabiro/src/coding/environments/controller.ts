@@ -1,7 +1,6 @@
-import { createHmac } from "node:crypto";
-import { and, asc, eq, sql as expression } from "drizzle-orm";
+import { and, eq, sql as expression } from "drizzle-orm";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
-import { operation as operationTable, projectEnvironment } from "#db/schema";
+import { projectEnvironment } from "#db/schema";
 import {
   type EnvironmentBundle,
   environmentManifest,
@@ -15,35 +14,13 @@ import {
 } from "#domain/project";
 import { projectAuthorityIn, projectDevelopmentAuthorityIn } from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";
-import { type EnvironmentSecrets, emptyEnvironment, type StoredEnvironment } from "./openbao";
-
-const ENVIRONMENT_WRITE_KIND = "environments.write";
-const ENVIRONMENT_WRITE_SCOPE_TYPE = "project_environment";
-const environmentWriteScopeId = (projectID: string, environment: ProjectEnvironment) =>
-  `${projectID}:${environment}`;
-const environmentWriteActiveKey = (projectID: string, environment: ProjectEnvironment) =>
-  `${ENVIRONMENT_WRITE_KIND}:${projectID}:${environment}`;
-const environmentWriteIdempotencyKey = (secretKey: string) =>
-  `${ENVIRONMENT_WRITE_KIND}:${secretKey}`;
+import { type EnvironmentSecrets, emptyEnvironment, environmentBundleFingerprint } from "./openbao";
 
 type Database = ReturnType<typeof createDatabase>;
 type SettingsRow = {
   version: number;
   manifest: EnvironmentManifest;
   secretKey: string | null;
-};
-type WritePayload = {
-  projectID: string;
-  environment: ProjectEnvironment;
-  baseVersion: number;
-  fingerprint: string;
-  manifest: EnvironmentManifest;
-  secretKey: string;
-};
-type WriteRow = WritePayload & {
-  commandID: string;
-  state: "write-intended" | "committed" | "discarded";
-  createdBy: string;
 };
 
 export function createEnvironmentController(
@@ -52,17 +29,8 @@ export function createEnvironmentController(
   signingKey: string,
 ) {
   const conflict = () =>
-    new CommandError(
-      "conflict",
-      "Environment settings changed or a save is pending. Reload or retry the pending save.",
-    );
-  async function lock(
-    sql: DatabaseTransaction,
-    projectID: string,
-    environment: ProjectEnvironment,
-  ) {
-    await sql`SELECT pg_advisory_xact_lock(hashtextextended(${`project-environment:${projectID}:${environment}`}, 0))`;
-  }
+    new CommandError("conflict", "Environment settings changed. Reload before saving.");
+
   async function current(
     sql: DatabaseTransaction,
     projectID: string,
@@ -88,124 +56,7 @@ export function createEnvironmentController(
       secretKey: row.secretKey ?? null,
     };
   }
-  async function writeRow(
-    sql: DatabaseTransaction,
-    commandID: string,
-  ): Promise<WriteRow | undefined> {
-    const [row] = await drizzleTransaction(sql)
-      .select({
-        commandID: operationTable.id,
-        state: operationTable.state,
-        createdBy: operationTable.createdBy,
-        payload: operationTable.payload,
-      })
-      .from(operationTable)
-      .where(
-        and(eq(operationTable.id, commandID), eq(operationTable.kind, ENVIRONMENT_WRITE_KIND)),
-      );
-    if (!row?.createdBy) return undefined;
-    const payload = row.payload as WritePayload;
-    return {
-      commandID: row.commandID,
-      projectID: payload.projectID,
-      environment: payload.environment,
-      baseVersion: Number(payload.baseVersion),
-      fingerprint: payload.fingerprint,
-      manifest: environmentManifest.parse(payload.manifest),
-      secretKey: payload.secretKey,
-      state: row.state as WriteRow["state"],
-      createdBy: row.createdBy,
-    };
-  }
-  async function findPendingWrite(
-    db: ReturnType<typeof drizzleTransaction>,
-    projectID: string,
-    environment: ProjectEnvironment,
-  ) {
-    const [pending] = await db
-      .select({ commandID: operationTable.id })
-      .from(operationTable)
-      .where(
-        and(
-          eq(operationTable.kind, ENVIRONMENT_WRITE_KIND),
-          eq(operationTable.scopeType, ENVIRONMENT_WRITE_SCOPE_TYPE),
-          eq(operationTable.scopeId, environmentWriteScopeId(projectID, environment)),
-          eq(operationTable.state, "write-intended"),
-        ),
-      );
-    return pending;
-  }
-  async function completeWriteOperation(
-    db: ReturnType<typeof drizzleTransaction>,
-    commandID: string,
-    state: "committed" | "discarded",
-  ) {
-    await db
-      .update(operationTable)
-      .set({
-        state,
-        activeKey: null,
-        updatedAt: expression`now()`,
-        completedAt: expression`now()`,
-      })
-      .where(
-        and(eq(operationTable.id, commandID), eq(operationTable.kind, ENVIRONMENT_WRITE_KIND)),
-      );
-  }
-  async function settle(row: WriteRow, stored: StoredEnvironment) {
-    if (
-      stored.commandID !== row.commandID ||
-      stored.fingerprint !== row.fingerprint ||
-      JSON.stringify(environmentMetadata(stored.bundle)) !==
-        JSON.stringify(environmentManifest.parse(row.manifest))
-    )
-      throw new CommandError(
-        "unavailable",
-        "The stored environment does not match its save intent.",
-      );
-    return database.client.begin(async (sql) => {
-      await lock(sql, row.projectID, row.environment);
-      const intent = await writeRow(sql, row.commandID);
-      if (!intent) throw conflict();
-      if (intent.state === "committed") return true;
-      if (intent.state === "discarded") throw conflict();
-      const db = drizzleTransaction(sql);
-      try {
-        await projectAuthorityIn(sql, intent.createdBy, intent.projectID, true);
-      } catch (cause) {
-        if (!(cause instanceof CommandError) || !["forbidden", "not-found"].includes(cause.code))
-          throw cause;
-        // Keep the encrypted external result, but never publish it after authority loss.
-        await completeWriteOperation(db, intent.commandID, "discarded");
-        return false;
-      }
-      const active = await current(sql, row.projectID, row.environment);
-      if (active.version !== row.baseVersion) throw conflict();
-      const nextVersion = row.baseVersion + 1;
-      await db
-        .insert(projectEnvironment)
-        .values({
-          projectId: row.projectID,
-          environment: row.environment,
-          version: nextVersion,
-          manifest: row.manifest,
-          secretKey: row.secretKey,
-          updatedBy: intent.createdBy,
-        })
-        .onConflictDoUpdate({
-          target: [projectEnvironment.projectId, projectEnvironment.environment],
-          set: {
-            version: nextVersion,
-            manifest: row.manifest,
-            secretKey: row.secretKey,
-            updatedBy: intent.createdBy,
-            updatedAt: expression`now()`,
-          },
-        });
-      await completeWriteOperation(db, row.commandID, "committed");
-      return true;
-    });
-  }
+
   async function get(
     projectID: string,
     userID: string,
@@ -215,34 +66,18 @@ export function createEnvironmentController(
       const canManage = await projectAuthorityIn(sql, userID, projectID);
       if (!canManage) await projectDevelopmentAuthorityIn(sql, userID, projectID);
       const row = await current(sql, projectID, environment);
-      const pending = await findPendingWrite(drizzleTransaction(sql), projectID, environment);
       return {
-        ...environmentManifest.parse(row.manifest),
+        ...row.manifest,
         environment,
         version: row.version,
         canManage,
         storeConfigured: secrets.configured,
-        pending: Boolean(pending),
-        pendingCommandID: pending?.commandID ?? null,
+        pending: false,
+        pendingCommandID: null,
       };
     });
   }
-  function assertMatchingExistingWrite(
-    existing: WriteRow,
-    projectID: string,
-    environment: ProjectEnvironment,
-    fingerprint: string,
-    userID: string,
-  ) {
-    if (
-      existing.projectID !== projectID ||
-      existing.environment !== environment ||
-      existing.fingerprint !== fingerprint ||
-      existing.state === "discarded" ||
-      existing.createdBy !== userID
-    )
-      throw conflict();
-  }
+
   async function loadReplacementBundle(
     active: SettingsRow,
     input: EnvironmentWriteInput,
@@ -259,104 +94,94 @@ export function createEnvironmentController(
       );
     }
   }
+
   async function save(
     projectID: string,
     userID: string,
     environment: ProjectEnvironment,
     value: EnvironmentWriteInput,
-  ) {
+  ): Promise<EnvironmentSettingsView> {
     const input = environmentWrite.parse(value);
-    // HMAC protects low-entropy values against offline guessing from persisted intent metadata.
-    const fingerprint = createHmac("sha256", signingKey)
-      .update(JSON.stringify(input))
-      .digest("hex");
-    const admission = await database.client.begin(async (sql) => {
-      await lock(sql, projectID, environment);
+    const active = await database.client.begin(async (sql) => {
       await projectAuthorityIn(sql, userID, projectID, true);
       if (!secrets.configured)
         throw new CommandError(
           "unavailable",
           "OpenBao is not configured. Ask a System Manager to connect the secret store.",
         );
-      const existing = await writeRow(sql, input.commandID);
-      if (existing) {
-        assertMatchingExistingWrite(existing, projectID, environment, fingerprint, userID);
-        return { row: existing, bundle: undefined };
-      }
-      const active = await current(sql, projectID, environment);
-      if (active.version !== input.version) throw conflict();
-      const pending = await findPendingWrite(drizzleTransaction(sql), projectID, environment);
-      if (pending) throw conflict();
-      const bundle = await loadReplacementBundle(active, input);
-      const row: WriteRow = {
-        commandID: input.commandID,
-        projectID,
-        environment,
-        baseVersion: input.version,
-        fingerprint,
-        manifest: environmentMetadata(bundle),
-        secretKey: `projects/${projectID}/${environment}/${input.commandID}`,
-        state: "write-intended",
-        createdBy: userID,
-      };
-      await drizzleTransaction(sql)
-        .insert(operationTable)
-        .values({
-          id: row.commandID,
-          kind: ENVIRONMENT_WRITE_KIND,
-          scopeType: ENVIRONMENT_WRITE_SCOPE_TYPE,
-          scopeId: environmentWriteScopeId(projectID, environment),
-          idempotencyKey: environmentWriteIdempotencyKey(row.secretKey),
-          activeKey: environmentWriteActiveKey(projectID, environment),
-          state: "write-intended",
-          payload: {
-            projectID,
-            environment,
-            baseVersion: row.baseVersion,
-            fingerprint,
-            manifest: row.manifest,
-            secretKey: row.secretKey,
-          },
-          result: null,
-          error: null,
-          createdBy: userID,
-          completedAt: null,
-        });
-      return { row, bundle };
+      return current(sql, projectID, environment);
     });
-    if (admission.row.state === "committed") return get(projectID, userID, environment);
-    let stored = await secrets.read(admission.row.secretKey);
-    if (!stored) {
-      let bundle = admission.bundle;
-      if (!bundle) {
-        bundle = await database.client.begin(async (sql) => {
-          await lock(sql, projectID, environment);
-          await projectAuthorityIn(sql, userID, projectID, true);
-          const active = await current(sql, projectID, environment);
-          if (active.version !== admission.row.baseVersion) throw conflict();
-          return loadReplacementBundle(active, input);
-        });
-      }
-      stored = { commandID: input.commandID, fingerprint, bundle };
-      try {
-        await secrets.create(admission.row.secretKey, stored);
-      } catch {
-        const confirmed = await secrets.read(admission.row.secretKey);
-        if (!confirmed)
-          throw new CommandError(
-            "unavailable",
-            "Environment save is unconfirmed. Retry the same save; existing settings remain active.",
-          );
-        stored = confirmed;
-      }
-    }
-    if (!(await settle(admission.row, stored)))
+    if (active.version !== input.version) throw conflict();
+
+    const bundle = await loadReplacementBundle(active, input);
+    const secretKey = `projects/${projectID}/${environment}/${input.commandID}`;
+    const fingerprint = environmentBundleFingerprint(signingKey, {
+      commandID: input.commandID,
+      version: input.version,
+      variables: bundle.variables,
+    });
+    try {
+      await secrets.create(secretKey, { commandID: input.commandID, fingerprint, bundle });
+    } catch {
       throw new CommandError(
-        "forbidden",
-        "Project management access changed before the environment save completed.",
+        "unavailable",
+        "Could not save environment values. Existing settings remain active.",
       );
+    }
+
+    const manifest = environmentMetadata(bundle);
+    const nextVersion = input.version + 1;
+    const updated = await database.client.begin(async (sql) => {
+      await projectAuthorityIn(sql, userID, projectID, true);
+      const db = drizzleTransaction(sql);
+      if (input.version === 0) {
+        const [row] = await db
+          .insert(projectEnvironment)
+          .values({
+            projectId: projectID,
+            environment,
+            version: nextVersion,
+            manifest,
+            secretKey,
+            updatedBy: userID,
+          })
+          .onConflictDoUpdate({
+            target: [projectEnvironment.projectId, projectEnvironment.environment],
+            set: {
+              version: nextVersion,
+              manifest,
+              secretKey,
+              updatedBy: userID,
+              updatedAt: expression`now()`,
+            },
+            where: eq(projectEnvironment.version, 0),
+          })
+          .returning({ version: projectEnvironment.version });
+        return row;
+      }
+      const [row] = await db
+        .update(projectEnvironment)
+        .set({
+          version: nextVersion,
+          manifest,
+          secretKey,
+          updatedBy: userID,
+          updatedAt: expression`now()`,
+        })
+        .where(
+          and(
+            eq(projectEnvironment.projectId, projectID),
+            eq(projectEnvironment.environment, environment),
+            eq(projectEnvironment.version, input.version),
+          ),
+        )
+        .returning({ version: projectEnvironment.version });
+      return row;
+    });
+    if (!updated) throw conflict();
     return get(projectID, userID, environment);
   }
+
   return {
     get,
     save,
@@ -364,43 +189,10 @@ export function createEnvironmentController(
       projectID: string,
       userID: string,
       environment: ProjectEnvironment,
-      commandID: string,
+      _commandID: string,
     ) {
-      await database.client.begin(async (sql) => {
-        await lock(sql, projectID, environment);
-        await projectAuthorityIn(sql, userID, projectID, true);
-        const row = await writeRow(sql, commandID);
-        if (
-          !row ||
-          row.projectID !== projectID ||
-          row.environment !== environment ||
-          row.state === "committed"
-        )
-          throw conflict();
-        // Fence late external acknowledgements. Current settings and stored values are not deleted.
-        await completeWriteOperation(drizzleTransaction(sql), commandID, "discarded");
-      });
+      await database.client.begin((sql) => projectAuthorityIn(sql, userID, projectID, true));
       return get(projectID, userID, environment);
-    },
-    async recover() {
-      if (!secrets.configured) return;
-      const rows = await database.db
-        .select({ commandID: operationTable.id })
-        .from(operationTable)
-        .where(
-          and(
-            eq(operationTable.kind, ENVIRONMENT_WRITE_KIND),
-            eq(operationTable.state, "write-intended"),
-          ),
-        )
-        .orderBy(asc(operationTable.createdAt))
-        .limit(32);
-      for (const { commandID } of rows) {
-        const row = await database.client.begin((sql) => writeRow(sql, commandID));
-        if (row?.state !== "write-intended") continue;
-        const stored = await secrets.read(row.secretKey);
-        if (stored) await settle(row, stored);
-      }
     },
   };
 }

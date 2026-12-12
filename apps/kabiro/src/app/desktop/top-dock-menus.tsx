@@ -1,5 +1,5 @@
 import type { JSX } from "@solidjs/web";
-import { createEffect, createSignal, For, Show } from "solid-js";
+import { createEffect, createSignal, For, onCleanup, Show } from "solid-js";
 import type { DesktopBackgroundKey } from "#domain/interface";
 import { getSignOutDestination } from "../../platform/server-functions/access";
 import { serverCall } from "../../platform/server-functions/result";
@@ -329,6 +329,14 @@ export function DockProfileMenu(props: {
   const [signingOut, setSigningOut] = createSignal(false);
   const [avatarFailed, setAvatarFailed] = createSignal(false);
   const [mcpCopied, setMcpCopied] = createSignal(false);
+  let copyResetTimer: ReturnType<typeof setTimeout> | undefined;
+  const clearCopyResetTimer = () => {
+    if (copyResetTimer !== undefined) {
+      clearTimeout(copyResetTimer);
+      copyResetTimer = undefined;
+    }
+  };
+  onCleanup(clearCopyResetTimer);
   const currentUser = () => props.model.userProfile?.() ?? props.model.bootstrap.session.user;
   const mcpURL = () =>
     typeof window !== "undefined" ? `${window.location.origin}/api/mcp` : "/api/mcp";
@@ -350,8 +358,12 @@ export function DockProfileMenu(props: {
     const value = mcpURL();
     if (typeof navigator === "undefined" || !navigator.clipboard?.writeText) return;
     await navigator.clipboard.writeText(value).catch(() => {});
+    clearCopyResetTimer();
     setMcpCopied(true);
-    setTimeout(() => setMcpCopied(false), 1800);
+    copyResetTimer = setTimeout(() => {
+      copyResetTimer = undefined;
+      setMcpCopied(false);
+    }, 1800);
   }
 
   async function signOut() {

@@ -5,6 +5,7 @@ import { type createDatabase, drizzleTransaction } from "#db/client";
 import {
   auditEvent,
   monitoringIncident,
+  project,
   requirementRevision,
   ticket,
   ticketConversation,
@@ -83,9 +84,11 @@ function readIncidentContext(stored: string): Promise<string> {
 export const monitoringUsageId = (id: string) => `monitoring:${id}`;
 
 export async function lockMonitoringProjectIn(db: TransactionDb, projectId: string): Promise<void> {
-  await db.execute(
-    query`SELECT pg_advisory_xact_lock(hashtextextended(${`monitoring-project:${projectId}`}, 0))`,
-  );
+  await db
+    .select({ id: project.id })
+    .from(project)
+    .where(eq(project.id, projectId))
+    .for("no key update");
 }
 
 export async function hasBusyProjectIncidentIn(

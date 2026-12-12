@@ -1,7 +1,15 @@
 import { configuredSubstrateInstallation } from "./coding/runtime/substrate-workspaces";
 import { createKabiroApplication } from "./platform/server/application";
+import { logFailure, reportFailure } from "./platform/server/failure-log";
 import { createStartupDispatchGate, startKabiroLifecycle } from "./platform/server/lifecycle";
-import { startKabiroTransport } from "./platform/server/transport";
+import { startKabiroTransport, stopKabiroServers } from "./platform/server/transport";
+
+const SERVER_DRAIN_TIMEOUT_MS = 15_000;
+
+process.on(
+  "unhandledRejection",
+  reportFailure("Unhandled promise rejection", { component: "server" }),
+);
 
 const application = await createKabiroApplication();
 const servers = startKabiroTransport(application);
@@ -24,13 +32,13 @@ for (const signal of ["SIGINT", "SIGTERM"] as const)
     if (stopping) return;
     stopping = true;
     void (async () => {
-      for (const server of servers) await server.stop(true);
+      await stopKabiroServers(servers, SERVER_DRAIN_TIMEOUT_MS);
       await closeBackgroundWork();
       await application.database.client.end();
     })().then(
       () => process.exit(0),
       (cause) => {
-        console.error("Kabiro shutdown is incomplete", cause);
+        logFailure("Kabiro shutdown is incomplete", cause, { component: "server" });
         process.exit(1);
       },
     );

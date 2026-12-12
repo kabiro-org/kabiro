@@ -102,10 +102,6 @@ export const requirementRevision = kabiroSchema.table(
       sql`length(${table.canonicalContent}) > 0`,
     ),
     check(
-      "requirement_revision_check",
-      sql`${table.contentDigest} = encode(digest(convert_to(${table.canonicalContent}, 'UTF8'::name), 'sha256'::text), 'hex'::text)`,
-    ),
-    check(
       "requirement_revision_content_digest_check",
       sql`${table.contentDigest} ~ '^[0-9a-f]{64}$'::text`,
     ),
@@ -203,10 +199,6 @@ export const ticketRevision = kabiroSchema.table(
     check(
       "ticket_revision_content_digest_check",
       sql`${table.contentDigest} ~ '^[0-9a-f]{64}$'::text`,
-    ),
-    check(
-      "ticket_revision_digest_match_check",
-      sql`${table.contentDigest} = encode(digest(convert_to(${table.canonicalContent}, 'UTF8'::name), 'sha256'::text), 'hex'::text)`,
     ),
     check("ticket_revision_meta_check", sql`jsonb_typeof(${table.meta}) = 'object'::text`),
     check(

@@ -1,4 +1,16 @@
-import { and, asc, eq, exists, isNotNull, isNull, ne, notExists, sql as query } from "drizzle-orm";
+import {
+  and,
+  asc,
+  eq,
+  exists,
+  inArray,
+  isNotNull,
+  isNull,
+  ne,
+  notExists,
+  or,
+  sql as query,
+} from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import type { z } from "zod";
 import { emergencyAdministratorID, PasswordChangeError } from "#auth/policy";
@@ -31,20 +43,82 @@ async function lockAccountAccess(db: ReturnType<typeof drizzleTransaction>, user
   return account;
 }
 
+async function lockAccountAccessForShare(
+  db: ReturnType<typeof drizzleTransaction>,
+  userIDs: readonly string[],
+) {
+  if (userIDs.length === 0) return;
+  await db
+    .select({ userId: accountAccess.userId })
+    .from(accountAccess)
+    .where(inArray(accountAccess.userId, [...userIDs]))
+    .orderBy(asc(accountAccess.userId))
+    .for("share");
+}
+
+async function lockAccountForDisable(db: ReturnType<typeof drizzleTransaction>, userID: string) {
+  // Query managed projects and their managers without locks first, then lock
+  // account_access in deterministic userId order BEFORE project_membership.
+  const managedProjects = await db
+    .select({ projectId: projectMembership.projectId })
+    .from(projectMembership)
+    .where(and(eq(projectMembership.userId, userID), eq(projectMembership.manageProject, true)))
+    .orderBy(asc(projectMembership.projectId));
+  const projectIDs = managedProjects.map((row) => row.projectId);
+  const managerRows =
+    projectIDs.length > 0
+      ? await db
+          .selectDistinct({ userId: projectMembership.userId })
+          .from(projectMembership)
+          .where(
+            and(
+              inArray(projectMembership.projectId, projectIDs),
+              eq(projectMembership.manageProject, true),
+            ),
+          )
+      : [];
+  const accountIDs = [...new Set([userID, ...managerRows.map((row) => row.userId)])].sort((a, b) =>
+    a < b ? -1 : a > b ? 1 : 0,
+  );
+  await lockAccountAccessForShare(
+    db,
+    accountIDs.filter((id) => id < userID),
+  );
+  await lockAccountAccess(db, userID);
+  await lockAccountAccessForShare(
+    db,
+    accountIDs.filter((id) => id > userID),
+  );
+  if (projectIDs.length === 0) return;
+  await db
+    .select({
+      projectId: projectMembership.projectId,
+      userId: projectMembership.userId,
+    })
+    .from(projectMembership)
+    .where(
+      and(
+        inArray(projectMembership.projectId, projectIDs),
+        eq(projectMembership.manageProject, true),
+      ),
+    )
+    .orderBy(asc(projectMembership.projectId), asc(projectMembership.userId))
+    .for("share");
+}
+
 function createAccountCommands(database: ReturnType<typeof createDatabase>) {
   return {
     async disable(actorID: string, userID: string, disabled: boolean) {
       await database.client.begin(async (sql) => {
-        // Serialize last-manager safeguards with each other. Sessions lock account_access in SQL.
-        await sql`SELECT pg_advisory_xact_lock(hashtextextended('kabiro-account-policy',0))`;
         await requireSystemManagerIn(sql, actorID);
         const db = drizzleTransaction(sql);
-        await lockAccountAccess(db, userID);
         if (disabled && (actorID === userID || userID === emergencyAdministratorID))
           throw new CommandError(
             "conflict",
             "The emergency administrator and your own account must remain available",
           );
+        if (disabled) await lockAccountForDisable(db, userID);
+        else await lockAccountAccess(db, userID);
         if (disabled) {
           const other = alias(projectMembership, "other");
           const [stranded] = await db
@@ -314,7 +388,7 @@ async function ensureAnotherProjectManagerIn(
   const [other] = await db
     .select({ userId: projectMembership.userId })
     .from(projectMembership)
-    .leftJoin(accountAccess, eq(accountAccess.userId, projectMembership.userId))
+    .innerJoin(accountAccess, eq(accountAccess.userId, projectMembership.userId))
     .where(
       and(
         eq(projectMembership.projectId, projectID),
@@ -339,7 +413,7 @@ async function validateMembershipSettingIn(
   previous: Membership | undefined,
   setting: MembershipSetting,
 ) {
-  await requireActiveAccountIn(sql, targetID);
+  await requireActiveAccountIn(sql, targetID, true);
   if (targetID === actorID && setting.role === "developer" && previous?.role !== "developer")
     throw new CommandError("forbidden", "Another Project Manager must grant Developer access");
 }
@@ -351,8 +425,9 @@ export function createMembershipCommands(database: ReturnType<typeof createDatab
     target: MembershipSetting | { userID: string };
   }): Promise<Membership | null> {
     return database.client.begin(async (sql) => {
-      await sql`SELECT pg_advisory_xact_lock(hashtextextended('kabiro-account-policy',0))`;
-      await sql`SELECT pg_advisory_xact_lock(hashtextextended(${`project-membership:${input.projectID}`},0))`;
+      // Serialize concurrent membership edits on the same Project before acquiring
+      // FOR SHARE in projectAuthorityIn to avoid share-to-update upgrade deadlocks.
+      await sql`SELECT pg_advisory_xact_lock(hashtextextended(${`project-membership:${input.projectID}`}, 0))`;
       await projectAuthorityIn(sql, input.actorID, input.projectID, true);
       const db = drizzleTransaction(sql);
       const [target] = await db
@@ -374,11 +449,34 @@ export function createMembershipCommands(database: ReturnType<typeof createDatab
         eq(projectMembership.projectId, input.projectID),
         eq(projectMembership.userId, target.id),
       );
-      const [previous] = await db
+      // Query manager user IDs without lock first, then lock account_access rows in
+      // deterministic userId order BEFORE locking project_membership rows, matching
+      // the global account_access -> project_membership lock order.
+      const managers = await db
+        .select({ userId: projectMembership.userId })
+        .from(projectMembership)
+        .where(
+          and(
+            eq(projectMembership.projectId, input.projectID),
+            eq(projectMembership.manageProject, true),
+          ),
+        );
+      const accountIDs = [...new Set([...managers.map((row) => row.userId), target.id])].sort(
+        (a, b) => (a < b ? -1 : a > b ? 1 : 0),
+      );
+      await lockAccountAccessForShare(db, accountIDs);
+      const locked = await db
         .select(membershipFields)
         .from(projectMembership)
-        .where(targetMembership)
+        .where(
+          and(
+            eq(projectMembership.projectId, input.projectID),
+            or(eq(projectMembership.manageProject, true), eq(projectMembership.userId, target.id)),
+          ),
+        )
+        .orderBy(asc(projectMembership.projectId), asc(projectMembership.userId))
         .for("update");
+      const previous = locked.find((row) => row.userId === target.id);
       const setting = "email" in input.target ? input.target : null;
       if (setting)
         await validateMembershipSettingIn(sql, input.actorID, target.id, previous, setting);

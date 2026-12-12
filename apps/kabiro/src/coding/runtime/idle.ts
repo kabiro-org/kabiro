@@ -9,22 +9,14 @@ import {
   isNotNull,
   isNull,
   lt,
-  notInArray,
   or,
 } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
-import { type createDatabase, drizzleTransaction, withTryAdvisoryLock } from "#db/client";
-import {
-  agentTurn,
-  change,
-  changeCommitOperation,
-  operation,
-  runtimeAttempt,
-  ticket,
-  verification,
-} from "#db/schema";
+import { type createDatabase, drizzleTransaction } from "#db/client";
+import { agentTurn, change, runtimeAttempt, ticket, verification } from "#db/schema";
 import { reportFailure } from "../../platform/server/failure-log";
 import type { RuntimeHub } from "./hub";
+import { withRuntimeSingleflight, withTryRuntimeSingleflight } from "./substrate-grant";
 
 type Database = ReturnType<typeof createDatabase>;
 
@@ -80,7 +72,6 @@ export function createIdleCompute(
 
   type IdleCandidate = {
     id: string;
-    projectID: string;
     workspaceID: string;
     changeID: string | null;
   };
@@ -88,151 +79,146 @@ export function createIdleCompute(
   async function recordIdlePause(
     attempt: IdleCandidate,
   ): Promise<{ claimed: boolean; recorded: boolean }> {
-    let claimed = false;
-    try {
-      const recorded = await database.client.begin(async (sql) => {
-        const db = drizzleTransaction(sql);
-        await sql`SELECT pg_advisory_xact_lock(hashtextextended(${`runtime:${attempt.projectID}`}, 0))`;
-        await sql`SELECT pg_advisory_xact_lock(hashtextextended(${`runtime:${attempt.workspaceID}`}, 0))`;
-        if (attempt.changeID) {
-          // Same locks as Build admission. Read work again only after acquiring them.
-          const changeTable = alias(change, "change");
-          const ticketTable = alias(ticket, "ticket");
-          await db
-            .select({ id: changeTable.id })
-            .from(changeTable)
-            .innerJoin(ticketTable, eq(ticketTable.id, changeTable.ticketId))
-            .where(eq(changeTable.id, attempt.changeID))
-            .for("update", { of: [changeTable, ticketTable] });
-        }
-        const [current] = await db
-          .select({ state: runtimeAttempt.state })
-          .from(runtimeAttempt)
-          .where(eq(runtimeAttempt.id, attempt.id))
-          .for("update");
-        if (current?.state !== "ready") return false;
-        // The locked Attempt supplies its immutable, nullable Change identity
-        // to all work predicates in this single demand snapshot.
-        const [work] = await db
-          .select({
-            active: expression<boolean>`${or(
-              exists(
-                db
-                  .select({ id: agentTurn.id })
-                  .from(agentTurn)
-                  .where(
-                    and(
-                      eq(agentTurn.changeId, runtimeAttempt.changeId),
-                      inArray(agentTurn.state, ["pending", "dispatching", "running", "uncertain"]),
-                    ),
-                  ),
-              ),
-              exists(
-                db
-                  .select({ changeID: change.id })
-                  .from(change)
-                  .where(
-                    and(
-                      eq(change.id, runtimeAttempt.changeId),
-                      or(
-                        inArray(change.sessionState, ["starting", "working"]),
-                        change.sessionStopPending,
-                      ),
-                    ),
-                  ),
-              ),
-              exists(
-                db
-                  .select({ id: changeCommitOperation.id })
-                  .from(changeCommitOperation)
-                  .where(
-                    and(
-                      eq(changeCommitOperation.changeId, runtimeAttempt.changeId),
-                      notInArray(changeCommitOperation.state, ["succeeded", "failed"]),
-                    ),
-                  ),
-              ),
-            )}`,
-            verificationWaiting: expression<boolean>`${exists(
-              db
-                .select({ id: verification.id })
-                .from(verification)
-                .innerJoin(
-                  verificationRuntime,
-                  eq(verificationRuntime.id, verification.runtimeAttemptId),
-                )
-                .where(
-                  and(
-                    eq(verification.changeId, runtimeAttempt.changeId),
-                    inArray(verification.state, ["pending", "runner-starting"]),
-                    eq(verificationRuntime.state, "starting"),
-                    isNull(verificationRuntime.stopIntendedAt),
-                    expression`${verificationRuntime.meta}->>'computeWaitReason' = 'compute-capacity'`,
-                  ),
-                ),
-            )}`,
-            reviewing: expression<boolean>`${and(
-              expression`${reviewMS} > 0`,
-              or(
+    return withRuntimeSingleflight(`runtime:${attempt.workspaceID}`, async () => {
+      let claimed = false;
+      try {
+        const recorded = await database.client.begin(async (sql) => {
+          const db = drizzleTransaction(sql);
+          if (attempt.changeID) {
+            // Same locks as Build admission. Read work again only after acquiring them.
+            const changeTable = alias(change, "change");
+            const ticketTable = alias(ticket, "ticket");
+            await db
+              .select({ id: changeTable.id })
+              .from(changeTable)
+              .innerJoin(ticketTable, eq(ticketTable.id, changeTable.ticketId))
+              .where(eq(changeTable.id, attempt.changeID))
+              .for("update", { of: [changeTable, ticketTable] });
+          }
+          const [current] = await db
+            .select({ state: runtimeAttempt.state })
+            .from(runtimeAttempt)
+            .where(eq(runtimeAttempt.id, attempt.id))
+            .for("update");
+          if (current?.state !== "ready") return false;
+          // The locked Attempt supplies its immutable, nullable Change identity
+          // to all work predicates in this single demand snapshot.
+          const [work] = await db
+            .select({
+              active: expression<boolean>`${or(
                 exists(
                   db
-                    .select({ id: verification.id })
-                    .from(verification)
+                    .select({ id: agentTurn.id })
+                    .from(agentTurn)
                     .where(
                       and(
-                        eq(verification.changeId, runtimeAttempt.changeId),
+                        eq(agentTurn.changeId, runtimeAttempt.changeId),
+                        inArray(agentTurn.state, [
+                          "pending",
+                          "dispatching",
+                          "running",
+                          "uncertain",
+                        ]),
+                      ),
+                    ),
+                ),
+                exists(
+                  db
+                    .select({ changeID: change.id })
+                    .from(change)
+                    .where(
+                      and(
+                        eq(change.id, runtimeAttempt.changeId),
                         or(
-                          inArray(verification.state, ["pending", "runner-starting", "running"]),
+                          inArray(change.sessionState, ["starting", "working"]),
+                          change.sessionStopPending,
+                        ),
+                      ),
+                    ),
+                ),
+              )}`,
+              verificationWaiting: expression<boolean>`${exists(
+                db
+                  .select({ id: verification.id })
+                  .from(verification)
+                  .innerJoin(
+                    verificationRuntime,
+                    eq(verificationRuntime.id, verification.runtimeAttemptId),
+                  )
+                  .where(
+                    and(
+                      eq(verification.changeId, runtimeAttempt.changeId),
+                      inArray(verification.state, ["pending", "runner-starting"]),
+                      eq(verificationRuntime.state, "starting"),
+                      isNull(verificationRuntime.stopIntendedAt),
+                      expression`${verificationRuntime.meta}->>'computeWaitReason' = 'compute-capacity'`,
+                    ),
+                  ),
+              )}`,
+              reviewing: expression<boolean>`${and(
+                expression`${reviewMS} > 0`,
+                or(
+                  exists(
+                    db
+                      .select({ id: verification.id })
+                      .from(verification)
+                      .where(
+                        and(
+                          eq(verification.changeId, runtimeAttempt.changeId),
+                          or(
+                            inArray(verification.state, ["pending", "runner-starting", "running"]),
+                            gt(
+                              verification.updatedAt,
+                              expression`now() - make_interval(secs => ${reviewMS / 1000})`,
+                            ),
+                          ),
+                        ),
+                      ),
+                  ),
+                  exists(
+                    db
+                      .select({ id: change.id })
+                      .from(change)
+                      .where(
+                        and(
+                          eq(change.id, runtimeAttempt.changeId),
+                          isNotNull(change.headSha),
+                          isNull(change.commitError),
                           gt(
-                            verification.updatedAt,
+                            expression`coalesce((${change.meta}->>'committedAt')::timestamptz, ${change.sessionUpdatedAt}, ${change.createdAt})`,
                             expression`now() - make_interval(secs => ${reviewMS / 1000})`,
                           ),
                         ),
                       ),
-                    ),
+                  ),
                 ),
-                exists(
-                  db
-                    .select({ id: changeCommitOperation.id })
-                    .from(changeCommitOperation)
-                    .where(
-                      and(
-                        eq(changeCommitOperation.changeId, runtimeAttempt.changeId),
-                        eq(changeCommitOperation.state, "succeeded"),
-                        gt(
-                          expression`coalesce((${changeCommitOperation.meta}->>'updatedAt')::timestamptz, ${changeCommitOperation.completedAt}, ${changeCommitOperation.createdAt})`,
-                          expression`now() - make_interval(secs => ${reviewMS / 1000})`,
-                        ),
-                      ),
-                    ),
-                ),
-              ),
-            )}`,
-          })
-          .from(runtimeAttempt)
-          .where(eq(runtimeAttempt.id, attempt.id));
-        // Keep submitted work warm unless its own Verification is waiting for
-        // capacity. Ordinary idle/activity fences still protect attended work.
-        if (
-          work?.active ||
-          (work?.reviewing && !work.verificationWaiting) ||
-          !hub.claimIdle(attempt.id, idleMS, quietMS)
-        )
-          return false;
-        claimed = true;
-        // Idle is Pause, never an implicit destructive Stop. Official
-        // Substrate owns snapshot retention; no Kabirobox pause cap applies.
-        await db
-          .update(runtimeAttempt)
-          .set({ state: "pausing", updatedAt: expression`now()` })
-          .where(and(eq(runtimeAttempt.id, attempt.id), eq(runtimeAttempt.state, "ready")));
-        return true;
-      });
-      return { claimed, recorded };
-    } catch (cause) {
-      if (claimed) hub.releaseIdle(attempt.id);
-      throw cause;
-    }
+              )}`,
+            })
+            .from(runtimeAttempt)
+            .where(eq(runtimeAttempt.id, attempt.id));
+          // Keep submitted work warm unless its own Verification is waiting for
+          // capacity. Ordinary idle/activity fences still protect attended work.
+          if (
+            work?.active ||
+            (work?.reviewing && !work.verificationWaiting) ||
+            !hub.claimIdle(attempt.id, idleMS, quietMS)
+          )
+            return false;
+          claimed = true;
+          // Idle is Pause, never an implicit destructive Stop. Official
+          // Substrate owns snapshot retention; no Kabirobox pause cap applies.
+          await db
+            .update(runtimeAttempt)
+            .set({ state: "pausing", updatedAt: expression`now()` })
+            .where(and(eq(runtimeAttempt.id, attempt.id), eq(runtimeAttempt.state, "ready")));
+          return true;
+        });
+        return { claimed, recorded };
+      } catch (cause) {
+        if (claimed) hub.releaseIdle(attempt.id);
+        throw cause;
+      }
+    });
   }
 
   async function rollbackUnconfirmedPause(attemptID: string) {
@@ -240,16 +226,17 @@ export function createIdleCompute(
     // nor connector revocation happened; otherwise leave state = 'pausing'
     // so recovery can finish the pause.
     const [dispatched] = await database.db
-      .select({ id: operation.id })
-      .from(operation)
+      .select({ id: runtimeAttempt.id })
+      .from(runtimeAttempt)
       .where(
         and(
-          eq(operation.kind, "runtime.actor_rpc"),
-          eq(operation.scopeType, "runtime_attempt"),
-          eq(operation.scopeId, attemptID),
-          expression`${operation.payload}->>'action' = 'suspend'`,
-          expression`(${operation.payload}->>'attemptedAt') IS NOT NULL`,
-          isNull(operation.result),
+          eq(runtimeAttempt.id, attemptID),
+          expression`EXISTS (
+            SELECT 1 FROM jsonb_each(COALESCE(${runtimeAttempt.meta}->'actorRpcs', '{}'::jsonb)) AS rpc(k, v)
+            WHERE v->>'action' = 'suspend'
+              AND (v->>'attemptedAt') IS NOT NULL
+              AND NULLIF(v->'outcome', 'null'::jsonb) IS NULL
+          )`,
         ),
       )
       .limit(1);
@@ -307,17 +294,13 @@ export function createIdleCompute(
       if (closed) return;
       const prior = stalledPauseBackoff.get(attempt.id);
       if (prior && now < prior.retryAt) continue;
-      const probe = await withTryAdvisoryLock(
-        database,
-        `runtime:${attempt.workspaceID}`,
-        async (sql) => {
-          const [current] = await drizzleTransaction(sql)
-            .select({ state: runtimeAttempt.state, stopIntendedAt: runtimeAttempt.stopIntendedAt })
-            .from(runtimeAttempt)
-            .where(eq(runtimeAttempt.id, attempt.id));
-          return current?.state === "pausing" && current.stopIntendedAt === null;
-        },
-      );
+      const probe = await withTryRuntimeSingleflight(`runtime:${attempt.workspaceID}`, async () => {
+        const [current] = await database.db
+          .select({ state: runtimeAttempt.state, stopIntendedAt: runtimeAttempt.stopIntendedAt })
+          .from(runtimeAttempt)
+          .where(eq(runtimeAttempt.id, attempt.id));
+        return current?.state === "pausing" && current.stopIntendedAt === null;
+      });
       if (!probe.acquired || !probe.value) continue;
       try {
         if (runtimes.recoverAttempt) await runtimes.recoverAttempt(attempt.id);
@@ -337,7 +320,6 @@ export function createIdleCompute(
     const candidates = await database.db
       .select({
         id: runtimeAttempt.id,
-        projectID: runtimeAttempt.projectId,
         workspaceID: expression<string>`${runtimeAttempt.workspaceId}`,
         changeID: runtimeAttempt.changeId,
       })

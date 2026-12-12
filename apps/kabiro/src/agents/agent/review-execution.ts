@@ -1,9 +1,9 @@
-import { createHash } from "node:crypto";
-import { and, asc, desc, eq, lte, sql as query } from "drizzle-orm";
+import { createHash, createHmac, timingSafeEqual } from "node:crypto";
+import { and, asc, eq, lte, or, sql as query } from "drizzle-orm";
 import type { z } from "zod";
 import type { createDatabase } from "#db/client";
-import { changeCommitOperation, runtimeAttempt } from "#db/schema";
-import { environmentManifest, environmentMetadata } from "#domain/project";
+import { agentTurn, change, runtimeAttempt } from "#db/schema";
+import { environmentManifest, environmentMetadata, environmentWrite } from "#domain/project";
 import type { reviewExecutionArgumentsInput } from "#domain/review";
 import type { EnvironmentSecrets } from "../../coding/environments/api";
 import type { RuntimeHub } from "../../coding/runtime/api";
@@ -260,10 +260,12 @@ export function projectExecutionActions(
 type ExecutionRootRow = {
   sessionID: string;
   workspaceID: string | null;
+  projectID: string | null;
+  environment: string | null;
+  version: string | null;
   key: string | null;
   frozenID: string | null;
-  fingerprint: string | null;
-  commandID: string | null;
+  currentKey: string | null;
   manifest: unknown;
 };
 
@@ -275,29 +277,29 @@ async function readCandidateExecutionReceipts(
 ) {
   const commits = await database.db
     .select({
-      id: changeCommitOperation.id,
-      sequence: changeCommitOperation.sequence,
-      state: changeCommitOperation.state,
-      commit: changeCommitOperation.commitSha,
-      expectedParent: query<string>`coalesce(${changeCommitOperation.meta}->>'expectedParentSha', '')`,
-      observedRemote: query<string | null>`${changeCommitOperation.meta}->>'observedRemoteSha'`,
-      runtimeID: changeCommitOperation.runtimeAttemptId,
-      source: changeCommitOperation.source,
-      completedAt: query<string | null>`${changeCommitOperation.completedAt}::text`,
+      id: agentTurn.id,
+      state: agentTurn.state,
+      commit: query<string | null>`${agentTurn.meta}->>'committedSha'`,
+      expectedParent: query<string>`coalesce(${agentTurn.meta}->>'parentSha', '')`,
+      runtimeID: agentTurn.codingRuntimeAttemptId,
+      completedAt: query<
+        string | null
+      >`coalesce(${agentTurn.meta}->>'committedAt', ${agentTurn.updatedAt}::text)`,
     })
-    .from(changeCommitOperation)
+    .from(agentTurn)
     .where(
       and(
-        eq(changeCommitOperation.changeId, scope.changeID),
-        lte(changeCommitOperation.createdAt, query`${completedAt}::timestamptz`),
+        eq(agentTurn.changeId, scope.changeID),
+        query`(${agentTurn.meta}->>'committedSha') IS NOT NULL`,
+        lte(agentTurn.createdAt, query`${completedAt}::timestamptz`),
       ),
     )
-    .orderBy(asc(changeCommitOperation.sequence))
+    .orderBy(asc(agentTurn.createdAt), asc(agentTurn.id))
     .limit(33)
     .offset(offset);
   return {
     candidate: scope.commitSHA,
-    commits: commits.slice(0, 32),
+    commits: commits.slice(0, 32).map((item) => ({ ...item, source: "agent" as const })),
     nextOffset: commits.length > 32 ? offset + 32 : null,
     limits,
   };
@@ -309,30 +311,74 @@ const unavailableResult = (candidate: string, unavailable: string) => ({
   limits,
 });
 
+function sameHexDigest(actual: string, expected: string): boolean {
+  if (!/^[0-9a-f]{64}$/.test(actual) || !/^[0-9a-f]{64}$/.test(expected)) return false;
+  return timingSafeEqual(Buffer.from(actual, "hex"), Buffer.from(expected, "hex"));
+}
+
+function sameEnvironmentManifest(
+  bundle: Parameters<typeof environmentMetadata>[0],
+  manifest: unknown,
+): boolean {
+  const expected = environmentManifest.safeParse(manifest);
+  if (!expected.success) return false;
+  const actual = environmentManifest.safeParse(environmentMetadata(bundle));
+  if (!actual.success) return false;
+  return JSON.stringify(actual.data) === JSON.stringify(expected.data);
+}
+
 async function resolveHiddenExecutionSecrets(
   roots: ExecutionRootRow[],
   secrets: EnvironmentSecrets | undefined,
   commitSHA: string,
+  signingKey?: string,
 ): Promise<
   | { ok: true; hidden: string[] }
   | { ok: false; unavailable: { candidate: string; unavailable: string; limits: string } }
 > {
   const hidden: string[] = [];
-  for (const key of roots) {
-    if (!key.frozenID) {
+  for (const root of roots) {
+    if (!root.frozenID) {
       return {
         ok: false,
         unavailable: unavailableResult(commitSHA, "Historical environment identity is unavailable"),
       };
     }
-    if (!key.key) continue;
-    const stored = await secrets?.read(key.key);
+    if (!root.key) continue;
+    const stored = await secrets?.read(root.key);
+    let fingerprintMismatch = false;
+    if (signingKey !== undefined && stored) {
+      const version = Number(root.version);
+      if (!Number.isInteger(version) || version < 1) {
+        fingerprintMismatch = true;
+      } else {
+        try {
+          const expectedFingerprint = createHmac("sha256", signingKey)
+            .update(
+              JSON.stringify(
+                environmentWrite.parse({
+                  commandID: stored.commandID,
+                  version: version - 1,
+                  variables: stored.bundle.variables,
+                }),
+              ),
+            )
+            .digest("hex");
+          if (!sameHexDigest(stored.fingerprint, expectedFingerprint)) fingerprintMismatch = true;
+        } catch {
+          fingerprintMismatch = true;
+        }
+      }
+    }
     if (
       !stored ||
-      stored.commandID !== key.commandID ||
-      stored.fingerprint !== key.fingerprint ||
-      JSON.stringify(environmentManifest.parse(environmentMetadata(stored.bundle))) !==
-        JSON.stringify(environmentManifest.parse(key.manifest))
+      !/^[0-9a-f]{64}$/.test(stored.fingerprint) ||
+      !root.projectID ||
+      !root.environment ||
+      !root.currentKey ||
+      root.key !== `projects/${root.projectID}/${root.environment}/${stored.commandID}` ||
+      fingerprintMismatch ||
+      (root.currentKey === root.key && !sameEnvironmentManifest(stored.bundle, root.manifest))
     ) {
       return {
         ok: false,
@@ -428,23 +474,33 @@ export function createReviewExecutionReader(
   database: Database,
   hub?: Pick<RuntimeHub, "request">,
   secrets?: EnvironmentSecrets,
+  signingKey?: string,
 ) {
   return async (scope: Scope, input: ExecutionRead) => {
     const [candidate] = await database.db
       .select({
-        completedAt: query<string>`${changeCommitOperation.completedAt}::text`,
+        completedAt: query<string>`COALESCE(
+          (SELECT coalesce(turn.meta->>'committedAt', turn.updated_at::text)
+           FROM kabiro.agent_turn turn
+           WHERE turn.change_id = ${change.id} AND turn.meta->>'committedSha' = ${scope.commitSHA}
+           ORDER BY turn.created_at DESC, turn.id DESC LIMIT 1),
+          ${change.meta}->>'committedAt',
+          ${change.sessionUpdatedAt}::text,
+          ${change.createdAt}::text
+        )`,
         workspaceID: runtimeAttempt.workspaceId,
       })
-      .from(changeCommitOperation)
+      .from(change)
       .innerJoin(runtimeAttempt, eq(runtimeAttempt.id, scope.attemptID))
       .where(
         and(
-          eq(changeCommitOperation.changeId, scope.changeID),
-          eq(changeCommitOperation.commitSha, scope.commitSHA),
-          eq(changeCommitOperation.state, "succeeded"),
+          eq(change.id, scope.changeID),
+          or(
+            eq(change.headSha, scope.commitSHA),
+            query`EXISTS(SELECT 1 FROM kabiro.agent_turn turn WHERE turn.change_id = ${change.id} AND turn.meta->>'committedSha' = ${scope.commitSHA})`,
+          ),
         ),
       )
-      .orderBy(desc(changeCommitOperation.sequence))
       .limit(1);
     if (!candidate) throw new Error("Exact candidate execution receipts are unavailable");
     if (input.section === "receipts") {
@@ -453,15 +509,19 @@ export function createReviewExecutionReader(
     if (!hub || !candidate.workspaceID)
       return unavailableResult(scope.commitSHA, "Native action reader is unavailable");
     const roots = await database.client<ExecutionRootRow[]>`
-      SELECT DISTINCT turn.coding_session_id AS "sessionID",original.workspace_id AS "workspaceID",
+      SELECT DISTINCT turn.coding_session_id AS "sessionID", original.workspace_id AS "workspaceID",
+        original.project_id AS "projectID",
+        original.meta#>>'{environmentIntent,environment}' AS environment,
+        original.meta#>>'{environmentIntent,version}' AS version,
         original.meta#>>'{environmentIntent,secretKey}' AS key,
         CASE WHEN NULLIF(original.meta->'environmentIntent', 'null'::jsonb) IS NOT NULL THEN original.id::text END AS "frozenID",
-        write.payload->>'fingerprint' AS fingerprint,write.id AS "commandID",write.payload->'manifest' AS manifest
+        env.secret_key AS "currentKey",
+        env.manifest AS manifest
       FROM kabiro.agent_turn turn
       LEFT JOIN kabiro.runtime_attempt original ON original.id=turn.coding_runtime_attempt_id
-      LEFT JOIN kabiro.operation write ON write.kind='environments.write'
-        AND write.idempotency_key='environments.write:' || (original.meta#>>'{environmentIntent,secretKey}')
-        AND write.state='committed'
+      LEFT JOIN kabiro.project_environment env
+        ON env.project_id=original.project_id
+        AND env.environment=(original.meta#>>'{environmentIntent,environment}')
       WHERE turn.change_id=${scope.changeID} AND turn.coding_prompt_id IS NOT NULL
         AND NOT (turn.authority ? 'review')
         AND turn.created_at<=${candidate.completedAt}::timestamptz ORDER BY turn.coding_session_id`;
@@ -470,7 +530,12 @@ export function createReviewExecutionReader(
         scope.commitSHA,
         "Implementation history has an uninspectable Workspace identity",
       );
-    const secretCheck = await resolveHiddenExecutionSecrets(roots, secrets, scope.commitSHA);
+    const secretCheck = await resolveHiddenExecutionSecrets(
+      roots,
+      secrets,
+      scope.commitSHA,
+      signingKey,
+    );
     if (!secretCheck.ok) return secretCheck.unavailable;
     const client = createOpenCodeClient((request, path) =>
       hub.request(scope.attemptID, "agent", request, path),

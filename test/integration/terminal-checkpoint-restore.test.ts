@@ -133,7 +133,6 @@ test("pg_dump restore preserves a running terminal checkpoint, immutable input a
       owned.hub,
       { startPersisted: async () => null },
       undefined,
-      owned.writers,
     );
     const originalRequest = owned.hub.request.bind(owned.hub);
     peer = cleanupPeer(

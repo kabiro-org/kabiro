@@ -1,19 +1,8 @@
-import {
-  and,
-  asc,
-  desc,
-  eq,
-  exists,
-  sql as expression,
-  inArray,
-  isNotNull,
-  isNull,
-} from "drizzle-orm";
+import { and, asc, eq, sql as expression, inArray, isNotNull, isNull } from "drizzle-orm";
 import { z } from "zod";
 import { drizzleTransaction } from "#db/client";
 import {
   accountAccess,
-  operation,
   projectMembership,
   project as projectTable,
   usageOperation,
@@ -43,7 +32,12 @@ import {
   createKnowledgeRepository,
   type ForgeOrigin,
   type KnowledgeDatabase,
-  projectGenerationWhere,
+  type KnowledgeGenerationRecord,
+  latestKnowledgeGeneration,
+  mutateProjectKnowledgeState,
+  parseKnowledgeState,
+  pruneKnowledgeState,
+  readProjectKnowledgeState,
   type RepositoryReader,
 } from "./repository-source";
 
@@ -85,12 +79,25 @@ export function createKnowledgeController(
       );
     } finally {
       running.delete(generationID);
-      const pendingRows = await database.db
-        .select({ id: operation.id })
-        .from(operation)
-        .where(and(eq(operation.kind, "knowledge.generation"), eq(operation.state, "pending")))
-        .orderBy(asc(operation.createdAt), asc(operation.id))
-        .limit(2);
+      const pendingProjects = await database.db
+        .select({ knowledgeState: projectTable.knowledgeState })
+        .from(projectTable)
+        .where(
+          expression`EXISTS (
+            SELECT 1
+            FROM jsonb_array_elements(COALESCE(${projectTable.knowledgeState}->'generations', '[]'::jsonb)) AS gen
+            WHERE gen->>'state' = 'pending'
+          )`,
+        );
+      const pendingRows = pendingProjects
+        .flatMap((row) => parseKnowledgeState(row.knowledgeState).generations)
+        .filter((entry) => entry.state === "pending")
+        .sort(
+          (left, right) =>
+            (Date.parse(left.createdAt) || 0) - (Date.parse(right.createdAt) || 0) ||
+            left.id.localeCompare(right.id),
+        )
+        .slice(0, 2);
       for (const pending of pendingRows) void runGeneration(pending.id);
     }
   }
@@ -103,6 +110,37 @@ export function createKnowledgeController(
       .finally(() => executions.delete(execution))
       .catch(reportFailure("Wiki generation"));
     return execution;
+  }
+
+  async function resetRunningGenerations(
+    runningIds: readonly string[],
+    projectIDs: readonly string[],
+  ) {
+    const abandoned = await database.db
+      .select({ id: usageOperation.id })
+      .from(usageOperation)
+      .where(
+        and(
+          eq(usageOperation.purpose, "wiki"),
+          isNull(usageOperation.settledAt),
+          inArray(expression<string>`split_part(${usageOperation.id},':',2)`, [...runningIds]),
+        ),
+      );
+    for (const abandonedOp of abandoned) await createUsageJournal(database).abandon(abandonedOp.id);
+    for (const projectID of projectIDs) {
+      await mutateProjectKnowledgeState(database, projectID, (state) => {
+        const now = new Date().toISOString();
+        let changed = false;
+        const generations = state.generations.map((entry) => {
+          if (entry.state !== "running") return entry;
+          changed = true;
+          return { ...entry, state: "pending" as const, attemptId: null, updatedAt: now };
+        });
+        return changed
+          ? { state: { ...state, generations }, result: undefined }
+          : { skip: true, result: undefined };
+      });
+    }
   }
 
   const controller = {
@@ -124,46 +162,32 @@ export function createKnowledgeController(
       while (executions.size) await Promise.allSettled([...executions]);
     },
     async recover() {
-      const abandoned = await database.db
-        .select({ id: usageOperation.id })
-        .from(usageOperation)
-        .innerJoin(
-          operation,
-          and(
-            eq(operation.kind, "knowledge.generation"),
-            eq(
-              expression<string>`split_part(${usageOperation.id},':',2)`,
-              expression`${operation.id}::text`,
-            ),
-          ),
-        )
+      const activeProjects = await database.db
+        .select({ id: projectTable.id, knowledgeState: projectTable.knowledgeState })
+        .from(projectTable)
         .where(
-          and(
-            eq(usageOperation.purpose, "wiki"),
-            isNull(usageOperation.settledAt),
-            eq(operation.state, "running"),
-          ),
+          expression`EXISTS (
+            SELECT 1
+            FROM jsonb_array_elements(COALESCE(${projectTable.knowledgeState}->'generations', '[]'::jsonb)) AS gen
+            WHERE gen->>'state' IN ('pending', 'running')
+          )`,
         );
-      for (const abandonedOp of abandoned)
-        await createUsageJournal(database).abandon(abandonedOp.id);
-      await database.db
-        .update(operation)
-        .set({
-          state: "pending",
-          payload: expression`${operation.payload} || jsonb_build_object('attemptId', NULL)`,
-          updatedAt: expression`now()`,
-        })
-        .where(and(eq(operation.kind, "knowledge.generation"), eq(operation.state, "running")));
-      const generations = await database.db
-        .select({ id: operation.id })
-        .from(operation)
-        .where(
-          and(
-            eq(operation.kind, "knowledge.generation"),
-            inArray(operation.state, ["pending", "running"]),
-          ),
+      const runningIds: string[] = [];
+      const projectsWithRunning: string[] = [];
+      const generationIds: string[] = [];
+      for (const row of activeProjects) {
+        const active = parseKnowledgeState(row.knowledgeState).generations.filter(
+          (entry) => entry.state === "pending" || entry.state === "running",
         );
-      for (const generation of generations) void runGeneration(generation.id);
+        const projectRunning = active.filter((entry) => entry.state === "running");
+        if (projectRunning.length > 0) {
+          projectsWithRunning.push(row.id);
+          runningIds.push(...projectRunning.map((entry) => entry.id));
+        }
+        generationIds.push(...active.map((entry) => entry.id));
+      }
+      if (runningIds.length > 0) await resetRunningGenerations(runningIds, projectsWithRunning);
+      for (const generationID of generationIds) void runGeneration(generationID);
     },
     async generate(projectID: string, userID: string, automatic = false) {
       lifetime.signal.throwIfAborted();
@@ -174,64 +198,54 @@ export function createKnowledgeController(
       const id = await database.client.begin(async (sql) => {
         await projectAuthorityIn(sql, userID, projectID);
         const db = drizzleTransaction(sql);
-        await db
-          .select({ id: projectTable.id })
+        const [projectRow] = await db
+          .select({ id: projectTable.id, knowledgeState: projectTable.knowledgeState })
           .from(projectTable)
           .where(eq(projectTable.id, projectID))
-          .for("update");
-        const [existing] = await db
-          .select({ id: operation.id })
-          .from(operation)
-          .where(
-            and(
-              projectGenerationWhere(projectID),
-              inArray(operation.state, ["pending", "running"]),
-            ),
-          );
-        if (existing) return undefined;
+          .for("no key update");
+        if (!projectRow) return undefined;
+        const state = parseKnowledgeState(projectRow.knowledgeState);
+        if (
+          state.generations.some((entry) => entry.state === "pending" || entry.state === "running")
+        )
+          return undefined;
         if (automatic) {
-          const [handled] = await db
-            .select({ id: operation.id })
-            .from(operation)
-            .where(
-              and(
-                projectGenerationWhere(projectID),
-                eq(expression<string>`${operation.payload}->>'sourceCommitSha'`, current.commitSha),
-              ),
-            )
-            .limit(1);
           // Reconciliation observes an attempted source revision. It must not
           // keep commissioning paid generations after a definite failure.
           // A new source commit or an explicit human Retry can start new work.
-          if (handled) return undefined;
+          if (state.generations.some((entry) => entry.sourceCommitSha === current.commitSha))
+            return undefined;
         }
         const id = crypto.randomUUID();
         await assertInstallationAdmittingIn(db);
-        await db.insert(operation).values({
+        const now = new Date().toISOString();
+        const nextEntry: KnowledgeGenerationRecord = {
           id,
-          kind: "knowledge.generation",
-          scopeType: "project",
-          scopeId: projectID,
-          idempotencyKey: `knowledge.generation:${id}`,
-          activeKey: `knowledge.generation:${projectID}`,
+          projectId: projectID,
           state: "pending",
-          error: null,
+          sourceCommitSha: current.commitSha,
+          pageCount: null,
+          conflictCount: null,
+          failure: null,
           createdBy: userID,
-          payload: {
-            id,
-            projectId: projectID,
-            sourceCommitSha: current.commitSha,
-            pageCount: null,
-            conflictCount: null,
-            failure: null,
-            createdBy: userID,
-            modelId: settings.projectEffective.planning.modelId,
-            attemptId: null,
-            modelConnectionId: null,
-            modelConnectionVersion: null,
-            progress: null,
-          },
-        });
+          modelId: settings.projectEffective.planning.modelId,
+          attemptId: null,
+          modelConnectionId: null,
+          modelConnectionVersion: null,
+          progress: null,
+          createdAt: now,
+          updatedAt: now,
+          completedAt: null,
+        };
+        await db
+          .update(projectTable)
+          .set({
+            knowledgeState: pruneKnowledgeState({
+              ...state,
+              generations: [...state.generations, nextEntry],
+            }),
+          })
+          .where(eq(projectTable.id, projectID));
         return id;
       });
       if (id) void runGeneration(id);
@@ -262,18 +276,7 @@ export function createKnowledgeController(
             projectID === undefined || projectID === null
               ? undefined
               : eq(projectTable.id, projectID),
-            exists(
-              db
-                .select({ id: operation.id })
-                .from(operation)
-                .where(
-                  and(
-                    eq(operation.kind, "knowledge.generation"),
-                    eq(operation.scopeType, "project"),
-                    eq(operation.scopeId, expression<string>`${projectTable.id}::text`),
-                  ),
-                ),
-            ),
+            expression`jsonb_array_length(COALESCE(${projectTable.knowledgeState}->'generations', '[]'::jsonb)) > 0`,
           ),
         )
         .orderBy(asc(projectTable.id));
@@ -287,24 +290,19 @@ export function createKnowledgeController(
       }
     },
     async generation(projectID: string) {
-      const rows = await database.db
-        .select({
-          id: operation.id,
-          state: operation.state,
-          pageCount: expression<number | null>`(${operation.payload}->>'pageCount')::int`,
-          conflictCount: expression<number | null>`(${operation.payload}->>'conflictCount')::int`,
-          failure: expression<
-            string | null
-          >`coalesce(${operation.error}, ${operation.payload}->>'failure')`,
-          createdAt: expression<string>`${operation.createdAt}::text`,
-          completedAt: expression<string | null>`${operation.completedAt}::text`,
-          progress: expression<unknown>`NULLIF(${operation.payload}->'progress', 'null'::jsonb)`,
-        })
-        .from(operation)
-        .where(projectGenerationWhere(projectID))
-        .orderBy(desc(operation.createdAt))
-        .limit(1);
-      return rows[0] ?? null;
+      const state = await readProjectKnowledgeState(database.db, projectID);
+      const latest = latestKnowledgeGeneration(state.generations);
+      if (!latest) return null;
+      return {
+        id: latest.id,
+        state: latest.state,
+        pageCount: latest.pageCount,
+        conflictCount: latest.conflictCount,
+        failure: latest.failure,
+        createdAt: latest.createdAt,
+        completedAt: latest.completedAt,
+        progress: latest.progress,
+      };
     },
   };
   return controller;

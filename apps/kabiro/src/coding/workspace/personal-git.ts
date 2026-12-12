@@ -1,20 +1,10 @@
-import { and, desc, eq, inArray, isNull, sql as query, type SQL } from "drizzle-orm";
-import { alias } from "drizzle-orm/pg-core";
+import { and, desc, eq, inArray, isNull, sql as query } from "drizzle-orm";
 import { z } from "zod";
-import { type createDatabase, drizzleTransaction, withAdvisoryLock } from "#db/client";
-import {
-  authUser,
-  change,
-  developmentWorkspace,
-  operation,
-  project,
-  runtimeAttempt,
-} from "#db/schema";
+import { type createDatabase, drizzleTransaction } from "#db/client";
+import { authUser, change, developmentWorkspace, project, runtimeAttempt } from "#db/schema";
 import { substrateKabiroURL } from "#domain/runtime";
 import { personalGitStatus } from "#domain/workspace";
-import { projectDevelopmentAuthorityIn } from "../../platform/access/authority";
-import { workspaceWriteAuthorityIn } from "../../platform/access/change-writer";
-import { workspaceAuthorityIn } from "../../platform/access/workspace";
+import { workspaceAuthorityIn, workspaceWriteAuthorityIn } from "../../platform/access/workspace";
 import { CommandError } from "../../shared/command-error";
 import {
   type RuntimeHub,
@@ -25,14 +15,12 @@ import {
 export { personalGitStatus };
 
 const sha = z.string().regex(/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/);
-
 const workspaceGitStatus = personalGitStatus.extend({
   defaultBranch: z.string().optional(),
   baseSha: sha.optional(),
   workspaceKind: z.enum(["personal", "ticket"]).optional(),
 });
-
-const mutation = z.strictObject({
+const mutationSchema = z.strictObject({
   commandID: z.uuid(),
   expectedHead: sha.optional(),
   message: z.string().max(240).default(""),
@@ -44,9 +32,9 @@ const mutation = z.strictObject({
 
 type Database = ReturnType<typeof createDatabase>;
 type Source = {
-  projectID: string;
   kind: "personal" | "ticket";
   branch: string;
+  repositoryURL: string;
   baseSha: string | null;
   attemptID: string;
   authorName: string;
@@ -54,9 +42,47 @@ type Source = {
   binding: unknown;
 };
 
-const PERSONAL_GIT_KIND = "workspace.personal_git";
-const PERSONAL_ONLY_ACTIONS = new Set(["fetch", "pull", "push", "branch-create", "branch-switch"]);
-const ALL_MUTATION_ACTIONS = new Set([
+type ActiveRemoteCommand = {
+  workspaceID: string;
+  attemptID: string;
+  userID: string;
+  repository: string;
+  allowPush: boolean;
+};
+
+const activeRemoteCommands = new Map<string, ActiveRemoteCommand>();
+
+function registerRemoteCommand(commandID: string, entry: ActiveRemoteCommand): () => void {
+  const key = `${entry.workspaceID}:${commandID}`;
+  const suffix = `:${commandID}`;
+  for (const existing of activeRemoteCommands.keys()) {
+    if (existing.endsWith(suffix)) {
+      throw new CommandError("conflict", "Git command ID is already in use");
+    }
+  }
+  activeRemoteCommands.set(key, entry);
+  return () => {
+    activeRemoteCommands.delete(key);
+  };
+}
+
+function lookupRemoteCommand(
+  commandID: string,
+  workspaceID?: string,
+): ActiveRemoteCommand | undefined {
+  if (workspaceID) return activeRemoteCommands.get(`${workspaceID}:${commandID}`);
+  const suffix = `:${commandID}`;
+  let match: ActiveRemoteCommand | undefined;
+  for (const [key, entry] of activeRemoteCommands) {
+    if (!key.endsWith(suffix)) continue;
+    if (match) return undefined;
+    match = entry;
+  }
+  return match;
+}
+const PERSONAL_ONLY = new Set(["fetch", "pull", "push", "branch-create", "branch-switch"]);
+const REMOTE_ACTIONS = new Set(["fetch", "pull", "push"]);
+const MUTATION_ACTIONS = new Set([
   "stage",
   "unstage",
   "discard",
@@ -70,58 +96,84 @@ const ALL_MUTATION_ACTIONS = new Set([
   "stash-pop",
 ]);
 
-function personalGitCapability(commandID: string) {
-  return runtimeSourceCapability(`personal-git:${commandID}`);
+function buildMutationPayload(
+  action: string,
+  input: z.infer<typeof mutationSchema>,
+  saved: Source,
+  isRemote: boolean,
+): Record<string, unknown> {
+  const payload: Record<string, unknown> = {
+    action,
+    authorName: saved.authorName,
+    authorEmail: saved.authorEmail,
+  };
+  if (input.expectedHead) payload["expectedHead"] = input.expectedHead;
+  if (input.message) payload["message"] = input.message;
+  if (input.path) payload["path"] = input.path;
+  if (input.targetBranch) payload["targetBranch"] = input.targetBranch;
+  if (input.allowDefaultBranch) payload["allowDefaultBranch"] = true;
+  if (input.stashIndex) payload["stashIndex"] = input.stashIndex;
+  if (isRemote) {
+    const cap = runtimeSourceCapability(`personal-git:${input.commandID}`);
+    payload["repository"] = substrateKabiroURL(
+      `/internal/personal-git/${input.commandID}/${cap}`,
+      saved.binding,
+    );
+  }
+  return payload;
 }
 
-export async function personalGitRepository(database: Database, commandID: string) {
+export async function personalGitRepository(
+  database: Database,
+  commandID: string,
+  workspaceID?: string,
+) {
+  const active = lookupRemoteCommand(commandID, workspaceID);
+  if (!active) return null;
   const [record] = await database.db
-    .select({
-      repository: project.repositoryUrl,
-      projectID: developmentWorkspace.projectId,
-      userID: operation.createdBy,
-      workspaceID: operation.scopeId,
-      action: query<string>`${operation.payload}->>'action'`,
-    })
-    .from(operation)
-    .innerJoin(developmentWorkspace, query`${developmentWorkspace.id}::text = ${operation.scopeId}`)
-    .innerJoin(project, eq(project.id, developmentWorkspace.projectId))
-    .innerJoin(
-      runtimeAttempt,
-      query`${runtimeAttempt.id}::text = ${operation.payload}->>'runtimeAttemptId'`,
-    )
+    .select({ id: runtimeAttempt.id })
+    .from(runtimeAttempt)
+    .innerJoin(developmentWorkspace, eq(developmentWorkspace.id, runtimeAttempt.workspaceId))
     .where(
       and(
-        eq(operation.id, commandID),
-        eq(operation.kind, PERSONAL_GIT_KIND),
-        eq(operation.state, "attempted"),
-        query`${operation.payload}->>'action' IN ('fetch', 'pull', 'push')`,
+        eq(runtimeAttempt.id, active.attemptID),
+        eq(developmentWorkspace.id, active.workspaceID),
         eq(developmentWorkspace.kind, "personal"),
-        eq(runtimeAttempt.workspaceId, developmentWorkspace.id),
         eq(runtimeAttempt.state, "ready"),
         isNull(runtimeAttempt.stopIntendedAt),
+        isNull(runtimeAttempt.deleteIntendedAt),
+        isNull(runtimeAttempt.deletedAt),
       ),
     );
-  if (!record?.userID) return null;
-  const userID = record.userID;
-  await database.client.begin((sql) => workspaceAuthorityIn(sql, record.workspaceID, userID, true));
-  return {
-    repository: record.repository,
-    allowPush: record.action === "push",
-  };
+  if (!record) return null;
+  await database.client.begin((sql) =>
+    workspaceAuthorityIn(sql, active.workspaceID, active.userID, active.allowPush),
+  );
+  return { repository: active.repository, allowPush: active.allowPush };
 }
 
 export function createPersonalGit(
   database: Database,
   hub: Pick<RuntimeHub, "connected" | "parentOperation">,
 ) {
-  async function source(workspaceID: string, userID: string, write = false): Promise<Source> {
-    await database.client.begin((sql) => workspaceAuthorityIn(sql, workspaceID, userID, write));
+  const queue = new Map<string, Promise<unknown>>();
+
+  function serialize<T>(workspaceID: string, run: () => Promise<T>): Promise<T> {
+    const next = (queue.get(workspaceID) ?? Promise.resolve()).catch(() => {}).then(run);
+    const clear = () => {
+      if (queue.get(workspaceID) === tail) queue.delete(workspaceID);
+    };
+    const tail = next.then(clear, clear);
+    queue.set(workspaceID, tail);
+    return next;
+  }
+
+  async function source(workspaceID: string, userID: string, write: boolean): Promise<Source> {
     const [row] = await database.db
       .select({
-        projectID: developmentWorkspace.projectId,
         kind: developmentWorkspace.kind,
         branch: project.defaultBranch,
+        repositoryURL: project.repositoryUrl,
         baseSha: change.baseSha,
         attemptID: runtimeAttempt.id,
         authorName: authUser.name,
@@ -130,14 +182,16 @@ export function createPersonalGit(
       })
       .from(developmentWorkspace)
       .innerJoin(project, eq(project.id, developmentWorkspace.projectId))
-      .innerJoin(authUser, eq(authUser.id, userID))
+      .leftJoin(authUser, eq(authUser.id, userID))
       .leftJoin(change, eq(change.id, developmentWorkspace.changeId))
-      .innerJoin(
+      .leftJoin(
         runtimeAttempt,
         and(
           eq(runtimeAttempt.workspaceId, developmentWorkspace.id),
           eq(runtimeAttempt.state, "ready"),
           isNull(runtimeAttempt.stopIntendedAt),
+          isNull(runtimeAttempt.deleteIntendedAt),
+          isNull(runtimeAttempt.deletedAt),
         ),
       )
       .where(
@@ -149,26 +203,40 @@ export function createPersonalGit(
       .orderBy(desc(runtimeAttempt.generation))
       .limit(1);
     if (!row || (row.kind !== "personal" && row.kind !== "ticket"))
-      throw new CommandError("conflict", "Open your Workspace before using Git");
-    await database.client.begin((sql) => projectDevelopmentAuthorityIn(sql, userID, row.projectID));
-    if (!hub.connected(row.attemptID))
-      throw new CommandError("unavailable", "Workspace compute is reconnecting");
+      throw new CommandError("not-found", "Workspace not found");
+    if (!row.attemptID || !hub.connected(row.attemptID)) {
+      await database.client.begin((sql) =>
+        write
+          ? workspaceWriteAuthorityIn(sql, workspaceID, userID)
+          : workspaceAuthorityIn(sql, workspaceID, userID, false),
+      );
+      throw new CommandError(
+        row.attemptID ? "unavailable" : "conflict",
+        row.attemptID
+          ? "Workspace compute is reconnecting"
+          : "Open your Workspace before using Git",
+      );
+    }
     return {
-      ...row,
       kind: row.kind,
+      branch: row.branch,
+      repositoryURL: row.repositoryURL,
       baseSha: row.baseSha ?? null,
+      attemptID: row.attemptID,
+      authorName: row.authorName ?? "",
+      authorEmail: row.authorEmail ?? "",
+      binding: row.binding,
     };
   }
 
-  async function invoke(
+  function invoke(
     saved: Source,
     id: string,
     input: Readonly<Record<string, unknown>>,
     workspaceID: string,
     userID: string,
+    write: boolean,
   ) {
-    const action = typeof input["action"] === "string" ? input["action"] : "";
-    const isRead = action === "status" || action === "diff" || action === "show";
     return hub.parentOperation(
       saved.attemptID,
       {
@@ -180,84 +248,50 @@ export function createPersonalGit(
           ...(saved.baseSha ? { baseSha: saved.baseSha } : {}),
         }),
       },
-      (send) =>
-        database.client.begin(async (sql) => {
-          await projectDevelopmentAuthorityIn(sql, userID, saved.projectID);
-          if (isRead) await workspaceAuthorityIn(sql, workspaceID, userID);
-          else await workspaceWriteAuthorityIn(sql, workspaceID, userID);
-          const attempt = alias(runtimeAttempt, "attempt");
-          const workspace = alias(developmentWorkspace, "workspace");
+      async (send) => {
+        await database.client.begin(async (sql) => {
+          if (write) await workspaceWriteAuthorityIn(sql, workspaceID, userID);
+          else await workspaceAuthorityIn(sql, workspaceID, userID, false);
           const [current] = await drizzleTransaction(sql)
-            .select({ id: attempt.id })
-            .from(attempt)
-            .innerJoin(workspace, eq(workspace.id, attempt.workspaceId))
+            .select({ id: runtimeAttempt.id })
+            .from(runtimeAttempt)
             .where(
               and(
-                eq(attempt.id, saved.attemptID),
-                eq(attempt.workspaceId, workspaceID),
-                eq(workspace.kind, saved.kind),
-                eq(attempt.state, "ready"),
-                isNull(attempt.stopIntendedAt),
+                eq(runtimeAttempt.id, saved.attemptID),
+                eq(runtimeAttempt.workspaceId, workspaceID),
+                eq(runtimeAttempt.state, "ready"),
+                isNull(runtimeAttempt.stopIntendedAt),
+                isNull(runtimeAttempt.deleteIntendedAt),
+                isNull(runtimeAttempt.deletedAt),
               ),
             )
-            .for("share", { of: [attempt, workspace] });
+            .for("share");
           if (!current) throw new CommandError("conflict", "Workspace execution changed");
           send();
-        }),
+        });
+      },
     );
   }
 
-  function enrichStatus(raw: unknown, saved: Source) {
-    const parsed = personalGitStatus.parse(raw);
-    return workspaceGitStatus.parse({
-      ...parsed,
+  const enrich = (raw: unknown, saved: Source) =>
+    workspaceGitStatus.parse({
+      ...personalGitStatus.parse(raw),
       defaultBranch: saved.branch,
       ...(saved.baseSha ? { baseSha: saved.baseSha } : {}),
       workspaceKind: saved.kind,
     });
-  }
 
-  function buildGitMutationPayload(
-    action: string,
-    input: z.infer<typeof mutation>,
-    saved: Source,
-  ): Record<string, unknown> {
-    const isRemote = action === "fetch" || action === "pull" || action === "push";
-    return {
-      action,
-      ...(input.expectedHead ? { expectedHead: input.expectedHead } : {}),
-      ...(input.message ? { message: input.message } : {}),
-      ...(input.path ? { path: input.path } : {}),
-      ...(input.targetBranch ? { targetBranch: input.targetBranch } : {}),
-      ...(input.allowDefaultBranch ? { allowDefaultBranch: true } : {}),
-      ...(input.stashIndex ? { stashIndex: input.stashIndex } : {}),
-      authorName: saved.authorName,
-      authorEmail: saved.authorEmail,
-      ...(isRemote
-        ? {
-            repository: substrateKabiroURL(
-              `/internal/personal-git/${input.commandID}/${personalGitCapability(input.commandID)}`,
-              saved.binding,
-            ),
-          }
-        : {}),
-    };
-  }
-
-  const gitCommandWhere = (id: string, ...extra: SQL[]) =>
-    and(eq(operation.id, id), eq(operation.kind, PERSONAL_GIT_KIND), ...extra);
-
-  async function readGitOperation(
+  async function readOp(
     workspaceID: string,
     userID: string,
     payload: Readonly<Record<string, unknown>>,
     fallback: string,
     saved?: Source,
   ) {
-    const current = saved ?? (await source(workspaceID, userID));
+    const current = saved ?? (await source(workspaceID, userID, false));
     try {
-      const result = await invoke(current, crypto.randomUUID(), payload, workspaceID, userID);
-      return { saved: current, data: JSON.parse(result.data ?? "null") as unknown };
+      const res = await invoke(current, crypto.randomUUID(), payload, workspaceID, userID, false);
+      return { saved: current, data: JSON.parse(res.data ?? "null") as unknown };
     } catch (cause) {
       if (cause instanceof CommandError) throw cause;
       throw new CommandError(
@@ -267,118 +301,16 @@ export function createPersonalGit(
     }
   }
 
-  async function recordOrLoadGitCommand(
-    db: ReturnType<typeof drizzleTransaction>,
-    workspaceID: string,
-    userID: string,
-    action: string,
-    input: z.infer<typeof mutation>,
-    saved: Source,
-  ) {
-    const idempotencyKey = `${PERSONAL_GIT_KIND}:${input.commandID}`;
-    await db
-      .insert(operation)
-      .values({
-        id: input.commandID,
-        kind: PERSONAL_GIT_KIND,
-        scopeType: "workspace",
-        scopeId: workspaceID,
-        idempotencyKey,
-        state: "intended",
-        createdBy: userID,
-        payload: {
-          runtimeAttemptId: saved.attemptID,
-          action,
-          expectedHead: input.expectedHead ?? "",
-          branch: saved.branch,
-          message: input.message,
-          path: input.path ?? "",
-          targetBranch: input.targetBranch ?? "",
-        },
-      })
-      .onConflictDoNothing();
-    const [record] = await db
-      .select({
-        workspaceID: operation.scopeId,
-        attemptID: query<string>`${operation.payload}->>'runtimeAttemptId'`,
-        userID: operation.createdBy,
-        action: query<string>`${operation.payload}->>'action'`,
-        expectedHead: query<string>`${operation.payload}->>'expectedHead'`,
-        branch: query<string>`${operation.payload}->>'branch'`,
-        message: query<string>`${operation.payload}->>'message'`,
-        state: operation.state,
-        result: operation.result,
-        failure: operation.error,
-      })
-      .from(operation)
-      .where(gitCommandWhere(input.commandID));
-    if (
-      !record ||
-      record.workspaceID !== workspaceID ||
-      record.userID !== userID ||
-      record.action !== action ||
-      record.expectedHead !== (input.expectedHead ?? "") ||
-      record.message !== input.message
-    )
-      throw new CommandError("conflict", "Git command identity belongs to another request");
-    return record;
-  }
-
-  async function executeGitMutationAttempt(
-    db: ReturnType<typeof drizzleTransaction>,
-    workspaceID: string,
-    userID: string,
-    action: string,
-    input: z.infer<typeof mutation>,
-    saved: Source,
-  ) {
-    try {
-      const result = await invoke(
-        saved,
-        input.commandID,
-        buildGitMutationPayload(action, input, saved),
-        workspaceID,
-        userID,
-      );
-      const parsed = personalGitStatus.parse(JSON.parse(result.data ?? "null"));
-      await db
-        .update(operation)
-        .set({
-          state: "succeeded",
-          result: parsed,
-          completedAt: query`now()`,
-          updatedAt: query`now()`,
-        })
-        .where(gitCommandWhere(input.commandID));
-      return enrichStatus(parsed, saved);
-    } catch (cause) {
-      const known = cause instanceof RuntimeParentOperationError || cause instanceof CommandError;
-      const failure = known
-        ? cause.message
-        : "Git outcome is unconfirmed. Inspect Git status before issuing another command";
-      await db
-        .update(operation)
-        .set({
-          state: known ? "failed" : "uncertain",
-          error: failure,
-          completedAt: known ? new Date() : null,
-          updatedAt: query`now()`,
-        })
-        .where(gitCommandWhere(input.commandID));
-      throw new CommandError(known ? "conflict" : "unavailable", failure);
-    }
-  }
-
   return {
     async read(workspaceID: string, userID: string, path?: string) {
       if (path !== undefined) return this.diff(workspaceID, userID, path);
-      const { saved, data } = await readGitOperation(
+      const { saved, data } = await readOp(
         workspaceID,
         userID,
         { action: "status" },
         "Git is unavailable. Reopen your Workspace and refresh Git status",
       );
-      return enrichStatus(data, saved);
+      return enrich(data, saved);
     },
 
     async diff(
@@ -387,7 +319,7 @@ export function createPersonalGit(
       path: string,
       scope?: "working" | "staged" | "unstaged" | "base",
     ) {
-      const { data } = await readGitOperation(
+      const { data } = await readOp(
         workspaceID,
         userID,
         { action: "diff", path, ...(scope ? { scope } : {}) },
@@ -397,9 +329,9 @@ export function createPersonalGit(
     },
 
     async show(workspaceID: string, userID: string, path: string, ref?: string) {
-      const saved = await source(workspaceID, userID);
+      const saved = await source(workspaceID, userID, false);
       const resolvedRef = ref === "BASE" && saved.baseSha ? saved.baseSha : (ref ?? "HEAD");
-      const { data } = await readGitOperation(
+      const { data } = await readOp(
         workspaceID,
         userID,
         { action: "show", path, ref: resolvedRef },
@@ -412,67 +344,56 @@ export function createPersonalGit(
     },
 
     async mutate(workspaceID: string, userID: string, action: string, raw: unknown) {
-      if (!ALL_MUTATION_ACTIONS.has(action))
+      if (!MUTATION_ACTIONS.has(action))
         throw new CommandError("invalid", "Unsupported Git action");
-      const input = mutation.parse(raw);
+      const input = mutationSchema.parse(raw);
       if (action === "commit" && !input.message.trim())
         throw new CommandError("invalid", "Enter a commit message");
-      const saved = await source(workspaceID, userID, true);
-      if (PERSONAL_ONLY_ACTIONS.has(action) && saved.kind !== "personal") {
-        throw new CommandError(
-          "forbidden",
-          "Branch switching and remote sync are for personal Workspaces. Use Submit & Verify for tickets.",
-        );
-      }
-      return withAdvisoryLock(database, `personal-git:${workspaceID}`, async (connection) => {
-        const db = drizzleTransaction(connection);
-        const record = await recordOrLoadGitCommand(db, workspaceID, userID, action, input, saved);
-        if (record.state === "succeeded") return enrichStatus(record.result, saved);
-        if (record.state !== "intended")
+      return serialize(workspaceID, async () => {
+        const saved = await source(workspaceID, userID, true);
+        if (PERSONAL_ONLY.has(action) && saved.kind !== "personal") {
           throw new CommandError(
-            "conflict",
-            record.failure ?? "The previous Git outcome is unconfirmed. Inspect Git status",
+            "forbidden",
+            "Branch switching and remote sync are for personal Workspaces. Use Submit & Verify for tickets.",
           );
-        const current = await source(workspaceID, userID, true);
-        if (current.attemptID !== record.attemptID || current.branch !== record.branch)
-          throw new CommandError("conflict", "Workspace execution or default branch changed");
-        await db
-          .update(operation)
-          .set({
-            state: "attempted",
-            payload: query`${operation.payload} || jsonb_build_object('attemptedAt', now())`,
-            updatedAt: query`now()`,
-          })
-          .where(gitCommandWhere(input.commandID, eq(operation.state, "intended")));
-        return executeGitMutationAttempt(db, workspaceID, userID, action, input, saved);
+        }
+        const isRemote = REMOTE_ACTIONS.has(action);
+        const releaseRemote = isRemote
+          ? registerRemoteCommand(input.commandID, {
+              workspaceID,
+              attemptID: saved.attemptID,
+              userID,
+              repository: saved.repositoryURL,
+              allowPush: action === "push",
+            })
+          : undefined;
+        try {
+          const payload = buildMutationPayload(action, input, saved, isRemote);
+          const res = await invoke(saved, input.commandID, payload, workspaceID, userID, true);
+          return enrich(JSON.parse(res.data ?? "null"), saved);
+        } catch (cause) {
+          if (cause instanceof CommandError) throw cause;
+          if (cause instanceof RuntimeParentOperationError)
+            throw new CommandError("conflict", cause.message);
+          throw new CommandError("unavailable", "Git operation failed");
+        } finally {
+          releaseRemote?.();
+        }
       });
     },
   };
 }
 
-type PersonalWorkspaceOverlay = {
-  workspaceID: string;
-  dirtyPaths: string[];
-  files: Array<{ path: string; content: string }>;
-};
-
-/**
- * Reads live uncommitted files matching `shouldInclude` from the Developer's
- * already-connected Personal Workspace without waking sleeping compute.
- * Enables instant Workspace overlay on System Studio & Agents Studio.
- */
+/** Reads live uncommitted files from an already-connected Personal Workspace without waking compute. */
 export async function readPersonalWorkspaceOverlay(
-  database: ReturnType<typeof createDatabase>,
+  database: Database,
   hub: Pick<RuntimeHub, "connected" | "parentOperation" | "childRequest">,
   userID: string,
   projectID: string,
   shouldInclude: (path: string) => boolean,
-): Promise<PersonalWorkspaceOverlay | null> {
+) {
   const [ws] = await database.db
-    .select({
-      workspaceID: developmentWorkspace.id,
-      attemptID: runtimeAttempt.id,
-    })
+    .select({ workspaceID: developmentWorkspace.id, attemptID: runtimeAttempt.id })
     .from(developmentWorkspace)
     .innerJoin(
       runtimeAttempt,
@@ -480,6 +401,8 @@ export async function readPersonalWorkspaceOverlay(
         eq(runtimeAttempt.workspaceId, developmentWorkspace.id),
         eq(runtimeAttempt.state, "ready"),
         isNull(runtimeAttempt.stopIntendedAt),
+        isNull(runtimeAttempt.deleteIntendedAt),
+        isNull(runtimeAttempt.deletedAt),
       ),
     )
     .where(
@@ -491,32 +414,23 @@ export async function readPersonalWorkspaceOverlay(
     )
     .orderBy(desc(runtimeAttempt.generation))
     .limit(1);
-
   if (!ws || !hub.connected(ws.attemptID)) return null;
 
   try {
-    const git = createPersonalGit(database, hub);
-    const status = await git.read(ws.workspaceID, userID);
+    const status = await createPersonalGit(database, hub).read(ws.workspaceID, userID);
     const statusFiles = "files" in status ? status.files : [];
-    const dirtyPaths = statusFiles.map((c) => c.path);
-    const candidatePaths = new Set<string>(
+    const candidates = new Set(
       statusFiles
         .filter((c) => !c.status.includes("D") && shouldInclude(c.path))
         .map((c) => c.path),
     );
-    // Also check primary infra entrypoint when Developer is working on a branch with commits ahead
-    const hasBranchCommits = "commits" in status && (status.commits?.length ?? 0) > 0;
-    if (hasBranchCommits && shouldInclude("infra/index.ts")) {
-      candidatePaths.add("infra/index.ts");
-    }
-
-    const pathsToRead = [...candidatePaths].slice(0, 30);
+    if ("commits" in status && (status.commits?.length ?? 0) > 0 && shouldInclude("infra/index.ts"))
+      candidates.add("infra/index.ts");
+    const paths = [...candidates].slice(0, 30);
     const files: Array<{ path: string; content: string }> = [];
-    const READ_CONCURRENCY = 8;
-    for (let i = 0; i < pathsToRead.length; i += READ_CONCURRENCY) {
-      const batch = pathsToRead.slice(i, i + READ_CONCURRENCY);
-      const results = await Promise.all(
-        batch.map(async (relPath) => {
+    for (let i = 0; i < paths.length; i += 8) {
+      const batch = await Promise.all(
+        paths.slice(i, i + 8).map(async (relPath) => {
           try {
             const raw = await hub.childRequest(
               ws.attemptID,
@@ -530,9 +444,7 @@ export async function readPersonalWorkspaceOverlay(
                   limit: 16_384,
                 }),
               },
-              async (send) => {
-                send();
-              },
+              async (send) => send(),
             );
             const parsed = JSON.parse(raw ?? "null") as { content?: string } | null;
             if (typeof parsed?.content === "string") {
@@ -540,17 +452,14 @@ export async function readPersonalWorkspaceOverlay(
               if (decoded.length > 0) return { path: relPath, content: decoded };
             }
           } catch {
-            /* Skip unreadable or binary workspace files */
+            /* skip unreadable files */
           }
           return null;
         }),
       );
-      for (const item of results) {
-        if (item) files.push(item);
-      }
+      for (const item of batch) if (item) files.push(item);
     }
-
-    return { workspaceID: ws.workspaceID, dirtyPaths, files };
+    return { workspaceID: ws.workspaceID, dirtyPaths: statusFiles.map((c) => c.path), files };
   } catch {
     return null;
   }

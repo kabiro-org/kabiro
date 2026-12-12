@@ -1,4 +1,4 @@
-import { createMemo, createSignal } from "solid-js";
+import { createMemo, createSignal, createStore, snapshot } from "solid-js";
 import {
   buildProviderSetupSnippet,
   type DeployTargetAuthMode,
@@ -235,6 +235,43 @@ function buildDeployTargetSavePayload(input: {
   };
 }
 
+export type WizardActionState =
+  | { readonly kind: "idle" }
+  | { readonly kind: "verifying"; readonly lastResult: DeployTargetConnectionTestResult | null }
+  | { readonly kind: "verified"; readonly result: DeployTargetConnectionTestResult }
+  | { readonly kind: "saving"; readonly lastResult: DeployTargetConnectionTestResult | null }
+  | {
+      readonly kind: "error";
+      readonly message: string;
+      readonly lastResult: DeployTargetConnectionTestResult | null;
+    };
+
+type WizardFormState = {
+  step: 1 | 2 | 3;
+  editTab: "connection" | "setup" | "advanced";
+  setupOpen: boolean;
+  provider: DeployTargetProvider;
+  environment: DeployTargetEnvironment;
+  name: string;
+  nameTouched: boolean;
+  region: string;
+  authMode: DeployTargetAuthMode;
+  creds: CredentialFieldsState;
+  removedSecretKeys: string[];
+  secretRows: Array<{ name: string; value: string }>;
+  stackConfigRows: Array<{ key: string; value: string }>;
+  workingDir: string;
+  stackName: string;
+  stateBackendUrl: string;
+  externalSecretRefs: string;
+};
+
+type Updater<T> = T | ((prev: T) => T);
+
+function applyUpdater<T>(current: T, next: Updater<T>): T {
+  return typeof next === "function" ? (next as (prev: T) => T)(current) : next;
+}
+
 type WizardInitProps = {
   projectID: string;
   projectSlug?: string | undefined;
@@ -245,171 +282,217 @@ type WizardInitProps = {
   onSaved: () => Promise<void> | void;
 };
 
-function createAdvancedFieldsState(initial: DeployTargetView | undefined) {
-  const [existingSecretKeys] = createSignal<string[]>(initial?.secretKeys ?? []);
-  const [removedSecretKeys, setRemovedSecretKeys] = createSignal<string[]>([]);
-  const [secretRows, setSecretRows] = createSignal<Array<{ name: string; value: string }>>([]);
-  const [stackConfigRows, setStackConfigRows] = createSignal<Array<{ key: string; value: string }>>(
-    Object.entries(initial?.stackConfig ?? {})
-      .filter(([k]) => k !== "region")
-      .map(([key, value]) => ({ key, value })),
-  );
-  const [workingDir, setWorkingDir] = createSignal(initial?.workingDir ?? "infra");
-  const [stackName, setStackName] = createSignal(initial?.stackName ?? "");
-  const [stateBackendUrl, setStateBackendUrl] = createSignal(initial?.stateBackendUrl ?? "");
-  const [externalSecretRefs, setExternalSecretRefs] = createSignal(
-    (initial?.externalSecretRefs ?? []).join(", "),
-  );
-  const visibleSavedSecrets = createMemo(() =>
-    existingSecretKeys().filter((k) => !removedSecretKeys().includes(k)),
-  );
-  return {
-    removedSecretKeys,
-    setRemovedSecretKeys,
-    secretRows,
-    setSecretRows,
-    stackConfigRows,
-    setStackConfigRows,
-    workingDir,
-    setWorkingDir,
-    stackName,
-    setStackName,
-    stateBackendUrl,
-    setStateBackendUrl,
-    externalSecretRefs,
-    setExternalSecretRefs,
-    visibleSavedSecrets,
-  };
-}
-
-export function createTargetWizardState(props: WizardInitProps) {
-  const initial = props.editingTarget;
+function initialWizardFormState(
+  initial: DeployTargetView | undefined,
+  oidcPublicHttpsReady: boolean,
+): WizardFormState {
   const initProvider: DeployTargetProvider = initial?.provider ?? "hetzner";
   const initEnv: DeployTargetEnvironment = initial?.environment ?? "staging";
   const initAuth: DeployTargetAuthMode = initial
     ? providerSupportsOidc(initial.provider)
       ? initial.authMode
       : "token"
-    : defaultAuthFor("hetzner", props.oidcPublicHttpsReady);
+    : defaultAuthFor("hetzner", oidcPublicHttpsReady);
 
-  const [step, setStep] = createSignal<1 | 2 | 3>(1);
-  const [editTab, setEditTab] = createSignal<"connection" | "setup" | "advanced">("connection");
-  const [setupOpen, setSetupOpen] = createSignal(false);
-  const [provider, setProvider] = createSignal<DeployTargetProvider>(initProvider);
-  const [environment, setEnvironment] = createSignal<DeployTargetEnvironment>(initEnv);
-  const [name, setName] = createSignal(initial?.name ?? suggestedTargetName(initProvider, initEnv));
-  const [nameTouched, setNameTouched] = createSignal(Boolean(initial));
-  const [region, setRegion] = createSignal(
-    initial?.stackConfig?.["region"] ?? regionPresetsFor(initProvider)[0]?.value ?? "",
+  return {
+    step: 1,
+    editTab: "connection",
+    setupOpen: false,
+    provider: initProvider,
+    environment: initEnv,
+    name: initial?.name ?? suggestedTargetName(initProvider, initEnv),
+    nameTouched: Boolean(initial),
+    region: initial?.stackConfig?.["region"] ?? regionPresetsFor(initProvider)[0]?.value ?? "",
+    authMode: initAuth,
+    creds: initialCredentialState(initial),
+    removedSecretKeys: [],
+    secretRows: [],
+    stackConfigRows: Object.entries(initial?.stackConfig ?? {})
+      .filter(([k]) => k !== "region")
+      .map(([key, value]) => ({ key, value })),
+    workingDir: initial?.workingDir ?? "infra",
+    stackName: initial?.stackName ?? "",
+    stateBackendUrl: initial?.stateBackendUrl ?? "",
+    externalSecretRefs: (initial?.externalSecretRefs ?? []).join(", "),
+  };
+}
+
+function verifyResultFromAction(state: WizardActionState): DeployTargetConnectionTestResult | null {
+  switch (state.kind) {
+    case "idle":
+      return null;
+    case "verified":
+      return state.result;
+    case "verifying":
+    case "saving":
+    case "error":
+      return state.lastResult;
+  }
+}
+
+export function createTargetWizardState(props: WizardInitProps) {
+  const initial = props.editingTarget;
+  const existingSecretKeys = initial?.secretKeys ?? [];
+
+  const [form, setForm] = createStore<WizardFormState>(
+    initialWizardFormState(initial, props.oidcPublicHttpsReady),
   );
-  const [authMode, setAuthMode] = createSignal<DeployTargetAuthMode>(initAuth);
-  const [creds, setCreds] = createSignal<CredentialFieldsState>(initialCredentialState(initial));
-  const [verifying, setVerifying] = createSignal(false);
-  const [verifyResult, setVerifyResult] = createSignal<DeployTargetConnectionTestResult | null>(
-    null,
+  const [action, setAction] = createSignal<WizardActionState>({ kind: "idle" });
+  let actionSeq = 0;
+
+  const setField =
+    <K extends keyof WizardFormState>(key: K) =>
+    (next: Updater<WizardFormState[K]>) =>
+      setForm((draft) => {
+        draft[key] = applyUpdater(draft[key], next);
+      });
+
+  const verifying = () => action().kind === "verifying";
+  const verifyResult = () => verifyResultFromAction(action());
+  const saving = () => action().kind === "saving";
+  const error = () => {
+    const state = action();
+    return state.kind === "error" ? state.message : "";
+  };
+
+  const visibleSavedSecrets = createMemo(() =>
+    existingSecretKeys.filter((k) => !form.removedSecretKeys.includes(k)),
   );
-  const [saving, setSaving] = createSignal(false);
-  const [error, setError] = createSignal("");
-  const advanced = createAdvancedFieldsState(initial);
+  const advanced = {
+    removedSecretKeys: () => form.removedSecretKeys,
+    setRemovedSecretKeys: setField("removedSecretKeys"),
+    secretRows: () => form.secretRows,
+    setSecretRows: setField("secretRows"),
+    stackConfigRows: () => form.stackConfigRows,
+    setStackConfigRows: setField("stackConfigRows"),
+    workingDir: () => form.workingDir,
+    setWorkingDir: setField("workingDir"),
+    stackName: () => form.stackName,
+    setStackName: setField("stackName"),
+    stateBackendUrl: () => form.stateBackendUrl,
+    setStateBackendUrl: setField("stateBackendUrl"),
+    externalSecretRefs: () => form.externalSecretRefs,
+    setExternalSecretRefs: setField("externalSecretRefs"),
+    visibleSavedSecrets,
+  };
 
   const resolvedOidcIssuerUrl = () =>
     props.oidcIssuerUrl || `${window.location.origin}/api/deploy-oidc`;
   const expectedOidcSubject = createMemo(
     () =>
-      `project:${props.projectSlug || "project"}:target:${deployTargetSlug(name().trim() || "target")}:env:${environment()}`,
+      `project:${props.projectSlug || "project"}:target:${deployTargetSlug(form.name.trim() || "target")}:env:${form.environment}`,
   );
   const setupGuide = createMemo(() =>
     buildProviderSetupSnippet({
-      provider: provider(),
-      authMode: providerSupportsOidc(provider()) ? authMode() : "token",
+      provider: form.provider,
+      authMode: providerSupportsOidc(form.provider) ? form.authMode : "token",
       issuerUrl: resolvedOidcIssuerUrl(),
       subject: expectedOidcSubject(),
     }),
   );
   const hasEnteredCredentials = createMemo(() => {
-    const authFields = composeCredentialPayload(provider(), authMode(), creds());
+    const authFields = composeCredentialPayload(form.provider, form.authMode, form.creds);
     return Boolean(authFields.providerToken || authFields.oidcRoleArn);
   });
-  const providerLabel = () => deployProviderLabel(provider());
+  const providerLabel = () => deployProviderLabel(form.provider);
 
   const runVerification = async () => {
-    setVerifying(true);
-    setError("");
+    if (saving() || verifying()) return;
+    const seq = ++actionSeq;
+    const lastResult = verifyResult();
+    setAction({ kind: "verifying", lastResult });
     try {
-      const authFields = composeCredentialPayload(provider(), authMode(), creds());
+      const current = snapshot(form);
+      const authFields = composeCredentialPayload(
+        current.provider,
+        current.authMode,
+        current.creds,
+      );
       const res = await serverCall(
         verifyDeployTargetDraft({
           data: [
             props.projectID,
             {
-              name: name().trim() || "Target",
-              provider: provider(),
-              environment: environment(),
+              name: current.name.trim() || "Target",
+              provider: current.provider,
+              environment: current.environment,
               ...authFields,
             },
           ],
         }),
       );
-      setVerifyResult(res);
+      if (seq !== actionSeq) return;
+      setAction({ kind: "verified", result: res });
     } catch (cause) {
-      setError(plainErrorMessage(cause instanceof Error ? cause.message : String(cause)));
-    } finally {
-      setVerifying(false);
+      if (seq !== actionSeq) return;
+      setAction({
+        kind: "error",
+        message: plainErrorMessage(cause instanceof Error ? cause.message : String(cause)),
+        lastResult,
+      });
     }
   };
 
   const submitSave = async (event?: Event) => {
     event?.preventDefault();
-    if (!name().trim() || saving()) return;
-    setSaving(true);
-    setError("");
+    if (!form.name.trim() || saving()) return;
+    const seq = ++actionSeq;
+    const lastResult = verifyResult();
+    setAction({ kind: "saving", lastResult });
     try {
+      const current = snapshot(form);
       const payload = buildDeployTargetSavePayload({
         initialId: initial?.id,
-        name: name(),
-        provider: provider(),
-        environment: environment(),
-        authMode: authMode(),
-        creds: creds(),
-        region: region(),
-        verifyResult: verifyResult(),
-        secretRows: advanced.secretRows(),
-        removedSecretKeys: advanced.removedSecretKeys(),
-        stackConfigRows: advanced.stackConfigRows(),
-        workingDir: advanced.workingDir(),
-        stackName: advanced.stackName(),
-        stateBackendUrl: advanced.stateBackendUrl(),
-        externalSecretRefs: advanced.externalSecretRefs(),
+        name: current.name,
+        provider: current.provider,
+        environment: current.environment,
+        authMode: current.authMode,
+        creds: current.creds,
+        region: current.region,
+        verifyResult: lastResult,
+        secretRows: current.secretRows,
+        removedSecretKeys: current.removedSecretKeys,
+        stackConfigRows: current.stackConfigRows,
+        workingDir: current.workingDir,
+        stackName: current.stackName,
+        stateBackendUrl: current.stateBackendUrl,
+        externalSecretRefs: current.externalSecretRefs,
       });
       await serverCall(saveProjectDeployTarget({ data: [props.projectID, payload] }));
-      setSaving(false);
+      if (seq === actionSeq) {
+        setAction(lastResult ? { kind: "verified", result: lastResult } : { kind: "idle" });
+      }
       await props.onSaved();
       props.onClose();
     } catch (cause) {
-      setError(plainErrorMessage(cause instanceof Error ? cause.message : String(cause)));
-    } finally {
-      setSaving(false);
+      if (seq !== actionSeq) return;
+      setAction({
+        kind: "error",
+        message: plainErrorMessage(cause instanceof Error ? cause.message : String(cause)),
+        lastResult,
+      });
     }
   };
 
   return {
-    step,
-    setStep,
-    editTab,
-    setEditTab,
-    setupOpen,
-    setSetupOpen,
-    provider,
-    environment,
-    setEnvironment,
-    name,
-    setName,
-    setNameTouched,
-    region,
-    setRegion,
-    authMode,
-    setAuthMode,
-    creds,
+    step: () => form.step,
+    setStep: setField("step"),
+    editTab: () => form.editTab,
+    setEditTab: setField("editTab"),
+    setupOpen: () => form.setupOpen,
+    setSetupOpen: setField("setupOpen"),
+    provider: () => form.provider,
+    environment: () => form.environment,
+    setEnvironment: setField("environment"),
+    name: () => form.name,
+    setName: setField("name"),
+    setNameTouched: setField("nameTouched"),
+    region: () => form.region,
+    setRegion: setField("region"),
+    authMode: () => form.authMode,
+    setAuthMode: setField("authMode"),
+    creds: () => form.creds,
+    action,
     verifying,
     verifyResult,
     saving,
@@ -421,22 +504,30 @@ export function createTargetWizardState(props: WizardInitProps) {
     providerLabel,
     isEditing: () => Boolean(props.editingTarget),
     updateCred: <K extends keyof CredentialFieldsState>(key: K, value: string) =>
-      setCreds((prev) => ({ ...prev, [key]: value })),
+      setForm((draft) => {
+        draft.creds[key] = value;
+      }),
     advanced,
     selectProvider(next: DeployTargetProvider) {
-      setProvider(next);
-      setAuthMode(defaultAuthFor(next, props.oidcPublicHttpsReady));
-      setRegion(regionPresetsFor(next)[0]?.value ?? "");
-      if (!nameTouched()) setName(suggestedTargetName(next, environment()));
-      setVerifyResult(null);
-      setError("");
+      actionSeq++;
+      setForm((draft) => {
+        draft.provider = next;
+        draft.authMode = defaultAuthFor(next, props.oidcPublicHttpsReady);
+        draft.region = regionPresetsFor(next)[0]?.value ?? "";
+        if (!draft.nameTouched) draft.name = suggestedTargetName(next, draft.environment);
+      });
+      setAction({ kind: "idle" });
     },
     selectEnvironment(next: DeployTargetEnvironment) {
-      setEnvironment(next);
-      if (!nameTouched()) setName(suggestedTargetName(provider(), next));
+      setForm((draft) => {
+        draft.environment = next;
+        if (!draft.nameTouched) draft.name = suggestedTargetName(draft.provider, next);
+      });
     },
     goToStep(next: 1 | 2 | 3) {
-      setStep(next);
+      setForm((draft) => {
+        draft.step = next;
+      });
       if (next === 3 && hasEnteredCredentials()) void runVerification();
     },
     runVerification,

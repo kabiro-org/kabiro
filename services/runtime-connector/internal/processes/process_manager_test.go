@@ -98,7 +98,6 @@ func TestProcessStopIdleLifecycle(t *testing.T) {
 		{"failed unsupervised App", "failed", "app", false},
 		{"failed supervised App", "failed", "app", true},
 		{"failed non-App", "failed", "agent", true},
-		{"starting", "starting", "app", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			a := validAssignment()
@@ -108,17 +107,8 @@ func TestProcessStopIdleLifecycle(t *testing.T) {
 			p := mgr.processes[tc.process]
 			p.state, p.generation, p.done = tc.state, 7, make(chan struct{})
 			done := p.done
-			if tc.state != "starting" {
-				close(done)
-			}
-			err := mgr.Stop(tc.process)
-			if tc.state == "starting" {
-				if err == nil || err.Error() != "process is not running" {
-					t.Fatalf("Stop during start returned %v", err)
-				}
-			} else {
-				must(t, err)
-			}
+			close(done)
+			must(t, mgr.Stop(tc.process))
 			wantGen := uint64(7)
 			if tc.state == "failed" && tc.supervising && isAppProcess(tc.process) {
 				wantGen++
@@ -133,49 +123,89 @@ func TestProcessStopIdleLifecycle(t *testing.T) {
 	}
 }
 
-func TestProcessStopDuringStartKeepsGeneration(t *testing.T) {
+func TestProcessStopDuringStartCancelsInFlightStart(t *testing.T) {
+	dir := t.TempDir()
+	marker := filepath.Join(dir, "spawned")
 	a := validAssignment()
-	a.WorkspaceFolder = t.TempDir()
-	a.Processes = []protocol.Process{{Name: "app", Command: []string{"sh", "-c", "sleep 30"}}}
+	a.WorkspaceFolder = dir
+	a.Processes = []protocol.Process{{Name: "app", Command: []string{"sh", "-c", "touch " + marker + "; sleep 30"}}}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	starting, release := make(chan struct{}), make(chan struct{})
-	var releaseOnce sync.Once
+
+	starting, stopping, release := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	var startingOnce, stoppingOnce, releaseOnce sync.Once
 	releaseStart := func() { releaseOnce.Do(func() { close(release) }) }
 	defer releaseStart()
+
 	mgr := NewManager(ctx, a, processTestWriter(func(data []byte) (int, error) {
-		if string(data) == "KABIRO_PROCESS_STATE app starting\n" {
-			close(starting)
-			<-release
+		switch string(data) {
+		case "KABIRO_PROCESS_STATE app starting\n":
+			startingOnce.Do(func() {
+				close(starting)
+				<-release
+			})
+		case "KABIRO_PROCESS_STATE app stopping\n":
+			stoppingOnce.Do(func() { close(stopping) })
 		}
 		return len(data), nil
 	}))
 	defer mgr.StopAll()
+
 	started := make(chan error, 1)
 	go func() { started <- mgr.Start("app") }()
 	awaitProcessTestSignal(t, starting)
+
 	mgr.mutex.Lock()
 	p := mgr.processes["app"]
 	gen, done := p.generation, p.done
 	mgr.mutex.Unlock()
-	if err := mgr.Stop("app"); err == nil || err.Error() != "process is not running" {
-		t.Fatalf("Stop during start returned %v", err)
+
+	stopped := make(chan error, 1)
+	go func() { stopped <- mgr.Stop("app") }()
+	// Stop marks the process stopping before emitting state, while Start holds outputMu
+	// inside the paused starting write. Wait for the state transition, then release Start.
+	for deadline := time.Now().Add(5 * time.Second); ; {
+		if state, _, _ := mgr.State("app"); state == "stopping" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("Stop did not mark in-flight start as stopping")
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
-	mgr.mutex.Lock()
-	unchanged := p.generation == gen && p.done == done && !p.intentionalStop
-	mgr.mutex.Unlock()
-	if !unchanged {
-		t.Fatal("Stop invalidated the in-progress start")
-	}
+
 	releaseStart()
+	awaitProcessTestSignal(t, stopping)
+
 	select {
-	case err := <-started:
+	case err := <-stopped:
 		must(t, err)
 	case <-time.After(5 * time.Second):
-		t.Fatal("start did not complete")
+		t.Fatal("Stop during start did not return")
 	}
-	must(t, mgr.Stop("app"))
+	select {
+	case err := <-started:
+		if err == nil {
+			t.Fatal("cancelled Start unexpectedly succeeded")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("cancelled Start did not return")
+	}
 	awaitProcessTestSignal(t, done)
+
+	mgr.mutex.Lock()
+	ok := p.state == "stopped" && p.generation == gen && p.command == nil && p.startCancel == nil && !p.stopRequested
+	mgr.mutex.Unlock()
+	if !ok {
+		t.Fatalf("unexpected process state after cancelling start: %+v", p)
+	}
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatalf("cancelled start still spawned process: %v", err)
+	}
+
+	// A subsequent start and stop on the same process must still work cleanly.
+	must(t, mgr.Start("app"))
+	must(t, mgr.Stop("app"))
 }
 
 func TestProcessStopWaitsForItsOriginalGeneration(t *testing.T) {
@@ -219,13 +249,32 @@ func TestProcessStopWaitsForItsOriginalGeneration(t *testing.T) {
 	if state != "stopped" || restarts != 0 {
 		t.Fatalf("intentional Stop became a crash: state=%s restarts=%d", state, restarts)
 	}
-	must(t, mgr.Start("app"))
+	restarted := make(chan error, 1)
+	go func() { restarted <- mgr.Start("app") }()
+	for deadline := time.Now().Add(5 * time.Second); ; {
+		mgr.mutex.Lock()
+		advanced := p.generation == gen+1 && p.done != done
+		mgr.mutex.Unlock()
+		if advanced {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("replacement Start did not advance generation")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
 	releaseStop()
 	select {
 	case err := <-stopped:
 		must(t, err)
 	case <-time.After(5 * time.Second):
 		t.Fatal("Stop waited on the replacement generation")
+	}
+	select {
+	case err := <-restarted:
+		must(t, err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("replacement Start did not return")
 	}
 	mgr.mutex.Lock()
 	ok := p.state == "running" && p.generation == gen+1 && p.command != cmd && p.done != done
@@ -313,6 +362,39 @@ func TestProcessOutputKeepsItsProcessIdentity(t *testing.T) {
 	must(t, err)
 	if want := "KABIRO_PROCESS_OUTPUT app " + base64.StdEncoding.EncodeToString(content) + "\n"; out.String() != want {
 		t.Fatalf("unexpected process output: %q", out.String())
+	}
+}
+
+func TestProcessOutputSerializedAcrossConcurrentWriters(t *testing.T) {
+	var out bytes.Buffer
+	a := validAssignment()
+	a.Processes = []protocol.Process{{Name: "app"}, {Name: "agent"}}
+	mgr := NewManager(context.Background(), a, &out)
+	var wg sync.WaitGroup
+	for _, name := range []string{"app", "agent"} {
+		wg.Add(2)
+		go func(proc string) {
+			defer wg.Done()
+			for range 100 {
+				mgr.emitState(proc)
+			}
+		}(name)
+		go func(proc string) {
+			defer wg.Done()
+			for range 100 {
+				must(t, mgr.WriteOutput(proc, []byte("chunk\n")))
+			}
+		}(name)
+	}
+	wg.Wait()
+	lines := strings.Split(strings.TrimSuffix(out.String(), "\n"), "\n")
+	if len(lines) != 400 {
+		t.Fatalf("expected 400 complete lines, got %d", len(lines))
+	}
+	for i, line := range lines {
+		if !strings.HasPrefix(line, "KABIRO_PROCESS_STATE ") && !strings.HasPrefix(line, "KABIRO_PROCESS_OUTPUT ") {
+			t.Fatalf("interleaved output line %d: %q", i, line)
+		}
 	}
 }
 
@@ -436,7 +518,7 @@ func TestProcessRestartBoundAndStableRunReset(t *testing.T) {
 		attempts int
 		message  string
 	}{
-		{"exhausted", time.Second, maximumAppRestarts + 1, "Kabiro stopped restarting this App after repeated failures."},
+		{"exhausted", time.Second, maximumAppRestarts + 1, "Kabiro stopped restarting this App after repeated failures. Restart the runtime to retry."},
 		{"stable run resets bound", time.Minute, 1, "Kabiro restarts it in 2 seconds (attempt 1 of 5)."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -8,7 +8,6 @@ import {
   isNotNull,
   isNull,
   ne,
-  notExists,
   or,
   sql as query,
 } from "drizzle-orm";
@@ -18,10 +17,7 @@ import {
   agentTurn,
   auditEvent,
   candidateReview,
-  changeCommitOperation,
   change as changeTable,
-  deliveryApproval,
-  operation as operationTable,
   project,
   runtimeAttempt,
   ticket,
@@ -29,13 +25,13 @@ import {
 } from "#db/schema";
 import { candidateReviewResultInput } from "#domain/review";
 import { forgeRepositoryFromURL } from "#forge/repository";
-import { createAccessController } from "../../platform/access/api";
-import { projectAuthorityIn, projectDevelopmentAuthorityIn } from "../../platform/access/authority";
-import { lockChangeWriterIn } from "../../platform/access/change-writer";
 import { submittedCandidate } from "../../agents/agent/api";
-import { CommandError } from "../../shared/command-error";
 import { monitoringCandidate } from "../../integrations/monitoring/api";
 import { monitoringChangeAuthorityIn } from "../../integrations/monitoring/authority";
+import { createAccessController } from "../../platform/access/api";
+import { projectAuthorityIn, projectDevelopmentAuthorityIn } from "../../platform/access/authority";
+import { lockChangeIn } from "../../platform/access/workspace";
+import { CommandError } from "../../shared/command-error";
 import {
   type AgentController,
   type Database,
@@ -48,8 +44,6 @@ import {
   hasActiveAgentTurn,
   hasOpenReviewThread,
   readDeliveryChange,
-  recordPolicyCommand,
-  replayPolicyCommand,
 } from "./controller-projection";
 
 type ApprovalTx = ReturnType<typeof drizzleTransaction>;
@@ -235,26 +229,14 @@ export async function resumeDeliveryChecks(
   database: Database,
   changeID: string,
   userID: string,
-  commandID: string,
+  _commandID: string,
   verificationID: string,
   stopID: string,
 ) {
   await database.client.begin(async (sql) => {
-    const writer = await lockChangeWriterIn(sql, changeID);
-    await projectDevelopmentAuthorityIn(sql, userID, writer.projectID);
-    const input = { changeID, verificationID, stopID };
-    const scope = `checks-resume:${changeID}`;
+    const locked = await lockChangeIn(sql, changeID);
+    await projectDevelopmentAuthorityIn(sql, userID, locked.projectID);
     const tx = drizzleTransaction(sql);
-    if (
-      await replayPolicyCommand(tx, {
-        commandID,
-        scope,
-        userID,
-        input,
-        conflictMessage: "Checks resume changed target",
-      })
-    )
-      return;
     const [candidate] = await sql<
       { state: string | null; stopping: boolean; stopID: string | null; submitted: boolean }[]
     >`
@@ -262,16 +244,12 @@ export async function resumeDeliveryChecks(
         ${submittedCandidate(sql)} AS submitted
       FROM kabiro.verification verification
       JOIN kabiro.change change ON change.id=verification.change_id
-      JOIN LATERAL (
-        SELECT id,commit_sha FROM kabiro.change_commit_operation
-        WHERE change_id=change.id AND state='succeeded' ORDER BY sequence DESC LIMIT 1
-      ) commit ON commit.commit_sha=verification.commit_sha
+        AND change.head_sha=verification.commit_sha
       WHERE verification.id=${verificationID} AND change.id=${changeID}
         AND change.session_state IS NOT NULL
         AND verification.state<>'cancelled' AND change.state='active'`;
     if (
-      !writer.available ||
-      !["agent", "unassigned"].includes(writer.state) ||
+      !locked.available ||
       !candidate?.submitted ||
       candidate.state !== "stopped" ||
       candidate.stopping ||
@@ -291,7 +269,6 @@ export async function resumeDeliveryChecks(
         sessionUpdatedAt: query`now()`,
       })
       .where(eq(changeTable.id, changeID));
-    await recordPolicyCommand(tx, { commandID, scope, userID, input, result: {} });
   });
 }
 
@@ -306,36 +283,18 @@ export async function retryCandidateReview(
   if (!agent.review)
     throw new CommandError("unavailable", "Independent candidate review is not configured");
   await database.client.begin(async (sql) => {
-    await lockChangeWriterIn(sql, changeID);
+    await lockChangeIn(sql, changeID);
     const tx = drizzleTransaction(sql);
-    const commit = tx
-      .select({
-        sha: changeCommitOperation.commitSha,
-        base: query<string | null>`${changeCommitOperation.meta}->>'integrationBaseSha'`.as(
-          "commit_base_sha",
-        ),
-      })
-      .from(changeCommitOperation)
-      .where(
-        and(
-          eq(changeCommitOperation.changeId, changeTable.id),
-          eq(changeCommitOperation.state, "succeeded"),
-        ),
-      )
-      .orderBy(desc(changeCommitOperation.sequence))
-      .limit(1)
-      .as("commit");
     const [change] = await tx
       .select({
         projectID: changeTable.projectId,
-        base: query<string>`COALESCE(${commit.base},${changeTable.baseSha})`,
+        base: query<string>`COALESCE(${changeTable.integrationBaseSha}, ${changeTable.baseSha})`,
         state: changeTable.state,
         runtimeState: runtimeAttempt.state,
-        sha: commit.sha,
+        sha: changeTable.headSha,
       })
       .from(changeTable)
       .leftJoin(runtimeAttempt, eq(runtimeAttempt.id, changeTable.runtimeAttemptId))
-      .leftJoinLateral(commit, query`true`)
       .where(eq(changeTable.id, changeID));
     if (!change) throw new CommandError("not-found", "Change not found");
     await projectAuthorityIn(sql, userID, change.projectID);
@@ -457,19 +416,7 @@ async function verifyDelegatedDeliveryIn(
         and(eq(agentTurn.changeId, changeID), query`${agentTurn.input}->>'kind'='change-prompt'`),
       )
       .limit(1);
-    const [writer] = await tx
-      .select({ changeId: changeTable.id })
-      .from(changeTable)
-      .where(
-        and(
-          eq(changeTable.id, changeID),
-          or(
-            inArray(changeTable.writerState, ["human", "handoff"]),
-            isNotNull(changeTable.writerUserId),
-          ),
-        ),
-      );
-    if (human || writer)
+    if (human)
       throw new CommandError(
         "conflict",
         "A human took over this Change. Automatic Delivery is disabled.",
@@ -506,20 +453,9 @@ async function verifyChangeReadyForDeliveryIn(
     throw new CommandError("conflict", "Resolve the open review Threads before Delivery.");
   const work = await hasActiveAgentTurn(tx, changeID);
   const [session] = await tx
-    .select({ state: changeTable.sessionState })
+    .select({ state: changeTable.sessionState, headSha: changeTable.headSha })
     .from(changeTable)
     .where(eq(changeTable.id, changeID));
-  const [commit] = await tx
-    .select({ sha: changeCommitOperation.commitSha })
-    .from(changeCommitOperation)
-    .where(
-      and(
-        eq(changeCommitOperation.changeId, changeID),
-        eq(changeCommitOperation.state, "succeeded"),
-      ),
-    )
-    .orderBy(desc(changeCommitOperation.sequence))
-    .limit(1);
   const [review] = await transaction`
     SELECT review.id FROM kabiro.candidate_review review
     JOIN kabiro.verification verification ON verification.id=review.verification_id
@@ -534,7 +470,7 @@ async function verifyChangeReadyForDeliveryIn(
     current?.state !== "active" ||
     work ||
     (session?.state !== null && session?.state !== undefined && session.state !== "committed") ||
-    commit?.sha !== verification.commitSHA ||
+    session?.headSha !== verification.commitSHA ||
     !review
   )
     throw new CommandError(
@@ -643,8 +579,12 @@ export async function approveDelivery(
     // snapshot cannot authorize Requirements committed while it waited.
     const lockedChange = alias(changeTable, "change");
     const lockedTicket = alias(ticket, "ticket");
-    await tx
-      .select({ id: lockedChange.id })
+    const [lockedRow] = await tx
+      .select({
+        id: lockedChange.id,
+        deliveryApprovals: lockedChange.deliveryApprovals,
+        merge: query<{ state?: string; approvalId?: string } | null>`${lockedChange.meta}->'merge'`,
+      })
       .from(lockedChange)
       .innerJoin(lockedTicket, eq(lockedTicket.id, lockedChange.ticketId))
       .where(eq(lockedChange.id, changeID))
@@ -660,19 +600,31 @@ export async function approveDelivery(
       verification,
       allowHumanIncomplete,
     });
-    await tx
-      .insert(deliveryApproval)
-      .values({
-        id: approvalID,
-        changeId: changeID,
-        verificationId: verification.id,
-        commitSha: verification.commitSHA,
-        approvedBy: userID,
-        candidateReviewId: verification.reviewID,
-        monitoringIncidentId: monitoringIncidentID ?? null,
-        monitoringPolicyId: delegated?.policyId ?? null,
-      })
-      .onConflictDoNothing();
+    const currentApprovals = lockedRow?.deliveryApprovals ?? [];
+    const policyId = delegated?.policyId ?? null;
+    const existingApproval = currentApprovals.find(
+      (a) =>
+        a.verificationId === verification.id &&
+        a.candidateReviewId === verification.reviewID &&
+        a.approvedBy === userID &&
+        a.monitoringPolicyId === policyId,
+    );
+    const effectiveApprovalID = existingApproval?.id ?? approvalID;
+    const nextApprovals = existingApproval
+      ? currentApprovals
+      : [
+          ...currentApprovals,
+          {
+            id: approvalID,
+            verificationId: verification.id,
+            commitSha: verification.commitSHA,
+            approvedBy: userID,
+            approvedAt: new Date().toISOString(),
+            candidateReviewId: verification.reviewID,
+            monitoringIncidentId: monitoringIncidentID ?? null,
+            monitoringPolicyId: policyId,
+          },
+        ];
     if (delegated && candidateDigest)
       await tx.insert(auditEvent).values({
         id: crypto.randomUUID(),
@@ -687,67 +639,36 @@ export async function approveDelivery(
           commitSha: verification.commitSHA,
         },
       });
-    await tx
-      .insert(operationTable)
-      .select(
-        tx
-          .select({
-            id: query<string>`${mergeID}::uuid`.as("id"),
-            kind: query<string>`'delivery.merge'::text`.as("kind"),
-            scopeType: query<string>`'change'::text`.as("scope_type"),
-            scopeId: query<string>`${changeID}::text`.as("scope_id"),
-            idempotencyKey:
-              query<string>`${`delivery.merge:change:${changeID}:merge:`} || ${deliveryApproval.id}::text`.as(
-                "idempotency_key",
-              ),
-            activeKey: query<string>`${`delivery.merge:${changeID}`}::text`.as("active_key"),
-            state: query<string>`'pending'::text`.as("state"),
-            payload: query<Record<string, unknown>>`jsonb_build_object(
-              'changeId', ${changeID}::text,
-              'commitSha', ${verification.commitSHA}::text,
-              'baseSha', ${change.baseSHA}::text,
-              'pullRequestNumber', ${pullRequest.number}::bigint,
-              'approvalId', ${deliveryApproval.id}::text
-            )`.as("payload"),
-            result: query<null>`NULL::jsonb`.as("result"),
-            error: query<null>`NULL::text`.as("error"),
-            createdBy: query<string>`${userID}::uuid`.as("created_by"),
-            leaseOwner: query<null>`NULL::text`.as("lease_owner"),
-            leaseExpiresAt: query<null>`NULL::timestamptz`.as("lease_expires_at"),
-            createdAt: query<Date>`now()`.as("created_at"),
-            updatedAt: query<Date>`now()`.as("updated_at"),
-            completedAt: query<null>`NULL::timestamptz`.as("completed_at"),
-          })
-          .from(deliveryApproval)
-          .where(
-            and(
-              eq(deliveryApproval.verificationId, verification.id),
-              eq(deliveryApproval.candidateReviewId, verification.reviewID),
-              eq(deliveryApproval.approvedBy, userID),
-              query`${deliveryApproval.monitoringPolicyId} IS NOT DISTINCT FROM ${delegated?.policyId ?? null}::uuid`,
-              notExists(
-                tx
-                  .select({ id: operationTable.id })
-                  .from(operationTable)
-                  .where(
-                    and(
-                      eq(operationTable.kind, "delivery.merge"),
-                      eq(operationTable.scopeType, "change"),
-                      eq(operationTable.scopeId, changeID),
-                      eq(operationTable.state, "succeeded"),
-                    ),
-                  ),
-              ),
-            ),
-          ),
-      )
-      .onConflictDoNothing();
+    const currentMerge = lockedRow?.merge ?? null;
+    const shouldCreateMerge =
+      !currentMerge ||
+      (currentMerge.state === "failed" && currentMerge.approvalId !== effectiveApprovalID);
     await tx
       .update(changeTable)
       .set({
         state: "delivering",
         failure: null,
         version: query`${changeTable.version}+1`,
+        ...(existingApproval ? {} : { deliveryApprovals: nextApprovals }),
+        ...(shouldCreateMerge
+          ? {
+              meta: query`${changeTable.meta} || jsonb_build_object(
+                'merge',
+                ${JSON.stringify({
+                  id: mergeID,
+                  state: "pending",
+                  approvalId: effectiveApprovalID,
+                  commitSha: verification.commitSHA,
+                  baseSha: change.baseSHA,
+                  pullRequestNumber: pullRequest.number,
+                  mergeSha: null,
+                  error: null,
+                  createdBy: userID,
+                  completedAt: null,
+                })}::jsonb || jsonb_build_object('createdAt', now()::text, 'updatedAt', now()::text)
+              )`,
+            }
+          : {}),
       })
       .where(and(eq(changeTable.id, changeID), eq(changeTable.state, "active")));
   });

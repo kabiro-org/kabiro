@@ -84,6 +84,7 @@ test(
         },
       };
       const prefix = `/__kabiro/workspaces/${source.id}/runtime`;
+      const writerPath = `/__kabiro/workspaces/${source.id}/writer`;
       const call = (path: string, method = "GET") =>
         runtime.route(path, new Request("http://editor.invalid/", { method }), auth);
       expect(await (await call(prefix))?.json()).toEqual({
@@ -93,17 +94,34 @@ test(
         state: "ready",
         failure: null,
       });
+      expect(await (await call(writerPath))?.json()).toEqual({
+        state: "human",
+        canWrite: true,
+        yours: true,
+      });
+      expect((await call(writerPath, "POST"))?.status).toBe(405);
+      expect(await call(`${writerPath}/activity`, "POST")).toBeUndefined();
+      expect(await call(`${writerPath}/release`, "POST")).toBeUndefined();
+      expect(await call(`${writerPath}/idle-takeover`, "POST")).toBeUndefined();
       expect(starts).toBe(0);
       const terminal = `${prefix}/${owned.attemptID}/terminal/terminal-a`;
       const language = `${prefix}/${owned.attemptID}/language/typescript`;
-      await expect(runtime.socketData(language, auth)).rejects.toThrow("observation-only");
-      await expect(runtime.socketData(terminal, auth)).rejects.toThrow("observation-only");
+      const activeTurnID = uid();
+      await sql`INSERT INTO kabiro.agent_turn(id,command_id,project_id,ticket_id,change_id,state,input,authority,created_by)
+        VALUES(${activeTurnID},${uid()},${owned.projectID},${owned.ticketID},${owned.changeID},'pending','{"kind":"change-prompt"}'::jsonb,'{"mode":"build"}'::jsonb,${owned.userID})`;
+      expect(await (await call(writerPath))?.json()).toEqual({
+        state: "agent",
+        canWrite: false,
+        yours: false,
+      });
+      await expect(runtime.socketData(language, auth)).rejects.toThrow("Coding agent is working");
+      await expect(runtime.socketData(terminal, auth)).rejects.toThrow("Coding agent is working");
       await expect(
         call(`${prefix}/${owned.attemptID}/processes/app/restart`, "POST"),
-      ).rejects.toThrow("observation-only");
-      await expect(call(`${prefix}/activity`, "POST")).rejects.toThrow("observation-only");
+      ).rejects.toThrow("Coding agent is working");
+      await expect(call(`${prefix}/activity`, "POST")).rejects.toThrow("Coding agent is working");
       expect(actions).toHaveLength(0);
-      await sql`UPDATE kabiro.change SET writer_state='human',writer_user_id=${owned.userID} WHERE id=${owned.changeID}`;
+      await sql`DELETE FROM kabiro.agent_turn WHERE id=${activeTurnID}`;
       expect((await call(`${prefix}/activity`, "POST"))?.status).toBe(204);
       expect(await call(`${prefix}/start-fresh`, "POST")).toBeUndefined();
       expect(await call(`${prefix}/start-fresh`, "GET")).toBeUndefined();
@@ -178,6 +196,13 @@ test(
         runtime.socketData(terminal.replace(owned.attemptID, replacement), auth),
       ).rejects.toThrow("not connected");
       expect(starts).toBe(1);
+      await sql`UPDATE kabiro.change SET state='cancelled',cancelled_at=now() WHERE id=${owned.changeID}`;
+      expect(await (await call(writerPath))?.json()).toEqual({
+        state: "unavailable",
+        canWrite: false,
+        yours: false,
+      });
+      await sql`UPDATE kabiro.change SET state='active',cancelled_at=NULL WHERE id=${owned.changeID}`;
       await sql`UPDATE kabiro.project_membership SET role='product-contributor' WHERE project_id=${owned.projectID} AND user_id=${owned.userID}`;
       await expect(call(prefix)).rejects.toThrow("Developer access required");
       await expect(call(`${prefix}/ensure`, "POST")).rejects.toThrow("Developer access required");
@@ -211,7 +236,6 @@ test(
         },
         { mode: "build", modelId: "owned-no-inference", requirementRevisionId: owned.revisionID },
       );
-      await sql`UPDATE kabiro.change SET writer_state='human',writer_user_id=${owned.userID} WHERE id=${owned.changeID}`;
       const stoppedRuntime: string[] = [];
       const stoppedAgent: string[] = [];
       let loseForgeReply = false;

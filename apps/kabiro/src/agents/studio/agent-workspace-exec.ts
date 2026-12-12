@@ -1,4 +1,4 @@
-import { and, desc, eq, isNull } from "drizzle-orm";
+import { and, desc, eq, isNull, ne, or } from "drizzle-orm";
 import type { createDatabase } from "#db/client";
 import { developmentWorkspace, runtimeAttempt } from "#db/schema";
 import type { ProjectAgentChatMessage, ProjectAgentRunStep } from "#domain/project-agents";
@@ -348,6 +348,7 @@ export async function findAwakeWorkspaceID(
   const rows = await database.db
     .select({
       workspaceId: developmentWorkspace.id,
+      kind: developmentWorkspace.kind,
       ownerUserId: developmentWorkspace.ownerUserId,
       attemptId: runtimeAttempt.id,
     })
@@ -360,11 +361,20 @@ export async function findAwakeWorkspaceID(
         isNull(runtimeAttempt.stopIntendedAt),
       ),
     )
-    .where(eq(developmentWorkspace.projectId, projectID))
+    .where(
+      and(
+        eq(developmentWorkspace.projectId, projectID),
+        or(ne(developmentWorkspace.kind, "personal"), eq(developmentWorkspace.ownerUserId, userID)),
+      ),
+    )
     .orderBy(desc(runtimeAttempt.generation))
     .limit(12);
 
-  const connected = rows.filter((row) => runtimeHub.connected(row.attemptId));
+  const connected = rows.filter(
+    (row) =>
+      (row.kind !== "personal" || row.ownerUserId === userID) &&
+      runtimeHub.connected(row.attemptId),
+  );
   return (
     connected.find((row) => row.ownerUserId === userID)?.workspaceId ??
     connected[0]?.workspaceId ??

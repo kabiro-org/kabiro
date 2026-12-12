@@ -116,10 +116,15 @@ for (const touch of [false, true]) {
           }
         });
         const generationId = crypto.randomUUID();
+        const nowIso = new Date().toISOString();
         await database.client`
-          INSERT INTO kabiro.operation(id,kind,scope_type,scope_id,idempotency_key,active_key,state,created_by,completed_at,payload)
-          VALUES(${generationId},'knowledge.generation','project',${projectId},${`knowledge.generation:${generationId}`},NULL,'succeeded',${admin.id},now(),
-            ${JSON.stringify({ id: generationId, projectId, sourceCommitSha: commit, pageCount: null, conflictCount: null, failure: null, createdBy: admin.id, modelId: null, attemptId: null, modelConnectionId: null, modelConnectionVersion: null, progress: null })}::jsonb)
+          UPDATE kabiro.project
+          SET knowledge_state = jsonb_build_object(
+            'generations', jsonb_build_array(
+              ${JSON.stringify({ id: generationId, projectId, state: "succeeded", sourceCommitSha: commit, pageCount: null, conflictCount: null, failure: null, createdBy: admin.id, modelId: null, attemptId: null, modelConnectionId: null, modelConnectionVersion: null, progress: null, createdAt: nowIso, updatedAt: nowIso, completedAt: nowIso })}::jsonb
+            )
+          )
+          WHERE id = ${projectId}
         `;
         await mockKabiroFunctions(page, {
           knowledge: {

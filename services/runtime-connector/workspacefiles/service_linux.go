@@ -21,20 +21,16 @@ type Access struct {
 	ServiceID   string `json:"serviceId"`
 	Epoch       uint64 `json:"epoch"`
 	Token       string `json:"token"`
-	WriterEpoch uint64 `json:"writerEpoch,omitempty"`
-	ReadOnly    bool   `json:"readOnly,omitempty"`
 }
 
 type Service struct {
-	source      *Source
-	access      Access
-	ctx         context.Context
-	revoke      context.CancelFunc
-	life        sync.RWMutex
-	active      bool
-	writes      sync.Mutex
-	writerEpoch uint64
-	writable    bool
+	source *Source
+	access Access
+	ctx    context.Context
+	revoke context.CancelFunc
+	life   sync.RWMutex
+	active bool
+	writes sync.Mutex
 }
 
 var sourceIdentity = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,63}$`)
@@ -45,9 +41,7 @@ func NewService(source *Source, access Access) (*Service, error) {
 		return nil, errors.New("invalid source service assignment")
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	return &Service{source: source, access: access, ctx: ctx, revoke: cancel, active: true,
-		writerEpoch: access.WriterEpoch,
-		writable:    access.WriterEpoch != 0 && !access.ReadOnly}, nil
+	return &Service{source: source, access: access, ctx: ctx, revoke: cancel, active: true}, nil
 }
 
 // Kabiro rechecks current human authority before forwarding each operation.
@@ -74,8 +68,6 @@ type sourceRequest struct {
 	Destination string  `json:"destination,omitempty"`
 	Overwrite   bool    `json:"overwrite,omitempty"`
 	Recursive   bool    `json:"recursive,omitempty"`
-	WriterEpoch uint64  `json:"writerEpoch,omitempty"`
-	Writable    bool    `json:"writable,omitempty"`
 }
 
 func (service *Service) ServeHTTP(response http.ResponseWriter, request *http.Request) {
@@ -115,31 +107,9 @@ func (service *Service) ServeHTTP(response http.ResponseWriter, request *http.Re
 		sourceError(response, http.StatusBadRequest, "Invalid source request")
 		return
 	}
-	mutation := operation == "write" || operation == "mkdir" || operation == "rename" || operation == "delete"
-	if mutation || operation == "fence" {
-		// Decode first. A timed-out upload cannot queue behind a fence then run
-		// with its previous writing authority. The epoch is checked under the
-		// same lock held until the filesystem operation has finished.
+	if operation == "write" || operation == "mkdir" || operation == "rename" || operation == "delete" {
 		service.writes.Lock()
 		defer service.writes.Unlock()
-		if operation == "fence" {
-			if input.WriterEpoch == 0 || input.WriterEpoch < service.writerEpoch ||
-				(input.WriterEpoch == service.writerEpoch && input.Writable != service.writable) {
-				sourceError(response, http.StatusConflict, "Source writer changed")
-				return
-			}
-			service.writerEpoch, service.writable = input.WriterEpoch, input.Writable
-			response.Header().Set("Content-Type", "application/json")
-			_ = json.NewEncoder(response).Encode(map[string]bool{"confirmed": true})
-			return
-		}
-		if service.writerEpoch != 0 || request.Header.Get("X-Kabiro-Writer-Epoch") != "" {
-			epoch, err := strconv.ParseUint(request.Header.Get("X-Kabiro-Writer-Epoch"), 10, 64)
-			if err != nil || epoch != service.writerEpoch || !service.writable {
-				sourceError(response, http.StatusConflict, "Source writer changed; keep your editor buffer")
-				return
-			}
-		}
 	}
 	var value any
 	var err error

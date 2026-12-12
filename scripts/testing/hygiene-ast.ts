@@ -106,7 +106,7 @@ export function findUnpooledCoordinationViolations(file: string, source: string)
   const clean = stripComments(source);
   if (/\.\s*coordination\s*\(\s*\)/.test(clean)) {
     return [
-      `unpooled database.coordination() call forbidden (use withAdvisoryLock, withTryAdvisoryLock, or withCoordinationConnection from #db/client): ${file}`,
+      `unpooled database.coordination() call forbidden in production code (use database.client transactions): ${file}`,
     ];
   }
   return [];

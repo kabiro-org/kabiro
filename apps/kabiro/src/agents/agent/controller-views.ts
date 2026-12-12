@@ -1,9 +1,8 @@
-import { and, desc, eq, sql as expression, gt, inArray, isNotNull, isNull } from "drizzle-orm";
+import { and, desc, eq, sql as expression, gt, inArray, isNotNull } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { drizzleTransaction } from "#db/client";
 import {
   agentTurn,
-  changeCommitOperation,
   change as changeTable,
   conversationContext,
   runtimeAttempt,
@@ -12,7 +11,6 @@ import {
 import type { RuntimeHub } from "../../coding/runtime/api";
 import { projectDevelopmentAuthorityIn } from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";
-import { earlierSubmissionUnchanged, noChangesToSubmit } from "./candidate";
 import type { AgentTodoItem } from "./contracts";
 import {
   type AgentActivity,
@@ -134,13 +132,6 @@ function buildSessionView(
   computeWait: ComputeWaitReason,
   transcriptArchive: Awaited<ReturnType<AgentSessionArchives["status"]>>,
   commitSHA: string | null,
-  pendingCommit:
-    | {
-        id: string;
-        state: "commit-intended" | "committed" | "push-intended";
-        lastError: string | null;
-      }
-    | undefined,
   messages: ReturnType<typeof projectMessages>,
   admittedMessages: ReturnType<typeof projectAdmittedMessages>,
   todos: AgentTodoItem[],
@@ -169,7 +160,6 @@ function buildSessionView(
     runtimeState: displayRuntimeState,
     lastError: sanitizeFailureMessage(rawError),
     commitSHA,
-    ...(pendingCommit ? { commitOperation: pendingCommit } : {}),
     messages: navigationMessages(messages, includeNavigation),
     ...(admittedMessages.length ? { admittedMessages } : {}),
     ...(todos.length ? { todos } : {}),
@@ -323,59 +313,28 @@ export function createAgentViews(deps: AgentViewsDeps) {
   }
 
   async function readSessionSnapshot(changeID: string, turn: TurnObservation) {
-    // Git settlement updates the operation and Session together. Capture them
-    // in one read snapshot so native history latency cannot split that outcome.
-    // Release the pooled connection before any native transcript request.
+    // Capture Session and turn commit summary in one read snapshot so native
+    // history latency cannot split that outcome. Release the pooled connection
+    // before any native transcript request.
     return database.client.begin("isolation level repeatable read read only", async (sql) => {
       const session = await readAgentRow(database, changeID, sql);
       const db = drizzleTransaction(sql);
-      const operations = await db
-        .select({ commitSHA: changeCommitOperation.commitSha })
-        .from(changeCommitOperation)
-        .where(
-          and(
-            eq(changeCommitOperation.changeId, changeID),
-            eq(changeCommitOperation.state, "succeeded"),
-          ),
-        )
-        .orderBy(desc(changeCommitOperation.sequence))
-        .limit(1);
-      const pendingCommits = await db
-        .select({
-          id: changeCommitOperation.id,
-          state: expression<
-            "commit-intended" | "committed" | "push-intended"
-          >`${changeCommitOperation.state}`,
-          lastError: expression<string | null>`${changeCommitOperation.meta}->>'lastError'`,
-        })
-        .from(changeCommitOperation)
-        .where(
-          and(
-            eq(changeCommitOperation.changeId, changeID),
-            eq(changeCommitOperation.source, "agent"),
-            inArray(changeCommitOperation.state, ["commit-intended", "committed", "push-intended"]),
-          ),
-        )
-        .limit(1);
       const [emptyCommit] =
         turn?.state === "completed"
           ? await db
-              .select({ summary: expression<string>`${changeCommitOperation.meta}->>'lastError'` })
-              .from(changeCommitOperation)
+              .select({
+                summary: expression<string | null>`${agentTurn.meta}->>'emptyCommitSummary'`,
+              })
+              .from(agentTurn)
               .where(
                 and(
-                  eq(changeCommitOperation.id, turn.id),
-                  eq(changeCommitOperation.changeId, changeID),
-                  eq(changeCommitOperation.state, "failed"),
-                  isNull(changeCommitOperation.commitSha),
-                  inArray(expression<string>`${changeCommitOperation.meta}->>'lastError'`, [
-                    noChangesToSubmit,
-                    noChangesToSubmit + earlierSubmissionUnchanged,
-                  ]),
+                  eq(agentTurn.id, turn.id),
+                  eq(agentTurn.changeId, changeID),
+                  expression`(${agentTurn.meta}->>'emptyCommitSummary') IS NOT NULL`,
                 ),
               )
           : [];
-      return { session, operations, pendingCommits, emptyCommit };
+      return { session, emptyCommit };
     });
   }
 
@@ -546,20 +505,16 @@ export function createAgentViews(deps: AgentViewsDeps) {
       turn?.state === "pending" || turn?.state === "dispatching" ? waitingReason : null;
     const intents = history ? await readHistoryIntents(changeID) : [];
     const admittedMessages = projectAdmittedMessages(intents);
-    const { session, operations, pendingCommits, emptyCommit } = await readSessionSnapshot(
-      changeID,
-      turn,
-    );
+    const { session, emptyCommit } = await readSessionSnapshot(changeID, turn);
     // Project only this exact Turn's empty commit, never a newer candidate's
     // diagnostic onto historical turns or back into immutable turn history.
-    if (turn && emptyCommit) turn.summary = emptyCommit.summary;
+    if (turn && emptyCommit?.summary) turn.summary = emptyCommit.summary;
     if (!session) {
       activity.bindActivity(changeID);
       return {
         state: turn ? (NO_SESSION_STATE[turn.state] ?? ("starting" as const)) : ("idle" as const),
         turn,
         lastError: sanitizeFailureMessage(turn?.summary),
-        commitOperation: undefined,
         messages: [],
         ...(admittedMessages.length ? { admittedMessages } : {}),
         messagesAvailable: true,
@@ -596,8 +551,7 @@ export function createAgentViews(deps: AgentViewsDeps) {
       hub.connected(activityAttemptID),
       computeWait,
       transcriptArchive,
-      operations[0]?.commitSHA ?? null,
-      pendingCommits[0],
+      session.headSHA,
       messages,
       admittedMessages,
       todos,

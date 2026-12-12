@@ -116,7 +116,6 @@ run(
       f.hub,
       { startPersisted: async () => null },
       browser,
-      f.writers,
     );
     const data = Buffer.alloc(100_003, 7);
     data.writeUInt32BE(0x1a45dfa3);
@@ -155,7 +154,10 @@ run(
         async () =>
           (
             await f.database.client<{ state: string }[]>`
-            SELECT state FROM kabiro.build_browser_session WHERE id=${grant.sessionID}`
+            SELECT session->>'state' AS state
+            FROM kabiro.runtime_attempt attempt
+            CROSS JOIN LATERAL jsonb_array_elements(attempt.browser_sessions) AS session
+            WHERE session->>'id'=${grant.sessionID}`
           )[0]?.state,
         (state) => state === "closed",
       );
@@ -338,9 +340,11 @@ run(
     ).toBe("unavailable");
     expect(
       (
-        await f.database.client<
-          { state: string }[]
-        >`SELECT state FROM kabiro.build_browser_session WHERE id=${grant.sessionID}`
+        await f.database.client<{ state: string }[]>`
+          SELECT session->>'state' AS state
+          FROM kabiro.runtime_attempt attempt
+          CROSS JOIN LATERAL jsonb_array_elements(attempt.browser_sessions) AS session
+          WHERE session->>'id'=${grant.sessionID}`
       )[0]?.state,
     ).toBe("active");
     await browser.finishTurnRecording(turn.id, turn.ownerToken);

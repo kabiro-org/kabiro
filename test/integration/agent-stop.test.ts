@@ -267,7 +267,7 @@ test.each([
         entered.resolve();
         await release.promise;
       });
-      const stopping = stopOf(owned, delayed).persist(owned.changeID, undefined, origin);
+      const stopping = stopOf(owned, delayed).persist(owned.changeID, origin);
       const expectedSummary =
         origin === "user"
           ? "Stopped by the user"
@@ -280,7 +280,6 @@ test.each([
         else {
           await observer.persist(
             owned.changeID,
-            undefined,
             concurrent === "automatic persistence" ? "authority-loss" : "user",
           );
         }

@@ -8,7 +8,7 @@ import { createConversationSelection } from "../../agents/orchestrator/selection
 import type { PersonalCodingSessionSummary } from "../../coding/workspace/contracts";
 import { createWorkspaceState } from "../../coding/workspace/state";
 import type { WorkspaceTab } from "../../shared/workspace-tabs";
-import { createAssistantPresentation } from "./assistant-presentation";
+import { createAssistantPresentation, resolveWorkerBroadcastState } from "./assistant-presentation";
 import {
   clearProvisionalUserMessage,
   createConversationState,
@@ -19,14 +19,17 @@ import {
   type ChatDock,
   type ChatTarget,
   clampSplitRatio,
+  countRuntimeContextChoices,
   type DesktopSpaceKind,
   desktopSpaceLabel,
   isSplitSwappable,
   planSplitDrop,
   popChatHistory,
   pushChatHistory,
+  type RuntimeContextOption,
   resolveDesktopSpace,
   resolvePersonalDraftOpen,
+  resolveSelectedRuntimeContext,
   resolveSplitLayout,
   resolveTimelineItemChapter,
   shouldSwapForLeftSlot,
@@ -387,6 +390,69 @@ describe("conversation-state and selection", () => {
       });
     },
   );
+
+  test("preserves cached threads and ready state across Orchestrator <-> Ticket switches", () => {
+    createRoot((dispose) => {
+      try {
+        const [project] = createSignal<string | undefined>("project-one");
+        const [ticket, setTicket] = createSignal<string | undefined>(undefined);
+        const selection = createConversationSelection("user-cache", project, ticket);
+        const state = createConversationState({
+          projectID: project,
+          ticketID: ticket,
+          selection,
+          onEntry() {},
+        });
+        const orchestratorView = {
+          id: "conv-orch",
+          projectId: "project-one",
+          ticketId: null,
+          space: "project",
+          contextId: "original",
+          entries: [],
+        } as unknown as ConversationView;
+        const ticketView = {
+          id: "conv-t1",
+          projectId: "project-one",
+          ticketId: "ticket-1",
+          space: "project",
+          contextId: "original",
+          entries: [],
+        } as unknown as ConversationView;
+
+        expect(untrack(() => selection.isReady())).toBe(false);
+        state.publish(orchestratorView);
+        flush();
+        expect(untrack(() => selection.isReady())).toBe(true);
+        expect(untrack(state.current)).toBe(orchestratorView);
+
+        // Switch to unvisited ticket -> not ready yet, current is undefined
+        setTicket("ticket-1");
+        flush();
+        expect(untrack(() => selection.isReady())).toBe(false);
+        expect(untrack(state.current)).toBeUndefined();
+
+        state.publish(ticketView);
+        flush();
+        expect(untrack(() => selection.isReady())).toBe(true);
+        expect(untrack(state.current)).toBe(ticketView);
+
+        // Switch back to Orchestrator -> 0ms instant hit from per-thread cache & still ready!
+        setTicket(undefined);
+        flush();
+        expect(untrack(() => selection.isReady())).toBe(true);
+        expect(untrack(state.current)).toBe(orchestratorView);
+
+        // Switch back to Ticket -> also 0ms instant hit from cache!
+        setTicket("ticket-1");
+        flush();
+        expect(untrack(() => selection.isReady())).toBe(true);
+        expect(untrack(state.current)).toBe(ticketView);
+      } finally {
+        dispose();
+      }
+    });
+  });
 });
 
 describe("desktop-space-state and workspace provider", () => {
@@ -842,6 +908,116 @@ describe("desktop-space-state and workspace provider", () => {
       expect(poppedEmpty.target).toEqual({ kind: "orchestrator" });
     },
   );
+
+  test.each([
+    [
+      "needs-reply stays waiting only while an open question exists and no later chat messages follow",
+      { ticketId: "t1", gate: "needs-reply" as const },
+      "ready",
+      [{ id: "question:q1", ticketId: "t1", target: "conversation" }],
+      false,
+      { resolved: false, showCta: true, tagKey: "desktop.statusNeedsYourReply" },
+    ],
+    [
+      "needs-reply marks answered once question is answered even if a requirement proposal remains",
+      { ticketId: "t1", gate: "needs-reply" as const },
+      "ready",
+      [{ id: "requirement:r1", ticketId: "t1", target: "conversation" }],
+      false,
+      { resolved: true, showCta: false, tagKey: "desktop.statusAnswered" },
+    ],
+    [
+      "needs-reply hides CTA when newer chat messages already follow",
+      { ticketId: "t1", gate: "needs-reply" as const },
+      "ready",
+      [{ id: "question:q1", ticketId: "t1", target: "conversation" }],
+      true,
+      { resolved: false, showCta: false, tagKey: "desktop.statusNeedsYourReply" },
+    ],
+    [
+      "ready-for-review resolves cleanly with no CTA once reviewed",
+      { ticketId: "t1", gate: "ready-for-review" as const },
+      "in-progress",
+      [],
+      false,
+      { resolved: true, showCta: false, tagKey: "desktop.statusReviewed" },
+    ],
+    [
+      "delivered is always resolved with no CTA",
+      { ticketId: "t1", gate: "delivered" as const },
+      "done",
+      [],
+      false,
+      { resolved: true, showCta: false, tagKey: "desktop.statusDelivered" },
+    ],
+  ])(
+    "resolveWorkerBroadcastState: %s",
+    (_name, payload, ticketState, needsYou, hasLaterMessages, expected) => {
+      expect(
+        resolveWorkerBroadcastState(payload, ticketState, needsYou, hasLaterMessages),
+      ).toMatchObject(expected);
+    },
+  );
+
+  const twoLevelOptions: RuntimeContextOption[] = [
+    {
+      id: "env:staging",
+      label: "Live App",
+      triggerLabel: "Live App (main)",
+      badge: "main",
+      group: "project",
+      children: [
+        { id: "staging:p1:web", label: "web", badge: ":3000", statusTone: "success" },
+        { id: "staging:p1:forms", label: "forms", badge: ":4321", statusTone: "warning" },
+      ],
+    },
+    {
+      id: "env:attempt:a1",
+      label: "Accessibility Audit",
+      badge: "TCK-582488",
+      group: "ticket",
+      children: [{ id: "app:a1:app", label: "App", badge: ":3000", statusTone: "success" }],
+    },
+  ];
+
+  test.each([
+    [
+      "matches nested child app inside multi-app environment",
+      twoLevelOptions,
+      "staging:p1:forms",
+      false,
+      { optionID: "env:staging", childID: "staging:p1:forms", total: 3 },
+    ],
+    [
+      "matches single-app environment by parent id and exposes its sole child",
+      twoLevelOptions,
+      "env:attempt:a1",
+      false,
+      { optionID: "env:attempt:a1", childID: "app:a1:app", total: 3 },
+    ],
+    [
+      "falls back to first option + first child when unknown and no fallback label",
+      twoLevelOptions,
+      "unknown-id",
+      false,
+      { optionID: "env:staging", childID: "staging:p1:web", total: 3 },
+    ],
+    [
+      "returns undefined when unknown and fallback label is provided",
+      twoLevelOptions,
+      "unknown-id",
+      true,
+      { optionID: undefined, childID: undefined, total: 3 },
+    ],
+  ] as const)(
+    "resolveSelectedRuntimeContext & countRuntimeContextChoices: %s",
+    (_label, options, selectedID, hasFallback, expected) => {
+      const resolved = resolveSelectedRuntimeContext(options, selectedID, hasFallback);
+      expect(resolved?.option.id).toBe(expected.optionID);
+      expect(resolved?.child?.id).toBe(expected.childID);
+      expect(countRuntimeContextChoices(options)).toBe(expected.total);
+    },
+  );
 });
 
 describe("assistant-presentation", () => {
@@ -946,7 +1122,6 @@ describe("assistant-presentation", () => {
           const [corr] = createSignal<string | undefined>(undefined);
           const [ans] = createSignal<undefined>(undefined);
           const [open] = createSignal(true);
-          const [writer] = createSignal<undefined>(undefined);
           const p = createAssistantPresentation({
             selectedTicketID: selTicket,
             changeFor: (id) => (id === ticketB ? changeB : undefined),
@@ -963,7 +1138,6 @@ describe("assistant-presentation", () => {
             assistantPending: () => false,
             agentOpen: open,
             agent: () => agent,
-            codingWriter: writer,
             agentCommandScope: (kind, id) => `${kind}:${id ?? "none"}`,
             messageDrafts: new Map(),
             userID: "user-1",
@@ -1214,113 +1388,147 @@ describe("first-conversation and promotion-retry command fixtures", () => {
   );
 });
 
-describe("thread-switcher 2-level tree and coding composer mode", () => {
+describe("flat thread-switcher coding sessions and coding composer mode", () => {
   const mkSession = (
     id: string,
+    space: PersonalCodingSessionSummary["space"],
     title: string,
     state: PersonalCodingSessionSummary["state"] = "idle",
+    updatedAt = "2026-12-09T10:00:00.000Z",
   ): PersonalCodingSessionSummary => ({
     id,
-    space: "system",
+    space,
     title,
     state,
-    updatedAt: "2026-12-09T10:00:00.000Z",
+    updatedAt,
   });
-  const s1 = mkSession("s1", "Wire OpenTelemetry");
-  const s2 = mkSession("s2", "Add Redis cache", "working");
+  const sysOlder = mkSession(
+    "s1",
+    "system",
+    "Wire OpenTelemetry",
+    "idle",
+    "2026-12-09T09:00:00.000Z",
+  );
+  const sysWorking = mkSession(
+    "s2",
+    "system",
+    "Add Redis cache",
+    "working",
+    "2026-12-09T08:00:00.000Z",
+  );
+  const agentRecent = mkSession("a1", "agents", "Support Bot", "idle", "2026-12-09T11:00:00.000Z");
 
-  const treeCases = [
+  const flatCases = [
     [
-      "0 sessions stays flat",
-      { active: true, sessions: [], manualExpanded: undefined, query: "" },
-      { visible: true, isTree: false, expanded: false, sessionIDs: [], totalSessionCount: 0 },
-    ],
-    [
-      "1 session stays flat (progressive disclosure)",
-      { active: true, sessions: [s1], manualExpanded: undefined, query: "" },
-      { visible: true, isTree: false, expanded: false, sessionIDs: [], totalSessionCount: 1 },
-    ],
-    [
-      "2+ sessions auto-expands for active space",
-      { active: true, sessions: [s1, s2], manualExpanded: undefined, query: "" },
+      "hides empty studio spaces when idle and not active",
       {
-        visible: true,
-        isTree: true,
-        expanded: true,
-        sessionIDs: ["s1", "s2"],
-        totalSessionCount: 2,
+        spaces: [
+          { space: "system", label: "System", keywords: "system topologie", sessions: [] },
+          { space: "agents", label: "Agents", keywords: "agents workflows", sessions: [] },
+          { space: "ide", label: "IDE", keywords: "ide code", sessions: [] },
+        ],
+        activeSpace: undefined,
+        activeSessionId: undefined,
+        query: "",
       },
+      [],
     ],
     [
-      "2+ sessions stays collapsed for inactive space",
-      { active: false, sessions: [s1, s2], manualExpanded: undefined, query: "" },
+      "shows currently open empty studio space so active target stays visible",
       {
-        visible: true,
-        isTree: true,
-        expanded: false,
-        sessionIDs: ["s1", "s2"],
-        totalSessionCount: 2,
+        spaces: [
+          { space: "system", label: "System", keywords: "system topologie", sessions: [] },
+          { space: "agents", label: "Agents", keywords: "agents workflows", sessions: [] },
+        ],
+        activeSpace: "agents",
+        activeSessionId: undefined,
+        query: "",
       },
+      [{ id: "agents:default", space: "agents", title: "Agents", state: "idle", active: true }],
     ],
     [
-      "manual chevron expand overrides inactive default",
-      { active: false, sessions: [s1, s2], manualExpanded: true, query: "" },
+      "lists only used sessions flat, sorted by working first then updatedAt desc",
       {
-        visible: true,
-        isTree: true,
-        expanded: true,
-        sessionIDs: ["s1", "s2"],
-        totalSessionCount: 2,
+        spaces: [
+          {
+            space: "system",
+            label: "System",
+            keywords: "system topologie",
+            sessions: [sysOlder, sysWorking],
+          },
+          {
+            space: "agents",
+            label: "Agents",
+            keywords: "agents workflows",
+            sessions: [agentRecent],
+          },
+          { space: "ide", label: "IDE", keywords: "ide code", sessions: [] },
+        ],
+        activeSpace: "system",
+        activeSessionId: "s1",
+        query: "",
       },
+      [
+        {
+          id: "system:s2",
+          space: "system",
+          title: "Add Redis cache",
+          state: "working",
+          active: false,
+        },
+        { id: "agents:a1", space: "agents", title: "Support Bot", state: "idle", active: false },
+        {
+          id: "system:s1",
+          space: "system",
+          title: "Wire OpenTelemetry",
+          state: "idle",
+          active: true,
+        },
+      ],
     ],
     [
-      "manual chevron collapse overrides active default",
-      { active: true, sessions: [s1, s2], manualExpanded: false, query: "" },
+      "search matches session titles across spaces",
       {
-        visible: true,
-        isTree: true,
-        expanded: false,
-        sessionIDs: ["s1", "s2"],
-        totalSessionCount: 2,
+        spaces: [
+          {
+            space: "system",
+            label: "System",
+            keywords: "system topologie",
+            sessions: [sysOlder, sysWorking],
+          },
+          {
+            space: "agents",
+            label: "Agents",
+            keywords: "agents workflows",
+            sessions: [agentRecent],
+          },
+        ],
+        activeSpace: undefined,
+        activeSessionId: undefined,
+        query: "redis",
       },
+      [
+        {
+          id: "system:s2",
+          space: "system",
+          title: "Add Redis cache",
+          state: "working",
+          active: false,
+        },
+      ],
     ],
     [
-      "search matching child session auto-expands collapsed parent and narrows children",
-      { active: false, sessions: [s1, s2], manualExpanded: false, query: "redis" },
+      "search reveals empty space by localized keyword so users can jump straight in",
       {
-        visible: true,
-        isTree: true,
-        expanded: true,
-        sessionIDs: ["s2"],
-        totalSessionCount: 2,
+        spaces: [
+          { space: "system", label: "System", keywords: "system topologie", sessions: [] },
+          { space: "agents", label: "Agents", keywords: "agents workflows", sessions: [] },
+        ],
+        activeSpace: undefined,
+        activeSessionId: undefined,
+        query: "topologie",
       },
-    ],
-    [
-      "search matching localized German parent keywords without subtitle keeps parent visible",
-      { active: false, sessions: [s1, s2], manualExpanded: undefined, query: "topologie" },
-      {
-        visible: true,
-        isTree: true,
-        expanded: false,
-        sessionIDs: ["s1", "s2"],
-        totalSessionCount: 2,
-      },
-    ],
-    [
-      "search matching single session reveals flat parent row",
-      { active: false, sessions: [s1], manualExpanded: undefined, query: "opentelemetry" },
-      { visible: true, isTree: false, expanded: false, sessionIDs: [], totalSessionCount: 1 },
-    ],
-    [
-      "search matching neither parent nor sessions hides row",
-      { active: false, sessions: [s1, s2], manualExpanded: undefined, query: "billing-invoice" },
-      {
-        visible: false,
-        isTree: true,
-        expanded: false,
-        sessionIDs: ["s1", "s2"],
-        totalSessionCount: 2,
-      },
+      [{ id: "system:default", space: "system", title: "System", state: "idle", active: false }],
     ],
   ] as const;
 
@@ -1346,13 +1554,15 @@ describe("thread-switcher 2-level tree and coding composer mode", () => {
   ] as const;
 
   type EvaluatedBundle = {
-    tree: Array<{
-      readonly visible: boolean;
-      readonly isTree: boolean;
-      readonly expanded: boolean;
-      readonly sessionIDs: readonly string[];
-      readonly totalSessionCount: number;
-    }>;
+    flat: Array<
+      Array<{
+        readonly id: string;
+        readonly space: string;
+        readonly title: string;
+        readonly state: string;
+        readonly active: boolean;
+      }>
+    >;
     text: boolean[];
     modes: string[];
     shortcuts: boolean[];
@@ -1362,12 +1572,7 @@ describe("thread-switcher 2-level tree and coding composer mode", () => {
   function loadEvaluated(): Promise<EvaluatedBundle> {
     if (!evaluated) {
       const payload = JSON.stringify({
-        treeInputs: treeCases.map(([, input]) => ({
-          label: "System",
-          subtitle: "",
-          keywords: "system topologie infrastruktur deploy otel coding",
-          ...input,
-        })),
+        flatInputs: flatCases.map(([, input]) => input),
         textInputs: switcherTextCases.map(([query, fields]) => ({ query, fields })),
         modeInputs: modeCases.map(([current]) => current),
         shortcutInputs: shortcutCases.map(([event]) => event),
@@ -1387,16 +1592,15 @@ describe("thread-switcher 2-level tree and coding composer mode", () => {
             const mod = await import(${JSON.stringify(moduleURL)});
             const input = JSON.parse(process.env.TREE_TEST_INPUT);
             const out = {
-              tree: input.treeInputs.map((item) => {
-                const res = mod.resolveCodingSpaceTreeRow(item);
-                return {
-                  visible: res.visible,
-                  isTree: res.isTree,
-                  expanded: res.expanded,
-                  sessionIDs: res.visibleSessions.map((s) => s.id),
-                  totalSessionCount: res.totalSessionCount,
-                };
-              }),
+              flat: input.flatInputs.map((item) =>
+                mod.resolveFlatCodingThreads(item).map((entry) => ({
+                  id: entry.id,
+                  space: entry.space,
+                  title: entry.title,
+                  state: entry.state,
+                  active: entry.active,
+                })),
+              ),
               text: input.textInputs.map((item) => mod.matchesSwitcherText(item.query, ...item.fields)),
               modes: input.modeInputs.map((mode) => mod.toggleCodingMode(mode)),
               shortcuts: input.shortcutInputs.map((event) => mod.isCodingModeShortcut(event)),
@@ -1418,11 +1622,11 @@ describe("thread-switcher 2-level tree and coding composer mode", () => {
     return evaluated;
   }
 
-  test.each(treeCases.map(([label, _input, expected], index) => [label, index, expected] as const))(
-    "resolveCodingSpaceTreeRow: %s",
+  test.each(flatCases.map(([label, _input, expected], index) => [label, index, expected] as const))(
+    "resolveFlatCodingThreads: %s",
     async (_label, index, expected) => {
       const results = await loadEvaluated();
-      expect(results.tree[index]).toEqual(expected);
+      expect(results.flat[index]).toEqual([...expected]);
     },
   );
 

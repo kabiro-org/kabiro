@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { downsampleTo16kInt16, int16ToBase64, pcm24kBase64ToFloat32 } from "./duplex-audio";
 import type { ServerWebSocket } from "bun";
 import { createVoiceRoutes, MAX_VOICE_BYTES } from "./routes";
 import {
@@ -585,4 +586,20 @@ describe("voice HTTP routes", () => {
     expect(secondRes?.status).toBe(200);
     expect(await secondRes?.json()).toEqual({ text: "session-2" });
   });
+
+  test.each([
+    { sampleRate: 48_000, samples: [0.3, 0.6, 0.9, -0.5, -0.5, -0.5], expected: [0.6, -0.5] },
+    { sampleRate: 16_000, samples: [0.25, -0.75, 1.5, -1.5], expected: [0.25, -0.75, 1, -1] },
+  ])(
+    "duplex audio downsamples $sampleRate Hz PCM cleanly with base64 roundtrip",
+    ({ sampleRate, samples, expected }) => {
+      const pcm = downsampleTo16kInt16(new Float32Array(samples), sampleRate);
+      expect(pcm.length).toBe(expected.length);
+      const decoded = pcm24kBase64ToFloat32(int16ToBase64(pcm));
+      expect(decoded.length).toBe(expected.length);
+      expected.forEach((val, idx) => {
+        expect(Math.abs((decoded[idx] ?? 0) - val)).toBeLessThan(0.01);
+      });
+    },
+  );
 });

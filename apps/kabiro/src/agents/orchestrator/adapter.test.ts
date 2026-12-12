@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import type { ProjectAgentOutput } from "#domain/conversation";
-import { planningDesign } from "../../../../../test/fixtures/technical-planning";
+import { planningDesign, planningProduct } from "../../../../../test/fixtures/technical-planning";
 import type { ConversationEntry } from "../conversations/store";
 import { requirementsInterviewSkill } from "../skills/reviewed";
 import { generateProjectResponse } from "./adapter";
@@ -202,10 +202,27 @@ test("preserves structured context, sends current input once, and checks technic
     "PROPOSAL_SCOPE_REQUIRED",
     "Write for the next decision",
     "Do not repeat the Ticket, question or supplied context",
-    "Keep every independently testable acceptance criterion",
+    "typically 3–6 concise, independently verifiable criteria",
   ];
   for (const s of ctxNeedles) expect(cap).toContain(s);
   expect(cap.split("CURRENT_UNIQUE_INPUT")).toHaveLength(2);
+
+  for (const [locale, expectedNeedle] of [
+    ["de", "strictly in German (Deutsch)"],
+    ["en", "strictly in English"],
+    [undefined, "in the user's language"],
+  ] as const) {
+    let langCap = "";
+    const srv = serve(async (req) => {
+      langCap = JSON.stringify(((await req.json()) as Obj)["messages"] ?? []);
+      return chatReply("owned-locale", { content: ansJson("OK.") });
+    });
+    await callAgent(srv.url, {
+      modelId: "owned-locale",
+      ...(locale ? { responseLocale: locale } : {}),
+    });
+    expect(langCap).toContain(expectedNeedle);
+  }
 
   let techCap = "";
   const commit = "b".repeat(40);
@@ -219,6 +236,10 @@ test("preserves structured context, sends current input once, and checks technic
   const res = await callAgent(s2.url, {
     modelId: "owned-coding",
     technicalPlanning: techCtx(commit),
+    previousTechnicalDesign: {
+      design: JSON.stringify(planningDesign),
+      previousRequirement: JSON.stringify(planningProduct),
+    },
     prompt: "Prepare the technical design.",
     research: {
       ...baseRes,
@@ -238,12 +259,16 @@ test("preserves structured context, sends current input once, and checks technic
   const techNeedles = [
     "self-grill internally",
     "readable in ~30 seconds",
+    "Scope sizing:",
     "2–4 concise bullets",
     "file-by-file change plan",
     "at most 2–4 terse",
-    "omit (empty array) for single-module or straightforward changes",
+    "default to [] (empty array)",
+    "Omit (empty array) for single-module, single-package, UI/CSS, or straightforward changes",
     "edit inline or reply in chat with adjustments",
     "When revising an existing design",
+    "Delta-first update mode",
+    "WITHOUT re-researching unchanged files",
   ];
   for (const s of techNeedles) expect(techCap).toContain(s);
 });

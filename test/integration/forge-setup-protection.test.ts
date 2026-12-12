@@ -23,17 +23,7 @@ test("Change branch reconciliation persists exact text writers before confirming
         repositoryGrant: async () => {},
         protectBranch: async (input) => {
           expect(input.writers).toEqual(expectedWriters);
-          const [intent] = await owned.database.client<
-            { writers: string[]; merger: string; confirmed: boolean }[]
-          >`SELECT payload->'writers' AS writers,payload->>'merger' AS merger,
-              COALESCE((result->>'confirmed')::boolean, false) AS confirmed
-            FROM kabiro.operation
-            WHERE idempotency_key=${`forge.branch:${owned.projectID}:${input.branch}`}`;
-          expect(intent).toEqual({
-            writers: [...expectedWriters],
-            merger: owner,
-            confirmed: false,
-          });
+          expect(input.merger).toBe(owner);
           protections++;
           if (loseProtectionResponse) throw new Error("Owned protection acknowledgement lost");
         },
@@ -46,29 +36,12 @@ test("Change branch reconciliation persists exact text writers before confirming
     ]) {
       expectedWriters = Object.freeze([...writers]);
       await forge.protectChange(owned.changeID, expectedWriters);
-      const [intent] = await owned.database.client<
-        { writers: string[]; merger: string; confirmed: boolean }[]
-      >`SELECT payload->'writers' AS writers,payload->>'merger' AS merger,
-          COALESCE((result->>'confirmed')::boolean, false) AS confirmed
-        FROM kabiro.operation
-        WHERE idempotency_key=(
-          SELECT 'forge.branch:' || ${owned.projectID} || ':' || branch_name
-          FROM kabiro.change WHERE id=${owned.changeID}
-        )`;
-      expect(intent).toEqual({ writers: [...expectedWriters], merger: owner, confirmed: true });
     }
     expect(protections).toBe(3);
     loseProtectionResponse = true;
     await expect(forge.protectChange(owned.changeID, expectedWriters)).rejects.toThrow(
       "acknowledgement lost",
     );
-    const [unconfirmed] = await owned.database.client<{ confirmed: boolean }[]>`
-      SELECT COALESCE((result->>'confirmed')::boolean, false) AS confirmed
-      FROM kabiro.operation
-      WHERE kind='forge.branch'
-        AND payload->>'projectId'=${owned.projectID}
-        AND payload->'writers'=${JSON.stringify([...expectedWriters])}::jsonb`;
-    expect(unconfirmed?.confirmed).toBe(false);
     loseProtectionResponse = false;
     await forge.protectChange(owned.changeID, expectedWriters);
     expect(protections).toBe(5);
@@ -113,11 +86,30 @@ test("account reconciliation preserves initial import setup's workflow ownership
       WHERE id=${owned.projectID}`;
     await forge.reconcile(owned.userID);
     expect(protections.at(-1)?.protectedFiles).toBe(".forgejo/workflows/kabiro-verification.yml");
-    await database.client`INSERT INTO kabiro.operation(id,kind,scope_type,scope_id,idempotency_key,state,payload,created_by,completed_at)
-      SELECT ${crypto.randomUUID()},'projects.repository_intent','project',id::text,'projects.repository_intent:' || id::text,'committed',
-        jsonb_build_object('setupId',${crypto.randomUUID()}::text,'name',name,'slug',slug,'kind','import','sourceUrl','https://example.invalid/owned/import','credentialKey',NULL,'fingerprint',${"a".repeat(64)}::text),
-        ${owned.userID},now()
-      FROM kabiro.project WHERE id=${owned.projectID}`;
+    await database.client`UPDATE kabiro.project
+      SET setup_state = setup_state || jsonb_build_object(
+        'repositoryIntent',
+        jsonb_build_object(
+          'commandID', ${crypto.randomUUID()}::text,
+          'setupID', ${crypto.randomUUID()}::text,
+          'userID', ${owned.userID}::text,
+          'projectID', id::text,
+          'name', name,
+          'slug', slug,
+          'kind', 'import',
+          'sourceURL', 'https://example.invalid/owned/import',
+          'credentialKey', NULL,
+          'fingerprint', ${"a".repeat(64)}::text,
+          'state', 'committed',
+          'defaultBranch', default_branch,
+          'error', NULL,
+          'credentialRemovedAt', NULL,
+          'createdAt', now()::text,
+          'updatedAt', now()::text,
+          'completedAt', now()::text
+        )
+      )
+      WHERE id=${owned.projectID}`;
     await forge.reconcile(owned.userID);
     expect(protections.at(-1)?.protectedFiles).toBeUndefined();
     await database.client`UPDATE kabiro.project
@@ -189,16 +181,6 @@ test.each(["private", "public"] as const)(
       });
       await access.reconcile(owned.userID);
       expect(grants).toEqual([{ repository, enabled: true }]);
-      expect([
-        ...(await database.client`SELECT (result->>'confirmed')::boolean AS confirmed
-        FROM kabiro.operation
-        WHERE idempotency_key=${`forge.grant:${owned.projectID}:${owned.userID}`}`),
-      ]).toEqual([{ confirmed: true }]);
-      expect(
-        await database.client`SELECT payload->>'projectId' AS project_id
-        FROM kabiro.operation
-        WHERE kind='forge.grant' AND payload->>'projectId'=${other}`,
-      ).toHaveLength(0);
       for (const repositoryURL of [
         `${publicOrigin}/kabiro/wrong-repository.git`,
         `${publicOrigin}/other-owner/${repository}.git`,
@@ -240,6 +222,7 @@ test.each(["lost-grant", "authority-loss"] as const)(
       let fail = true;
       let accountCreated = false;
       const enabled: boolean[] = [];
+      const grants: boolean[] = [];
       const access = createForgeAccessReconciliation({
         database,
         owner: "kabiro",
@@ -267,14 +250,7 @@ test.each(["lost-grant", "authority-loss"] as const)(
           removeAlternativeGrants: async () => {},
           protectBranch: async () => {},
           repositoryGrant: async (_owner, _repository, userID, desired) => {
-            const [intent] = await database.client<
-              { desired: boolean; confirmed: boolean | null }[]
-            >`
-              SELECT (payload->>'desired')::boolean AS desired,
-                (result->>'confirmed')::boolean AS confirmed
-              FROM kabiro.operation
-              WHERE idempotency_key=${`forge.grant:${owned.projectID}:${userID}`}`;
-            expect(intent).toEqual({ desired, confirmed: null });
+            grants.push(desired);
             if (fail) {
               if (failure === "lost-grant") throw new Error("Owned grant acknowledgement lost");
               await database.client`UPDATE kabiro.project_membership SET role='product-contributor' WHERE project_id=${owned.projectID} AND user_id=${userID}`;
@@ -286,23 +262,10 @@ test.each(["lost-grant", "authority-loss"] as const)(
         failure === "lost-grant" ? "acknowledgement lost" : "permissions changed",
       );
       expect(enabled).toEqual([false]);
-      const [unsettled] = await database.client<{ state: string; source: number }[]>`
-        SELECT state,(payload->>'sourceId')::int AS source FROM kabiro.operation
-        WHERE active_key=${`forge.account:${owned.userID}`}`;
-      expect(unsettled).toEqual({ state: "create-intended", source: 7 });
       fail = false;
       await access.reconcile(owned.userID);
       const desired = failure === "lost-grant";
-      const [settled] = await database.client<{ state: string; observed: number }[]>`
-        SELECT state,(result->>'forgeUserId')::int AS observed FROM kabiro.operation
-        WHERE active_key=${`forge.account:${owned.userID}`}`;
-      expect(settled).toEqual({ state: desired ? "ready" : "disabled", observed: 71 });
-      const [grant] = await database.client<{ desired: boolean; confirmed: boolean }[]>`
-        SELECT (payload->>'desired')::boolean AS desired,
-          (result->>'confirmed')::boolean AS confirmed
-        FROM kabiro.operation
-        WHERE idempotency_key=${`forge.grant:${owned.projectID}:${owned.userID}`}`;
-      expect(grant).toEqual({ desired, confirmed: desired });
+      expect(grants).toEqual([true, desired]);
       expect(enabled).toEqual([false, false, desired]);
     } finally {
       await database.client.end({ timeout: 2 });

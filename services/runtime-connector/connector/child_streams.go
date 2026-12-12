@@ -96,6 +96,10 @@ func (runtime *childRuntime) openWebSocket(ctx context.Context, message Message)
 		return
 	}
 	if message.Channel == "terminal" {
+		if runtime.terminals == nil {
+			runtime.sendError(message.StreamID, "terminal is unavailable")
+			return
+		}
 		runtime.terminals.Attach(message)
 		return
 	}
@@ -216,11 +220,13 @@ func (runtime *childRuntime) writeWebSocket(message Message) {
 			return
 		}
 	}
-	if terminal, err := runtime.terminals.Write(message); terminal {
-		if err != nil {
-			runtime.sendError(message.StreamID, err.Error())
+	if runtime.terminals != nil {
+		if terminal, err := runtime.terminals.Write(message); terminal {
+			if err != nil {
+				runtime.sendError(message.StreamID, err.Error())
+			}
+			return
 		}
-		return
 	}
 	data, err := base64.StdEncoding.DecodeString(message.Data)
 	if err != nil || len(data) > maxMessageBytes || (message.MessageType != websocket.TextMessage && message.MessageType != websocket.BinaryMessage) {
@@ -290,12 +296,18 @@ func (runtime *childRuntime) disconnectStreams() {
 	runtime.streams = make(map[string]*wsStream)
 	runtime.streamLock.Unlock()
 	for _, cancel := range cancels {
-		cancel()
+		if cancel != nil {
+			cancel()
+		}
 	}
 	for _, stream := range streams {
-		stream.close()
+		if stream != nil {
+			stream.close()
+		}
 	}
-	runtime.terminals.DetachAll()
+	if runtime.terminals != nil {
+		runtime.terminals.DetachAll()
+	}
 	if runtime.languages != nil {
 		runtime.languages.CloseAll()
 	}

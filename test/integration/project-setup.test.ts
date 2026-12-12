@@ -75,8 +75,11 @@ test("retained setup and ambiguous import recover without duplicate repositories
       fetch: async (url, init) => {
         if (init?.method === "POST") {
           const body = JSON.parse(String(init.body));
-          const [intent] =
-            await db.client`SELECT state,payload->>'sourceUrl' AS source_url,payload->>'credentialKey' AS credential_key FROM kabiro.operation WHERE kind='projects.repository_intent'`;
+          const [intent] = await db.client`
+            SELECT i->>'state' AS state, i->>'sourceURL' AS source_url, i->>'credentialKey' AS credential_key
+            FROM kabiro.installation_setting s,
+              jsonb_array_elements(COALESCE(s.payload->'intents', '[]'::jsonb)) AS i
+            WHERE s.key='project_setup_repository_intents'`;
           expect(intent).toMatchObject({
             state: "create-intended",
             source_url: "https://github.com/team/private.git",
@@ -121,8 +124,11 @@ test("retained setup and ambiguous import recover without duplicate repositories
         configured: true,
         read: async (k) => creds.get(k),
         create: async (k, val) => {
-          const [intent] =
-            await db.client`SELECT state,id AS command_id,payload->>'fingerprint' AS fingerprint FROM kabiro.operation WHERE kind='projects.repository_intent' AND payload->>'credentialKey'=${k}`;
+          const [intent] = await db.client`
+            SELECT i->>'state' AS state, i->>'commandID' AS command_id, i->>'fingerprint' AS fingerprint
+            FROM kabiro.installation_setting s,
+              jsonb_array_elements(COALESCE(s.payload->'intents', '[]'::jsonb)) AS i
+            WHERE s.key='project_setup_repository_intents' AND i->>'credentialKey'=${k}`;
           expect(intent).toMatchObject({
             state: "credential-intended",
             command_id: val.commandID,
@@ -207,42 +213,31 @@ test("retained setup and ambiguous import recover without duplicate repositories
       >`SELECT id,desktop_background_key AS key FROM kabiro.project`),
     ]).toEqual([createdProj]);
     expect(creates).toBe(1);
-    const intentRows =
-      await db.client`SELECT * FROM kabiro.operation WHERE kind='projects.repository_intent'`;
+    const intentRows = await db.client<{ intent: Record<string, unknown> }[]>`
+      SELECT setup_state->'repositoryIntent' AS intent
+      FROM kabiro.project
+      WHERE setup_state->'repositoryIntent' IS NOT NULL`;
     expect(JSON.stringify(intentRows)).not.toContain("private-source-token");
-    const [saved] = intentRows;
+    const saved = intentRows[0]?.intent;
     if (!saved) throw new Error("Saved repository intent missing");
-    const p = saved["payload"] as {
-      setupId: string;
-      name: string;
-      slug: string;
-      kind: "starter" | "import";
-      sourceUrl: string;
-      credentialKey: string | null;
-      fingerprint: string;
-    };
-    const r = saved["result"] as {
-      defaultBranch?: string | null;
-      credentialRemovedAt?: string | null;
-    } | null;
     expect(() =>
       assertRepositoryIntentMutable(
         {
-          commandID: String(saved["id"]),
-          setupID: p.setupId,
-          userID: String(saved["created_by"]),
-          projectID: String(saved["scope_id"]),
-          name: p.name,
-          slug: p.slug,
-          kind: p.kind,
-          sourceURL: p.sourceUrl,
-          credentialKey: p.credentialKey,
-          fingerprint: p.fingerprint,
+          commandID: String(saved["commandID"]),
+          setupID: String(saved["setupID"]),
+          userID: String(saved["userID"]),
+          projectID: String(saved["projectID"]),
+          name: String(saved["name"]),
+          slug: String(saved["slug"]),
+          kind: saved["kind"] as "starter" | "import",
+          sourceURL: String(saved["sourceURL"]),
+          credentialKey: (saved["credentialKey"] as string | null) ?? null,
+          fingerprint: String(saved["fingerprint"]),
           state: saved["state"] as "committed",
-          defaultBranch: r?.defaultBranch ?? null,
-          credentialRemovedAt: r?.credentialRemovedAt ?? null,
-          createdAt: saved["created_at"] as Date,
-          completedAt: (saved["completed_at"] as Date | null) ?? null,
+          defaultBranch: (saved["defaultBranch"] as string | null) ?? null,
+          credentialRemovedAt: (saved["credentialRemovedAt"] as string | null) ?? null,
+          createdAt: new Date(String(saved["createdAt"])),
+          completedAt: saved["completedAt"] ? new Date(String(saved["completedAt"])) : null,
         },
         { sourceURL: "https://evil.test/repo" },
       ),
@@ -284,12 +279,17 @@ test("setup draft compare-and-swap keeps one winner under real row-lock contenti
     try {
       const draft = await ctrl.begin(mgr);
       if (!draft) throw new Error("Owned draft missing");
-      await db.client`UPDATE kabiro.project_setup_draft SET updated_at='2001-01-01'`;
-      const [before] = await db.client`SELECT * FROM kabiro.project_setup_draft`;
+      await db.client`UPDATE kabiro.account_access SET setup_draft = setup_draft || jsonb_build_object('updatedAt', '2001-01-01T00:00:00.000Z'::text), updated_at='2001-01-01' WHERE user_id=${mgr}`;
+      const [before] =
+        await db.client`SELECT setup_draft, updated_at FROM kabiro.account_access WHERE user_id=${mgr}`;
       expect(await ctrl.begin(mgr)).toEqual(draft);
-      expect((await db.client`SELECT * FROM kabiro.project_setup_draft`)[0]).toEqual(before);
+      expect(
+        (
+          await db.client`SELECT setup_draft, updated_at FROM kabiro.account_access WHERE user_id=${mgr}`
+        )[0],
+      ).toEqual(before);
       lock = db.client.begin(async (tx) => {
-        await tx`SELECT id FROM kabiro.project_setup_draft WHERE id=${draft.id} FOR UPDATE`;
+        await tx`SELECT user_id FROM kabiro.account_access WHERE user_id=${mgr} FOR UPDATE`;
         const [backend] = await tx<{ pid: number }[]>`SELECT pg_backend_pid() AS pid`;
         if (!backend) throw new Error("Owned draft lock backend is missing");
         blockerPID = backend.pid;
@@ -334,9 +334,9 @@ test("setup draft compare-and-swap keeps one winner under real row-lock contenti
       expect(cur.version).toBe(2);
       expect(["first", "second"]).toContain(cur.name);
       expect(
-        (
-          await db.client`SELECT updated_at FROM kabiro.project_setup_draft WHERE id=${draft.id}`
-        )[0]?.["updated_at"],
+        (await db.client`SELECT updated_at FROM kabiro.account_access WHERE user_id=${mgr}`)[0]?.[
+          "updated_at"
+        ],
       ).not.toEqual(before?.["updated_at"]);
     } finally {
       release.resolve();
@@ -410,10 +410,22 @@ test("a rejected private import can start another setup without discarding or re
     expect(
       (await ctrl.create(mgr, { id: first.id, version: saved.version, commandID: uid() }))?.state,
     ).toBe("failed");
-    const [orig] =
-      await db.client`SELECT id AS command_id,payload->>'sourceUrl' AS source_url FROM kabiro.operation WHERE kind='projects.repository_intent'`;
-    await db.client`UPDATE kabiro.operation SET state='uncertain',completed_at=NULL WHERE kind='projects.repository_intent'`;
-    await db.client`UPDATE kabiro.project_setup_draft SET state='checking'`;
+    const [orig] = await db.client`
+      SELECT i->>'commandID' AS command_id, i->>'sourceURL' AS source_url
+      FROM kabiro.installation_setting s,
+        jsonb_array_elements(COALESCE(s.payload->'intents', '[]'::jsonb)) AS i
+      WHERE s.key='project_setup_repository_intents'`;
+    await db.client`UPDATE kabiro.installation_setting
+      SET payload = jsonb_set(
+        payload,
+        '{intents}',
+        (
+          SELECT jsonb_agg(i || jsonb_build_object('state', 'uncertain', 'completedAt', NULL))
+          FROM jsonb_array_elements(COALESCE(payload->'intents', '[]'::jsonb)) AS i
+        )
+      )
+      WHERE key='project_setup_repository_intents'`;
+    await db.client`UPDATE kabiro.account_access SET setup_draft = setup_draft || jsonb_build_object('state', 'checking'::text) WHERE user_id=${mgr}`;
     const second = await ctrl.startAnother(mgr, first.id);
     if (!second) throw new Error("Missing new draft");
     expect(second.id).not.toBe(first.id);
@@ -444,8 +456,12 @@ test("a rejected private import can start another setup without discarding or re
     if (!prevRepo) throw new Error("Previous repository was discarded");
     prevRepo.empty = false;
     await ctrl.recover();
-    const [retained] =
-      await db.client`SELECT state,id AS command_id,payload->>'sourceUrl' AS source_url FROM kabiro.operation WHERE kind='projects.repository_intent' AND payload->>'setupId'=${first.id}`;
+    const [retained] = await db.client`
+      SELECT setup_state->'repositoryIntent'->>'state' AS state,
+        setup_state->'repositoryIntent'->>'commandID' AS command_id,
+        setup_state->'repositoryIntent'->>'sourceURL' AS source_url
+      FROM kabiro.project
+      WHERE setup_state->'repositoryIntent'->>'setupID'=${first.id}`;
     expect(retained).toMatchObject({
       state: "committed",
       command_id: orig?.["command_id"],
@@ -485,7 +501,11 @@ test("an import URL outside the approved hosts is refused with its reason and ke
       expect((await ctrl.view(mgr))?.state).toBe("draft");
     }
     expect(
-      await db.client`SELECT id FROM kabiro.operation WHERE kind='projects.repository_intent'`,
+      await db.client`
+        SELECT i->>'commandID' AS id
+        FROM kabiro.installation_setting s,
+          jsonb_array_elements(COALESCE(s.payload->'intents', '[]'::jsonb)) AS i
+        WHERE s.key='project_setup_repository_intents'`,
     ).toHaveLength(0);
   });
 }, 30_000);

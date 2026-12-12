@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createSignal, For, Show, untrack } from "solid-js";
+import { createEffect, createMemo, createSignal, createStore, For, Show, untrack } from "solid-js";
 import { z } from "zod";
 import {
   checkPasswordChange,
@@ -41,6 +41,18 @@ function readableError(cause: unknown, fallback: string) {
   return cause instanceof Error ? plainErrorMessage(cause.message) : fallback;
 }
 
+const actionMessage = (
+  state: { readonly kind: string; readonly message?: string },
+  kind: "error" | "notice" = "error",
+) => (state.kind === kind ? (state.message ?? "") : "");
+
+const patchStore =
+  <T extends object>(setter: (fn: (draft: T) => void) => void) =>
+  (patch: Partial<T>) =>
+    setter((draft) => {
+      Object.assign(draft, patch);
+    });
+
 function LanguageSettings() {
   return (
     <SettingsCard
@@ -69,11 +81,16 @@ function LanguageSettings() {
   );
 }
 
+type PasswordChangeState =
+  | { readonly kind: "closed" | "done" | "open" | "submitting" }
+  | { readonly kind: "error"; readonly message: string };
+
 function PasswordChange(props: { fresh: boolean }) {
-  const [open, setOpen] = createSignal(false);
-  const [busy, setBusy] = createSignal(false);
-  const [error, setError] = createSignal("");
-  const [done, setDone] = createSignal(false);
+  const [state, setState] = createSignal<PasswordChangeState>({ kind: "closed" });
+  const open = () => state().kind !== "closed" && state().kind !== "done";
+  const busy = () => state().kind === "submitting";
+  const error = () => actionMessage(state());
+  const done = () => state().kind === "done";
   const reasonID = "password-change-reason";
   async function submit(form: HTMLFormElement) {
     const data = new FormData(form);
@@ -82,24 +99,22 @@ function PasswordChange(props: { fresh: boolean }) {
       newPassword: String(data.get("newPassword") ?? ""),
       confirmPassword: String(data.get("confirmPassword") ?? ""),
     };
-    setError("");
-    setDone(false);
     const refusal = checkPasswordChange(input);
     if (refusal) {
-      setError(passwordChangeMessage(refusal));
+      setState({ kind: "error", message: passwordChangeMessage(refusal) });
       return;
     }
-    setBusy(true);
+    setState({ kind: "submitting" });
     try {
       await serverCall(changeOwnPassword({ data: [input] }));
       form.reset();
-      setDone(true);
-      setOpen(false);
+      setState({ kind: "done" });
     } catch (cause) {
       form.querySelector<HTMLInputElement>('input[name="currentPassword"]')?.select();
-      setError(readableError(cause, t("settingsCore.passwordChangeFailed")));
-    } finally {
-      setBusy(false);
+      setState({
+        kind: "error",
+        message: readableError(cause, t("settingsCore.passwordChangeFailed")),
+      });
     }
   }
   return (
@@ -127,11 +142,7 @@ function PasswordChange(props: { fresh: boolean }) {
                 class="quiet-button"
                 disabled={busy() || !props.fresh}
                 aria-describedby={props.fresh ? undefined : reasonID}
-                onClick={() => {
-                  setError("");
-                  setDone(false);
-                  setOpen(true);
-                }}
+                onClick={() => setState({ kind: "open" })}
               >
                 {t("settingsCore.passwordChangeTitle")}
               </button>
@@ -201,7 +212,7 @@ function PasswordChange(props: { fresh: boolean }) {
                 type="button"
                 class="quiet-button justify-self-start"
                 disabled={busy()}
-                onClick={() => setOpen(false)}
+                onClick={() => setState({ kind: "closed" })}
               >
                 {t("common.cancel")}
               </button>
@@ -227,6 +238,11 @@ function PasswordChange(props: { fresh: boolean }) {
   );
 }
 
+type SSHKeyActionState =
+  | { readonly kind: "idle" | "saving" }
+  | { readonly kind: "removing"; readonly keyID: string }
+  | { readonly kind: "error"; readonly message: string };
+
 function SSHKeysSettings(props: { userKey: string }) {
   const query = createLiveQuery<UserSSHKeyView[], string>({
     scope: () => props.userKey,
@@ -237,62 +253,67 @@ function SSHKeysSettings(props: { userKey: string }) {
   });
   const keys = () => query.data() ?? [];
   const loaded = () => query.data() !== undefined;
-  const [adding, setAdding] = createSignal(false);
-  const [busy, setBusy] = createSignal(false);
-  const [title, setTitle] = createSignal("");
-  const [publicKey, setPublicKey] = createSignal("");
-  const [actionError, setActionError] = createSignal("");
-  const error = () => actionError() || query.error();
+  const [draft, setDraft] = createStore({ adding: false, title: "", publicKey: "" });
+  const patchDraft = patchStore(setDraft);
+  const [action, setAction] = createSignal<SSHKeyActionState>({ kind: "idle" });
+  const busy = () => action().kind === "saving" || action().kind === "removing";
+  const error = () => actionMessage(action()) || query.error();
+
+  async function runKeyAction(
+    pending: { readonly kind: "saving" } | { readonly kind: "removing"; readonly keyID: string },
+    operation: () => Promise<void>,
+    fallback: string,
+  ) {
+    if (busy()) return;
+    setAction(pending);
+    try {
+      await operation();
+      setAction({ kind: "idle" });
+    } catch (cause) {
+      setAction({ kind: "error", message: readableError(cause, fallback) });
+    }
+  }
 
   async function saveKey(event: SubmitEvent) {
     event.preventDefault();
-    const rawKey = publicKey().trim();
+    const rawKey = draft.publicKey.trim();
     if (!rawKey) return;
-    setBusy(true);
-    setActionError("");
-    try {
-      const saved = await serverCall(
-        addSSHKey({
-          data: [{ title: title().trim() || undefined, publicKey: rawKey }],
-        }),
-      );
-      query.mutate([saved, ...keys()]);
-      setTitle("");
-      setPublicKey("");
-      setAdding(false);
-    } catch (cause) {
-      setActionError(readableError(cause, t("settingsCore.sshKeysSaveFailed")));
-    } finally {
-      setBusy(false);
-    }
+    await runKeyAction(
+      { kind: "saving" },
+      async () => {
+        const saved = await serverCall(
+          addSSHKey({ data: [{ title: draft.title.trim() || undefined, publicKey: rawKey }] }),
+        );
+        query.mutate([saved, ...keys()]);
+        patchDraft({ title: "", publicKey: "", adding: false });
+      },
+      t("settingsCore.sshKeysSaveFailed"),
+    );
   }
 
-  async function deleteKey(keyID: string) {
-    setBusy(true);
-    setActionError("");
-    try {
-      await serverCall(removeSSHKey({ data: [keyID] }));
-      query.mutate(keys().filter((item) => item.id !== keyID));
-    } catch (cause) {
-      setActionError(readableError(cause, t("settingsCore.sshKeysRemoveFailed")));
-    } finally {
-      setBusy(false);
-    }
-  }
+  const deleteKey = (keyID: string) =>
+    runKeyAction(
+      { kind: "removing", keyID },
+      async () => {
+        await serverCall(removeSSHKey({ data: [keyID] }));
+        query.mutate(keys().filter((item) => item.id !== keyID));
+      },
+      t("settingsCore.sshKeysRemoveFailed"),
+    );
 
   return (
     <SettingsCard
       title={t("settingsCore.sshKeysTitle")}
       description={t("settingsCore.sshKeysDescription")}
       actions={
-        <Show when={!adding()}>
+        <Show when={!draft.adding}>
           <button
             type="button"
             class="quiet-button"
             disabled={busy()}
             onClick={() => {
-              setActionError("");
-              setAdding(true);
+              setAction({ kind: "idle" });
+              patchDraft({ adding: true });
             }}
           >
             {t("settingsCore.sshKeysAddToggle")}
@@ -307,7 +328,7 @@ function SSHKeysSettings(props: { userKey: string }) {
           </p>
         </Show>
 
-        <Show when={adding()}>
+        <Show when={draft.adding}>
           <form
             class="grid gap-3 rounded-md border border-line-subtle bg-metadata/40 p-3.5"
             onSubmit={(event) => void saveKey(event)}
@@ -317,10 +338,10 @@ function SSHKeysSettings(props: { userKey: string }) {
               <Input
                 type="text"
                 maxlength={80}
-                value={title()}
+                value={draft.title}
                 placeholder={t("settingsCore.sshKeysTitlePlaceholder")}
                 disabled={busy()}
-                onValueChange={setTitle}
+                onValueChange={(title) => patchDraft({ title })}
               />
             </label>
             <label class="grid gap-1 text-xs font-medium text-ink">
@@ -328,11 +349,11 @@ function SSHKeysSettings(props: { userKey: string }) {
               <Textarea
                 rows={3}
                 required
-                value={publicKey()}
+                value={draft.publicKey}
                 placeholder={t("settingsCore.sshKeysPublicKeyPlaceholder")}
                 disabled={busy()}
                 class="font-mono text-xs"
-                onValueChange={setPublicKey}
+                onValueChange={(publicKey) => patchDraft({ publicKey })}
               />
             </label>
             <div class="flex flex-wrap items-center justify-end gap-2">
@@ -341,13 +362,17 @@ function SSHKeysSettings(props: { userKey: string }) {
                 class="quiet-button"
                 disabled={busy()}
                 onClick={() => {
-                  setAdding(false);
-                  setActionError("");
+                  patchDraft({ adding: false });
+                  setAction({ kind: "idle" });
                 }}
               >
                 {t("settingsCore.sshKeysCancel")}
               </button>
-              <button type="submit" class="primary-button" disabled={busy() || !publicKey().trim()}>
+              <button
+                type="submit"
+                class="primary-button"
+                disabled={busy() || !draft.publicKey.trim()}
+              >
                 {busy() ? t("settingsCore.sshKeysAdding") : t("settingsCore.sshKeysAddAction")}
               </button>
             </div>
@@ -402,6 +427,11 @@ type SecurityOverview = {
 
 type IdentityConfigView = ServerValue<ReturnType<typeof getIdentityConfiguration>>;
 
+type SessionActionState = (
+  | { readonly kind: "idle" | "busy" }
+  | { readonly kind: "error"; readonly message: string }
+) & { readonly confirmEndAll: boolean };
+
 export function SecuritySettings(props: {
   company: boolean;
   beforeCompanySignIn?: () => void;
@@ -427,34 +457,36 @@ export function SecuritySettings(props: {
   const policy = () => overview.data()?.policy;
   const canChangePassword = () => overview.data()?.canChangePassword ?? false;
   const loadError = overview.error;
-  const [error, setError] = createSignal("");
-  const [busy, setBusy] = createSignal(false);
-  const [confirm, setConfirm] = createSignal(false);
+  const [sessionAction, setSessionAction] = createSignal<SessionActionState>({
+    kind: "idle",
+    confirmEndAll: false,
+  });
   const [fresh, setFresh] = createSignal(true);
-  async function endAll() {
-    setBusy(true);
-    setError("");
+  const busy = () => sessionAction().kind === "busy";
+  const confirm = () => sessionAction().confirmEndAll;
+  const error = () => actionMessage(sessionAction());
+  async function runSessionAction(operation: () => Promise<void>, fallback: string) {
+    if (busy()) return;
+    const confirmEndAll = sessionAction().confirmEndAll;
+    setSessionAction({ kind: "busy", confirmEndAll });
     try {
-      await serverCall(endOwnSessions({ data: [] }));
-      location.reload();
+      await operation();
     } catch (cause) {
-      setError(readableError(cause, t("settingsCore.securityEndSessionsFailed")));
-      setBusy(false);
+      setSessionAction({ kind: "error", message: readableError(cause, fallback), confirmEndAll });
     }
   }
-  async function signOut() {
-    setBusy(true);
-    setError("");
-    try {
+  const endAll = () =>
+    runSessionAction(async () => {
+      await serverCall(endOwnSessions({ data: [] }));
+      location.reload();
+    }, t("settingsCore.securityEndSessionsFailed"));
+  const signOut = () =>
+    runSessionAction(async () => {
       const destination = await serverCall(getSignOutDestination({ data: [] }));
       await protocolRequest(emptyResponseSchema, "/api/auth/sign-out", { method: "POST" });
       if (destination.forgeLogoutURL) location.assign(destination.forgeLogoutURL);
       else location.reload();
-    } catch (cause) {
-      setError(readableError(cause, t("settingsCore.securitySignOutFailed")));
-      setBusy(false);
-    }
-  }
+    }, t("settingsCore.securitySignOutFailed"));
   return (
     <section
       class="access-settings model-settings-body access-settings-body grid gap-5"
@@ -521,7 +553,7 @@ export function SecuritySettings(props: {
                     type="button"
                     class="quiet-button"
                     disabled={busy()}
-                    onClick={() => setConfirm(true)}
+                    onClick={() => setSessionAction((prev) => ({ ...prev, confirmEndAll: true }))}
                   >
                     {t("settingsCore.securityEndAllSessions")}
                   </button>
@@ -531,7 +563,7 @@ export function SecuritySettings(props: {
                   type="button"
                   class="quiet-button"
                   disabled={busy()}
-                  onClick={() => setConfirm(false)}
+                  onClick={() => setSessionAction((prev) => ({ ...prev, confirmEndAll: false }))}
                 >
                   {t("settingsCore.securityKeepSessions")}
                 </button>
@@ -567,6 +599,10 @@ export function SecuritySettings(props: {
   );
 }
 
+type IdentityActionState =
+  | { readonly kind: "idle" | "mutating" }
+  | { readonly kind: "notice" | "error"; readonly message: string };
+
 function IdentitySettings(props: { beforeCompanySignIn?: (() => void) | undefined }) {
   const query = createLiveQuery<IdentityConfigView, "system">({
     scope: () => "system",
@@ -578,16 +614,18 @@ function IdentitySettings(props: { beforeCompanySignIn?: (() => void) | undefine
   });
   const current = query.data;
   const initial = untrack(current);
-  const [mode, setMode] = createSignal(initial?.mode ?? "local");
-  const [issuer, setIssuer] = createSignal(initial?.issuer ?? "");
-  const [days, setDays] = createSignal(initial?.sessionDays ?? 7);
-  const [showDirectory, setShowDirectory] = createSignal(false);
-  const [formEdited, setFormEdited] = createSignal(false);
-  const [actionError, setActionError] = createSignal("");
-  const [mutating, setMutating] = createSignal(false);
-  const [notice, setNotice] = createSignal("");
-  const busy = () => mutating() || query.loading();
-  const error = () => actionError() || query.error();
+  const [form, setForm] = createStore({
+    mode: (initial?.mode ?? "local") as string,
+    issuer: initial?.issuer ?? "",
+    days: initial?.sessionDays ?? 7,
+    showDirectory: false,
+    formEdited: false,
+  });
+  const patchForm = patchStore(setForm);
+  const [action, setAction] = createSignal<IdentityActionState>({ kind: "idle" });
+  const busy = () => action().kind === "mutating" || query.loading();
+  const notice = () => actionMessage(action(), "notice");
+  const error = () => actionMessage(action()) || query.error();
   let pendingCommandID = crypto.randomUUID();
   let lastInput = "";
   let hydrated = Boolean(initial);
@@ -595,48 +633,47 @@ function IdentitySettings(props: { beforeCompanySignIn?: (() => void) | undefine
     const saved = current();
     if (!saved) return false;
     return (
-      formEdited() ||
-      mode() !== saved.mode ||
-      days() !== saved.sessionDays ||
-      issuer() !== (saved.issuer ?? "") ||
-      showDirectory()
+      form.formEdited ||
+      form.mode !== saved.mode ||
+      form.days !== saved.sessionDays ||
+      form.issuer !== (saved.issuer ?? "") ||
+      form.showDirectory
     );
   };
   function syncFromView(view: IdentityConfigView) {
     hydrated = true;
-    setMode(view.mode);
-    setIssuer(view.issuer ?? "");
-    setDays(view.sessionDays);
-    setFormEdited(false);
+    patchForm({
+      mode: view.mode,
+      issuer: view.issuer ?? "",
+      days: view.sessionDays,
+      formEdited: false,
+    });
   }
   createEffect(current, (view) => {
     if (!view) return;
     if (!hydrated || !untrack(isDirty)) syncFromView(view);
   });
-  async function act(operation: () => Promise<void>) {
+  async function act(operation: () => Promise<string | undefined>) {
     if (busy()) return;
-    setMutating(true);
-    setActionError("");
+    setAction({ kind: "mutating" });
     try {
-      await operation();
+      const message = await operation();
+      setAction(message ? { kind: "notice", message } : { kind: "idle" });
     } catch (cause) {
-      setActionError(
-        cause instanceof Error
-          ? plainErrorMessage(cause.message)
-          : t("settingsCore.identityUpdateFailed"),
-      );
-    } finally {
-      setMutating(false);
+      setAction({
+        kind: "error",
+        message: readableError(cause, t("settingsCore.identityUpdateFailed")),
+      });
     }
   }
-  async function save(form: HTMLFormElement) {
-    const values = new FormData(form);
+  async function save(formElement: HTMLFormElement) {
+    const values = new FormData(formElement);
     const configuration = identityConfiguration.parse({
-      mode: mode(),
-      sessionDays: days(),
-      ...(mode() === "oidc"
+      mode: form.mode,
+      sessionDays: form.days,
+      ...(form.mode === "oidc"
         ? {
-            issuer: issuer(),
+            issuer: form.issuer,
             clientID: values.get("clientID"),
             clientSecret: values.get("clientSecret"),
             domain: values.get("domain"),
@@ -665,14 +702,12 @@ function IdentitySettings(props: { beforeCompanySignIn?: (() => void) | undefine
     );
     query.mutate(result);
     syncFromView(result);
-    for (const field of form.querySelectorAll<HTMLInputElement>('input[type="password"]'))
+    for (const field of formElement.querySelectorAll<HTMLInputElement>('input[type="password"]'))
       field.value = "";
     lastInput = "";
-    setNotice(
-      mode() === "local"
-        ? t("settingsCore.identitySavedLocal")
-        : t("settingsCore.identitySavedOidc"),
-    );
+    return configuration.mode === "local"
+      ? t("settingsCore.identitySavedLocal")
+      : t("settingsCore.identitySavedOidc");
   }
   async function check(commandID: string) {
     props.beforeCompanySignIn?.();
@@ -686,12 +721,13 @@ function IdentitySettings(props: { beforeCompanySignIn?: (() => void) | undefine
       }),
     });
     location.assign(result.url);
+    return undefined;
   }
   async function activate(commandID: string) {
     const result = await serverCall(activateIdentityConfiguration({ data: [commandID] }));
     query.mutate(result);
     syncFromView(result);
-    setNotice(t("settingsCore.identityActivated"));
+    return t("settingsCore.identityActivated");
   }
   return (
     <section aria-label={t("settingsCore.identitySectionAria")} class="grid gap-4">
@@ -703,37 +739,37 @@ function IdentitySettings(props: { beforeCompanySignIn?: (() => void) | undefine
           >
             <form
               class="grid gap-3 min-w-0"
-              onInput={() => setFormEdited(true)}
+              onInput={() => patchForm({ formEdited: true })}
               onSubmit={(event) => {
                 event.preventDefault();
-                const form = event.currentTarget;
-                void act(() => save(form));
+                const formElement = event.currentTarget;
+                void act(() => save(formElement));
               }}
             >
               <div class="control-field">
                 <span class="text-sm font-medium">{t("settingsCore.identityMethodLabel")}</span>
                 <ChoiceSelect
                   aria-label={t("settingsCore.identityMethodLabel")}
-                  value={mode()}
+                  value={form.mode}
                   disabled={busy()}
                   options={[
                     { value: "local", label: t("settingsCore.identityMethodLocal") },
                     { value: "oidc", label: t("settingsCore.identityMethodOidc") },
                   ]}
-                  onChange={setMode}
+                  onChange={(mode) => patchForm({ mode })}
                 />
               </div>
-              <Show when={mode() === "oidc"}>
+              <Show when={form.mode === "oidc"}>
                 <label class="control-field">
                   {t("settingsCore.identityIssuerLabel")}
                   <Input
                     name="issuer"
                     type="url"
-                    value={issuer()}
+                    value={form.issuer}
                     required
                     disabled={busy()}
                     placeholder="https://login.microsoftonline.com/tenant-id/v2.0"
-                    onValueChange={setIssuer}
+                    onValueChange={(issuer) => patchForm({ issuer })}
                   />
                   <small class="text-ink-muted text-xs">
                     {t("settingsCore.identityIssuerHint")}
@@ -784,13 +820,13 @@ function IdentitySettings(props: { beforeCompanySignIn?: (() => void) | undefine
                 </p>
                 <label class="control-check">
                   <Checkbox
-                    checked={showDirectory()}
+                    checked={form.showDirectory}
                     disabled={busy()}
-                    onCheckedChange={(checked) => setShowDirectory(checked === true)}
+                    onCheckedChange={(checked) => patchForm({ showDirectory: checked === true })}
                   />
                   {t("settingsCore.identityScimToggle")}
                 </label>
-                <Show when={showDirectory()}>
+                <Show when={form.showDirectory}>
                   <div class="access-directory-fields grid gap-3 p-4 border border-line-subtle rounded-md bg-card shadow-card">
                     <label class="control-field">
                       {t("settingsCore.identityScimTokenLabel")}
@@ -819,8 +855,8 @@ function IdentitySettings(props: { beforeCompanySignIn?: (() => void) | undefine
                   type="number"
                   min={1}
                   max={30}
-                  value={String(days())}
-                  onValueChange={(next) => setDays(Number(next))}
+                  value={String(form.days)}
+                  onValueChange={(next) => patchForm({ days: Number(next) })}
                   disabled={busy()}
                 />
                 <small class="text-ink-muted text-xs">
@@ -899,7 +935,7 @@ function IdentitySettings(props: { beforeCompanySignIn?: (() => void) | undefine
           class="quiet-button mt-2"
           disabled={busy()}
           onClick={() => {
-            setActionError("");
+            setAction({ kind: "idle" });
             void query.reload().then(() => {
               const fresh = query.data();
               if (fresh && !query.error()) syncFromView(fresh);

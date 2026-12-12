@@ -9,11 +9,13 @@ import {
   type MastraIntegrationReadiness,
   type ProjectAgentCapabilities,
   type ProjectAgentChannelKind,
+  type ProjectAgentMcpServer,
   type ProjectAgentPiiRule,
   type ProjectAgentVoiceConfig,
   type RepoProcessorSummary,
   type RepoScorerSummary,
   requiredPackagesForVoice,
+  slugifyAgentName,
 } from "#domain/project-agents";
 import { t } from "../../app/i18n/client";
 import { Button } from "../../app/ui/button";
@@ -45,17 +47,90 @@ export interface ActiveExtensionRowsProps {
   onOpenSettings?: (() => void) | undefined;
 }
 
+export function InlineMcpFormRow(props: {
+  onAdd: (entry: ProjectAgentMcpServer) => void;
+  onCancel: () => void;
+}) {
+  const [name, setName] = createSignal("");
+  const [url, setUrl] = createSignal("");
+  const [authEnvVar, setAuthEnvVar] = createSignal("");
+
+  const canSubmit = () =>
+    Boolean(name().trim()) &&
+    /^https?:\/\/\S+/i.test(url().trim()) &&
+    (!authEnvVar().trim() || /^[A-Z][A-Z0-9_]{0,79}$/.test(authEnvVar().trim()));
+
+  function submit() {
+    if (!canSubmit()) return;
+    const cleanName = name().trim();
+    const cleanEnv = authEnvVar().trim();
+    props.onAdd({
+      id: slugifyAgentName(cleanName),
+      name: cleanName,
+      url: url().trim(),
+      ...(cleanEnv ? { authEnvVar: cleanEnv } : {}),
+      enabled: true,
+    });
+    setName("");
+    setUrl("");
+    setAuthEnvVar("");
+  }
+
+  return (
+    <div class="grid gap-2 px-3.5 py-3">
+      <div class="grid gap-2 sm:grid-cols-2">
+        <Input
+          class="h-8 text-xs"
+          placeholder={t("desktop.agentsMcpNamePlaceholder")}
+          value={name()}
+          onValueChange={setName}
+        />
+        <Input
+          class="h-8 font-mono text-xs"
+          placeholder={t("desktop.agentsMcpAuthEnvPlaceholder")}
+          value={authEnvVar()}
+          onValueChange={(v) => setAuthEnvVar(v.toUpperCase())}
+        />
+      </div>
+      <div class="flex items-center gap-2">
+        <Input
+          class="h-8 flex-1 font-mono text-xs"
+          placeholder="https://mcp.example.com/sse"
+          value={url()}
+          onValueChange={setUrl}
+        />
+        <Button variant="primary" size="sm" disabled={!canSubmit()} onClick={submit}>
+          {t("desktop.agentsAddIntegration")}
+        </Button>
+        <Button variant="icon" size="xs" aria-label="Cancel MCP" onClick={props.onCancel}>
+          <Icon name="close" />
+        </Button>
+      </div>
+      <span class="text-[11px] text-ink-faint">{t("desktop.agentsMcpEnvHint")}</span>
+    </div>
+  );
+}
+
 export function CapabilityRow(props: {
   kind: string;
+  tone?: "default" | "accent" | "subtle" | undefined;
   content: Element;
   action?: Element | undefined;
   removeLabel?: string | undefined;
   onRemove?: (() => void) | undefined;
 }) {
+  const pillClass = () =>
+    props.tone === "accent"
+      ? "border-line-accent/60 bg-accent/65 text-river-deep"
+      : "border-line-subtle bg-window text-ink-muted";
   return (
-    <div class="flex items-center justify-between gap-3 px-3.5 py-2.5">
-      <div class="flex min-w-0 flex-1 items-center gap-3">
-        <span class="w-20 flex-none text-[11px] font-medium text-ink-faint">{props.kind}</span>
+    <div class="flex min-w-0 items-center justify-between gap-3 px-3.5 py-2.5">
+      <div class="flex min-w-0 flex-1 items-center gap-2.5">
+        <span
+          class={`inline-flex w-20 flex-none items-center justify-center rounded-pill border px-2 py-0.5 text-[10.5px] font-medium ${pillClass()}`}
+        >
+          {props.kind}
+        </span>
         <div class="flex min-w-0 flex-1 items-center gap-2">{props.content}</div>
       </div>
       <div class="flex flex-none items-center gap-2 whitespace-nowrap">
@@ -154,6 +229,52 @@ const REALTIME_PROVIDERS = MASTRA_VOICE_PROVIDERS.filter((p) => p.roles.includes
 const STT_PROVIDERS = MASTRA_VOICE_PROVIDERS.filter((p) => p.roles.includes("stt"));
 const TTS_PROVIDERS = MASTRA_VOICE_PROVIDERS.filter((p) => p.roles.includes("tts"));
 
+const VOICE_SPEAKER_PRESETS: Record<string, ReadonlyArray<{ value: string; label: string }>> = {
+  "google-gemini-live": [
+    { value: "Aoede", label: "Aoede (Female · Warm)" },
+    { value: "Kore", label: "Kore (Female · Clear)" },
+    { value: "Leda", label: "Leda (Female · Calm)" },
+    { value: "Puck", label: "Puck (Male · Upbeat)" },
+    { value: "Charon", label: "Charon (Male · Deep)" },
+    { value: "Fenrir", label: "Fenrir (Male · Crisp)" },
+  ],
+  "openai-realtime": [
+    { value: "shimmer", label: "shimmer (Female · Warm)" },
+    { value: "coral", label: "coral (Female · Expressive)" },
+    { value: "sage", label: "sage (Neutral · Calm)" },
+    { value: "alloy", label: "alloy (Neutral · Balanced)" },
+    { value: "ash", label: "ash (Male · Clear)" },
+    { value: "echo", label: "echo (Male · Smooth)" },
+    { value: "verse", label: "verse (Male · Expressive)" },
+  ],
+  elevenlabs: [
+    { value: "Rachel", label: "Rachel (Female · Calm)" },
+    { value: "Bella", label: "Bella (Female · Warm)" },
+    { value: "Adam", label: "Adam (Male · Deep)" },
+    { value: "Antoni", label: "Antoni (Male · Crisp)" },
+  ],
+  openai: [
+    { value: "alloy", label: "alloy" },
+    { value: "coral", label: "coral" },
+    { value: "nova", label: "nova" },
+    { value: "shimmer", label: "shimmer" },
+    { value: "echo", label: "echo" },
+    { value: "onyx", label: "onyx" },
+  ],
+};
+
+const CUSTOM_SPEAKER_VALUE = "__custom__";
+
+function speakerPresetsForVoice(
+  voice: ProjectAgentVoiceConfig,
+): ReadonlyArray<{ value: string; label: string }> {
+  const providerId =
+    voice.mode === "realtime"
+      ? (voice.provider ?? "google-gemini-live")
+      : (voice.outputProvider ?? "elevenlabs");
+  return VOICE_SPEAKER_PRESETS[providerId] ?? [];
+}
+
 function VoiceCapabilityRow(props: {
   ext: ActiveExtensionRowsProps;
   voice: ProjectAgentVoiceConfig;
@@ -189,6 +310,8 @@ function VoiceCapabilityRow(props: {
       .filter(Boolean)
       .join(" · ");
   });
+
+  const [customSpeakerMode, setCustomSpeakerMode] = createSignal(false);
 
   return (
     <div class="grid gap-3 px-3.5 py-2.5">
@@ -229,21 +352,33 @@ function VoiceCapabilityRow(props: {
                 {
                   mode: "realtime" as const,
                   label: () => t("desktop.agentsVoiceModeRealtime"),
-                  patch: () => ({
-                    mode: "realtime" as const,
-                    provider: props.voice.provider || "google-gemini-live",
-                    speaker: props.voice.speaker || "Puck",
-                  }),
+                  patch: () => {
+                    const provider = props.voice.provider || "google-gemini-live";
+                    const valid = VOICE_SPEAKER_PRESETS[provider] ?? [];
+                    const keep = valid.some((p) => p.value === props.voice.speaker);
+                    setCustomSpeakerMode(false);
+                    return {
+                      mode: "realtime" as const,
+                      provider,
+                      speaker: keep ? props.voice.speaker : (valid[0]?.value ?? "Aoede"),
+                    };
+                  },
                 },
                 {
                   mode: "composite" as const,
                   label: () => t("desktop.agentsVoiceModeComposite"),
-                  patch: () => ({
-                    mode: "composite" as const,
-                    inputProvider: props.voice.inputProvider || "deepgram",
-                    outputProvider: props.voice.outputProvider || "elevenlabs",
-                    speaker: props.voice.speaker || "Rachel",
-                  }),
+                  patch: () => {
+                    const outputProvider = props.voice.outputProvider || "elevenlabs";
+                    const valid = VOICE_SPEAKER_PRESETS[outputProvider] ?? [];
+                    const keep = valid.some((p) => p.value === props.voice.speaker);
+                    setCustomSpeakerMode(false);
+                    return {
+                      mode: "composite" as const,
+                      inputProvider: props.voice.inputProvider || "deepgram",
+                      outputProvider,
+                      speaker: keep ? props.voice.speaker : (valid[0]?.value ?? "Rachel"),
+                    };
+                  },
                 },
               ]}
             >
@@ -303,17 +438,70 @@ function VoiceCapabilityRow(props: {
           </Show>
 
           <div class="grid gap-2.5 sm:grid-cols-2">
-            <label class="grid gap-1">
-              <span class="text-[11px] font-medium text-ink-muted">
-                {t("desktop.agentsVoiceSpeaker")}
-              </span>
-              <Input
-                class="h-8 text-xs"
-                value={props.voice.speaker ?? ""}
-                placeholder="Puck / alloy / Rachel"
-                onValueChange={(val) => props.onUpdateVoice({ ...props.voice, speaker: val })}
-              />
-            </label>
+            {(() => {
+              const presets = createMemo(() => speakerPresetsForVoice(props.voice));
+              const currentSpeaker = () => props.voice.speaker?.trim() ?? "";
+              const isPreset = () => presets().some((p) => p.value === currentSpeaker());
+              const isCustom = () =>
+                presets().length === 0 ||
+                customSpeakerMode() ||
+                (Boolean(currentSpeaker()) && !isPreset());
+              const selectValue = () =>
+                isCustom() ? CUSTOM_SPEAKER_VALUE : currentSpeaker() || presets()[0]?.value || "";
+              return (
+                <div class="grid gap-1.5">
+                  <Show
+                    when={presets().length > 0}
+                    fallback={
+                      <label class="grid gap-1">
+                        <span class="text-[11px] font-medium text-ink-muted">
+                          {t("desktop.agentsVoiceSpeaker")}
+                        </span>
+                        <Input
+                          class="h-8 text-xs"
+                          value={props.voice.speaker ?? ""}
+                          placeholder="Custom voice ID"
+                          onValueChange={(val) =>
+                            props.onUpdateVoice({ ...props.voice, speaker: val })
+                          }
+                        />
+                      </label>
+                    }
+                  >
+                    <VoiceSelectField
+                      label={t("desktop.agentsVoiceSpeaker")}
+                      value={selectValue()}
+                      options={[
+                        ...presets(),
+                        {
+                          value: CUSTOM_SPEAKER_VALUE,
+                          label: t("desktop.agentsVoiceSpeakerCustom"),
+                        },
+                      ]}
+                      onChange={(next) => {
+                        if (next === CUSTOM_SPEAKER_VALUE) {
+                          setCustomSpeakerMode(true);
+                          if (isPreset()) props.onUpdateVoice({ ...props.voice, speaker: "" });
+                        } else {
+                          setCustomSpeakerMode(false);
+                          props.onUpdateVoice({ ...props.voice, speaker: next });
+                        }
+                      }}
+                    />
+                    <Show when={isCustom()}>
+                      <Input
+                        class="h-8 text-xs"
+                        value={props.voice.speaker ?? ""}
+                        placeholder="Custom voice ID"
+                        onValueChange={(val) =>
+                          props.onUpdateVoice({ ...props.voice, speaker: val })
+                        }
+                      />
+                    </Show>
+                  </Show>
+                </div>
+              );
+            })()}
             <VoiceSelectField
               label={t("desktop.agentsVoiceLanguage")}
               value={props.voice.language ?? "auto"}
@@ -490,10 +678,7 @@ function GuardrailsCapabilityRow(props: {
   );
 }
 
-export function ActiveExtensionRows(props: ActiveExtensionRowsProps) {
-  const [scheduleCron, setScheduleCron] = createSignal("0 9 * * 1-5");
-  const [schedulePrompt, setSchedulePrompt] = createSignal("");
-
+export function ChannelAndVoiceExtensionRows(props: ActiveExtensionRowsProps) {
   const voiceConfig = () => props.capabilities.voice;
   const voiceEnabled = () => Boolean(voiceConfig() && voiceConfig()?.mode !== "off");
   const activeChannels = createMemo(() => props.capabilities.channels.filter((ch) => ch.enabled));
@@ -503,7 +688,7 @@ export function ActiveExtensionRows(props: ActiveExtensionRowsProps) {
   }
 
   function wireWithAi(
-    kind: "voice" | "channel" | "guardrails" | "schedules" | "a2a",
+    kind: "voice" | "channel" | "a2a",
     title: string,
     channelKind?: ProjectAgentChannelKind,
   ) {
@@ -518,20 +703,6 @@ export function ActiveExtensionRows(props: ActiveExtensionRowsProps) {
         channelKind,
       }),
     });
-  }
-
-  function handleCommitSchedule() {
-    const cron = scheduleCron().trim();
-    const prompt = schedulePrompt().trim();
-    if (!cron || !prompt) return;
-    patchCaps({
-      schedules: [
-        ...props.capabilities.schedules,
-        { id: crypto.randomUUID(), cron, prompt, enabled: true },
-      ],
-    });
-    setSchedulePrompt("");
-    props.onCloseSchedule();
   }
 
   return (
@@ -562,6 +733,7 @@ export function ActiveExtensionRows(props: ActiveExtensionRowsProps) {
           return (
             <CapabilityRow
               kind={t("desktop.agentsCapKindChannel")}
+              tone="accent"
               removeLabel={`Remove ${ch.kind}`}
               onRemove={() =>
                 patchCaps({
@@ -570,7 +742,9 @@ export function ActiveExtensionRows(props: ActiveExtensionRowsProps) {
               }
               content={
                 <>
-                  <span class="text-xs font-medium text-ink">{meta()?.label ?? ch.kind}</span>
+                  <span class="flex-none text-xs font-medium text-ink">
+                    {meta()?.label ?? ch.kind}
+                  </span>
                   <Show when={meta()?.description}>
                     {(desc) => <span class="truncate text-xs text-ink-faint">· {desc()}</span>}
                   </Show>
@@ -588,32 +762,71 @@ export function ActiveExtensionRows(props: ActiveExtensionRowsProps) {
         }}
       </For>
 
-      <For each={props.capabilities.schedules}>
-        {(sched) => (
-          <CapabilityRow
-            kind={t("desktop.agentsCapKindSchedule")}
-            removeLabel="Remove schedule"
-            onRemove={() =>
-              patchCaps({
-                schedules: props.capabilities.schedules.filter((item) => item.id !== sched.id),
-              })
-            }
-            content={
-              <>
-                <code class="rounded-xs bg-code px-1.5 py-0.5 font-mono text-[11px] text-ink">
-                  {sched.cron}
-                </code>
-                <span class="truncate text-xs text-ink-muted">{sched.prompt}</span>
-              </>
-            }
-            action={
-              <WireAiLink
-                onClick={() => wireWithAi("schedules", t("desktop.agentsSchedulesTitle"))}
-              />
-            }
-          />
-        )}
-      </For>
+      <Show when={props.capabilities.a2a.enabled}>
+        <CapabilityRow
+          kind={t("desktop.agentsCapKindA2a")}
+          tone="accent"
+          removeLabel="Disable A2A"
+          onRemove={() => patchCaps({ a2a: { enabled: false } })}
+          content={
+            <>
+              <span class="flex-none text-xs font-medium text-ink">
+                {t("desktop.agentsA2aTitle")}
+              </span>
+              <span class="truncate text-xs text-ink-faint">· {t("desktop.agentsA2aHint")}</span>
+            </>
+          }
+          action={<WireAiLink onClick={() => wireWithAi("a2a", t("desktop.agentsA2aTitle"))} />}
+        />
+      </Show>
+    </>
+  );
+}
+
+export function SafetyAndScheduleExtensionRows(props: ActiveExtensionRowsProps) {
+  const [scheduleCron, setScheduleCron] = createSignal("0 9 * * 1-5");
+  const [schedulePrompt, setSchedulePrompt] = createSignal("");
+
+  function patchCaps(patch: Partial<ProjectAgentCapabilities>) {
+    props.onChangeCapabilities({ ...props.capabilities, ...patch });
+  }
+
+  function wireWithAi(kind: "guardrails" | "schedules", title: string) {
+    props.onWireExtension({
+      title: `${title}: ${props.agentName}`,
+      prompt: buildMastraWiringPrompt({
+        kind,
+        agentName: props.agentName,
+        agentSlug: props.agentSlug,
+        mastraRoot: props.mastraRoot,
+        capabilities: props.capabilities,
+      }),
+    });
+  }
+
+  function handleCommitSchedule() {
+    const cron = scheduleCron().trim();
+    const prompt = schedulePrompt().trim();
+    if (!cron || !prompt) return;
+    patchCaps({
+      schedules: [
+        ...props.capabilities.schedules,
+        { id: crypto.randomUUID(), cron, prompt, enabled: true },
+      ],
+    });
+    setSchedulePrompt("");
+    props.onCloseSchedule();
+  }
+
+  return (
+    <>
+      <Show when={props.guardrailsOpen}>
+        <GuardrailsCapabilityRow
+          ext={props}
+          patchCaps={patchCaps}
+          onWireGuardrails={() => wireWithAi("guardrails", t("desktop.agentsSafetyTitle"))}
+        />
+      </Show>
 
       <Show when={props.addingSchedule}>
         <div class="grid gap-2 px-3.5 py-3">
@@ -652,28 +865,32 @@ export function ActiveExtensionRows(props: ActiveExtensionRowsProps) {
         </div>
       </Show>
 
-      <Show when={props.capabilities.a2a.enabled}>
-        <CapabilityRow
-          kind={t("desktop.agentsCapKindA2a")}
-          removeLabel="Disable A2A"
-          onRemove={() => patchCaps({ a2a: { enabled: false } })}
-          content={
-            <>
-              <span class="text-xs font-medium text-ink">{t("desktop.agentsA2aTitle")}</span>
-              <span class="truncate text-xs text-ink-faint">· {t("desktop.agentsA2aHint")}</span>
-            </>
-          }
-          action={<WireAiLink onClick={() => wireWithAi("a2a", t("desktop.agentsA2aTitle"))} />}
-        />
-      </Show>
-
-      <Show when={props.guardrailsOpen}>
-        <GuardrailsCapabilityRow
-          ext={props}
-          patchCaps={patchCaps}
-          onWireGuardrails={() => wireWithAi("guardrails", t("desktop.agentsSafetyTitle"))}
-        />
-      </Show>
+      <For each={props.capabilities.schedules}>
+        {(sched) => (
+          <CapabilityRow
+            kind={t("desktop.agentsCapKindSchedule")}
+            removeLabel="Remove schedule"
+            onRemove={() =>
+              patchCaps({
+                schedules: props.capabilities.schedules.filter((item) => item.id !== sched.id),
+              })
+            }
+            content={
+              <>
+                <code class="flex-none rounded-xs bg-code px-1.5 py-0.5 font-mono text-[11px] text-ink">
+                  {sched.cron}
+                </code>
+                <span class="truncate text-xs text-ink-muted">{sched.prompt}</span>
+              </>
+            }
+            action={
+              <WireAiLink
+                onClick={() => wireWithAi("schedules", t("desktop.agentsSchedulesTitle"))}
+              />
+            }
+          />
+        )}
+      </For>
     </>
   );
 }

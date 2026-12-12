@@ -384,11 +384,14 @@ test("ticket progress precedence, verification waits, saved states, cleanup, and
     "Validate invoice. Automatic correction",
   );
 
-  const del = (cleanupError?: string) =>
-    ticketProgress({ ticketState: "done", changeState: "delivered", cleanupError });
+  const del = (cleanupError?: string, cleanupPending?: boolean) =>
+    ticketProgress({ ticketState: "done", changeState: "delivered", cleanupError, cleanupPending });
   const pend = del("Delivery cleanup pending");
   has(pend, "Delivery is complete", "cleaning up temporary resources", "No action needed");
   lacks(pend, "needs attention");
+  const pendFlag = del(undefined, true);
+  has(pendFlag, "Delivery is complete", "cleaning up temporary resources", "No action needed");
+  lacks(pendFlag, "needs attention");
   for (const e of [
     "Original Actor Delete remains unconfirmed",
     "Delivery cleanup failed",

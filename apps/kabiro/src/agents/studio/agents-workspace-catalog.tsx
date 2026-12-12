@@ -36,7 +36,7 @@ export const AGENT_STARTER_PRESETS: ReadonlyArray<{
   },
 ];
 
-export type StudioSection = "agents" | "workflows" | "tools" | "activity";
+export type StudioSection = "agents" | "tools" | "activity";
 
 export type UnifiedAgentEntry = {
   key: string;
@@ -331,11 +331,11 @@ export function AgentsStudioSkeleton() {
 export function AgentsStudioTopNav(props: {
   section: StudioSection;
   agentCount: number;
-  workflowCount: number;
   toolsAndMcpsCount: number;
   failedActivityCount: number;
   onSelectSection: (section: StudioSection) => void;
   onOpenCreateAgent: () => void;
+  onCloseWindow?: (() => void) | undefined;
 }) {
   const tabs = (): ReadonlyArray<{
     id: StudioSection;
@@ -348,15 +348,6 @@ export function AgentsStudioTopNav(props: {
       label: () => t("desktop.agentsNavAgents"),
       count: () => props.agentCount,
     },
-    ...(props.workflowCount > 0 || props.section === "workflows"
-      ? [
-          {
-            id: "workflows" as const,
-            label: () => t("desktop.agentsNavWorkflows"),
-            count: () => props.workflowCount,
-          },
-        ]
-      : []),
     {
       id: "tools",
       label: () => t("desktop.agentsNavToolsAndMcps"),
@@ -405,12 +396,27 @@ export function AgentsStudioTopNav(props: {
         </For>
       </nav>
 
-      <Show when={props.section === "agents"}>
-        <Button variant="primary" size="sm" onClick={props.onOpenCreateAgent}>
-          <Icon name="plus" />
-          <span>{t("desktop.agentsNewAgent")}</span>
-        </Button>
-      </Show>
+      <div class="flex flex-none items-center gap-2">
+        <Show when={props.section === "agents"}>
+          <Button variant="primary" size="sm" onClick={props.onOpenCreateAgent}>
+            <Icon name="plus" />
+            <span>{t("desktop.agentsNewAgent")}</span>
+          </Button>
+        </Show>
+        <Show when={props.onCloseWindow}>
+          {(close) => (
+            <button
+              type="button"
+              class="inline-grid size-7 flex-none cursor-pointer place-items-center rounded-full border-0 bg-transparent text-ink-muted transition-colors hover:bg-code hover:text-ink [&_svg]:size-3.5"
+              aria-label={t("desktop.closeWindow")}
+              title={t("desktop.closeWindow")}
+              onClick={() => close()()}
+            >
+              <Icon name="close" />
+            </button>
+          )}
+        </Show>
+      </div>
     </header>
   );
 }

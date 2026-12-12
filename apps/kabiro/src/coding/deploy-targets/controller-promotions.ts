@@ -2,11 +2,11 @@ import { and, desc, eq, inArray } from "drizzle-orm";
 import { deployPromotion, deployTarget, projectAgent, projectRelease } from "#db/schema";
 import {
   canApproveDeployTarget,
-  deployPlanDiffSchema,
   type DeployPlanResource,
   type DeployPromotionState,
   type DeployPromotionView,
   type DeployTargetView,
+  deployPlanDiffSchema,
   type StoredPromotionPayload,
   storedPromotionPayloadSchema,
   storedPromotionResultSchema,
@@ -34,6 +34,26 @@ import {
 } from "./controller-views";
 import { buildFallbackStackOutputs, collectCredentialSecrets } from "./pulumi-env";
 import type { DeployRunnerRequest, DeployRunnerResult } from "./pulumi-runner";
+
+function isActivePromotionUniqueViolation(cause: unknown): boolean {
+  let current: unknown = cause;
+  for (let depth = 0; depth < 8 && current && typeof current === "object"; depth++) {
+    const pg = current as {
+      code?: unknown;
+      constraint_name?: unknown;
+      constraint?: unknown;
+      cause?: unknown;
+    };
+    if (
+      pg.code === "23505" &&
+      (pg.constraint_name === "deploy_promotion_active_key_key" ||
+        pg.constraint === "deploy_promotion_active_key_key")
+    )
+      return true;
+    current = pg.cause;
+  }
+  return false;
+}
 
 const PROVIDER_SYNTHETIC_RESOURCE: Record<DeployTargetView["provider"], string> = {
   kubernetes: "kubernetes:apps/v1:Deployment",
@@ -109,24 +129,36 @@ async function createSynthesizedPreview(
     runnerHandle: null,
   };
 
-  const [created] = await ctx.database.db
-    .insert(deployPromotion)
-    .values({
-      id: crypto.randomUUID(),
-      projectId: input.projectID,
-      targetId: input.target.id,
-      state: "plan_ready",
-      payload,
-      result: {
-        summaryMessage: input.hasPulumiProgram
-          ? `Dry-run estimate only (+${plan.summary.create} ~${plan.summary.update}). Configure KABIRO_PULUMI_RUNNER_IMAGE on this cluster to run live deployments.`
-          : `Dry-run estimate only (+${plan.summary.create} ~${plan.summary.update}). Commit ${input.target.workingDir}/Pulumi.yaml to the repository to enable live deployments.`,
-      },
-      createdBy: input.userID,
-      createdAt: now,
-      updatedAt: now,
-    })
-    .returning();
+  let created: typeof deployPromotion.$inferSelect | undefined;
+  try {
+    [created] = await ctx.database.db
+      .insert(deployPromotion)
+      .values({
+        id: crypto.randomUUID(),
+        projectId: input.projectID,
+        targetId: input.target.id,
+        activeKey: input.target.id,
+        state: "plan_ready",
+        payload,
+        result: {
+          summaryMessage: input.hasPulumiProgram
+            ? `Dry-run estimate only (+${plan.summary.create} ~${plan.summary.update}). Configure KABIRO_PULUMI_RUNNER_IMAGE on this cluster to run live deployments.`
+            : `Dry-run estimate only (+${plan.summary.create} ~${plan.summary.update}). Commit ${input.target.workingDir}/Pulumi.yaml to the repository to enable live deployments.`,
+        },
+        createdBy: input.userID,
+        createdAt: now,
+        updatedAt: now,
+      })
+      .returning();
+  } catch (cause) {
+    if (isActivePromotionUniqueViolation(cause)) {
+      throw new CommandError(
+        "conflict",
+        "Another deployment promotion is already active for this target",
+      );
+    }
+    throw cause;
+  }
   if (!created) throw new CommandError("conflict", "Failed to save deployment plan.");
   return toPromotionView(created);
 }
@@ -193,6 +225,7 @@ async function settlePlanOutcome(
       .update(deployPromotion)
       .set({
         state: "plan_failed",
+        activeKey: null,
         error: runResult.error,
         payload: { ...basePayload, runnerHandle: null },
         result: { summaryMessage: runResult.error, logs: runResult.logs },
@@ -253,6 +286,7 @@ async function settleApplyOutcome(
       .update(deployPromotion)
       .set({
         state: nextState,
+        activeKey: null,
         error: applyResult.error,
         payload: { ...approvedPayload, runnerHandle: null },
         result: { summaryMessage: applyResult.error, logs: applyResult.logs },
@@ -273,6 +307,7 @@ async function settleApplyOutcome(
     .update(deployPromotion)
     .set({
       state: "succeeded",
+      activeKey: null,
       payload: {
         ...approvedPayload,
         executionMode: applyResult.executionMode,
@@ -463,34 +498,64 @@ export async function planDeployPromotion(
     runnerHandle: null,
   };
 
-  const [insertedRow] = await ctx.database.db
-    .insert(deployPromotion)
-    .values({
-      id: promoId,
-      projectId: projectID,
-      targetId: target.id,
-      state: "planning",
-      payload: initialPayload,
-      result: { summaryMessage: "Running Pulumi preview in isolated runner…" },
-      createdBy: userID,
-      createdAt: startedAt,
-      updatedAt: startedAt,
-    })
-    .returning();
+  let insertedRow: typeof deployPromotion.$inferSelect | undefined;
+  try {
+    [insertedRow] = await ctx.database.db
+      .insert(deployPromotion)
+      .values({
+        id: promoId,
+        projectId: projectID,
+        targetId: target.id,
+        activeKey: target.id,
+        state: "planning",
+        payload: initialPayload,
+        result: { summaryMessage: "Running Pulumi preview in isolated runner…" },
+        createdBy: userID,
+        createdAt: startedAt,
+        updatedAt: startedAt,
+      })
+      .returning();
+  } catch (cause) {
+    if (isActivePromotionUniqueViolation(cause)) {
+      throw new CommandError(
+        "conflict",
+        "Another deployment promotion is already active for this target",
+      );
+    }
+    throw cause;
+  }
 
-  const request = await buildRunnerRequest(ctx, {
-    mode: "plan",
-    promotionId: promoId,
-    projectID,
-    userID,
-    projectSlug: proj?.slug ?? "app",
-    repositoryUrl: proj?.repositoryUrl,
-    target,
-    secretRevisionId: rawTargetPayload.secretRevisionId,
-    commitSha,
-    releaseVersion,
-    rawArtifacts: rel?.artifacts,
-  });
+  let request: DeployRunnerRequest;
+  try {
+    request = await buildRunnerRequest(ctx, {
+      mode: "plan",
+      promotionId: promoId,
+      projectID,
+      userID,
+      projectSlug: proj?.slug ?? "app",
+      repositoryUrl: proj?.repositoryUrl,
+      target,
+      secretRevisionId: rawTargetPayload.secretRevisionId,
+      commitSha,
+      releaseVersion,
+      rawArtifacts: rel?.artifacts,
+    });
+  } catch (cause) {
+    const failedAt = new Date();
+    const msg = cause instanceof Error ? cause.message : "Failed to prepare deployment plan.";
+    await ctx.database.db
+      .update(deployPromotion)
+      .set({
+        state: "plan_failed",
+        activeKey: null,
+        error: msg,
+        result: { summaryMessage: msg },
+        completedAt: failedAt,
+        updatedAt: failedAt,
+      })
+      .where(eq(deployPromotion.id, promoId));
+    throw cause;
+  }
 
   return runOrStartRunner(
     ctx,
@@ -510,7 +575,7 @@ function assertApprovablePromotion(
   expectedPlanHash: string,
 ) {
   if (promoRow.state !== "plan_ready") {
-    throw new CommandError("conflict", "Only a ready deployment plan can be approved.");
+    throw new CommandError("conflict", "Promotion is no longer awaiting approval");
   }
   if (!promoPayload.planHash || promoPayload.planHash !== expectedPlanHash) {
     throw new CommandError(
@@ -540,44 +605,80 @@ export async function approveAndApplyPromotion(
   expectedPlanHash: string,
 ): Promise<{ target: DeployTargetView; promotion: DeployPromotionView }> {
   const access = await requireSystemAuthority(ctx, userID, projectID);
-  const promoRow = await loadPromotionRow(
-    ctx,
-    projectID,
-    promotionID,
-    "Deployment plan not found.",
-  );
-  const promoPayload = parsePromotionPayload(promoRow.payload);
-  assertApprovablePromotion(ctx, promoRow, promoPayload, expectedPlanHash);
 
-  const { targetRow, target, rawTargetPayload } = await loadActiveTargetRow(
-    ctx,
-    projectID,
-    promoPayload.targetId,
-  );
-  if (!canApproveDeployTarget(target.environment, access)) {
-    throw new CommandError(
-      "forbidden",
-      "Project Manager approval is required to deploy to production.",
-    );
-  }
+  const {
+    promoRow,
+    promoPayload,
+    targetRow,
+    target,
+    rawTargetPayload,
+    approvedPayload,
+    applyingRow,
+  } = await ctx.database.db.transaction(async (tx) => {
+    const [lockedPromo] = await tx
+      .select()
+      .from(deployPromotion)
+      .where(and(eq(deployPromotion.id, promotionID), eq(deployPromotion.projectId, projectID)))
+      .limit(1)
+      .for("update");
+    if (!lockedPromo) throw new CommandError("not-found", "Deployment plan not found.");
+    const parsedPayload = parsePromotionPayload(lockedPromo.payload);
+    assertApprovablePromotion(ctx, lockedPromo, parsedPayload, expectedPlanHash);
 
-  const now = new Date();
-  const approvedPayload: StoredPromotionPayload = {
-    ...promoPayload,
-    approvedBy: userID,
-    approvedAt: now.toISOString(),
-    runnerHandle: null,
-  };
-  const [applyingRow] = await ctx.database.db
-    .update(deployPromotion)
-    .set({
-      state: "applying",
-      payload: approvedPayload,
-      result: { summaryMessage: `Applying v${promoPayload.releaseVersion} to ${target.name}…` },
-      updatedAt: now,
-    })
-    .where(eq(deployPromotion.id, promoRow.id))
-    .returning();
+    const [lockedTargetRow] = await tx
+      .select()
+      .from(deployTarget)
+      .where(
+        and(
+          eq(deployTarget.id, parsedPayload.targetId),
+          eq(deployTarget.projectId, projectID),
+          eq(deployTarget.state, "active"),
+        ),
+      )
+      .limit(1);
+    if (!lockedTargetRow) throw new CommandError("not-found", "Deploy Target not found.");
+    const targetView = toTargetView(lockedTargetRow);
+    const rawTarget = parseTargetPayload(lockedTargetRow.payload);
+    if (!canApproveDeployTarget(targetView.environment, access)) {
+      throw new CommandError(
+        "forbidden",
+        "Project Manager approval is required to deploy to production.",
+      );
+    }
+
+    const now = new Date();
+    const nextPayload: StoredPromotionPayload = {
+      ...parsedPayload,
+      approvedBy: userID,
+      approvedAt: now.toISOString(),
+      runnerHandle: null,
+    };
+    const [updated] = await tx
+      .update(deployPromotion)
+      .set({
+        state: "applying",
+        payload: nextPayload,
+        result: {
+          summaryMessage: `Applying v${parsedPayload.releaseVersion} to ${targetView.name}…`,
+        },
+        updatedAt: now,
+      })
+      .where(and(eq(deployPromotion.id, lockedPromo.id), eq(deployPromotion.state, "plan_ready")))
+      .returning();
+    if (!updated) {
+      throw new CommandError("conflict", "Promotion is no longer awaiting approval");
+    }
+
+    return {
+      promoRow: lockedPromo,
+      promoPayload: parsedPayload,
+      targetRow: lockedTargetRow,
+      target: targetView,
+      rawTargetPayload: rawTarget,
+      approvedPayload: nextPayload,
+      applyingRow: updated,
+    };
+  });
 
   const [proj, relRows] = await Promise.all([
     loadProjectMeta(ctx, projectID),
@@ -590,25 +691,43 @@ export async function approveAndApplyPromotion(
       : Promise.resolve([]),
   ]);
 
-  const request = await buildRunnerRequest(ctx, {
-    mode: "apply",
-    promotionId: promoRow.id,
-    projectID,
-    userID,
-    projectSlug: proj?.slug ?? "app",
-    repositoryUrl: proj?.repositoryUrl,
-    target,
-    secretRevisionId: rawTargetPayload.secretRevisionId,
-    commitSha: promoPayload.commitSha,
-    releaseVersion: promoPayload.releaseVersion,
-    rawArtifacts: relRows[0]?.artifacts,
-  });
+  let request: DeployRunnerRequest;
+  try {
+    request = await buildRunnerRequest(ctx, {
+      mode: "apply",
+      promotionId: promoRow.id,
+      projectID,
+      userID,
+      projectSlug: proj?.slug ?? "app",
+      repositoryUrl: proj?.repositoryUrl,
+      target,
+      secretRevisionId: rawTargetPayload.secretRevisionId,
+      commitSha: promoPayload.commitSha,
+      releaseVersion: promoPayload.releaseVersion,
+      rawArtifacts: relRows[0]?.artifacts,
+    });
+  } catch (cause) {
+    const failedAt = new Date();
+    const msg = cause instanceof Error ? cause.message : "Failed to prepare deployment apply.";
+    await ctx.database.db
+      .update(deployPromotion)
+      .set({
+        state: "failed",
+        activeKey: null,
+        error: msg,
+        result: { summaryMessage: msg },
+        completedAt: failedAt,
+        updatedAt: failedAt,
+      })
+      .where(eq(deployPromotion.id, promoRow.id));
+    throw cause;
+  }
 
   return runOrStartRunner(
     ctx,
     promoRow.id,
     approvedPayload,
-    applyingRow as typeof deployPromotion.$inferSelect,
+    applyingRow,
     request,
     (promotion) => ({ target, promotion }),
     (result) => settleApplyOutcome(ctx, promoRow.id, targetRow.id, target, approvedPayload, result),
@@ -642,11 +761,17 @@ export async function cancelDeployPromotion(
     .update(deployPromotion)
     .set({
       state: "cancelled",
+      activeKey: null,
       result: { summaryMessage: "Deployment plan cancelled before apply." },
       completedAt: now,
       updatedAt: now,
     })
-    .where(eq(deployPromotion.id, promoRow.id))
+    .where(
+      and(
+        eq(deployPromotion.id, promoRow.id),
+        inArray(deployPromotion.state, ["planning", "plan_ready"]),
+      ),
+    )
     .returning();
   if (!updated) throw new CommandError("conflict", "Failed to cancel deployment plan.");
   return toPromotionView(updated);
@@ -685,6 +810,7 @@ async function markStaleOrphanPromotion(
     .update(deployPromotion)
     .set({
       state: nextState,
+      activeKey: null,
       error: msg,
       result: { summaryMessage: msg },
       completedAt: finishedAt,

@@ -1,14 +1,14 @@
-import { isDeepStrictEqual } from "node:util";
-import { and, desc, eq, exists, inArray, isNotNull, isNull, sql as query } from "drizzle-orm";
-import { type createDatabase, drizzleTransaction, withAdvisoryLock } from "#db/client";
-import { auditEvent, runtimeAttempt, substrateProvision, verification } from "#db/schema";
+import { and, desc, eq, inArray, isNull, sql as query } from "drizzle-orm";
+import { type createDatabase, drizzleTransaction } from "#db/client";
+import { runtimeAttempt, substrateProvision } from "#db/schema";
 import { runtimeIdentity, substrateRepositoryCloneURL } from "#domain/runtime";
+import { runtimeVerificationProcess } from "#runtime-kubernetes/agent-process";
 import {
   createPersistentSubstrateControl,
   type SubstrateCall,
 } from "#runtime-kubernetes/substrate-control";
-import { runtimeVerificationProcess } from "#runtime-kubernetes/agent-process";
 import { createCodingRuntimeShutdown } from "../../agents/agent/api";
+import { reportFailure } from "../../platform/server/failure-log";
 import type { RuntimeHub } from "./hub";
 import {
   createSubstrateExecution,
@@ -21,8 +21,8 @@ import {
   buildBoundSubstrateBase,
   type FrozenProjectTemplate,
   nativeProjectConfiguration,
-  previousCrashedOomResources,
   type ProjectConfigurationReader,
+  previousCrashedOomResources,
   provisionAndPrepareBoundResources,
   readProjectEnvironmentIn,
   readProvisionResources,
@@ -30,7 +30,7 @@ import {
   resolveProjectSubstrateConfig,
   substrateAtespaceName,
 } from "./substrate-configuration";
-import { reportFailure } from "../../platform/server/failure-log";
+import { withRuntimeSingleflight } from "./substrate-grant";
 import { substrateVerificationAuthorityIn } from "./substrate-verification-grant";
 import {
   retainedSubstrateConfiguration,
@@ -39,6 +39,7 @@ import {
 } from "./substrate-workspaces";
 
 type Database = ReturnType<typeof createDatabase>;
+
 type Provision = BoundNativeProvisioningFacts & {
   ownerId: string;
   runtimeAttemptId: string;
@@ -57,8 +58,20 @@ type Provision = BoundNativeProvisioningFacts & {
   };
 };
 
-// External create facts only. Verification remains the existing product owner;
-// the same Substrate adapter owns Actor lifecycle, observation and exact cleanup.
+async function hasRetryablePredecessor(
+  sql: Database["client"],
+  verificationID: string,
+  previousAttemptID: string,
+) {
+  const [row] = await sql`
+    SELECT v.id FROM kabiro.verification v
+    JOIN kabiro.runtime_attempt a ON a.id=${previousAttemptID}
+    WHERE v.id=${verificationID} AND v.runtime_attempt_id IS NULL AND v.state='pending'
+      AND a.verification_id=v.id AND a.state='stopped' AND a.deleted_at IS NOT NULL
+      AND v.meta->>'retryablePredecessorAttemptId'=${previousAttemptID}`;
+  return Boolean(row);
+}
+
 export function createSubstrateVerification(
   database: Database,
   hub: RuntimeHub,
@@ -70,10 +83,9 @@ export function createSubstrateVerification(
   readConfiguration?: ProjectConfigurationReader,
 ) {
   const config = substrateWorkspaceConfiguration(input);
-  if (config.deployment === "owned-test" && !/^owned_[a-f0-9]{32}$/.test(config.database))
-    throw new Error("Owned native Verification requires its explicitly owned database");
   const editor = editorCall ?? createPersistentSubstrateControl(config.connection);
   const owner = provisionerCall ?? createPersistentSubstrateControl(config.provisioner);
+
   async function saved(
     verificationID: string,
     attemptID: string,
@@ -99,9 +111,7 @@ export function createSubstrateVerification(
       !selected?.runtimeAttemptId ||
       runtimeIdentity(verificationID, selected.generation).attemptID !== selected.runtimeAttemptId
     )
-      throw new Error(
-        "Native Verification configuration or deterministic identity differs from immutable intent",
-      );
+      throw new Error("Native Verification configuration or identity differs from saved intent");
     const desired = await resolveProjectSubstrateConfig(sql, config);
     const retained = retainedSubstrateConfiguration(desired, selected.intent.configuration, {
       allowRevokedEgress: true,
@@ -115,11 +125,11 @@ export function createSubstrateVerification(
       ...readProvisionResources(selected.resources),
     };
   }
+
   function execution(verificationID: string, row: Provision) {
-    const config = row.retained;
     const bound: SubstrateVerificationConfiguration = {
       ...buildBoundSubstrateBase(
-        config,
+        row.retained,
         { ...row, templateSHA256: row.intent.templateSHA256 },
         "Native Verification provisioning outcome is unconfirmed",
       ),
@@ -127,106 +137,6 @@ export function createSubstrateVerification(
       environment: row.intent.environment,
     };
     return createSubstrateExecution(database, hub, secret, bound, shutdownCoding, editor);
-  }
-  async function hasRetryablePredecessor(
-    db: ReturnType<typeof drizzleTransaction>,
-    verificationID: string,
-    previousAttemptID: string,
-  ) {
-    const [replacement] = await db
-      .select({ id: verification.id })
-      .from(verification)
-      .innerJoin(runtimeAttempt, eq(runtimeAttempt.id, previousAttemptID))
-      .where(
-        and(
-          eq(verification.id, verificationID),
-          isNull(verification.runtimeAttemptId),
-          eq(verification.state, "pending"),
-          eq(runtimeAttempt.verificationId, verification.id),
-          eq(runtimeAttempt.state, "stopped"),
-          isNotNull(runtimeAttempt.deletedAt),
-          exists(
-            db
-              .select({ id: auditEvent.id })
-              .from(auditEvent)
-              .where(
-                and(
-                  eq(auditEvent.kind, "usage.policy_command"),
-                  eq(auditEvent.scopeType, "execution_policy"),
-                  eq(
-                    auditEvent.scopeId,
-                    query`'checks-bootstrap-retry:' || ${verification.changeId}::text`,
-                  ),
-                  eq(
-                    query`${auditEvent.payload}->'input'->>'verificationID'`,
-                    query`${verification.id}::text`,
-                  ),
-                  eq(
-                    query`${auditEvent.payload}->'input'->>'runtimeAttemptID'`,
-                    query`${runtimeAttempt.id}::text`,
-                  ),
-                  eq(
-                    query`${auditEvent.payload}->'result'->>'runtimeAttemptID'`,
-                    query`${runtimeAttempt.id}::text`,
-                  ),
-                  eq(query`${auditEvent.payload}->'result'->>'state'`, "failed"),
-                ),
-              ),
-          ),
-        ),
-      );
-    return Boolean(replacement);
-  }
-
-  async function resolveVerificationPlan(
-    sql: Database["client"],
-    verificationID: string,
-    userID: string,
-  ) {
-    const db = drizzleTransaction(sql);
-    const [previous] = await db
-      .select({
-        attemptID: query<string>`${substrateProvision.runtimeAttemptId}`,
-        generation: substrateProvision.generation,
-        intent: query<Provision["intent"]>`${substrateProvision.intent}`,
-      })
-      .from(substrateProvision)
-      .where(
-        and(
-          eq(substrateProvision.ownerId, verificationID),
-          eq(substrateProvision.kind, "verification"),
-        ),
-      )
-      .orderBy(desc(substrateProvision.generation))
-      .limit(1);
-    // A saved explicit retry releases only its exact cleaned-up predecessor.
-    // Provisioning without an Attempt, lost replies and retained executions
-    // continue observing their original names, never allocate a successor.
-    const replacement = previous
-      ? await hasRetryablePredecessor(db, verificationID, previous.attemptID)
-      : false;
-    const prior = replacement ? undefined : previous;
-    const oomStepFrom = replacement
-      ? await previousCrashedOomResources(sql, verificationID, "verification")
-      : null;
-    const desired = await resolveProjectSubstrateConfig(sql, config, {
-      applyTier: true,
-      oomStepFrom,
-    });
-    const selectedConfiguration = prior
-      ? retainedSubstrateConfiguration(desired, prior.intent.configuration)
-      : desired;
-    const generation = replacement ? (previous?.generation ?? 0) + 1 : (prior?.generation ?? 1);
-    const attemptID = runtimeIdentity(verificationID, generation).attemptID;
-    const scope = await sql.begin((tx) =>
-      substrateVerificationAuthorityIn(tx, config.projectID, verificationID, userID, attemptID),
-    );
-    const environment = prior?.intent.environment ??
-      (await readProjectEnvironmentIn(sql, config.projectID, "development")) ?? {
-        version: 0,
-        secretKey: null,
-      };
-    return { prior, selectedConfiguration, generation, attemptID, scope, environment };
   }
 
   return {
@@ -276,19 +186,64 @@ export function createSubstrateVerification(
       }
     },
     async start(verificationID: string, userID: string) {
-      const row = await withAdvisoryLock(
-        database,
+      const row = await withRuntimeSingleflight(
         `native-verification:${verificationID}`,
-        async (sql) => {
+        async () => {
+          const sql = database.client;
           await assertCurrentSubstrateDatabase(
             sql,
             config.database,
             "Native Verification database differs from its configuration",
           );
-          const { prior, selectedConfiguration, generation, attemptID, scope, environment } =
-            await resolveVerificationPlan(sql, verificationID, userID);
-          const atespace = substrateAtespaceName(attemptID, selectedConfiguration.atespace);
-          const forgeURL = new URL(substrateRepositoryCloneURL(scope.repository, config)).origin;
+          const [previous] = await drizzleTransaction(sql)
+            .select({
+              attemptID: query<string>`${substrateProvision.runtimeAttemptId}`,
+              generation: substrateProvision.generation,
+              intent: query<Provision["intent"]>`${substrateProvision.intent}`,
+            })
+            .from(substrateProvision)
+            .where(
+              and(
+                eq(substrateProvision.ownerId, verificationID),
+                eq(substrateProvision.kind, "verification"),
+              ),
+            )
+            .orderBy(desc(substrateProvision.generation))
+            .limit(1);
+          const replacement = previous
+            ? await hasRetryablePredecessor(sql, verificationID, previous.attemptID)
+            : false;
+          const prior = replacement ? undefined : previous;
+          const desired = await resolveProjectSubstrateConfig(sql, config, {
+            applyTier: true,
+            oomStepFrom: replacement
+              ? await previousCrashedOomResources(sql, verificationID, "verification")
+              : null,
+          });
+          const selectedConfiguration = prior
+            ? retainedSubstrateConfiguration(desired, prior.intent.configuration)
+            : desired;
+          const generation = replacement
+            ? (previous?.generation ?? 0) + 1
+            : (prior?.generation ?? 1);
+          const attemptID = runtimeIdentity(verificationID, generation).attemptID;
+          const scope = await sql.begin((tx) =>
+            substrateVerificationAuthorityIn(
+              tx,
+              config.projectID,
+              verificationID,
+              userID,
+              attemptID,
+            ),
+          );
+          const environment = prior?.intent.environment ??
+            (await readProjectEnvironmentIn(sql, config.projectID, "development")) ?? {
+              version: 0,
+              secretKey: null,
+            };
+          const forgeURL = new URL(
+            substrateRepositoryCloneURL(scope.repository, selectedConfiguration),
+          ).origin;
           const nativeProject = await nativeProjectConfiguration(
             prior?.intent.projectTemplate,
             readConfiguration,
@@ -296,8 +251,6 @@ export function createSubstrateVerification(
             scope.revision,
             scope.actorTemplatePath,
           );
-          // The initializer's private checkout marker is this Attempt, not a
-          // product Workspace. No canonical Source or editor grant is allocated.
           const template = renderBoundSubstrateTemplate({
             config: selectedConfiguration,
             secret,
@@ -338,7 +291,7 @@ export function createSubstrateVerification(
             templateSHA256: substrateTemplateSHA256(template),
             environment,
           };
-          if (!prior)
+          if (!prior) {
             await sql.begin(async (tx) => {
               await substrateVerificationAuthorityIn(
                 tx,
@@ -355,22 +308,19 @@ export function createSubstrateVerification(
                 intent,
               });
             });
-          const existing = await saved(verificationID, attemptID, sql);
-          if (!isDeepStrictEqual(existing.intent, intent))
-            throw new Error("Native Verification inputs differ from immutable provisioning intent");
-          const identity = and(
-            eq(substrateProvision.ownerId, verificationID),
-            eq(substrateProvision.kind, "verification"),
-            eq(substrateProvision.runtimeAttemptId, attemptID),
-          );
+          }
           return provisionAndPrepareBoundResources(sql, {
             label: "Verification",
-            atespace,
+            atespace: substrateAtespaceName(attemptID, selectedConfiguration.atespace),
             ...(selectedConfiguration.atespace ? { sharedAtespace: true } : {}),
-            editorPrincipal: config.editorPrincipal,
+            editorPrincipal: selectedConfiguration.editorPrincipal,
             template,
             templateSHA256: intent.templateSHA256,
-            identity,
+            identity: and(
+              eq(substrateProvision.ownerId, verificationID),
+              eq(substrateProvision.kind, "verification"),
+              eq(substrateProvision.runtimeAttemptId, attemptID),
+            ),
             editor,
             owner,
             read: () => saved(verificationID, attemptID, sql),

@@ -50,7 +50,7 @@ test("Kabiro native OIDC issuer registers one intended client and signs develope
     );
     expect(
       (
-        await database.client`SELECT state,completed_at FROM kabiro.operation WHERE kind='forge.identity'`
+        await database.client`SELECT state,payload->>'completedAt' AS completed_at FROM kabiro.installation_setting WHERE key='oidc_forgejo_client'`
       ).map((row) => ({ state: row["state"], completed_at: row["completed_at"] })),
     ).toEqual([expect.objectContaining({ state: "create-intended", completed_at: null })]);
     expect(await database.client`SELECT id FROM auth."oauthClient"`).toHaveLength(0);
@@ -63,24 +63,24 @@ test("Kabiro native OIDC issuer registers one intended client and signs develope
     expect(await identity.ensureForgeClient(headers, callback)).toBe(forgeClientID);
     Object.assign(identity.auth.api, { adminCreateOAuthClient: nativeCreateClient });
     // Recover a lost outcome from the exact native client, including after auth restart.
-    await database.client`UPDATE kabiro.operation SET state='create-intended',
-      completed_at='2026-11-20 00:00:00.123456+00'::timestamptz
-      WHERE kind='forge.identity'`;
+    await database.client`UPDATE kabiro.installation_setting SET state='create-intended',
+      payload=jsonb_set(payload,'{completedAt}',to_jsonb('2026-11-20 00:00:00.123456+00'::timestamptz),true)
+      WHERE key='oidc_forgejo_client'`;
     const [intended] = await database.client`
-      SELECT scope_id AS client_id,payload->>'redirectUri' AS redirect_uri,created_by AS intended_by,
-        created_at::text,completed_at::text
-      FROM kabiro.operation WHERE kind='forge.identity'`;
+      SELECT payload->>'clientId' AS client_id,payload->>'redirectUri' AS redirect_uri,payload->>'createdBy' AS intended_by,
+        payload->>'createdAt' AS created_at,payload->>'completedAt' AS completed_at
+      FROM kabiro.installation_setting WHERE key='oidc_forgejo_client'`;
     expect(await createKabiroAuth(database).ensureForgeClient(headers, callback)).toBe(
       forgeClientID,
     );
     expect(
-      await database.client`SELECT scope_id FROM kabiro.operation WHERE kind='forge.identity' AND state='ready'`,
+      await database.client`SELECT payload->>'clientId' AS client_id FROM kabiro.installation_setting WHERE key='oidc_forgejo_client' AND state='ready'`,
     ).toHaveLength(1);
     expect(
       (
-        await database.client`SELECT scope_id AS client_id,payload->>'redirectUri' AS redirect_uri,created_by AS intended_by,
-          created_at::text,completed_at::text
-          FROM kabiro.operation WHERE kind='forge.identity'`
+        await database.client`SELECT payload->>'clientId' AS client_id,payload->>'redirectUri' AS redirect_uri,payload->>'createdBy' AS intended_by,
+          payload->>'createdAt' AS created_at,payload->>'completedAt' AS completed_at
+          FROM kabiro.installation_setting WHERE key='oidc_forgejo_client'`
       )[0],
     ).toEqual(intended);
     expect(await database.client`SELECT id FROM auth."oauthClient"`).toHaveLength(1);

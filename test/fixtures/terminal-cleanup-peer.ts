@@ -1,6 +1,6 @@
 // Controlled native HTTP responses only. This never runs an OpenCode server.
 // The injected sequence is a hypothesis, not a reconstruction of the live turn.
-export type CleanupScenario =
+type CleanupScenario =
   | "cleanup-abort"
   | "unchanged-success"
   | "provider-error"

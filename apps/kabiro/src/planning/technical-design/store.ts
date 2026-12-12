@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { and, desc, eq, sql as expression, notExists } from "drizzle-orm";
 import type { z } from "zod";
-import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
+import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { agentTurn, requirementRevision, ticket, ticketRevision } from "#db/schema";
 import type { sourceCitationInput } from "#domain/conversation";
 import {
@@ -15,6 +15,30 @@ import { projectDevelopmentAuthorityIn } from "../../platform/access/authority";
 import { isBlobRef, storeJsonBlob } from "../../platform/storage/objects";
 import { CommandError } from "../../shared/command-error";
 import { diagramRendererVersion } from "./diagrams";
+
+export async function readPreviousTechnicalDesign(
+  database: ReturnType<typeof createDatabase>,
+  ticketID: string,
+  designID: string,
+): Promise<{ design: string; previousRequirement: string | null } | undefined> {
+  const [row] = await database.db
+    .select({
+      design: ticketRevision.canonicalContent,
+      previousRequirement: requirementRevision.canonicalContent,
+    })
+    .from(ticketRevision)
+    .leftJoin(requirementRevision, eq(requirementRevision.id, ticketRevision.requirementRevisionId))
+    .where(
+      and(
+        eq(ticketRevision.id, designID),
+        eq(ticketRevision.ticketId, ticketID),
+        eq(ticketRevision.kind, "technical_design"),
+      ),
+    )
+    .limit(1);
+  if (!row) return undefined;
+  return { design: row.design, previousRequirement: row.previousRequirement ?? null };
+}
 
 export async function technicalPlanningOutstandingIn(
   sql: DatabaseTransaction,
@@ -79,7 +103,6 @@ export async function saveTechnicalDesignIn(
     turnID?: string;
   },
 ) {
-  await sql`SELECT pg_advisory_xact_lock(hashtextextended(${`ticket:${input.ticketID}`}, 0))`;
   const db = drizzleTransaction(sql);
   const [savedTicket] = await db
     .select({

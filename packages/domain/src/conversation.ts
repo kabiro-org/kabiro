@@ -17,6 +17,10 @@ export const nonTicketConversationSpaceInput = z.enum(["project", "system", "age
 
 export type NonTicketConversationSpace = z.infer<typeof nonTicketConversationSpaceInput>;
 
+export const responseLocaleInput = z.enum(["en", "de"]);
+
+export type ResponseLocale = z.infer<typeof responseLocaleInput>;
+
 const studioFocusKindInput = z.enum([
   "topology",
   "service",
@@ -188,6 +192,7 @@ export const conversationMessageInput = z
     text: trimmed(12_000),
     intent: planningIntentInput.optional(),
     studioFocus: studioFocusInput.optional(),
+    locale: responseLocaleInput.optional(),
   })
   .refine((value) => !value.intent || !!value.ticketId, {
     message: "An Interview requires a Ticket",
@@ -200,6 +205,7 @@ export const interviewAnswerCommandInput = z.strictObject({
   questionEntryId: z.uuid(),
   contextId: z.uuid().optional(),
   answer: interviewAnswerInput,
+  locale: responseLocaleInput.optional(),
 });
 
 const citations = () => z.array(sourceCitationInput).max(12).default([]);

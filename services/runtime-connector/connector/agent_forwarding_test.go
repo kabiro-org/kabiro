@@ -572,16 +572,3 @@ func TestNativeProjectRejectsNonRuntimeAndTransportAuthority(t *testing.T) {
 		check(t, err != nil, "Project received non-runtime or retired authority")
 	}
 }
-
-func TestNativeWriterGateNeverReopensAfterUnconfirmedFreezeOrRevocation(t *testing.T) {
-	must(t, (*nativeProjectWriterGate)(nil).Start(func() error { return nil }))
-	gate := &nativeProjectWriterGate{}
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
-	check(t, errors.Is(gate.Freeze(ctx), context.Canceled), "cancelled freeze mismatch")
-	started := false
-	check(t, gate.Start(func() error { started = true; return nil }) != nil && !started, "unconfirmed freeze allowed writer")
-	revoked := errors.New("current authority revoked")
-	gate.SetRefresh(func(context.Context) error { return revoked })
-	check(t, errors.Is(gate.Resume(t.Context()), revoked) && gate.Frozen(), "revocation resumed native writers")
-}

@@ -3,7 +3,6 @@ import { t } from "../../app/i18n/client";
 import { createChangeEffect } from "../../app/realtime/reads";
 import type { ReviewActions } from "../../coding/review/panel";
 import { TicketDocumentHeader } from "./ticket-document-header";
-import { TicketChapterNavigation } from "./ticket-planning";
 import { documentChangedSinceImplementation } from "./ticket-section-state";
 import { createTicketWorkspaceActions } from "./ticket-workspace-actions";
 import { createTicketDraft } from "./ticket-workspace-draft";
@@ -31,7 +30,6 @@ export function TicketWorkspace(props: TicketWorkspaceProps) {
 
 function TicketDocument(props: TicketWorkspaceProps) {
   let documentElement: HTMLElement | undefined;
-  const [chapterRoot, setChapterRoot] = createSignal<HTMLElement>();
   const [technicalEditing, setTechnicalEditing] = createSignal<() => boolean>();
   const technicalDirty = () => technicalEditing()?.() ?? false;
   const technical = createMemo(() => props.current.technicalDesigns?.[0]);
@@ -175,9 +173,20 @@ function TicketDocument(props: TicketWorkspaceProps) {
             revision={historicalRevision()}
             fallbackTitle={props.current.ticket.title}
             versions={versions()}
+            canRestore={
+              canEditSpecification() &&
+              Boolean(historicalRevision()) &&
+              historicalRevision()?.id !== (draft.currentDocument()?.id ?? props.latestRevision?.id)
+            }
+            saving={draft.saving()}
+            onBackToCurrent={() => setHistoryRevisionID(undefined)}
+            onRestore={(revision) => {
+              closeHistory();
+              void draft.restoreRevision(revision);
+            }}
           />
           <article
-            class={`ticket-document ticket-planning-document relative mx-auto w-[min(calc(var(--document-width)+3.75rem),100%)] px-[var(--document-padding-inline)] pt-4 pb-[var(--document-tail-space)] outline-none [&[hidden]]:hidden max-[760px]:px-4 max-[760px]:pt-4 max-[760px]:pb-8 [&_.markdown-body_a]:text-river-deep [&_.markdown-body_a]:underline-offset-4${props.change ? " has-review" : ""}`}
+            class={`ticket-document ticket-planning-document relative mx-auto w-[min(var(--document-width),100%)] px-[var(--document-padding-inline)] pt-4 pb-[var(--document-tail-space)] outline-none [&[hidden]]:hidden max-[760px]:px-4 max-[760px]:pt-4 max-[760px]:pb-8 [&_.markdown-body_a]:text-river-deep [&_.markdown-body_a]:underline-offset-4${props.change ? " has-review" : ""}`}
             hidden={Boolean(historicalRevision())}
             aria-label={
               draft.proposal()
@@ -186,7 +195,6 @@ function TicketDocument(props: TicketWorkspaceProps) {
             }
             ref={(element) => {
               documentElement = element;
-              setChapterRoot(element);
             }}
             tabindex="-1"
           >
@@ -231,16 +239,7 @@ function TicketDocument(props: TicketWorkspaceProps) {
 
             <TicketSaveErrorBanner draft={draft} />
 
-            <div class="ticket-reading-layout mt-3 grid grid-cols-[minmax(0,1fr)] items-start gap-3 has-[>.ticket-chapter-navigation]:grid-cols-[1.75rem_minmax(0,1fr)] max-[760px]:mt-3 max-[760px]:block">
-              <Show when={!hasReviewView()}>
-                <TicketChapterNavigation
-                  root={chapterRoot()}
-                  technical={showTechnical()}
-                  validation={Boolean(props.canDevelop && technical())}
-                  architecture={Boolean(props.canDevelop && technical()?.content.diagrams.length)}
-                  review={hasReviewView()}
-                />
-              </Show>
+            <div class="ticket-reading-layout mt-3 min-w-0">
               <div class="ticket-chapter-body min-w-0">
                 <TicketSpecificationSection
                   workspace={props}
@@ -275,10 +274,13 @@ function TicketDocument(props: TicketWorkspaceProps) {
       <TicketVersionHistoryDrawer
         open={historyOpen()}
         documentElement={() => documentElement}
-        selectedID={historyRevisionID()}
+        selectedID={historyRevisionID() ?? draft.currentDocument()?.id ?? props.latestRevision?.id}
         versions={versions()}
         currentRevisionID={draft.currentDocument()?.id ?? props.latestRevision?.id}
-        onSelect={setHistoryRevisionID}
+        onSelect={(id) => {
+          const currentID = draft.currentDocument()?.id ?? props.latestRevision?.id;
+          setHistoryRevisionID(id === currentID ? undefined : id);
+        }}
         onClose={closeHistory}
       />
       <TicketTechnicalNotesDrawer

@@ -663,10 +663,18 @@ describe("internal and health protocols", () => {
       const grants: Array<{ text: string; parameters: unknown[] }> = [];
       let found = true;
       let transactions = 0;
-      const transaction = ((strings: TemplateStringsArray, ...parameters: unknown[]) => {
-        grants.push({ text: strings.join("?"), parameters });
-        return Promise.resolve([]);
-      }) as unknown as postgres.TransactionSql;
+      const transaction = Object.assign(
+        (strings: TemplateStringsArray, ...parameters: unknown[]) => {
+          grants.push({ text: strings.join("?"), parameters });
+          return Promise.resolve([]);
+        },
+        {
+          unsafe(text: string, parameters: unknown[]) {
+            grants.push({ text, parameters });
+            return Promise.resolve([]);
+          },
+        },
+      ) as unknown as postgres.TransactionSql;
       const client = {
         unsafe(text: string, parameters: unknown[]) {
           queries.push({ text, parameters });

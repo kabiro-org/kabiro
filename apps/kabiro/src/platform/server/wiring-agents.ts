@@ -7,9 +7,9 @@ import {
 import { createBroadcastPhraser } from "../../agents/conversations/api";
 import { installationPlanningConnection } from "../../agents/models/resolver";
 import { createProjectAgentController } from "../../agents/orchestrator/controller";
+import { createAgentVoiceLiveHandler } from "../../agents/studio/agent-voice-live";
 import { createProjectAgentsController } from "../../agents/studio/controller";
 import { createProjectAgentRoutes } from "../../agents/studio/routes";
-import type { createChangeWriterController } from "../../coding/writer/writer-controller";
 import { convertAttachment } from "../../planning/attachments/conversion";
 import type { createKnowledgeController } from "../../planning/knowledge/controller";
 import type { ServerConfig } from "./config";
@@ -80,7 +80,6 @@ export async function wireCodingAgent({
   platform,
   runtime,
   hooks,
-  changeWriters,
   broadcastPhraser,
 }: {
   config: ServerConfig;
@@ -88,7 +87,6 @@ export async function wireCodingAgent({
   platform: PlatformSubsystem;
   runtime: RuntimeSubsystem;
   hooks: WiringHooks;
-  changeWriters: ReturnType<typeof createChangeWriterController>;
   broadcastPhraser: ReturnType<typeof createBroadcastPhraser>;
 }) {
   const agentController = createAgentController(
@@ -96,7 +94,6 @@ export async function wireCodingAgent({
     runtime.runtimeHub,
     runtime.runtimeController,
     runtime.buildBrowserController,
-    changeWriters,
     {
       settings: platform.modelSettingsController,
       connections: platform.modelConnections,
@@ -106,7 +103,7 @@ export async function wireCodingAgent({
   );
 
   hooks.registerAgent({
-    stopCoding: (changeID, handoff) => agentController.stop(changeID, handoff),
+    stopCoding: (changeID) => agentController.stop(changeID),
     onRuntimeActivity: () => agentController.runtimeActivityChanged(),
     onRuntimeReady: async (attemptID) => {
       await agentController.recoverRuntimeWork(attemptID);
@@ -219,9 +216,15 @@ export function wireProjectAgentStudio({
     runtimeHub: runtime.runtimeHub,
   });
   const projectAgentRoutes = createProjectAgentRoutes(projectAgentsController);
+  const agentVoiceLiveHandler = createAgentVoiceLiveHandler({
+    database,
+    environmentSecrets: platform.environmentSecrets,
+    modelConnections: platform.modelConnections,
+  });
 
   return {
     projectAgentsController,
     projectAgentRoutes,
+    agentVoiceLiveHandler,
   };
 }

@@ -274,8 +274,7 @@ function featureContract(file: string) {
 // These are not allowances for controllers/stores/engines. New private helpers
 // remain private unless exposed through an owned API, authority or contract.
 const publicFeatureEntries = new Set([
-  // Shared access checks and admitted writer commands are authority APIs.
-  "platform/access/change-writer",
+  // Shared access checks are authority APIs.
   "platform/access/runtime",
   "platform/access/workspace",
   "platform/setup/execution-gate",

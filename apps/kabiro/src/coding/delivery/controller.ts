@@ -1,10 +1,9 @@
-import { and, desc, eq, exists, ne, notInArray, sql as query } from "drizzle-orm";
+import { and, desc, eq, notInArray, sql as query } from "drizzle-orm";
 import type { z } from "zod";
-import { drizzleTransaction, withTryAdvisoryLock } from "#db/client";
+import { drizzleTransaction } from "#db/client";
 import {
   candidateReview,
   change as changeTable,
-  operation as operationTable,
   verification as verificationTable,
 } from "#db/schema";
 import type { promotionRetryInput } from "#domain/change";
@@ -42,6 +41,8 @@ import { createDeliveryPromotion, retryPromotion } from "./promotion";
 import { createDeliveryVerification, retryVerificationBootstrap } from "./verification";
 
 type DeliveryChange = NonNullable<Awaited<ReturnType<typeof readDeliveryChange>>>;
+
+const activeDeliveryProjects = new Set<string>();
 
 export function createDeliveryController(
   database: Database,
@@ -198,19 +199,7 @@ export function createDeliveryController(
   async function hasPendingOrActiveMerge(changeID: string): Promise<boolean> {
     const merge = await db
       .select({
-        exists: exists(
-          db
-            .select({ id: operationTable.id })
-            .from(operationTable)
-            .where(
-              and(
-                eq(operationTable.kind, "delivery.merge"),
-                eq(operationTable.scopeType, "change"),
-                eq(operationTable.scopeId, changeID),
-                ne(operationTable.state, "failed"),
-              ),
-            ),
-        ),
+        exists: query<boolean>`(${changeTable.meta}->'merge' IS NOT NULL AND (${changeTable.meta}->'merge'->>'state') <> 'failed')`,
       })
       .from(changeTable)
       .where(eq(changeTable.id, changeID));
@@ -225,14 +214,12 @@ export function createDeliveryController(
     await reconcilePromotion(change, repository);
     if (!integration) return;
     const [terminal] = await db
-      .select({ id: operationTable.id })
-      .from(operationTable)
+      .select({ id: changeTable.id })
+      .from(changeTable)
       .where(
         and(
-          eq(operationTable.kind, "delivery.merge"),
-          eq(operationTable.scopeType, "change"),
-          eq(operationTable.scopeId, change.id),
-          eq(operationTable.state, "failed"),
+          eq(changeTable.id, change.id),
+          query`${changeTable.meta}->'merge'->>'state' = 'failed'`,
         ),
       );
     if (terminal) await coordination.release(change.id);
@@ -300,18 +287,16 @@ export function createDeliveryController(
       const initialChange = await changeRow(changeID);
       if (!initialChange) return;
       if (integration) {
-        await withTryAdvisoryLock(
-          database,
-          `delivery-project:${initialChange.projectID}`,
-          async () => {
-            // The snapshot used to find the immutable Project is not authority for
-            // source or merge work after another process finished reconciliation.
-            const refreshed = await changeRow(changeID);
-            if (!refreshed) return;
-            await runReconcile(refreshed);
-          },
-          { hash: "64" },
-        );
+        if (activeDeliveryProjects.has(initialChange.projectID)) return;
+        activeDeliveryProjects.add(initialChange.projectID);
+        try {
+          // Re-read after claiming the project singleflight so we reconcile current state.
+          const refreshed = await changeRow(changeID);
+          if (!refreshed) return;
+          await runReconcile(refreshed);
+        } finally {
+          activeDeliveryProjects.delete(initialChange.projectID);
+        }
       } else {
         await runReconcile(initialChange);
       }

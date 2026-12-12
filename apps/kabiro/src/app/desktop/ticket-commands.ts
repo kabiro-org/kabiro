@@ -63,6 +63,7 @@ interface TicketCommandsDependencies {
   setCorrectionTarget: Setter<string | undefined>;
   setDelivery: Setter<DeliveryView | undefined>;
   refreshLifecycleState: () => Promise<void>;
+  onAutoTechnicalPlanning?: () => Promise<void>;
   delivery: Accessor<DeliveryView | undefined>;
   agentCommandScope: (
     kind: string,
@@ -160,6 +161,12 @@ export function createTicketCommands(dependencies: TicketCommandsDependencies) {
       if (proposal.fullPlanning) {
         dependencies.setAgentOpen(true);
         await dependencies.refreshConversation();
+      } else if (
+        dependencies.canDevelopProject() &&
+        !(current.technicalDesigns?.length ?? 0) &&
+        dependencies.onAutoTechnicalPlanning
+      ) {
+        void dependencies.onAutoTechnicalPlanning().catch(() => undefined);
       }
       return saved;
     });

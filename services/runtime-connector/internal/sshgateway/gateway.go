@@ -21,22 +21,28 @@ import (
 )
 
 const (
-	GatewaySecretHeader = "X-Kabiro-SSH-Gateway-Secret"
-	StreamTokenHeader   = "X-Kabiro-SSH-Stream-Token"
-	authRequestTimeout  = 15 * time.Second
-	streamDialTimeout   = 15 * time.Second
-	sshHandshakeTimeout = 20 * time.Second
-	maxAuthBodyBytes    = 32 << 10
+	GatewaySecretHeader     = "X-Kabiro-SSH-Gateway-Secret"
+	StreamTokenHeader       = "X-Kabiro-SSH-Stream-Token"
+	authRequestTimeout      = 120 * time.Second
+	streamDialTimeout       = 15 * time.Second
+	sshHandshakeTimeout     = 135 * time.Second
+	maxAuthBodyBytes        = 32 << 10
+	maxConcurrentHandshakes = 64
+	maxActiveConnections    = 256
+	maxConnectionsPerIP     = 16
 )
 
 type Config struct {
-	ListenAddr   string
-	AuthorizeURL string
-	StreamURL    string
-	Secret       string
-	HostKeySeed  []byte
-	HostSigner   ssh.Signer
-	HTTPClient   *http.Client
+	ListenAddr              string
+	AuthorizeURL            string
+	StreamURL               string
+	Secret                  string
+	HostKeySeed             []byte
+	HostSigner              ssh.Signer
+	HTTPClient              *http.Client
+	MaxConcurrentHandshakes int
+	MaxActiveConnections    int
+	MaxConnectionsPerIP     int
 }
 
 type authorizeRequest struct {
@@ -52,15 +58,19 @@ type authorizeResponse struct {
 }
 
 type Gateway struct {
-	cfg        Config
-	hostSigner ssh.Signer
-	httpClient *http.Client
-	listener   net.Listener
-	mu         sync.Mutex
-	closed     bool
-	closedCh   chan struct{}
-	conns      map[net.Conn]struct{}
-	wg         sync.WaitGroup
+	cfg          Config
+	hostSigner   ssh.Signer
+	httpClient   *http.Client
+	listener     net.Listener
+	mu           sync.Mutex
+	closed       bool
+	closedCh     chan struct{}
+	conns        map[net.Conn]string
+	connsByIP    map[string]int
+	maxActive    int
+	maxPerIP     int
+	handshakeSem chan struct{}
+	wg           sync.WaitGroup
 }
 
 func HostSignerFromSeed(seed []byte) (ssh.Signer, error) {
@@ -97,12 +107,28 @@ func New(cfg Config) (*Gateway, error) {
 	if httpClient == nil {
 		httpClient = &http.Client{Timeout: authRequestTimeout}
 	}
+	handshakeLimit := cfg.MaxConcurrentHandshakes
+	if handshakeLimit <= 0 {
+		handshakeLimit = maxConcurrentHandshakes
+	}
+	activeLimit := cfg.MaxActiveConnections
+	if activeLimit <= 0 {
+		activeLimit = maxActiveConnections
+	}
+	perIPLimit := cfg.MaxConnectionsPerIP
+	if perIPLimit <= 0 {
+		perIPLimit = maxConnectionsPerIP
+	}
 	return &Gateway{
-		cfg:        cfg,
-		hostSigner: signer,
-		httpClient: httpClient,
-		closedCh:   make(chan struct{}),
-		conns:      make(map[net.Conn]struct{}),
+		cfg:          cfg,
+		hostSigner:   signer,
+		httpClient:   httpClient,
+		closedCh:     make(chan struct{}),
+		conns:        make(map[net.Conn]string),
+		connsByIP:    make(map[string]int),
+		maxActive:    activeLimit,
+		maxPerIP:     perIPLimit,
+		handshakeSem: make(chan struct{}, handshakeLimit),
 	}, nil
 }
 
@@ -162,32 +188,75 @@ func (g *Gateway) Close() error {
 	return err
 }
 
+func remoteIP(conn net.Conn) string {
+	addr := conn.RemoteAddr()
+	if addr == nil {
+		return ""
+	}
+	host, _, err := net.SplitHostPort(addr.String())
+	if err != nil {
+		return addr.String()
+	}
+	return host
+}
+
 func (g *Gateway) acceptLoop(ctx context.Context, ln net.Listener) {
 	for {
 		conn, err := ln.Accept()
 		if err != nil {
 			return
 		}
+		ip := remoteIP(conn)
 		g.mu.Lock()
 		if g.closed {
 			g.mu.Unlock()
 			_ = conn.Close()
 			return
 		}
-		g.conns[conn] = struct{}{}
+		if len(g.conns) >= g.maxActive || (ip != "" && g.connsByIP[ip] >= g.maxPerIP) {
+			g.mu.Unlock()
+			_ = conn.Close()
+			continue
+		}
+		select {
+		case g.handshakeSem <- struct{}{}:
+		default:
+			g.mu.Unlock()
+			_ = conn.Close()
+			continue
+		}
+		g.conns[conn] = ip
+		if ip != "" {
+			g.connsByIP[ip]++
+		}
 		g.mu.Unlock()
 
 		g.wg.Add(1)
-		go func(raw net.Conn) {
+		go func(raw net.Conn, connIP string) {
 			defer g.wg.Done()
+			handshakeReleased := false
+			releaseHandshake := func() {
+				if !handshakeReleased {
+					handshakeReleased = true
+					<-g.handshakeSem
+				}
+			}
+			defer releaseHandshake()
 			defer func() {
 				g.mu.Lock()
 				delete(g.conns, raw)
+				if connIP != "" {
+					if n := g.connsByIP[connIP] - 1; n <= 0 {
+						delete(g.connsByIP, connIP)
+					} else {
+						g.connsByIP[connIP] = n
+					}
+				}
 				g.mu.Unlock()
 				_ = raw.Close()
 			}()
-			g.handleConn(ctx, raw)
-		}(conn)
+			g.handleConn(ctx, raw, releaseHandshake)
+		}(conn, ip)
 	}
 }
 
@@ -255,7 +324,7 @@ func (g *Gateway) dialBackendSSH(ctx context.Context, streamURL, streamToken str
 	return ssh.NewClient(backendConn, backendChannels, backendGlobalReqs), ws, nil
 }
 
-func (g *Gateway) handleConn(ctx context.Context, raw net.Conn) {
+func (g *Gateway) handleConn(ctx context.Context, raw net.Conn, releaseHandshake func()) {
 	_ = raw.SetDeadline(time.Now().Add(sshHandshakeTimeout))
 
 	serverConfig := &ssh.ServerConfig{
@@ -280,6 +349,7 @@ func (g *Gateway) handleConn(ctx context.Context, raw net.Conn) {
 	serverConfig.AddHostKey(g.hostSigner)
 
 	clientSSH, clientChannels, clientGlobalReqs, err := ssh.NewServerConn(raw, serverConfig)
+	releaseHandshake()
 	if err != nil {
 		return
 	}

@@ -1,34 +1,16 @@
 import { isDeepStrictEqual } from "node:util";
-import {
-  and,
-  desc,
-  eq,
-  exists,
-  sql as expression,
-  inArray,
-  isNotNull,
-  isNull,
-  or,
-} from "drizzle-orm";
+import { and, eq, exists, sql as expression, inArray, isNotNull, isNull, or } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
-import {
-  change,
-  changeCommitOperation,
-  operation as operationTable,
-  project,
-  runtimeAttempt,
-  stagingPromotion,
-  verification,
-} from "#db/schema";
+import { change, project, projectRelease, runtimeAttempt, verification } from "#db/schema";
 import {
   type NativeActor,
   nativeActor,
   nativeSnapshot,
   SubstrateRPCError,
 } from "#runtime-kubernetes/substrate-control";
-import { type PendingWriterHandoff, requireStoppedAgentInputsIn } from "../../agents/agent/api";
+import { requireStoppedAgentInputsIn } from "../../agents/agent/api";
 import { reportFailure } from "../../platform/server/failure-log";
 import { CommandError } from "../../shared/command-error";
 import { removeRuntimeRepository } from "./git-http";
@@ -47,7 +29,6 @@ import {
   getActor,
   insertAttemptIntentIn,
   intendActorRPCIn,
-  noNewerWorkspaceAttempt,
   observe,
   observeActorRPCIn,
   profile,
@@ -62,7 +43,11 @@ import {
   type SubstrateExecContext,
   type SubstrateIsolatedConfiguration,
 } from "./substrate-exec-actor";
-import { substrateUnsettledBootstrapIn, substrateWorkspaceGrantIn } from "./substrate-grant";
+import {
+  latestWorkspaceAttemptWhere,
+  substrateUnsettledBootstrapIn,
+  substrateWorkspaceGrantIn,
+} from "./substrate-grant";
 import { substrateIsolatedGrantIn } from "./substrate-isolated-grant";
 import { substrateVerificationGrantIn } from "./substrate-verification-grant";
 
@@ -118,37 +103,54 @@ export async function createIsolatedStartIntentIn(
   });
   if (isolated.isolatedKind === "publication") {
     const linked = await db
-      .update(operationTable)
+      .update(projectRelease)
       .set({
-        payload: expression`jsonb_set(${operationTable.payload}, '{runtimeAttemptId}', to_jsonb(${ctx.attemptID}::text))`,
-        updatedAt: expression`now()`,
+        attempt: expression`${projectRelease.attempt} || jsonb_build_object('runtimeAttemptId', ${ctx.attemptID}::text, 'updatedAt', now()::text)`,
       })
       .where(
         and(
-          eq(operationTable.id, isolated.isolatedID),
-          eq(operationTable.kind, "releases.attempt"),
-          expression`(${operationTable.payload}->>'runtimeAttemptId') IS NULL`,
-          eq(operationTable.state, "running"),
+          isNotNull(projectRelease.attempt),
+          expression`${projectRelease.attempt}->>'id' = ${isolated.isolatedID}`,
+          expression`(${projectRelease.attempt}->>'runtimeAttemptId') IS NULL`,
+          expression`${projectRelease.attempt}->>'state' = 'running'`,
         ),
       )
-      .returning({ id: operationTable.id });
+      .returning({ id: projectRelease.id });
     if (linked.length !== 1) throw new Error("Publication execution owner changed before binding");
   } else if (isolated.promotionID) {
     const linked = await db
-      .update(stagingPromotion)
+      .update(change)
       .set({
-        replacementRuntimeAttemptId: ctx.attemptID,
-        state: "starting",
-        updatedAt: expression`now()`,
+        stagingPromotions: expression`(
+          SELECT COALESCE(jsonb_agg(
+            CASE
+              WHEN el->>'id' = ${isolated.promotionID}
+                AND (el->>'replacementRuntimeAttemptId') IS NULL
+                AND el->>'state' = 'pending'
+              THEN el || jsonb_build_object(
+                'replacementRuntimeAttemptId', ${ctx.attemptID}::text,
+                'state', 'starting',
+                'updatedAt', now()
+              )
+              ELSE el
+            END
+            ORDER BY idx
+          ), '[]'::jsonb)
+          FROM jsonb_array_elements(${change.stagingPromotions}) WITH ORDINALITY AS t(el, idx)
+        )`,
       })
       .where(
         and(
-          eq(stagingPromotion.id, isolated.promotionID),
-          isNull(stagingPromotion.replacementRuntimeAttemptId),
-          eq(stagingPromotion.state, "pending"),
+          eq(change.projectId, ctx.config.projectID),
+          expression`EXISTS (
+            SELECT 1 FROM jsonb_array_elements(${change.stagingPromotions}) AS el
+            WHERE el->>'id' = ${isolated.promotionID}
+              AND (el->>'replacementRuntimeAttemptId') IS NULL
+              AND el->>'state' = 'pending'
+          )`,
         ),
       )
-      .returning({ id: stagingPromotion.id });
+      .returning({ id: change.id });
     if (linked.length !== 1) throw new Error("Promotion execution owner changed before binding");
   } else {
     const predecessor = alias(runtimeAttempt, "predecessor");
@@ -248,7 +250,7 @@ async function requireResumeContinuationIn(
           eq(runtimeAttempt.state, "starting"),
           isNull(runtimeAttempt.stopIntendedAt),
           or(expression`${saved.checkpoint !== null}`, isNull(runtimeAttempt.readyAt)),
-          noNewerWorkspaceAttempt(db),
+          latestWorkspaceAttemptWhere(),
           or(
             expression`NOT ${waiting}`,
             expression`${runtimeAttempt.meta}->>'computeWaitReason' = 'compute-capacity'`,
@@ -302,20 +304,7 @@ async function requireResumeContinuationIn(
         isNull(runtimeAttempt.stopIntendedAt),
         inArray(verification.state, ["pending", "runner-starting"]),
         eq(verification.runtimeAttemptId, runtimeAttempt.id),
-        eq(
-          verification.commitSha,
-          db
-            .select({ commitSHA: changeCommitOperation.commitSha })
-            .from(changeCommitOperation)
-            .where(
-              and(
-                eq(changeCommitOperation.changeId, change.id),
-                eq(changeCommitOperation.state, "succeeded"),
-              ),
-            )
-            .orderBy(desc(changeCommitOperation.sequence))
-            .limit(1),
-        ),
+        eq(verification.commitSha, change.headSha),
       ),
     );
   if (!current)
@@ -335,7 +324,7 @@ async function requireCurrentStartAttemptIn(ctx: SubstrateExecContext, sql: Data
         eq(runtimeAttempt.id, ctx.attemptID),
         eq(runtimeAttempt.state, "starting"),
         isNull(runtimeAttempt.stopIntendedAt),
-        noNewerWorkspaceAttempt(db),
+        latestWorkspaceAttemptWhere(),
       ),
     );
   if (!current) throw new CommandError("conflict", "Original native startup is no longer current");
@@ -499,8 +488,12 @@ async function dispatchResumeRPC(
         );
     }
     try {
-      const observedAfterError = await observe(ctx, sql, await binding(ctx, sql));
-      await recordCrashedAttemptIn(ctx, sql, observedAfterError);
+      const value = await getActor(ctx);
+      const parsed = value ? nativeActor.safeParse(value) : null;
+      if (parsed?.success && parsed.data.status.state === "ACTOR_STATE_CRASHED") {
+        const observedAfterError = await observe(ctx, sql, await binding(ctx, sql));
+        await recordCrashedAttemptIn(ctx, sql, observedAfterError);
+      }
     } catch {
       // Preserve the original ResumeActor error if re-observation fails.
     }
@@ -742,28 +735,6 @@ export async function suspendIn(ctx: SubstrateExecContext, sql: Database["client
   });
 }
 
-async function stopHandoffIn(ctx: SubstrateExecContext, sql: Database["client"]) {
-  if (!ctx.workspaceID) return undefined;
-  // Recover only the already commissioned handoff, never grant a new writer.
-  const [pending] = await drizzleTransaction(sql)
-    .select({
-      turnID: expression<string | null>`${change.meta}->>'writerTurnId'`,
-      epoch: expression<string>`${change.writerEpoch}::text`,
-    })
-    .from(change)
-    .innerJoin(runtimeAttempt, eq(runtimeAttempt.changeId, change.id))
-    .where(
-      and(
-        eq(runtimeAttempt.id, ctx.attemptID),
-        isNotNull(runtimeAttempt.stopIntendedAt),
-        eq(change.writerState, "agent-preparing"),
-        eq(change.writerFenceAttemptId, ctx.attemptID),
-        expression`COALESCE((${change.meta}->>'writerFenceRequired')::boolean, false)`,
-      ),
-    );
-  return pending?.turnID ? { turnID: pending.turnID, epoch: pending.epoch } : undefined;
-}
-
 async function deleteNativeActorAndTemplate(
   ctx: SubstrateExecContext,
   sql: Database["client"],
@@ -794,16 +765,11 @@ async function deleteNativeActorAndTemplate(
   }
 }
 
-export async function stopIn(
-  ctx: SubstrateExecContext,
-  sql: Database["client"],
-  handoff?: PendingWriterHandoff,
-) {
+export async function stopIn(ctx: SubstrateExecContext, sql: Database["client"]) {
   let saved = await binding(ctx, sql);
   const db = drizzleTransaction(sql);
   if (!saved.deleted) {
-    const pendingHandoff = handoff ?? (await stopHandoffIn(ctx, sql));
-    if (ctx.workspaceID) await requireStoppedAgentInputsIn(sql, ctx.attemptID, pendingHandoff);
+    if (ctx.workspaceID) await requireStoppedAgentInputsIn(sql, ctx.attemptID);
     await db
       .update(runtimeAttempt)
       .set({
@@ -820,7 +786,7 @@ export async function stopIn(
       .where(eq(runtimeAttempt.id, ctx.attemptID));
     ctx.hub.revoke(ctx.attemptID);
     saved = await binding(ctx, sql);
-    if (ctx.workspaceID) await requireStoppedAgentInputsIn(sql, ctx.attemptID, pendingHandoff);
+    if (ctx.workspaceID) await requireStoppedAgentInputsIn(sql, ctx.attemptID);
     await deleteNativeActorAndTemplate(ctx, sql, saved);
     await removeRuntimeRepository(ctx.attemptID).catch(
       reportFailure("Runtime repository cleanup failed"),

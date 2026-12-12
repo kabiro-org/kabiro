@@ -240,7 +240,6 @@ test("Inbox retains responsibility and personal receipts while deriving current 
 
 test("Delivery, review supersession and blocked Inputs use the actual decision categories and independent management right", async () => {
   await withCandidateInbox(async ({ db, o, h }) => {
-    await db.client`UPDATE kabiro.change SET writer_state='unassigned',writer_user_id=NULL,meta=meta || jsonb_build_object('writerTurnId', NULL::text) WHERE id=${o.changeID}`;
     await db.client`UPDATE kabiro.candidate_review SET state='passed',result=${JSON.stringify({ summary: "Exact candidate inspected." })}::jsonb,completed_at=now() WHERE id=${o.reviewID}`;
     const taskID = `delivery:${o.reviewID}`;
     expect(await h.has(o.userID, taskID)).toBe(true);
@@ -601,10 +600,7 @@ test("review and Verification retain exact candidate selection", async () => {
     await db.client`INSERT INTO kabiro.verification(id,change_id,commit_sha,pull_request_number,created_by,state,created_at)
       VALUES(${uid()},${o.changeID},${"e".repeat(40)},1,${o.userID},'pending',${new Date(Date.now() + 1000).toISOString()})`;
     expect(await h.has(peer, chkID)).toBe(false);
-    await db.client`INSERT INTO kabiro.change_commit_operation(id,change_id,runtime_attempt_id,sequence,commit_sha,idempotency_key,state,created_by,completed_at,meta)
-      SELECT ${uid()},change_id,runtime_attempt_id,2,${"e".repeat(40)},${uid()},'succeeded',created_by,now(),
-        jsonb_build_object('branchName',meta->>'branchName','expectedParentSha',commit_sha,'observedRemoteSha',${"e".repeat(40)}::text,'commitMessage','Owned successor candidate')
-      FROM kabiro.change_commit_operation WHERE change_id=${o.changeID} AND sequence=1`;
+    await db.client`UPDATE kabiro.change SET head_sha=${"e".repeat(40)} WHERE id=${o.changeID}`;
     expect(await h.has(peer, `review:${newer}`)).toBe(false);
     expect(await db.client`SELECT * FROM kabiro.candidate_review WHERE id=${o.reviewID}`).toEqual(
       revHist,

@@ -1,6 +1,7 @@
-import { and, eq, isNull, sql as query } from "drizzle-orm";
-import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
-import { developmentWorkspace, workspaceShare } from "#db/schema";
+import { and, eq, sql as expression, inArray, isNotNull, isNull } from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
+import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
+import { agentTurn, change, developmentWorkspace, runtimeAttempt, ticket } from "#db/schema";
 import { CommandError } from "../../shared/command-error";
 import { projectDevelopmentAuthorityIn } from "./authority";
 
@@ -9,12 +10,9 @@ export type WorkspaceAuthority = {
   kind: string;
   ownerID: string | null;
   changeID: string | null;
-  permission: "observe" | "collaborate";
-  accessVersion: string;
-  collaborative: boolean;
 };
 
-/** Project membership is always the upper bound, including for an explicitly shared Workspace. */
+/** Project membership is always the upper bound; personal Workspaces belong to their owner. */
 export async function workspaceAuthorityIn(
   sql: DatabaseTransaction,
   workspaceID: string,
@@ -28,35 +26,96 @@ export async function workspaceAuthorityIn(
       kind: developmentWorkspace.kind,
       ownerID: developmentWorkspace.ownerUserId,
       changeID: developmentWorkspace.changeId,
-      collaborative: developmentWorkspace.collaborationEnabled,
     })
     .from(developmentWorkspace)
-    .where(eq(developmentWorkspace.id, workspaceID))
-    .for("share");
+    .where(eq(developmentWorkspace.id, workspaceID));
   if (!workspace) throw new CommandError("not-found", "Workspace not found");
-  await projectDevelopmentAuthorityIn(sql, userID, workspace.projectID);
-  let permission: WorkspaceAuthority["permission"] = "collaborate";
-  let accessVersion = "0";
+  // Hold FOR SHARE on account_access & project_membership only for state-mutating paths so
+  // concurrent account/membership revocations serialize properly while read hot paths stay lock-free.
+  await projectDevelopmentAuthorityIn(sql, userID, workspace.projectID, write);
   if (workspace.kind === "personal" && workspace.ownerID !== userID) {
-    const [share] = await db
-      .select({
-        permission: workspaceShare.permission,
-        version: query<string>`${workspaceShare.version}::text`,
-      })
-      .from(workspaceShare)
-      .where(
-        and(
-          eq(workspaceShare.workspaceId, workspaceID),
-          eq(workspaceShare.userId, userID),
-          isNull(workspaceShare.revokedAt),
-        ),
-      )
-      .for("share");
-    if (!share) throw new CommandError("not-found", "Workspace not found");
-    permission = share.permission;
-    accessVersion = share.version;
+    throw new CommandError("not-found", "Workspace not found");
   }
-  if (write && permission !== "collaborate")
-    throw new CommandError("forbidden", "This Workspace is shared for observation only");
-  return { ...workspace, permission, accessVersion };
+  return workspace;
+}
+
+export async function lockChangeIn(sql: DatabaseTransaction, changeID: string) {
+  const db = drizzleTransaction(sql);
+  const lockedChange = alias(change, "change");
+  const lockedTicket = alias(ticket, "ticket");
+  const [locked] = await db
+    .select({
+      projectID: lockedChange.projectId,
+      available: expression<boolean>`${lockedChange.state} IN ('starting','active','failed') AND ${lockedChange.cancelRequestedAt} IS NULL AND ${lockedTicket.trashedAt} IS NULL`,
+    })
+    .from(lockedChange)
+    .innerJoin(lockedTicket, eq(lockedTicket.id, lockedChange.ticketId))
+    .where(eq(lockedChange.id, changeID))
+    .for("update", { of: [lockedChange, lockedTicket] });
+  if (!locked) throw new CommandError("not-found", "Change not found");
+  return locked;
+}
+
+export async function hasActiveCodingTurnIn(
+  sql: DatabaseTransaction | ReturnType<typeof createDatabase>["client"],
+  changeID: string,
+): Promise<boolean> {
+  const db = drizzleTransaction(sql);
+  const [activeTurn] = await db
+    .select({ id: agentTurn.id })
+    .from(agentTurn)
+    .where(
+      and(
+        eq(agentTurn.changeId, changeID),
+        inArray(agentTurn.state, ["pending", "dispatching", "running", "uncertain"]),
+      ),
+    )
+    .limit(1);
+  if (activeTurn) return true;
+  const [stopping] = await db
+    .select({ id: change.id })
+    .from(change)
+    .where(and(eq(change.id, changeID), eq(change.sessionStopPending, true)))
+    .limit(1);
+  return Boolean(stopping);
+}
+
+/** Human and Coding Agent do not edit the same Ticket Workspace simultaneously. */
+export async function workspaceWriteAuthorityIn(
+  sql: DatabaseTransaction,
+  workspaceID: string,
+  userID: string,
+): Promise<WorkspaceAuthority> {
+  const workspace = await workspaceAuthorityIn(sql, workspaceID, userID, true);
+  if (workspace.changeID && (await hasActiveCodingTurnIn(sql, workspace.changeID))) {
+    throw new CommandError(
+      "conflict",
+      "Coding agent is working on this Ticket. Stop Coding before editing.",
+    );
+  }
+  return workspace;
+}
+
+export async function runtimeWriteAuthorityIn(
+  sql: DatabaseTransaction,
+  attemptID: string,
+  userID: string,
+): Promise<WorkspaceAuthority> {
+  const [attempt] = await drizzleTransaction(sql)
+    .select({ workspaceID: runtimeAttempt.workspaceId })
+    .from(runtimeAttempt)
+    .where(
+      and(
+        eq(runtimeAttempt.id, attemptID),
+        eq(runtimeAttempt.state, "ready"),
+        isNotNull(runtimeAttempt.workspaceId),
+        isNull(runtimeAttempt.stopIntendedAt),
+        isNull(runtimeAttempt.deleteIntendedAt),
+        isNull(runtimeAttempt.deletedAt),
+      ),
+    )
+    .for("share");
+  if (!attempt?.workspaceID)
+    throw new CommandError("conflict", "Runtime writing authority is unavailable");
+  return workspaceWriteAuthorityIn(sql, attempt.workspaceID, userID);
 }

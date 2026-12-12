@@ -15,8 +15,6 @@ import {
   classifyWorkspaceProvisionPhase,
   substrateInstallationConfiguration,
 } from "../../apps/kabiro/src/coding/runtime/substrate-workspaces";
-import { createChangeWriterController } from "../../apps/kabiro/src/coding/writer/writer-controller";
-import { claimAgentWriterIn } from "../../apps/kabiro/src/platform/access/change-writer";
 import {
   computeAllocationIn,
   createUsagePolicy,
@@ -160,14 +158,6 @@ async function factoryHarness(
       SELECT ticket.approved_requirement_revision_id AS revision FROM kabiro.change change
       JOIN kabiro.ticket ticket ON ticket.id=change.ticket_id AND ticket.requirement_approval_id=change.requirement_approval_id WHERE change.id=${f.changeID}`;
     if (!approval) throw new Error("Requirement approval missing");
-    const writers = createChangeWriterController({
-      database: f.database,
-      runtime: { stop: async () => {}, get: async () => ({ state: "stopped" }) },
-      fenceSource: async () => {},
-      protect: async () => {},
-      stopAgent: async () => {},
-      agentUsername: "factory-e2e",
-    });
     const admitTurn = async (runtimeReady: boolean) => {
       const { turn } = await store.admit(
         {
@@ -187,7 +177,6 @@ async function factoryHarness(
           conversationVersion: null,
           requirementRevisionId: approval.revision,
         },
-        (tx, record) => claimAgentWriterIn(tx, f.changeID, record.id, f.userID),
       );
       const agentSessionID = `ses_e2e_${turn.id.replaceAll("-", "")}`;
       await sql`UPDATE kabiro.agent_turn
@@ -196,7 +185,6 @@ async function factoryHarness(
         WHERE id=${turn.id} AND change_id=${f.changeID}`;
       const claimed = await store.claimPending(turn.id);
       if (!claimed?.ownerToken) throw new Error("Turn lease missing");
-      await writers.prepareAgent(f.changeID, turn.id, claimed.ownerToken);
       if (runtimeReady) {
         await sql`UPDATE kabiro.change SET
           session_runtime_attempt_id=${f.attemptID},opencode_session_id=${agentSessionID},session_state='starting',session_created_by=COALESCE(session_created_by,${f.userID}),session_updated_at=now(),session_active_turn_id=${turn.id},
@@ -247,7 +235,7 @@ async function factoryHarness(
         return { turn: initialTurn.turn, ownerToken: initialTurn.ownerToken };
       }
       await sql`UPDATE kabiro.agent_turn SET state='completed',owner_token=NULL,owner_expires_at=NULL WHERE change_id=${f.changeID} AND state IN ('pending','dispatching','running')`;
-      await sql`UPDATE kabiro.change SET session_state='stopped',session_active_turn_id=NULL,writer_state='human',meta=meta || jsonb_build_object('writerTurnId', NULL::text),writer_user_id=${f.userID} WHERE id=${f.changeID}`;
+      await sql`UPDATE kabiro.change SET session_state='stopped',session_active_turn_id=NULL WHERE id=${f.changeID}`;
       const next = await admitTurn(true);
       return { turn: next.turn, ownerToken: next.ownerToken };
     };

@@ -34,6 +34,17 @@ import { WorkspaceDocument } from "./workspace-document";
 import { WorkspaceEmptyState, WorkspaceGenerationBanner } from "./workspace-generation";
 import { WorkspaceHistoricalRevision, WorkspaceVersionHistoryPanel } from "./workspace-history";
 
+type HistoryDrawerState =
+  | { readonly kind: "closed" }
+  | { readonly kind: "loading" }
+  | { readonly kind: "error"; readonly message: string }
+  | {
+      readonly kind: "ready";
+      readonly revisionID: string | undefined;
+      readonly restoring: boolean;
+      readonly restoreError: string;
+    };
+
 export function KnowledgeWorkspace(props: {
   pages: KnowledgePageOutline[];
   selectedPage?: KnowledgePage | undefined;
@@ -101,14 +112,29 @@ export function KnowledgeWorkspace(props: {
   let pageMenu: HTMLDivElement | undefined;
   let autosaveTimer: ReturnType<typeof setTimeout> | undefined;
   const submissions = new Map<string, KnowledgeSubmission>();
-  const [historyOpen, setHistoryOpen] = createSignal(false);
-  const [historyRevisionID, setHistoryRevisionID] = createSignal<string>();
-  const [historyLoading, setHistoryLoading] = createSignal(false);
-  const [historyError, setHistoryError] = createSignal("");
-  const historicalRevision = () =>
-    props.revisions.find((revision) => revision.id === historyRevisionID());
-  const [restoreError, setRestoreError] = createSignal("");
-  const [restoring, setRestoring] = createSignal(false);
+  const [historyState, setHistoryState] = createSignal<HistoryDrawerState>({ kind: "closed" });
+  const historyOpen = () => historyState().kind !== "closed";
+  const historyRevisionID = () => {
+    const state = historyState();
+    return state.kind === "ready" ? state.revisionID : undefined;
+  };
+  const historyLoading = () => historyState().kind === "loading";
+  const historyError = () => {
+    const state = historyState();
+    return state.kind === "error" ? state.message : "";
+  };
+  const restoring = () => {
+    const state = historyState();
+    return state.kind === "ready" && state.restoring;
+  };
+  const restoreError = () => {
+    const state = historyState();
+    return state.kind === "ready" ? state.restoreError : "";
+  };
+  const historicalRevision = () => {
+    const id = historyRevisionID();
+    return id ? props.revisions.find((revision) => revision.id === id) : undefined;
+  };
 
   async function restoreRevision(revision: KnowledgeRevision) {
     const page = props.selectedPage;
@@ -128,23 +154,29 @@ export function KnowledgeWorkspace(props: {
     const history = historyRequest;
     submissions.set(key, submission);
     clearTimeout(autosaveTimer);
-    setRestoring(true);
-    setRestoreError("");
+    setHistoryState((prev) =>
+      prev.kind === "ready" ? { ...prev, restoring: true, restoreError: "" } : prev,
+    );
     try {
       const saved = await props.onRestore(page.id, revision.id, page.version);
       settleDraft(key, submission, saved);
       if (draftKey === key && historyRequest === history) closeHistory();
     } catch (cause) {
-      if (draftKey === key)
-        setRestoreError(
+      if (draftKey === key) {
+        const message =
           cause instanceof Error
             ? plainErrorMessage(cause.message)
-            : t("knowledge.wikiRestoreFailed"),
+            : t("knowledge.wikiRestoreFailed");
+        setHistoryState((prev) =>
+          prev.kind === "ready" ? { ...prev, restoring: false, restoreError: message } : prev,
         );
+      }
     } finally {
       submissions.delete(key);
       if (draftKey === key) {
-        setRestoring(false);
+        setHistoryState((prev) =>
+          prev.kind === "ready" && prev.restoring ? { ...prev, restoring: false } : prev,
+        );
         scheduleSave();
       }
     }
@@ -153,10 +185,13 @@ export function KnowledgeWorkspace(props: {
   let historyRequest = 0;
   function closeHistory() {
     historyRequest += 1;
-    setHistoryOpen(false);
-    setHistoryRevisionID(undefined);
-    setHistoryLoading(false);
-    setHistoryError("");
+    setHistoryState({ kind: "closed" });
+  }
+
+  function selectHistoryRevision(revisionID: string | undefined) {
+    setHistoryState((prev) =>
+      prev.kind === "ready" ? { ...prev, revisionID, restoreError: "" } : prev,
+    );
   }
 
   function navigateWiki(href: string) {
@@ -179,19 +214,25 @@ export function KnowledgeWorkspace(props: {
     const page = props.selectedPage;
     if (!page) return;
     const request = ++historyRequest;
-    setHistoryOpen(true);
-    setHistoryLoading(true);
+    setHistoryState({ kind: "loading" });
     try {
       await props.onHistory(page.id);
       if (historyRequest === request) {
         onSettled(() => {
-          if (historyRequest === request) setHistoryRevisionID(props.revisions[0]?.id);
+          if (historyRequest === request) {
+            setHistoryState({
+              kind: "ready",
+              revisionID: props.revisions[0]?.id,
+              restoring: Boolean(draftKey && submissions.get(draftKey)?.kind === "restore"),
+              restoreError: "",
+            });
+          }
         });
       }
     } catch {
-      if (historyRequest === request) setHistoryError(t("knowledge.wikiHistoryLoadFailed"));
-    } finally {
-      if (historyRequest === request) setHistoryLoading(false);
+      if (historyRequest === request) {
+        setHistoryState({ kind: "error", message: t("knowledge.wikiHistoryLoadFailed") });
+      }
     }
   }
 
@@ -250,8 +291,6 @@ export function KnowledgeWorkspace(props: {
       setDraft(next ? (retained ? reconcileDraft(retained, next) : draftFrom(next)) : retained);
       setSaveState(submissions.get(key)?.kind === "save" ? "saving" : "idle");
       setSaveError("");
-      setRestoring(submissions.get(key)?.kind === "restore");
-      setRestoreError("");
       setLinkNotice("");
     },
   );
@@ -565,7 +604,7 @@ export function KnowledgeWorkspace(props: {
               pageMenu?.querySelector<HTMLButtonElement>("button.workspace-menu-trigger") ??
               undefined
             }
-            onSelect={setHistoryRevisionID}
+            onSelect={selectHistoryRevision}
             onClose={closeHistory}
           />
         </Show>

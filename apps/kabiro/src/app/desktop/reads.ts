@@ -70,6 +70,7 @@ interface DesktopReadsDependencies {
   setSyncError: Setter<string>;
   assistantTicketID: () => string | undefined;
   assistantSpace?: () => NonTicketConversationSpace;
+  canDevelopProject?: () => boolean;
   workspaceTabs: () => WorkspaceTab[];
   refreshKnowledge: ReturnType<typeof createKnowledgeState>["refresh"];
   agentActivityRevision: SourceAccessor<number>;
@@ -367,11 +368,15 @@ export function createDesktopReads(dependencies: DesktopReadsDependencies) {
   const hasConversationObserver = observeKabiroRead(
     () => {
       const projectId = dependencies.selectedProjectID();
+      const ticketId = dependencies.assistantTicketID();
+      const space = ticketId ? "project" : (dependencies.assistantSpace?.() ?? "project");
+      // PersonalCodingPanel owns its own live query for developer studio/IDE spaces.
+      if (!ticketId && space !== "project" && dependencies.canDevelopProject?.()) return null;
       return projectId && dependencies.agentOpen()
         ? {
             projectId,
             scope: "conversation",
-            resourceId: dependencies.assistantTicketID() ?? projectId,
+            resourceId: ticketId ?? projectId,
           }
         : null;
     },
@@ -581,47 +586,67 @@ export function createDesktopReads(dependencies: DesktopReadsDependencies) {
     }
   }
 
+  let inFlightConversation: { key: string; promise: Promise<void> } | undefined;
+
+  function isActiveConversationTarget(
+    generation: number,
+    projectID: string,
+    ticketID: string | undefined,
+    space: NonTicketConversationSpace,
+    selection: string | undefined,
+  ): boolean {
+    return (
+      !dependencies.workspaceDisposed &&
+      dependencies.conversationReadFence.currentRead(generation) &&
+      dependencies.selectedProjectID() === projectID &&
+      dependencies.assistantTicketID() === ticketID &&
+      (Boolean(ticketID) || (dependencies.assistantSpace?.() ?? "project") === space) &&
+      dependencies.selectedConversation() === selection
+    );
+  }
+
   async function refreshConversation(
     projectID = dependencies.selectedProjectID(),
     ticketID = dependencies.assistantTicketID(),
   ) {
-    const generation = dependencies.conversationReadFence.beginRead();
     const selection = dependencies.selectedConversation();
     const space = ticketID ? "project" : (dependencies.assistantSpace?.() ?? "project");
     if (!projectID) {
       dependencies.setConversation(undefined);
       return;
     }
-    const value = await serverCall(
-      getConversation({
-        data: [
-          projectID,
-          {
-            ...(ticketID ? { ticketId: ticketID } : space !== "project" ? { space } : {}),
-            ...(selection ? { contextId: selection } : {}),
-          },
-        ],
-      }),
-    );
-    if (
-      dependencies.workspaceDisposed ||
-      !dependencies.conversationReadFence.currentRead(generation) ||
-      dependencies.selectedProjectID() !== projectID ||
-      dependencies.assistantTicketID() !== ticketID ||
-      (!ticketID && (dependencies.assistantSpace?.() ?? "project") !== space) ||
-      dependencies.selectedConversation() !== selection
-    )
+    if (!ticketID && space !== "project" && dependencies.canDevelopProject?.()) {
       return;
-    try {
-      if (value) dependencies.acknowledgeConversation(value);
-    } catch (cause) {
-      dependencies.setError(
-        cause instanceof Error
-          ? plainErrorMessage(cause.message)
-          : t("desktop.errBrowserRecoveryUnavailable"),
-      );
     }
-    dependencies.publishConversation(value ?? undefined);
+    const requestKey = `${projectID}\0${ticketID ?? ""}\0${space}\0${selection ?? ""}`;
+    if (inFlightConversation?.key === requestKey) {
+      return inFlightConversation.promise;
+    }
+    const generation = dependencies.conversationReadFence.beginRead();
+    const readInput = {
+      ...(ticketID ? { ticketId: ticketID } : space !== "project" ? { space } : {}),
+      ...(selection ? { contextId: selection } : {}),
+    };
+    const promise = (async () => {
+      const value = await serverCall(getConversation({ data: [projectID, readInput] }));
+      if (!isActiveConversationTarget(generation, projectID, ticketID, space, selection)) return;
+      try {
+        if (value) dependencies.acknowledgeConversation(value);
+      } catch (cause) {
+        dependencies.setError(
+          cause instanceof Error
+            ? plainErrorMessage(cause.message)
+            : t("desktop.errBrowserRecoveryUnavailable"),
+        );
+      }
+      dependencies.publishConversation(value ?? undefined);
+    })().finally(() => {
+      if (inFlightConversation?.promise === promise) {
+        inFlightConversation = undefined;
+      }
+    });
+    inFlightConversation = { key: requestKey, promise };
+    return promise;
   }
 
   async function refreshServerState() {

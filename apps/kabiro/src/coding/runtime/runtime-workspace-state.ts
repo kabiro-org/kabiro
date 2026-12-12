@@ -11,11 +11,19 @@ export function retryableMainPreview(attempt: RuntimeAttempt | undefined, projec
   );
 }
 
+const RECONNECTING_STATES = new Set(["starting", "ready"]);
+const RECONNECTING_FAILURES = new Set([
+  "parent connector reconnecting",
+  "child connector reconnecting",
+  "Waiting for runtime connectors",
+]);
+
 export function runtimeReconnecting(attempt: RuntimeAttempt | undefined) {
-  return (
-    attempt?.state === "starting" &&
-    (attempt.failure === "parent connector reconnecting" ||
-      attempt.failure === "child connector reconnecting")
+  return Boolean(
+    attempt &&
+      RECONNECTING_STATES.has(attempt.state) &&
+      attempt.failure &&
+      RECONNECTING_FAILURES.has(attempt.failure),
   );
 }
 
@@ -26,11 +34,25 @@ export function runtimeWorkspaceURL(
   attachedURL?: string,
   previews: readonly AppPreview[] = [],
   active = true,
+  prewarm = false,
 ) {
-  if (!active && !attachedURL) return undefined;
   const attempt = attempts.find(
     (candidate) => candidate.id === tab.attemptID && candidate.projectId === projectID,
   );
+  const canPrewarmReadyStaging =
+    prewarm &&
+    tab.view === "preview" &&
+    attempt?.runtimeKind === "staging" &&
+    attempt.state === "ready" &&
+    (!tab.appChannel ||
+      previews.some(
+        (preview) =>
+          preview.attemptID === tab.attemptID &&
+          preview.projectID === projectID &&
+          preview.channel === tab.appChannel &&
+          preview.state === "ready",
+      ));
+  if (!active && !attachedURL && !canPrewarmReadyStaging) return undefined;
   const projection = previews.find(
     (preview) =>
       preview.attemptID === tab.attemptID &&

@@ -91,9 +91,10 @@ test("end-to-end Orchestrator UX: single composer, decoupled threads, DB state p
   await expect(page.locator(".chat-composer-context-strip.is-viewing")).toBeVisible();
   await page.locator(".chat-composer-context-switch").click();
   await expect(page.locator(".chat-header-back")).toBeVisible();
-  await expect(page.locator(".chat-header-spec-link")).toBeVisible();
+  // Ticket is already open beside the chat -> redundant "Ticket ↗" link is hidden
+  await expect(page.locator(".chat-header-spec-link")).toHaveCount(0);
 
-  // Switch to the interview Ticket thread via the thread switcher
+  // Switch to the interview Ticket thread via the thread switcher (different ticket -> "Ticket ↗" link appears on the left)
   await page.locator(".chat-header-back").click();
   await expect(page.locator(".chat-header-switcher-trigger")).toContainText("Orchestrator");
   await page.locator(".chat-header-switcher-trigger").click();
@@ -101,6 +102,8 @@ test("end-to-end Orchestrator UX: single composer, decoupled threads, DB state p
     .locator(".chat-thread-switcher .chat-thread-row")
     .filter({ hasText: "Clarify billing flow" })
     .click();
+  await expect(page.locator(".chat-header-left .chat-header-spec-link")).toBeVisible();
+  await expect(page.locator(".chat-header-left .chat-header-spec-link")).toContainText("Ticket");
 
   // Unified Interview Reply Flow (Model A Telegram-Poll bubble + zero Pause clutter + direct typing in ONE bottom composer)
   await expect(page.locator(".agent-message.assistant.conversation-question")).toContainText(

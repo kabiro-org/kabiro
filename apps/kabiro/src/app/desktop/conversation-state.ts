@@ -45,6 +45,16 @@ type Selection = Pick<
   "selected" | "scope" | "key" | "setSelections" | "setReadyKey"
 >;
 
+const CONVERSATION_CACHE_MAX = 32;
+
+function cacheKeyForConversation(value: ConversationView): string {
+  const space: NonTicketConversationSpace = value.ticketId ? "project" : (value.space ?? "project");
+  const scope = value.ticketId
+    ? `${value.projectId}:${value.ticketId}`
+    : `${value.projectId}:${space === "project" ? "none" : `space:${space}`}`;
+  return `assistant:${scope}:${value.contextId ?? "original"}`;
+}
+
 export function createConversationState(input: {
   projectID: Accessor<string | undefined>;
   ticketID: Accessor<string | undefined>;
@@ -53,6 +63,7 @@ export function createConversationState(input: {
   onEntry(entry: ConversationView["entries"][number]): void;
 }) {
   const [stored, setStored] = createSignal<ConversationView>();
+  const [cache, setCache] = createSignal<ReadonlyMap<string, ConversationView | null>>(new Map());
   const [answers, setAnswers] = createSignal<Record<string, { turnId: string; text: string }>>({});
   const [progressByScope, setProgressByScope] = createSignal<
     Record<string, { turnId: string; progress: ProjectAgentProgress }>
@@ -143,22 +154,43 @@ export function createConversationState(input: {
   };
   activeProvisionalReceivers.add(receiver);
 
-  const current = () => {
-    if (disposed) return undefined;
-    const value = stored();
-    if (!value) return undefined;
+  function matchesActiveScope(value: ConversationView): boolean {
     const expectedTicket = input.ticketID();
     const expectedSpace: NonTicketConversationSpace = expectedTicket
       ? "project"
       : (input.space?.() ?? "project");
     const valueSpace: NonTicketConversationSpace = value.space ?? "project";
-    return value.projectId === input.projectID() &&
+    return (
+      value.projectId === input.projectID() &&
       (value.ticketId ?? undefined) === expectedTicket &&
       valueSpace === expectedSpace &&
       (!input.selection.selected() ||
         (value.contextId ?? "original") === input.selection.selected())
-      ? value
-      : undefined;
+    );
+  }
+
+  function writeCache(key: string, value: ConversationView | null) {
+    setCache((previous) => {
+      const next = new Map(previous);
+      if (next.has(key)) next.delete(key);
+      else if (next.size >= CONVERSATION_CACHE_MAX) {
+        const oldest = next.keys().next().value;
+        if (oldest !== undefined) next.delete(oldest);
+      }
+      next.set(key, value);
+      return next;
+    });
+  }
+
+  const current = () => {
+    if (disposed) return undefined;
+    const cached = cache().get(input.selection.key());
+    if (cached !== undefined) {
+      return cached && matchesActiveScope(cached) ? cached : undefined;
+    }
+    const value = stored();
+    if (!value) return undefined;
+    return matchesActiveScope(value) ? value : undefined;
   };
   function collectPersistedUserCommandIds(
     entries: ConversationView["entries"],
@@ -195,6 +227,7 @@ export function createConversationState(input: {
     if (disposed) return;
     generation++;
     setStored(value);
+    if (value) writeCache(cacheKeyForConversation(value), value);
   }
   function publish(value: ConversationView | undefined) {
     if (disposed) return;
@@ -210,9 +243,9 @@ export function createConversationState(input: {
         ...previous,
         [input.selection.scope()]: value.contextId ?? "original",
       }));
-    input.selection.setReadyKey(
-      `assistant:${input.selection.scope()}:${value?.contextId ?? input.selection.selected() ?? "original"}`,
-    );
+    const readyKey = `assistant:${input.selection.scope()}:${value?.contextId ?? input.selection.selected() ?? "original"}`;
+    writeCache(readyKey, value ?? null);
+    input.selection.setReadyKey(readyKey);
     for (const entry of value?.entries ?? []) input.onEntry(entry);
   }
   onCleanup(() => {

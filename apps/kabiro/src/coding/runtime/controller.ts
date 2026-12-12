@@ -10,14 +10,12 @@ import {
   or,
   sql as query,
 } from "drizzle-orm";
-import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
+import type { createDatabase, DatabaseTransaction } from "#db/client";
 import {
   agentTurn,
   change as changeModel,
-  operation as operationTable,
   projectRelease,
   runtimeAttempt,
-  stagingPromotion,
   verification as verificationModel,
 } from "#db/schema";
 import { personalWorkspaceIdentity } from "#domain/digests";
@@ -26,13 +24,11 @@ import type { SubstrateCall } from "#runtime-kubernetes/substrate-control";
 import {
   createChangeAgentStop,
   createCodingRuntimeShutdown,
-  type PendingWriterHandoff,
-  requirePendingWriterHandoffIn,
   requireStoppedAgentInputsIn,
 } from "../../agents/agent/api";
 import { createAccessController } from "../../platform/access/api";
 import { projectAuthorityIn } from "../../platform/access/authority";
-import { workspaceWriteAuthorityIn } from "../../platform/access/change-writer";
+import { workspaceWriteAuthorityIn } from "../../platform/access/workspace";
 import { reportFailure } from "../../platform/server/failure-log";
 import { requireSetupReady } from "../../platform/setup/execution-gate";
 import { CommandError } from "../../shared/command-error";
@@ -211,16 +207,11 @@ async function resolveVerificationProject(
 async function resolvePublicationProject(database: Database, publicationID: string) {
   const [publication] = await database.db
     .select({ projectID: projectRelease.projectId })
-    .from(operationTable)
-    .innerJoin(
-      projectRelease,
-      eq(query<string>`${projectRelease.id}::text`, operationTable.scopeId),
-    )
+    .from(projectRelease)
     .where(
       and(
-        eq(operationTable.id, publicationID),
-        eq(operationTable.kind, "releases.attempt"),
-        eq(operationTable.scopeType, "project_release"),
+        isNotNull(projectRelease.attempt),
+        query`${projectRelease.attempt}->>'id' = ${publicationID}`,
       ),
     );
   if (!publication) throw new CommandError("not-found", "Publication not found");
@@ -229,9 +220,15 @@ async function resolvePublicationProject(database: Database, publicationID: stri
 
 async function resolvePromotionProject(database: Database, promotionID: string) {
   const [promotion] = await database.db
-    .select({ projectID: stagingPromotion.projectId })
-    .from(stagingPromotion)
-    .where(eq(stagingPromotion.id, promotionID));
+    .select({ projectID: changeModel.projectId })
+    .from(changeModel)
+    .where(
+      query`EXISTS (
+        SELECT 1 FROM jsonb_array_elements(${changeModel.stagingPromotions}) AS el
+        WHERE el->>'id' = ${promotionID}
+      )`,
+    )
+    .limit(1);
   if (!promotion) throw new CommandError("not-found", "Promotion not found");
   return promotion.projectID;
 }
@@ -276,16 +273,12 @@ async function stopRuntimeAttempt(
   deps: {
     clearReconnect: (attemptID: string) => void;
     get: (attemptID: string) => Promise<RuntimeAttemptView | null>;
-    stopNative: (attemptID: string, handoff?: PendingWriterHandoff) => Promise<unknown>;
-    stopCoding?:
-      | ((changeID: string, handoff?: PendingWriterHandoff) => Promise<unknown>)
-      | undefined;
+    stopNative: (attemptID: string) => Promise<unknown>;
+    stopCoding?: ((changeID: string) => Promise<unknown>) | undefined;
   },
   attemptID: string,
-  handoff?: PendingWriterHandoff,
 ) {
   deps.clearReconnect(attemptID);
-  if (handoff) await requirePendingWriterHandoffIn(database.client, attemptID, handoff);
   const [coding] = await database.db
     .select({ changeID: changeModel.id })
     .from(runtimeAttempt)
@@ -315,8 +308,6 @@ async function stopRuntimeAttempt(
                 and(
                   eq(agentTurn.changeId, changeModel.id),
                   inArray(agentTurn.state, ["pending", "dispatching", "running", "uncertain"]),
-                  // The validated handoff is unbound, not input of the original Actor.
-                  query`${agentTurn.id} IS DISTINCT FROM ${handoff?.turnID ?? null}::uuid`,
                 ),
               ),
           ),
@@ -327,17 +318,17 @@ async function stopRuntimeAttempt(
     ? createChangeAgentStop(database, hub, (id) => deps.get(id))
     : undefined;
   if (coding && codingStop) {
-    if (deps.stopCoding) await deps.stopCoding(coding.changeID, handoff);
+    if (deps.stopCoding) await deps.stopCoding(coding.changeID);
     else {
-      await codingStop.persist(coding.changeID, handoff);
+      await codingStop.persist(coding.changeID);
       await codingStop.confirm(coding.changeID);
     }
   }
   // Do not hold the native Workspace lock while taking Turn locks or
   // waiting for ordered engine HTTP. The adapter checks this barrier again
   // under its own lifecycle lock before snapshot or deletion.
-  await requireStoppedAgentInputsIn(database.client, attemptID, handoff);
-  await deps.stopNative(attemptID, handoff);
+  await requireStoppedAgentInputsIn(database.client, attemptID);
+  await deps.stopNative(attemptID);
   if (coding && codingStop && !(await codingStop.confirm(coding.changeID)))
     throw new CommandError("unavailable", "Compute stopped but Coding Stop is not confirmed");
 }
@@ -361,7 +352,7 @@ export type RuntimeControllerOptions = {
   configuration?: SubstrateInstallationConfiguration;
   call?: SubstrateCall;
   provisionerCall?: SubstrateCall;
-  stopCoding?: (changeID: string, handoff?: PendingWriterHandoff) => Promise<unknown>;
+  stopCoding?: (changeID: string) => Promise<unknown>;
   onAttemptDeactivated?: (attemptID: string) => void | Promise<void>;
   forge: ReturnType<typeof createForgejoClient>;
   forgeConfig?: {
@@ -471,15 +462,6 @@ export function createRuntimeController(
     async recoverAttempt(attemptID: string) {
       await (await execution(attemptID)).recover();
     },
-    async supportsInitialSourceRole(attemptID: string, sql: DatabaseTransaction) {
-      const [attempt] = await drizzleTransaction(sql)
-        .select({ projectID: runtimeAttempt.projectId })
-        .from(runtimeAttempt)
-        .where(eq(runtimeAttempt.id, attemptID));
-      if (!attempt) return false;
-      const owner = await project(attempt.projectID).workspaces.forAttempt(attemptID, sql);
-      return owner ? owner.supportsInitialSourceRole(sql) : false;
-    },
     async authorizeConnector(request: Request) {
       const attemptID = request.headers.get("x-kabiro-runtime-attempt");
       if (!attemptID) return false;
@@ -566,8 +548,8 @@ export function createRuntimeController(
       );
       return this.get(attemptID);
     },
-    /** Internal final compute cleanup and writer fencing; ordinary user halt uses pause(). */
-    async stop(attemptID: string, handoff?: PendingWriterHandoff) {
+    /** Internal final compute cleanup; ordinary user halt uses pause(). */
+    async stop(attemptID: string) {
       await options.onAttemptDeactivated?.(attemptID);
       await stopRuntimeAttempt(
         database,
@@ -575,11 +557,10 @@ export function createRuntimeController(
         {
           clearReconnect: observer.clearReconnect,
           get: (id) => this.get(id),
-          stopNative: async (id, pending) => (await execution(id)).stop(pending),
+          stopNative: async (id) => (await execution(id)).stop(),
           stopCoding: options.stopCoding,
         },
         attemptID,
-        handoff,
       );
       return this.get(attemptID);
     },

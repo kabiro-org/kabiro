@@ -2,7 +2,6 @@ import { and, desc, eq, inArray, isNotNull, sql as query } from "drizzle-orm";
 import { type createDatabase, drizzleTransaction } from "#db/client";
 import {
   change as changeTable,
-  operation as operationTable,
   project,
   requirementRevision,
   ticketRevision,
@@ -129,26 +128,26 @@ async function createCommissionedChangeIn(
     baseSha: params.baseHeadSha,
     state: "branch-pending",
     createdBy: params.userID,
-  });
-  await db.insert(operationTable).values({
-    id: identity.branchOperationID,
-    kind: "delivery.branch_create",
-    scopeType: "change",
-    scopeId: identity.changeID,
-    idempotencyKey: `delivery.branch_create:change:${identity.changeID}:create-branch`,
-    activeKey: `delivery.branch_create:${identity.changeID}`,
-    state: "pending",
-    payload: {
-      changeId: identity.changeID,
-      repositoryOwner: params.repository.owner,
-      repositoryName: params.repository.name,
-      branchName: identity.branchName,
-      startSha: params.baseHeadSha,
-      attemptCount: 0,
-      leaseGeneration: 0,
-      reconcileAfter: null,
-    },
-    createdBy: params.userID,
+    meta: query`jsonb_build_object(
+      'branchCreate',
+      ${JSON.stringify({
+        id: identity.branchOperationID,
+        state: "pending",
+        repositoryOwner: params.repository.owner,
+        repositoryName: params.repository.name,
+        branchName: identity.branchName,
+        baseSha: params.baseHeadSha,
+        startSha: params.baseHeadSha,
+        attemptCount: 0,
+        leaseGeneration: 0,
+        reconcileAfter: null,
+        leaseOwner: null,
+        leaseExpiresAt: null,
+        observedHeadSha: null,
+        error: null,
+        completedAt: null,
+      })}::jsonb || jsonb_build_object('createdAt', now()::text, 'updatedAt', now()::text)
+    )`,
   });
   await db
     .update(ticketTable)
@@ -179,8 +178,6 @@ export async function commissionChangeIn(
       "Use Implement with an exact saved Requirement Revision and command identity.",
     );
   return database.client.begin(async (sql) => {
-    await sql`SELECT pg_advisory_xact_lock(hashtextextended(${`agent-command:${implementation.commandID}`}, 0))`;
-    await sql`SELECT pg_advisory_xact_lock(hashtextextended(${`ticket:${ticketID}`}, 0))`;
     const db = drizzleTransaction(sql);
     const [ticket] = await db
       .select({

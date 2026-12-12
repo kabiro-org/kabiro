@@ -12,7 +12,7 @@ import (
 
 // MCP observes the same retained PTY without taking over its browser attachment.
 func (manager *Manager) OpenCommand(input protocol.CommandRequest) (protocol.CommandView, error) {
-	if !procutil.CommandIDPattern.MatchString(input.ID) || len(input.Digest) != 64 {
+	if !procutil.CommandIDPattern.MatchString(input.ID) || (input.Digest != "" && len(input.Digest) != 64) {
 		return protocol.CommandView{}, errors.New("invalid terminal command identity")
 	}
 	manager.mutex.Lock()
@@ -27,7 +27,7 @@ func (manager *Manager) OpenCommand(input protocol.CommandRequest) (protocol.Com
 			return terminalCompletedPage(previous, 0), nil
 		}
 		if existing := manager.sessions[input.ID]; existing != nil {
-			if existing.digest != input.Digest {
+			if !existing.managed || existing.digest != input.Digest {
 				manager.mutex.Unlock()
 				return protocol.CommandView{}, errors.New("terminal identity already belongs to another operation")
 			}
@@ -49,7 +49,7 @@ func (manager *Manager) OpenCommand(input protocol.CommandRequest) (protocol.Com
 			return protocol.CommandView{}, errors.New("terminal execution is unavailable")
 		}
 		var err error
-		session, err = manager.startSession(input.ID, input.Digest)
+		session, err = manager.startSession(input.ID, true, input.Digest)
 		if err != nil {
 			manager.mutex.Unlock()
 			return protocol.CommandView{}, err
@@ -90,7 +90,7 @@ func (manager *Manager) ReadCommand(input protocol.CommandRead) (protocol.Comman
 			return terminalCompletedPage(previous, input.Stdout), nil
 		}
 	}
-	if session == nil || session.digest == "" {
+	if session == nil || !session.managed {
 		return protocol.CommandView{}, errors.New("terminal outcome is unavailable in this runtime")
 	}
 	return manager.commandSnapshot(session, input.Stdout), nil
@@ -118,7 +118,7 @@ func (manager *Manager) InputCommand(input CommandInput, resize bool) (protocol.
 	manager.mutex.Lock()
 	session := manager.sessions[input.ID]
 	manager.mutex.Unlock()
-	if session == nil || session.digest == "" {
+	if session == nil || !session.managed {
 		return protocol.CommandView{}, errors.New("terminal is unavailable")
 	}
 	var err error

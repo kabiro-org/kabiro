@@ -109,13 +109,6 @@ const serviceFunctions = {
     getAttachmentMetadata: "metadata",
     beginAttachment: "begin",
   },
-  writer: {
-    getChangeWriterStatus: "status",
-    takeOverChangeEditing: "takeOver",
-    releaseChangeEditing: "release",
-    takeOverIdleEditing: "takeIdle",
-    recordChangeEditingActivity: "activity",
-  },
   review: {
     getVisualReview: "get",
     createReviewFeedback: "create",
@@ -244,7 +237,6 @@ type Functions = typeof import("../../apps/kabiro/src/platform/server-functions/
   typeof import("../../apps/kabiro/src/platform/server-functions/workspaces") &
   typeof import("../../apps/kabiro/src/platform/server-functions/personal-coding") &
   typeof import("../../apps/kabiro/src/platform/server-functions/attachments") &
-  typeof import("../../apps/kabiro/src/platform/server-functions/writer") &
   typeof import("../../apps/kabiro/src/platform/server-functions/review") &
   typeof import("../../apps/kabiro/src/platform/server-functions/mcp") &
   typeof import("../../apps/kabiro/src/platform/server-functions/monitoring") &

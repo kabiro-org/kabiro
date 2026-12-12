@@ -8,7 +8,6 @@ import {
   type ProjectAgentCapabilities,
   type ProjectAgentChannelKind,
   type ProjectAgentKnowledgeDoc,
-  type ProjectAgentMcpServer,
   type ProjectAgentRevision,
   type ProjectAgentView,
   slugifyAgentName,
@@ -22,8 +21,15 @@ import { Popover, PopoverContent, PopoverTrigger } from "../../app/ui/popover";
 import { ChoiceSelect } from "../../app/ui/select";
 import { formatBytes, toggleListItem } from "./agent-detail-helpers";
 import type { AgentDraftState, useAgentRepoActions } from "./agent-detail-workbench-state";
-import { ActiveExtensionRows, CapabilityRow, ReadinessBadge } from "./agent-extensions-strip";
+import {
+  CapabilityRow,
+  ChannelAndVoiceExtensionRows,
+  InlineMcpFormRow,
+  ReadinessBadge,
+  SafetyAndScheduleExtensionRows,
+} from "./agent-extensions-strip";
 import { AgentOrb } from "./agent-orb";
+import { CodeSnippetBlock } from "./code-snippet-block";
 import type { AgentStudioDetailProps } from "./agent-studio-detail";
 import { AGENT_STARTER_PRESETS } from "./agents-workspace-catalog";
 import { ModelCombobox } from "./model-combobox";
@@ -322,70 +328,6 @@ export function AgentCoreSection(props: {
   );
 }
 
-function InlineMcpFormRow(props: {
-  onAdd: (entry: ProjectAgentMcpServer) => void;
-  onCancel: () => void;
-}) {
-  const [name, setName] = createSignal("");
-  const [url, setUrl] = createSignal("");
-  const [authEnvVar, setAuthEnvVar] = createSignal("");
-
-  const canSubmit = () =>
-    Boolean(name().trim()) &&
-    /^https?:\/\/\S+/i.test(url().trim()) &&
-    (!authEnvVar().trim() || /^[A-Z][A-Z0-9_]{0,79}$/.test(authEnvVar().trim()));
-
-  function submit() {
-    if (!canSubmit()) return;
-    const cleanName = name().trim();
-    const cleanEnv = authEnvVar().trim();
-    props.onAdd({
-      id: slugifyAgentName(cleanName),
-      name: cleanName,
-      url: url().trim(),
-      ...(cleanEnv ? { authEnvVar: cleanEnv } : {}),
-      enabled: true,
-    });
-    setName("");
-    setUrl("");
-    setAuthEnvVar("");
-  }
-
-  return (
-    <div class="grid gap-2 px-3.5 py-3">
-      <div class="grid gap-2 sm:grid-cols-2">
-        <Input
-          class="h-8 text-xs"
-          placeholder={t("desktop.agentsMcpNamePlaceholder")}
-          value={name()}
-          onValueChange={setName}
-        />
-        <Input
-          class="h-8 font-mono text-xs"
-          placeholder={t("desktop.agentsMcpAuthEnvPlaceholder")}
-          value={authEnvVar()}
-          onValueChange={(v) => setAuthEnvVar(v.toUpperCase())}
-        />
-      </div>
-      <div class="flex items-center gap-2">
-        <Input
-          class="h-8 flex-1 font-mono text-xs"
-          placeholder="https://mcp.example.com/sse"
-          value={url()}
-          onValueChange={setUrl}
-        />
-        <Button variant="primary" size="sm" disabled={!canSubmit()} onClick={submit}>
-          {t("desktop.agentsAddIntegration")}
-        </Button>
-        <Button variant="icon" size="xs" aria-label="Cancel MCP" onClick={props.onCancel}>
-          <Icon name="close" />
-        </Button>
-      </div>
-      <span class="text-[11px] text-ink-faint">{t("desktop.agentsMcpEnvHint")}</span>
-    </div>
-  );
-}
-
 export function AgentCapabilitiesSection(props: {
   detail: AgentStudioDetailProps;
   draft: AgentDraftState;
@@ -401,6 +343,7 @@ export function AgentCapabilitiesSection(props: {
   const [mcpFormOpen, setMcpFormOpen] = createSignal(false);
   const [addingSchedule, setAddingSchedule] = createSignal(false);
   const [voiceExpanded, setVoiceExpanded] = createSignal(false);
+  const [expandedToolCodeId, setExpandedToolCodeId] = createSignal<string | null>(null);
   const [guardrailsOpened, setGuardrailsOpened] = createSignal(false);
   const [guardrailsExpanded, setGuardrailsExpanded] = createSignal(false);
   let docInputRef: HTMLInputElement | undefined;
@@ -411,6 +354,7 @@ export function AgentCapabilitiesSection(props: {
     setMcpFormOpen(false);
     setAddingSchedule(false);
     setVoiceExpanded(false);
+    setExpandedToolCodeId(null);
     setGuardrailsOpened(false);
     setGuardrailsExpanded(false);
   });
@@ -428,7 +372,13 @@ export function AgentCapabilitiesSection(props: {
   const activeTools = createMemo(() =>
     caps().tools.map((id) => {
       const meta = dp().repoTools.find((item) => item.id === id);
-      return { id, name: meta?.name ?? id, description: meta?.description || meta?.path };
+      return {
+        id,
+        name: meta?.name ?? id,
+        description: meta?.description || meta?.path,
+        path: meta?.path ?? "",
+        sourceCode: meta?.sourceCode ?? "",
+      };
     }),
   );
   const inactiveRepoTools = createMemo(() =>
@@ -472,13 +422,18 @@ export function AgentCapabilitiesSection(props: {
     patchCaps({
       voice:
         mode === "realtime"
-          ? { mode: "realtime", provider: "google-gemini-live", speaker: "Puck", language: "de-DE" }
+          ? {
+              mode: "realtime",
+              provider: "google-gemini-live",
+              speaker: "Aoede",
+              language: "auto",
+            }
           : {
               mode: "composite",
               inputProvider: "deepgram",
               outputProvider: "elevenlabs",
               speaker: "Rachel",
-              language: "de-DE",
+              language: "auto",
             },
     });
     setVoiceExpanded(true);
@@ -499,8 +454,47 @@ export function AgentCapabilitiesSection(props: {
     "src/mastra";
   const agentSlug = () => dp().agent?.slug ?? slugifyAgentName(draft().name());
 
+  const hasToolsGroup = () =>
+    mcpFormOpen() ||
+    activeTools().length > 0 ||
+    caps().mcpServers.length > 0 ||
+    props.knowledgeDocs.length > 0 ||
+    activeSubAgents().length > 0;
+  const hasChannelsGroup = () =>
+    voiceEnabled() || activeChannels().length > 0 || caps().a2a.enabled;
+  const hasSafetyGroup = () =>
+    showGuardrailsRow() || addingSchedule() || caps().schedules.length > 0;
+
+  const extensionRowProps = () => ({
+    agentName: draft().name(),
+    agentSlug: agentSlug(),
+    mastraRoot: mastraRoot(),
+    capabilities: caps(),
+    installedPackages: dp().installedMastraPackages,
+    configuredEnvKeys: dp().configuredEnvKeys,
+    repoProcessors: dp().repoProcessors,
+    repoScorers: dp().repoScorers,
+    voiceExpanded: voiceExpanded(),
+    onToggleVoiceExpand: () => setVoiceExpanded((v) => !v),
+    addingSchedule: addingSchedule(),
+    onCloseSchedule: () => setAddingSchedule(false),
+    guardrailsOpen: showGuardrailsRow(),
+    guardrailsExpanded: guardrailsExpanded(),
+    onToggleGuardrailsExpand: () => setGuardrailsExpanded((v) => !v),
+    onCloseGuardrails: () => {
+      setGuardrailsOpened(false);
+      setGuardrailsExpanded(false);
+    },
+    onChangeCapabilities: saveCapabilities,
+    onWireExtension: dp().onIntegrateWithAI,
+    onOpenSettings: dp().onOpenSettings ? () => dp().onOpenSettings?.("environment") : undefined,
+  });
+
   return (
-    <section id="agent-section-capabilities" class="grid gap-3 border-t border-line-subtle pt-5">
+    <section
+      id="agent-section-capabilities"
+      class="grid min-w-0 gap-3 border-t border-line-subtle pt-5"
+    >
       <input
         ref={docInputRef}
         type="file"
@@ -565,13 +559,6 @@ export function AgentCapabilitiesSection(props: {
               class={MENU_ITEM_BTN}
               onClick={() => {
                 setAddMenuOpen(false);
-                if (dp().onBuildStepInBackground) {
-                  dp().onBuildStepInBackground?.({
-                    title: `Add custom tool for ${draft().name()}`,
-                    prompt: `Create a new typed Mastra tool for agent "${draft().name()}" in ${mastraRoot()}/tools/ with strict Zod input/output schemas and unit tests. Ask me for the API contract if anything is unclear.`,
-                  });
-                  return;
-                }
                 dp().onBuildCodeTool();
               }}
             >
@@ -711,169 +698,234 @@ export function AgentCapabilitiesSection(props: {
           </p>
         }
       >
-        <div class="min-w-0 divide-y divide-line-subtle overflow-hidden rounded-lg border border-line-subtle bg-card/45">
-          <For each={activeTools()}>
-            {(tool) => (
-              <CapabilityRow
-                kind={t("desktop.agentsCapKindTool")}
-                removeLabel={`Remove ${tool.name}`}
-                onRemove={() => patchCaps({ tools: caps().tools.filter((id) => id !== tool.id) })}
-                content={
-                  <>
-                    <span class="truncate font-mono text-xs font-medium text-ink">{tool.name}</span>
-                    <Show when={tool.description}>
-                      {(desc) => <span class="truncate text-xs text-ink-faint">· {desc()}</span>}
-                    </Show>
-                  </>
-                }
-              />
-            )}
-          </For>
+        <div class="grid min-w-0 gap-4">
+          <Show when={hasToolsGroup()}>
+            <div class="grid min-w-0 gap-1.5">
+              <span class="px-1 text-[10.5px] font-semibold tracking-wider text-ink-faint uppercase">
+                {t("desktop.agentsCapSectionTools")}
+              </span>
+              <div class="min-w-0 divide-y divide-line-subtle overflow-visible rounded-lg border border-line-subtle bg-card/45">
+                <Show when={mcpFormOpen()}>
+                  <InlineMcpFormRow
+                    onAdd={(entry) => {
+                      patchCaps({
+                        mcpServers: [...caps().mcpServers.filter((s) => s.id !== entry.id), entry],
+                      });
+                      setMcpFormOpen(false);
+                    }}
+                    onCancel={() => setMcpFormOpen(false)}
+                  />
+                </Show>
 
-          <For each={caps().mcpServers}>
-            {(srv) => {
-              const readiness = createMemo(() =>
-                evaluateMastraIntegrationStatus({
-                  installedPackages: dp().installedMastraPackages,
-                  configuredEnvKeys: dp().configuredEnvKeys,
-                  requiredPackages: ["@mastra/mcp"],
-                  requiredEnvVars: srv.authEnvVar ? [srv.authEnvVar] : [],
-                }),
-              );
-              return (
-                <CapabilityRow
-                  kind={t("desktop.agentsCapKindMcp")}
-                  removeLabel={`Remove ${srv.name}`}
-                  onRemove={() =>
-                    patchCaps({ mcpServers: caps().mcpServers.filter((s) => s.id !== srv.id) })
-                  }
-                  content={
-                    <>
-                      <Checkbox
-                        checked={srv.enabled}
-                        onCheckedChange={(checked) =>
+                <For each={activeTools()}>
+                  {(tool) => {
+                    const codeOpen = () => expandedToolCodeId() === tool.id;
+                    return (
+                      <div class="grid min-w-0">
+                        <CapabilityRow
+                          kind={t("desktop.agentsCapKindTool")}
+                          removeLabel={`Remove ${tool.name}`}
+                          onRemove={() =>
+                            patchCaps({ tools: caps().tools.filter((id) => id !== tool.id) })
+                          }
+                          content={
+                            <>
+                              <span class="flex-none font-mono text-xs font-medium text-ink">
+                                {tool.name}
+                              </span>
+                              <Show when={tool.description}>
+                                {(desc) => (
+                                  <span class="truncate text-xs text-ink-faint">· {desc()}</span>
+                                )}
+                              </Show>
+                            </>
+                          }
+                          action={
+                            <div class="flex flex-none items-center gap-1">
+                              <Show when={tool.sourceCode}>
+                                <button
+                                  type="button"
+                                  data-active={codeOpen() ? "true" : "false"}
+                                  class="cursor-pointer rounded-sm border border-line-subtle bg-window px-2 py-0.5 text-[11px] font-medium text-ink-muted transition-colors hover:text-ink data-[active=true]:border-line-accent data-[active=true]:bg-accent data-[active=true]:text-river-deep"
+                                  onClick={() =>
+                                    setExpandedToolCodeId((cur) =>
+                                      cur === tool.id ? null : tool.id,
+                                    )
+                                  }
+                                >
+                                  {codeOpen()
+                                    ? t("desktop.agentsToolCodeHide")
+                                    : t("desktop.agentsToolCodeShow")}
+                                </button>
+                              </Show>
+                              <Show when={dp().onOpenIDE && tool.path}>
+                                <button
+                                  type="button"
+                                  class="inline-flex cursor-pointer items-center gap-1 rounded-sm border border-line-subtle bg-window px-2 py-0.5 text-[11px] font-medium text-ink-muted transition-colors hover:text-ink [&_svg]:size-3"
+                                  onClick={() => dp().onOpenIDE?.({ path: tool.path })}
+                                >
+                                  <Icon name="ide" />
+                                  <span>IDE</span>
+                                </button>
+                              </Show>
+                            </div>
+                          }
+                        />
+                        <Show when={codeOpen() && tool.sourceCode}>
+                          <div class="min-w-0 max-w-full overflow-hidden border-t border-line-subtle/70 bg-window/50 px-3.5 py-2.5">
+                            <CodeSnippetBlock
+                              code={tool.sourceCode}
+                              filePath={tool.path}
+                              language="typescript"
+                              onOpenIDE={
+                                dp().onOpenIDE
+                                  ? () => dp().onOpenIDE?.({ path: tool.path })
+                                  : undefined
+                              }
+                            />
+                          </div>
+                        </Show>
+                      </div>
+                    );
+                  }}
+                </For>
+
+                <For each={caps().mcpServers}>
+                  {(srv) => {
+                    const readiness = createMemo(() =>
+                      evaluateMastraIntegrationStatus({
+                        installedPackages: dp().installedMastraPackages,
+                        configuredEnvKeys: dp().configuredEnvKeys,
+                        requiredPackages: ["@mastra/mcp"],
+                        requiredEnvVars: srv.authEnvVar ? [srv.authEnvVar] : [],
+                      }),
+                    );
+                    return (
+                      <CapabilityRow
+                        kind={t("desktop.agentsCapKindMcp")}
+                        removeLabel={`Remove ${srv.name}`}
+                        onRemove={() =>
                           patchCaps({
-                            mcpServers: caps().mcpServers.map((s) =>
-                              s.id === srv.id ? { ...s, enabled: Boolean(checked) } : s,
-                            ),
+                            mcpServers: caps().mcpServers.filter((s) => s.id !== srv.id),
                           })
                         }
+                        content={
+                          <>
+                            <Checkbox
+                              checked={srv.enabled}
+                              onCheckedChange={(checked) =>
+                                patchCaps({
+                                  mcpServers: caps().mcpServers.map((s) =>
+                                    s.id === srv.id ? { ...s, enabled: Boolean(checked) } : s,
+                                  ),
+                                })
+                              }
+                            />
+                            <span class="truncate text-xs font-medium text-ink">{srv.name}</span>
+                            <span class="truncate font-mono text-[11px] text-ink-faint">
+                              {srv.url}
+                              {srv.authEnvVar ? ` · ${srv.authEnvVar}` : ""}
+                            </span>
+                          </>
+                        }
+                        action={
+                          <ReadinessBadge
+                            readiness={readiness()}
+                            onInstallWithAi={() =>
+                              dp().onIntegrateWithAI({
+                                title: `MCP server: ${srv.name}`,
+                                prompt: buildMastraWiringPrompt({
+                                  kind: "mcp",
+                                  agentName: draft().name(),
+                                  agentSlug: agentSlug(),
+                                  mastraRoot: mastraRoot(),
+                                  capabilities: caps(),
+                                }),
+                              })
+                            }
+                            onOpenSettings={
+                              dp().onOpenSettings
+                                ? () => dp().onOpenSettings?.("environment")
+                                : undefined
+                            }
+                          />
+                        }
                       />
-                      <span class="truncate text-xs font-medium text-ink">{srv.name}</span>
-                      <span class="truncate font-mono text-[11px] text-ink-faint">
-                        {srv.url}
-                        {srv.authEnvVar ? ` · ${srv.authEnvVar}` : ""}
-                      </span>
-                    </>
-                  }
-                  action={
-                    <ReadinessBadge
-                      readiness={readiness()}
-                      onInstallWithAi={() =>
-                        dp().onIntegrateWithAI({
-                          title: `MCP server: ${srv.name}`,
-                          prompt: buildMastraWiringPrompt({
-                            kind: "mcp",
-                            agentName: draft().name(),
-                            agentSlug: agentSlug(),
-                            mastraRoot: mastraRoot(),
-                            capabilities: caps(),
-                          }),
-                        })
+                    );
+                  }}
+                </For>
+
+                <For each={props.knowledgeDocs}>
+                  {(doc) => (
+                    <CapabilityRow
+                      kind={t("desktop.agentsCapKindDoc")}
+                      removeLabel={`Remove ${doc.name}`}
+                      onRemove={
+                        dp().agent
+                          ? () => void props.repoActions.removeKnowledge(doc.id)
+                          : undefined
                       }
-                      onOpenSettings={
-                        dp().onOpenSettings ? () => dp().onOpenSettings?.("environment") : undefined
+                      content={
+                        <>
+                          <span class="truncate text-xs font-medium text-ink">{doc.name}</span>
+                          <span class="flex-none font-mono text-[11px] text-ink-faint">
+                            {formatBytes(doc.bytes)}
+                          </span>
+                        </>
                       }
                     />
-                  }
-                />
-              );
-            }}
-          </For>
+                  )}
+                </For>
 
-          <Show when={mcpFormOpen()}>
-            <InlineMcpFormRow
-              onAdd={(entry) => {
-                patchCaps({
-                  mcpServers: [...caps().mcpServers.filter((s) => s.id !== entry.id), entry],
-                });
-                setMcpFormOpen(false);
-              }}
-              onCancel={() => setMcpFormOpen(false)}
-            />
+                <For each={activeSubAgents()}>
+                  {(sub) => (
+                    <CapabilityRow
+                      kind={t("desktop.agentsCapKindSubAgent")}
+                      removeLabel={`Remove ${sub.name}`}
+                      onRemove={() => {
+                        const next = draft()
+                          .subAgentIds()
+                          .filter((id) => id !== sub.id);
+                        draft().setSubAgentIds(next);
+                        void draft().persistNow(false, { subAgentIds: next });
+                      }}
+                      content={
+                        <>
+                          <AgentOrb seed={sub.slug} size={16} />
+                          <span class="truncate text-xs font-medium text-ink">{sub.name}</span>
+                          <Show when={sub.description}>
+                            <span class="truncate text-xs text-ink-faint">· {sub.description}</span>
+                          </Show>
+                        </>
+                      }
+                    />
+                  )}
+                </For>
+              </div>
+            </div>
           </Show>
 
-          <For each={props.knowledgeDocs}>
-            {(doc) => (
-              <CapabilityRow
-                kind={t("desktop.agentsCapKindDoc")}
-                removeLabel={`Remove ${doc.name}`}
-                onRemove={
-                  dp().agent ? () => void props.repoActions.removeKnowledge(doc.id) : undefined
-                }
-                content={
-                  <>
-                    <span class="truncate text-xs font-medium text-ink">{doc.name}</span>
-                    <span class="flex-none font-mono text-[11px] text-ink-faint">
-                      {formatBytes(doc.bytes)}
-                    </span>
-                  </>
-                }
-              />
-            )}
-          </For>
+          <Show when={hasChannelsGroup()}>
+            <div class="grid min-w-0 gap-1.5">
+              <span class="px-1 text-[10.5px] font-semibold tracking-wider text-ink-faint uppercase">
+                {t("desktop.agentsCapSectionChannels")}
+              </span>
+              <div class="min-w-0 divide-y divide-line-subtle overflow-visible rounded-lg border border-line-subtle bg-card/45">
+                <ChannelAndVoiceExtensionRows {...extensionRowProps()} />
+              </div>
+            </div>
+          </Show>
 
-          <For each={activeSubAgents()}>
-            {(sub) => (
-              <CapabilityRow
-                kind={t("desktop.agentsCapKindSubAgent")}
-                removeLabel={`Remove ${sub.name}`}
-                onRemove={() => {
-                  const next = draft()
-                    .subAgentIds()
-                    .filter((id) => id !== sub.id);
-                  draft().setSubAgentIds(next);
-                  void draft().persistNow(false, { subAgentIds: next });
-                }}
-                content={
-                  <>
-                    <AgentOrb seed={sub.slug} size={16} />
-                    <span class="truncate text-xs font-medium text-ink">{sub.name}</span>
-                    <Show when={sub.description}>
-                      <span class="truncate text-xs text-ink-faint">· {sub.description}</span>
-                    </Show>
-                  </>
-                }
-              />
-            )}
-          </For>
-
-          <ActiveExtensionRows
-            agentName={draft().name()}
-            agentSlug={agentSlug()}
-            mastraRoot={mastraRoot()}
-            capabilities={caps()}
-            installedPackages={dp().installedMastraPackages}
-            configuredEnvKeys={dp().configuredEnvKeys}
-            repoProcessors={dp().repoProcessors}
-            repoScorers={dp().repoScorers}
-            voiceExpanded={voiceExpanded()}
-            onToggleVoiceExpand={() => setVoiceExpanded((v) => !v)}
-            addingSchedule={addingSchedule()}
-            onCloseSchedule={() => setAddingSchedule(false)}
-            guardrailsOpen={showGuardrailsRow()}
-            guardrailsExpanded={guardrailsExpanded()}
-            onToggleGuardrailsExpand={() => setGuardrailsExpanded((v) => !v)}
-            onCloseGuardrails={() => {
-              setGuardrailsOpened(false);
-              setGuardrailsExpanded(false);
-            }}
-            onChangeCapabilities={saveCapabilities}
-            onWireExtension={dp().onIntegrateWithAI}
-            onOpenSettings={
-              dp().onOpenSettings ? () => dp().onOpenSettings?.("environment") : undefined
-            }
-          />
+          <Show when={hasSafetyGroup()}>
+            <div class="grid min-w-0 gap-1.5">
+              <span class="px-1 text-[10.5px] font-semibold tracking-wider text-ink-faint uppercase">
+                {t("desktop.agentsCapSectionSafety")}
+              </span>
+              <div class="min-w-0 divide-y divide-line-subtle overflow-visible rounded-lg border border-line-subtle bg-card/45">
+                <SafetyAndScheduleExtensionRows {...extensionRowProps()} />
+              </div>
+            </div>
+          </Show>
         </div>
       </Show>
     </section>

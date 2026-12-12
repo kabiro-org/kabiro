@@ -12,19 +12,6 @@ func (runtime *childRuntime) isDevelopment() bool {
 }
 
 func (runtime *childRuntime) handleOperation(message Message) {
-	if gate := runtime.assignment.NativeWriters(); gate != nil {
-		release, fenced := gate.EnterOperation()
-		if fenced {
-			_ = runtime.send(Message{
-				Type:        "operation-response",
-				OperationID: message.OperationID,
-				Action:      message.Action,
-				Error:       "native Source writers are fenced",
-			})
-			return
-		}
-		defer release()
-	}
 	response := Message{
 		Type:        "operation-response",
 		OperationID: message.OperationID,

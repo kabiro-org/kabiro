@@ -90,6 +90,7 @@ export async function createKabiroApplication() {
     observeRecoveredRuntimes: runtime.observeRecoveredRuntimes,
     projectAgentController: product.projectAgentController,
     projectAgentRoutes: services.projectAgentRoutes,
+    agentVoiceLiveHandler: services.agentVoiceLiveHandler,
     projectSetup: product.projectSetup,
     readInvalidationHub,
     readInvalidationRoutes: readInvalidationHub.handleRoute,
@@ -117,10 +118,8 @@ export async function createKabiroApplication() {
     voiceStreamHandler: services.voiceStreamHandler,
     wikiSourceUpdates: product.wikiSourceUpdates,
     workspaceSources: runtime.workspaceSources,
-    workspaceSharing: runtime.workspaceSharing,
     workspaceCommands: runtime.workspaceCommands,
     accessRevocation: runtime.accessRevocation,
-    workspaceCollaboration: runtime.workspaceCollaboration,
     workspaceSubmission: runtime.workspaceSubmission,
     workspaceFiles: runtime.workspaceFiles,
   };

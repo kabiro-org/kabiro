@@ -3,6 +3,7 @@ import {
   interviewAnswerInput,
   nonTicketConversationSpaceInput,
   planningIntentInput,
+  responseLocaleInput,
   studioFocusInput,
 } from "./conversation";
 import { codingReasoningInput, modelConnectionReference } from "./models";
@@ -68,12 +69,14 @@ export const agentTurnCommandInput = z.discriminatedUnion("kind", [
     intent: planningIntentInput.optional(),
     studioFocus: studioFocusInput.optional(),
     sourceCommit: sha1Hex.optional(),
+    locale: responseLocaleInput.optional(),
   }),
   z.strictObject({
     ...projectFields,
     kind: z.literal("project-answer"),
     questionEntryId: z.uuid(),
     answer: interviewAnswerInput,
+    locale: responseLocaleInput.optional(),
   }),
   z.strictObject({
     ...changeFields,

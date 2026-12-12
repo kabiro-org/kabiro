@@ -3,7 +3,7 @@ import { type createDatabase, type DatabaseTransaction, drizzleTransaction } fro
 import { change, conversationEntry, ticket, ticketConversation } from "#db/schema";
 import type { ResolvedModelConnection } from "../models/inference-contracts";
 import { nativeModel } from "../models/native";
-import { appendConversationEntry } from "./store";
+import { appendConversationEntry, ensureConversationIn } from "./store";
 
 export type WorkerGateKind = "needs-reply" | "ready-for-review" | "blocked" | "delivered";
 
@@ -127,7 +127,11 @@ export async function broadcastWorkerGateIn(
 ): Promise<void> {
   const db = drizzleTransaction(transaction);
   const [ticketRow] = await db
-    .select({ title: ticket.title })
+    .select({
+      title: ticket.title,
+      responsibleUserId: ticket.responsibleUserId,
+      createdBy: ticket.createdBy,
+    })
     .from(ticket)
     .where(and(eq(ticket.id, input.ticketId), eq(ticket.projectId, input.projectId)))
     .limit(1);
@@ -137,7 +141,7 @@ export async function broadcastWorkerGateIn(
 
   // Target existing main Orchestrator conversations for this project (prefer specific user if given,
   // otherwise all existing project orchestrator threads so the active user always sees the update).
-  const conversations = await db
+  let conversations = await db
     .select({
       id: ticketConversation.id,
       mode: ticketConversation.mode,
@@ -152,6 +156,27 @@ export async function broadcastWorkerGateIn(
         ...(input.userId ? [eq(ticketConversation.createdBy, input.userId)] : []),
       ),
     );
+
+  // If the user hasn't started an Orchestrator conversation yet, ensure one exists so
+  // Chief-of-Staff check-ins (questions, reviews, blockers) arrive as real chat messages.
+  if (conversations.length === 0) {
+    const fallbackUserId =
+      input.userId ?? ticketRow?.responsibleUserId ?? ticketRow?.createdBy ?? undefined;
+    if (fallbackUserId) {
+      try {
+        const ensured = await ensureConversationIn(
+          transaction,
+          input.projectId,
+          undefined,
+          fallbackUserId,
+          "project",
+        );
+        conversations = [{ id: ensured.id, mode: ensured.mode, createdBy: fallbackUserId }];
+      } catch {
+        // Non-blocking: e.g. if the ticket creator is no longer a project member.
+      }
+    }
+  }
 
   const payload: WorkerBroadcastPayload = {
     ticketId: input.ticketId,

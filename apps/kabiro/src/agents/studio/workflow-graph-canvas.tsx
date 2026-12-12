@@ -53,7 +53,7 @@ const NODE_VISUAL_SPECS: Record<
   step: ["Step", "ide", "bg-code text-ink-soft", "Transform payload"],
 };
 
-export function nodeVisual(kind: RepoWorkflowNode["kind"]): NodeVisualMeta {
+function nodeVisual(kind: RepoWorkflowNode["kind"]): NodeVisualMeta {
   const [label, icon, tile, footerFallback, dotColor] =
     NODE_VISUAL_SPECS[kind] ?? NODE_VISUAL_SPECS.step;
   return { label, icon, tile, footerFallback, dotColor };
@@ -72,8 +72,6 @@ export function WorkflowGraphEdges(props: {
   height: number;
   edges: readonly GraphEdge[];
   activeNodeId: string | undefined;
-  openMenuEdgeId: string | undefined;
-  onToggleInsertMenu: (edge: GraphEdge, x: number, y: number) => void;
 }) {
   return (
     <>
@@ -131,39 +129,20 @@ export function WorkflowGraphEdges(props: {
       <For each={props.edges}>
         {(edge) => {
           const { x1, y1, x2, y2, dx } = edgeGeometry(edge);
-          const plusT = edge.label ? 0.84 : 0.5;
-          const plusX = cubicPoint(plusT, x1, x1 + dx, x2 - dx, x2);
-          const plusY = cubicPoint(plusT, y1, y1, y2, y2);
           const badgeX = cubicPoint(0.46, x1, x1 + dx, x2 - dx, x2);
           const badgeY = cubicPoint(0.46, y1, y1, y2, y2);
           return (
-            <>
-              <Show when={edge.label}>
-                {(lbl) => (
-                  <span
-                    class="pointer-events-none absolute max-w-[122px] -translate-x-1/2 -translate-y-1/2 truncate whitespace-nowrap rounded-pill border border-line-subtle bg-card px-2 py-0.5 font-mono text-[10px] font-medium text-ink-soft shadow-control"
-                    style={{ left: `${badgeX}px`, top: `${badgeY}px` }}
-                    title={lbl()}
-                  >
-                    {lbl()}
-                  </span>
-                )}
-              </Show>
-              <button
-                type="button"
-                data-open={props.openMenuEdgeId === edge.id ? "true" : "false"}
-                class="absolute inline-grid size-5 -translate-x-1/2 -translate-y-1/2 cursor-pointer place-items-center rounded-full border border-line-subtle bg-card text-ink-faint opacity-25 shadow-control transition-all group-hover/canvas:opacity-75 hover:scale-110 hover:border-line-accent hover:text-river-deep hover:opacity-100 focus-visible:opacity-100 data-[open=true]:scale-110 data-[open=true]:border-river-deep data-[open=true]:bg-accent data-[open=true]:text-river-deep data-[open=true]:opacity-100 [&_svg]:size-3"
-                style={{ left: `${plusX}px`, top: `${plusY}px` }}
-                title={`${edge.from.node.label} → + → ${edge.to.node.label}`}
-                aria-label={`Insert step between ${edge.from.node.label} and ${edge.to.node.label}`}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  props.onToggleInsertMenu(edge, plusX, plusY);
-                }}
-              >
-                <Icon name="plus" />
-              </button>
-            </>
+            <Show when={edge.label}>
+              {(lbl) => (
+                <span
+                  class="pointer-events-none absolute max-w-[122px] -translate-x-1/2 -translate-y-1/2 truncate whitespace-nowrap rounded-pill border border-line-subtle bg-card px-2 py-0.5 font-mono text-[10px] font-medium text-ink-soft shadow-control"
+                  style={{ left: `${badgeX}px`, top: `${badgeY}px` }}
+                  title={lbl()}
+                >
+                  {lbl()}
+                </span>
+              )}
+            </Show>
           );
         }}
       </For>
@@ -292,10 +271,9 @@ export function WorkflowGraphNodes(props: {
 }
 
 export function bindWorkflowCanvasEvents(params: {
-  scroller: HTMLDivElement;
+  scroller: HTMLElement;
   getPanning: () => boolean;
   setPanning: (value: boolean) => void;
-  clearInsertMenu: () => void;
   adjustZoom: (delta: number) => void;
   resolveArrowTarget: (key: string) => string | undefined;
   onSelectNode: (nodeId: string) => void;
@@ -306,8 +284,7 @@ export function bindWorkflowCanvasEvents(params: {
   const onDown = (event: MouseEvent) => {
     if (event.button !== 0) return;
     const target = event.target as HTMLElement | null;
-    if (target?.closest("button, [data-insert-popover]")) return;
-    params.clearInsertMenu();
+    if (target?.closest("button")) return;
     params.setPanning(true);
     panStart = {
       x: event.clientX,
@@ -338,7 +315,6 @@ export function bindWorkflowCanvasEvents(params: {
     const targetId = params.resolveArrowTarget(event.key);
     if (targetId) {
       event.preventDefault();
-      params.clearInsertMenu();
       params.onSelectNode(targetId);
     }
   };
@@ -355,67 +331,4 @@ export function bindWorkflowCanvasEvents(params: {
   return () => {
     for (const [target, event, handler] of listeners) target.removeEventListener(event, handler);
   };
-}
-
-const DOCK_TAB_BTN =
-  "inline-flex cursor-pointer items-center gap-1 rounded-pill border-0 bg-transparent px-2 py-0.5 text-[11px] font-medium text-ink-muted hover:bg-code hover:text-ink data-[active=true]:bg-accent data-[active=true]:text-river-deep [&_svg]:size-3";
-const DOCK_ZOOM_BTN =
-  "inline-grid size-6.5 cursor-pointer place-items-center rounded-pill border-0 bg-transparent font-mono text-xs text-ink-muted hover:bg-code hover:text-ink";
-
-export function WorkflowZoomDock(props: {
-  zoom: number;
-  hasProject: boolean;
-  inspectorOpen: boolean;
-  inspectorTab: "code" | "run";
-  onZoomOut: () => void;
-  onZoomReset: () => void;
-  onZoomIn: () => void;
-  onFitView: () => void;
-  onToggleTab: (tab: "code" | "run") => void;
-}) {
-  return (
-    <div class="pointer-events-auto absolute bottom-4 left-1/2 z-10 inline-flex -translate-x-1/2 items-center gap-1 rounded-pill border border-line-subtle bg-[color-mix(in_srgb,var(--material-panel)_88%,transparent)] px-2 py-1 shadow-float backdrop-blur-md">
-      <button type="button" class={DOCK_ZOOM_BTN} aria-label="Zoom out" onClick={props.onZoomOut}>
-        −
-      </button>
-      <button
-        type="button"
-        class="cursor-pointer rounded-pill border-0 bg-transparent px-2 py-0.5 font-mono text-[11px] tabular-nums text-ink hover:bg-code"
-        onClick={props.onZoomReset}
-      >
-        {Math.round(props.zoom * 100)}%
-      </button>
-      <button type="button" class={DOCK_ZOOM_BTN} aria-label="Zoom in" onClick={props.onZoomIn}>
-        +
-      </button>
-      <span class="mx-0.5 h-3.5 w-px bg-line-subtle" aria-hidden="true" />
-      <button
-        type="button"
-        class="cursor-pointer rounded-pill border-0 bg-transparent px-2 py-0.5 text-[11px] font-medium text-ink-muted hover:bg-code hover:text-ink"
-        onClick={props.onFitView}
-      >
-        {t("desktop.agentsWorkflowFitView")}
-      </button>
-      <Show when={props.hasProject}>
-        <button
-          type="button"
-          data-active={props.inspectorOpen && props.inspectorTab === "run" ? "true" : "false"}
-          class={DOCK_TAB_BTN}
-          onClick={() => props.onToggleTab("run")}
-        >
-          <Icon name="play" />
-          <span>{t("desktop.agentsWorkflowTabRun")}</span>
-        </button>
-      </Show>
-      <button
-        type="button"
-        data-active={props.inspectorOpen && props.inspectorTab === "code" ? "true" : "false"}
-        class={DOCK_TAB_BTN}
-        onClick={() => props.onToggleTab("code")}
-      >
-        <Icon name="ide" />
-        <span>{t("desktop.agentsWorkflowToggleCode")}</span>
-      </button>
-    </div>
-  );
 }

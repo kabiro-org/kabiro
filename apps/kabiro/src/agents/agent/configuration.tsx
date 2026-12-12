@@ -1,13 +1,34 @@
-import { Show } from "solid-js";
+import { createSignal, Show } from "solid-js";
 import type { ConversationMode, TurnObservation } from "#domain/conversation";
 import type { InheritedModelSettingsView } from "#domain/models";
 import { librarySkillsAvailable, type SkillLibraryView } from "#domain/skills-and-mcp";
 import { t } from "../../app/i18n/client";
 import { createLiveQuery } from "../../app/realtime/reads";
+import { Icon } from "../../app/ui/icon";
 import { getProjectModels } from "../../platform/server-functions/models";
 import { serverCall } from "../../platform/server-functions/result";
 import { getSkillLibrary } from "../../platform/server-functions/skills";
-import { projectFailureNotice } from "./native-errors";
+
+function resolveTurnNotice(
+  turn: Pick<TurnObservation, "id" | "state" | "summary">,
+): { id: string; message: string; tone: "neutral" | "danger" } | undefined {
+  if (!["uncertain", "failed", "stopped"].includes(turn.state)) return undefined;
+  const summary = turn.summary?.trim();
+  if (summary && /^The Ticket changed\b/i.test(summary)) {
+    return { id: turn.id, message: t("workspace.agentTurnStaleTicketNotice"), tone: "neutral" };
+  }
+  if (turn.state === "stopped") {
+    return { id: turn.id, message: t("workspace.agentTurnStoppedNotice"), tone: "neutral" };
+  }
+  if (turn.state === "uncertain") {
+    return { id: turn.id, message: t("workspace.agentTurnUncertainNotice"), tone: "danger" };
+  }
+  return {
+    id: turn.id,
+    message: summary || t("workspace.agentTurnFailedNotice"),
+    tone: "danger",
+  };
+}
 
 export function AgentBlockers(props: {
   projectID: string | undefined;
@@ -60,12 +81,13 @@ export function AgentBlockers(props: {
       return t("workspace.agentAssignedSkillUnavailable");
     return undefined;
   };
-  const turnFailure = () =>
-    !blocked() &&
-    props.turn?.engine === "mastra" &&
-    ["uncertain", "failed", "stopped"].includes(props.turn.state)
-      ? projectFailureNotice(props.turn)
-      : undefined;
+  const [dismissedTurnID, setDismissedTurnID] = createSignal<string>();
+  const turnFailure = () => {
+    if (blocked() || props.turn?.engine !== "mastra") return undefined;
+    const notice = resolveTurnNotice(props.turn);
+    if (!notice || notice.id === dismissedTurnID()) return undefined;
+    return notice;
+  };
 
   return (
     <>
@@ -101,13 +123,25 @@ export function AgentBlockers(props: {
         </div>
       </Show>
       <Show when={turnFailure()}>
-        {(msg) => (
-          <p
-            class="agent-configuration-note m-0 w-full rounded-[8px] border border-line-danger bg-danger-surface px-3.5 py-2 text-xs leading-[var(--leading-body)] text-danger"
-            role="alert"
+        {(notice) => (
+          <div
+            class={`agent-configuration-note flex w-full items-start justify-between gap-2 rounded-[8px] border px-3.5 py-2 text-xs leading-[var(--leading-body)] ${
+              notice().tone === "danger"
+                ? "border-line-danger bg-danger-surface text-danger"
+                : "border-line-subtle bg-card/90 text-ink-muted"
+            }`}
+            role={notice().tone === "danger" ? "alert" : "status"}
           >
-            {msg()}
-          </p>
+            <p class="m-0 min-w-0 flex-1">{notice().message}</p>
+            <button
+              type="button"
+              class="bare-icon flex-none opacity-70 hover:opacity-100"
+              aria-label={t("common.dismiss")}
+              onClick={() => setDismissedTurnID(notice().id)}
+            >
+              <Icon name="close" />
+            </button>
+          </div>
         )}
       </Show>
     </>

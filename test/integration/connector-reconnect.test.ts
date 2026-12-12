@@ -347,16 +347,6 @@ test.each(["Build", "Staging"] as const)(
           30_000,
         );
         expect(promptCalls).toBe(1);
-        const [writer] = await database.client<{ epoch: number }[]>`
-          SELECT writer_epoch::float8 AS epoch FROM kabiro.change WHERE id=${owned.changeID}`;
-        if (!writer) throw Error("Owned reconnect Source writer is missing");
-        const fence = {
-          attemptID,
-          workspaceID: owned.workspaceID,
-          writerEpoch: writer.epoch,
-          writable: false,
-        };
-        expect(peer.sourceFences).toEqual([fence, fence]);
         expect(permissions).toContainEqual({
           action: "question",
           resource: "*",

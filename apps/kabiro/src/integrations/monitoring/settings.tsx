@@ -392,6 +392,7 @@ export function MonitoringSettings(props: {
   active: boolean;
   embedded?: boolean | undefined;
   headerNav?: JSX.Element | undefined;
+  onCloseWindow?: (() => void) | undefined;
   topContent?: JSX.Element | undefined;
   footer?: ((projectID: string) => JSX.Element) | undefined;
   project: { id: string; name: string } | undefined;
@@ -430,13 +431,28 @@ export function MonitoringSettings(props: {
             {props.headerNav}
             <h2 class="sr-only">{t("settingsOps.monitoringTitle")}</h2>
           </div>
-          <Show when={!activeSecret()}>
-            <AddInputAction
-              state={state}
-              buttonClass="h-7.5 flex-none px-3"
-              skeletonClass="h-7.5 w-24"
-            />
-          </Show>
+          <div class="flex flex-none items-center gap-1.5">
+            <Show when={!activeSecret()}>
+              <AddInputAction
+                state={state}
+                buttonClass="h-7.5 flex-none px-3"
+                skeletonClass="h-7.5 w-24"
+              />
+            </Show>
+            <Show when={props.onCloseWindow}>
+              {(close) => (
+                <button
+                  type="button"
+                  class="inline-grid size-7 flex-none cursor-pointer place-items-center rounded-full border-0 bg-transparent text-ink-muted transition-colors hover:bg-code hover:text-ink [&_svg]:size-3.5"
+                  aria-label={t("desktop.closeWindow")}
+                  title={t("desktop.closeWindow")}
+                  onClick={() => close()()}
+                >
+                  <Icon name="close" />
+                </button>
+              )}
+            </Show>
+          </div>
         </header>
       </Show>
 

@@ -16,19 +16,44 @@ import { SignIn } from "../../platform/access/sign-in";
 import { plainErrorFor } from "../../shared/command-error";
 import { loadBootstrap } from "../bootstrap/client";
 import { t } from "../i18n/client";
+import { Button } from "../ui/button";
 import { installGlassMotion, resolvedTheme } from "../ui/theme";
 import { projectIDFromPathname, readCachedDesktopBackground } from "./artworks";
+
+const MAX_BOOT_AUTO_RETRIES = 5;
 
 const AuthenticatedKabiro = lazy(async () => ({
   default: (await import("./kabiro")).AuthenticatedKabiro,
 }));
 
+const CHUNK_RELOAD_PATTERN =
+  /failed to fetch dynamically imported module|importing a module script failed|updating|new version|server function/i;
+
+function tryChunkReload(err: unknown): boolean {
+  const text = err instanceof Error ? err.message : String(err ?? "");
+  if (!CHUNK_RELOAD_PATTERN.test(text)) return false;
+  try {
+    const key = "kabiro:chunk-reload";
+    const last = Number(window.sessionStorage.getItem(key) ?? "0");
+    if (Date.now() - last > 15_000) {
+      window.sessionStorage.setItem(key, String(Date.now()));
+      window.location.reload();
+      return true;
+    }
+  } catch {
+    // Fall back to timed retry if sessionStorage is unavailable.
+  }
+  return false;
+}
+
 function OpeningFallback(props: {
   cause?: () => unknown;
   retry?: () => void;
-  nextDelayMS?: () => number;
+  nextDelayMS?: () => number | undefined;
 }) {
   const [showSlowNotice, setShowSlowNotice] = createSignal(false);
+  const [autoRetrying, setAutoRetrying] = createSignal(false);
+  const [signingOut, setSigningOut] = createSignal(false);
   if (!props.cause) {
     const slowTimer = setTimeout(() => setShowSlowNotice(true), 1_400);
     onCleanup(() => clearTimeout(slowTimer));
@@ -42,33 +67,38 @@ function OpeningFallback(props: {
   if (props.cause && props.retry) {
     const cause = props.cause;
     const retry = props.retry;
+    let localAttempts = 0;
+    const nextFallbackDelay = (): number | undefined => {
+      if (props.nextDelayMS) return props.nextDelayMS();
+      if (localAttempts >= MAX_BOOT_AUTO_RETRIES) return undefined;
+      localAttempts += 1;
+      return 1_500;
+    };
     createEffect(
       () => cause(),
       (err) => {
         console.error("[kabiro] Unhandled UI error:", err);
-        const text = err instanceof Error ? err.message : String(err ?? "");
-        if (
-          /failed to fetch dynamically imported module|importing a module script failed|updating|new version|server function/i.test(
-            text,
-          )
-        ) {
-          try {
-            const key = "kabiro:chunk-reload";
-            const last = Number(window.sessionStorage.getItem(key) ?? "0");
-            if (Date.now() - last > 15_000) {
-              window.sessionStorage.setItem(key, String(Date.now()));
-              window.location.reload();
-              return;
-            }
-          } catch {
-            // Fall back to timed retry if sessionStorage is unavailable.
-          }
+        if (tryChunkReload(err)) return;
+        const delay = nextFallbackDelay();
+        if (delay === undefined) {
+          setAutoRetrying(false);
+          return;
         }
-        const delay = props.nextDelayMS ? props.nextDelayMS() : 1_500;
+        setAutoRetrying(true);
         const timer = setTimeout(retry, delay);
         return () => clearTimeout(timer);
       },
     );
+  }
+  async function handleSignOut() {
+    if (signingOut()) return;
+    setSigningOut(true);
+    try {
+      await fetch("/api/auth/sign-out", { method: "POST", credentials: "same-origin" });
+    } catch {
+      // Reload even if sign-out fails so the user is not trapped on the error screen.
+    }
+    window.location.reload();
   }
   const cachedBackground =
     readCachedDesktopBackground(projectIDFromPathname(window.location.pathname)) ??
@@ -96,7 +126,22 @@ function OpeningFallback(props: {
       >
         <div class="loading-error glass-chrome relative z-10 grid max-w-[min(28rem,calc(100vw-var(--space-8)))] justify-items-center gap-3 rounded-lg p-5 text-center font-sans text-md leading-[1.6] font-normal tracking-normal text-ink normal-case [&>p]:m-0">
           <p role="alert">{message?.()}</p>
-          <p role="status">{t("common.reconnectingAutomatically")}</p>
+          <Show when={autoRetrying()}>
+            <p role="status">{t("common.reconnectingAutomatically")}</p>
+          </Show>
+          <div class="flex flex-wrap items-center justify-center gap-2 pt-1">
+            <Button variant="primary" size="md" onClick={() => window.location.reload()}>
+              {t("common.reloadPage")}
+            </Button>
+            <Button
+              variant="quiet"
+              size="md"
+              disabled={signingOut()}
+              onClick={() => void handleSignOut()}
+            >
+              {t("common.signOut")}
+            </Button>
+          </div>
         </div>
       </Show>
     </main>
@@ -109,8 +154,11 @@ export function Kabiro() {
   const authorization = mcpAuthorizationQuery(window.location.href);
   const bootstrap = createMemo(() => loadBootstrap());
   const [error, setError] = createSignal("");
+  let bootRetryAttempts = 0;
   let bootBackoffMS = 1_500;
-  const nextBootDelay = () => {
+  const nextBootDelay = (): number | undefined => {
+    if (bootRetryAttempts >= MAX_BOOT_AUTO_RETRIES) return undefined;
+    bootRetryAttempts += 1;
     const delay = bootBackoffMS;
     bootBackoffMS = Math.min(bootBackoffMS * 2, 10_000);
     return delay;

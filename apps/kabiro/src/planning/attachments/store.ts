@@ -147,14 +147,25 @@ async function beginAttachmentUpload(
     throw new CommandError("conflict", "Use a plain file name without path separators.");
   return database.client.begin(async (sql) => {
     await projectAuthorityIn(sql, userID, input.projectId);
-    await sql`SELECT pg_advisory_xact_lock(hashtextextended(${`attachment:${input.id}`}, 0))`;
     const db = drizzleTransaction(sql);
-    const [previous] = await db
-      .select({ id: attachment.id })
-      .from(attachment)
-      .where(eq(attachment.id, input.id));
-    if (previous) {
-      const row = await readableAttachmentIn(sql, userID, input.id);
+    const [inserted] = await db
+      .insert(attachment)
+      .values({
+        id: input.id,
+        projectId: input.projectId,
+        ownerId: userID,
+        draftId: input.draftId ?? null,
+        name: input.name,
+        mediaType: input.mediaType,
+        sha256: input.sha256,
+        byteLength: input.bytes,
+        reservedBytes: input.bytes,
+        state: "uploading",
+      })
+      .onConflictDoNothing({ target: attachment.id })
+      .returning({ id: attachment.id });
+    const row = await readableAttachmentIn(sql, userID, input.id);
+    if (!inserted) {
       if (
         row.ownerId !== userID ||
         row.projectId !== input.projectId ||
@@ -168,21 +179,8 @@ async function beginAttachmentUpload(
           "conflict",
           "The upload identity was reused with different content.",
         );
-      return attachmentSummaryFromRow(row);
     }
-    await db.insert(attachment).values({
-      id: input.id,
-      projectId: input.projectId,
-      ownerId: userID,
-      draftId: input.draftId ?? null,
-      name: input.name,
-      mediaType: input.mediaType,
-      sha256: input.sha256,
-      byteLength: input.bytes,
-      reservedBytes: input.bytes,
-      state: "uploading",
-    });
-    return attachmentSummaryFromRow(await readableAttachmentIn(sql, userID, input.id));
+    return attachmentSummaryFromRow(row);
   });
 }
 

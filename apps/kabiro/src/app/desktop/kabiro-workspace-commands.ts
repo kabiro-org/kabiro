@@ -362,6 +362,8 @@ export function createKabiroWorkspaceCommands(dependencies: KabiroWorkspaceComma
     refreshLifecycleState: reads.refreshLifecycleState,
     delivery: signals.delivery,
     agentCommandScope: agentState.agentCommandScope,
+    onAutoTechnicalPlanning: () =>
+      conversationCommands.beginRequirementsInterview("technical-planning"),
   });
 
   const codingCommands = createCodingCommands({
@@ -373,7 +375,6 @@ export function createKabiroWorkspaceCommands(dependencies: KabiroWorkspaceComma
     agentCommandIds: agentState.agentCommandIds,
     conversation: conversationState.current,
     acknowledgeCommand: agentState.acknowledgeCommand,
-    codingWriterBlocked: presentation.codingWriterBlocked,
     setError,
     agent: agentState.agent,
     chosenCodingReasoning: agentState.chosenCodingReasoning,
@@ -454,7 +455,6 @@ interface CodingCommandsDependencies {
   agentCommandIds: ReturnType<typeof createAgentCommandIds>;
   conversation: Accessor<ConversationView | undefined>;
   acknowledgeCommand: (scope: string, ...commandIds: string[]) => void;
-  codingWriterBlocked: () => boolean;
   setError: Setter<string>;
   agent: Accessor<AgentView>;
   chosenCodingReasoning: () => "max" | "medium" | "high" | "xhigh" | undefined;
@@ -492,10 +492,6 @@ export function createCodingCommands(dependencies: CodingCommandsDependencies) {
     if (dependencies.assistantContextLoading()) return;
     const change = dependencies.selectedChange();
     if (!change) return;
-    if (dependencies.codingWriterBlocked()) {
-      dependencies.setError(t("desktop.errWriterBlockedStart"));
-      return;
-    }
     const scope = dependencies.agentCommandScope("change-start", change.id);
     const targetKey = dependencies.assistantKey();
     await dependencies.mutate(async () => {
@@ -609,10 +605,6 @@ export function createCodingCommands(dependencies: CodingCommandsDependencies) {
     if (dependencies.assistantContextLoading()) return;
     const change = dependencies.selectedChange();
     if (!change) return;
-    if (dependencies.codingWriterBlocked()) {
-      dependencies.setError(t("desktop.errWriterBlockedSend"));
-      return;
-    }
     const form = event.currentTarget as HTMLFormElement;
     const input = form.querySelector<HTMLTextAreaElement>('textarea[name="message"]');
     const text = input ? readAttachmentContent(input).trim() : "";

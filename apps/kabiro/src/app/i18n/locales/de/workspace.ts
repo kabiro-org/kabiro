@@ -15,69 +15,6 @@ export const workspaceDe: MatchingTranslations<typeof workspaceEn> = {
   ideOpeningEditor: "Editor wird geöffnet…",
   ideReconnectingShort: "Verbindung wird wiederhergestellt…",
 
-  // Workspace Sharing
-  sharingBarLabel: "Workspace-Zusammenarbeit",
-  sharingWorkspaceLabel: "Workspace",
-  sharingChooseAria: "Geteilten Workspace wählen",
-  sharingChoosePlaceholder: "Workspace wählen",
-  sharingMyWorkspace: "Mein Workspace",
-  sharingOwnersWorkspace: "Workspace von {{ name }}",
-  sharingShareWorkspace: "Workspace teilen",
-  sharingEnableSharedEditing: "Gemeinsames Bearbeiten aktivieren",
-  sharingSubmitSavedCheckout: "Gespeicherten Stand einreichen",
-  sharingActionAvailabilityAria: "Verfügbarkeit der Workspace-Aktionen",
-  sharingPersonalWorkspaceEyebrow: "Persönlicher Workspace",
-  sharingCloseDialogAria: "Workspace teilen schließen",
-  sharingInviteBody:
-    "Lade Entwickler aus diesem Projekt zum Zuschauen oder Mitarbeiten ein. Ihr teilt denselben Workspace, Dateien, Prozesse und Umgebung.",
-  sharingRemoveWarning:
-    "Das Entfernen des Zugriffs stoppt keine laufenden Befehle. Brich einzelne Befehle bei Bedarf separat ab oder pausiere den Workspace.",
-  sharingNoDevelopers: "Keine weiteren Entwickler in diesem Projekt verfügbar.",
-  sharingAccessForMember: "Zugriff für {{ name }}",
-  sharingPermissionNone: "Kein Zugriff",
-  sharingPermissionObserve: "Zuschauen",
-  sharingPermissionCollaborate: "Mitarbeiten",
-  sharingAccessUnavailable: "Workspace-Zugriff ist nicht verfügbar",
-  sharingCouldNotOpen: "Freigabe konnte nicht geöffnet werden",
-  sharingOutcomeUnconfirmed:
-    "Das Ergebnis der Freigabe konnte nicht bestätigt werden. Öffne den Dialog erneut, um den aktuellen Stand zu sehen.",
-  sharingSubmitConfirmTitle: "Gespeicherten Stand einreichen?",
-  sharingSubmitConfirm:
-    "Gespeicherten Stand mit {{ count }} geänderten Dateien zur Prüfung und zum Auto-Review einreichen? Ungespeicherte Änderungen im Editor bleiben lokal und es wird noch nichts veröffentlicht.",
-  sharingSubmittedSuccess: "Gespeicherter Stand wurde zur Prüfung und zum Auto-Review eingereicht.",
-  sharingSubmittedState:
-    "Einreichung als {{ state }} gespeichert. Es wurde noch nichts veröffentlicht.",
-  sharingSubmissionUnconfirmed:
-    "Das Ergebnis der Einreichung konnte noch nicht bestätigt werden. Beobachte kurz den Status.",
-  sharingShareTip: "Diesen Workspace teilen",
-  sharingShareShort: "Teilen",
-  sharingShareEditingShort: "Bearbeiten teilen",
-  sharingSubmitCheckoutShort: "Stand einreichen",
-  sharingCheckingAccess: "Workspace-Zugriff wird geprüft…",
-  sharingEditingStatusUnavailable: "Bearbeitungsstatus nicht verfügbar",
-  sharingSharedEditingEnabled: "Gemeinsames Bearbeiten aktiv",
-  sharingPrivateEditing: "Privates Bearbeiten",
-  sharingReasonChooseWorkspace: "Wähle einen Workspace aus, um den Dateizugriff zu prüfen.",
-  sharingReasonAccessUnconfirmed:
-    "Workspace-Zugriff konnte nicht bestätigt werden. Die Schreibrechte bleiben unverändert.",
-  sharingReasonStopPending: "Agent-Stopp noch unbestätigt. Prüfe den Status in diesem Ticket.",
-  sharingReasonNeedsHumanWriter:
-    "{{ status }}. Für gemeinsames Bearbeiten oder Einreichen brauchst du aktive Schreibrechte.",
-  sharingReasonHandoffUnconfirmed:
-    "Die Übergabe ist noch unbestätigt. Die Schreibrechte bleiben unverändert.",
-  sharingReasonTakeOverFirst:
-    "Übernimm zuerst die Bearbeitung in diesem Ticket, bevor du gemeinsames Bearbeiten aktivierst oder Code einreichst.",
-  sharingReasonFileAccessUnavailable:
-    "Dateizugriff ist nicht verfügbar. Deine offenen Änderungen im Editor bleiben erhalten — versuche es gleich noch einmal.",
-  sharingReasonPausedCompute:
-    "Der Workspace ist pausiert. Öffne eine Datei, um ihn aufzuwecken, bevor du ihn teilst oder Code einreichst. Offene Editor-Änderungen bleiben erhalten.",
-  sharingReasonComputeStarting:
-    "Workspace startet gerade. Der Dateizugriff ist gleich bereit — offene Änderungen im Editor bleiben erhalten.",
-  sharingReasonFileAccessNotReady:
-    "Dateizugriff ist noch nicht bereit. Der Workspace startet möglicherweise noch — offene Änderungen im Editor bleiben erhalten.",
-  sharingReasonWorkspaceMustRun:
-    "Der Ticket-Workspace muss laufen, bevor Code eingereicht werden kann.",
-
   // Local Coding Agent (MCP)
   localAgentMenuAction: "Lokalen Agent verbinden",
   localAgentTitle: "Lokalen Agent verbinden",
@@ -94,8 +31,6 @@ export const workspaceDe: MatchingTranslations<typeof workspaceEn> = {
   localAgentSshHint:
     "Verbinde dich im Terminal oder Remote-SSH-Editor mit einem öffentlichen SSH-Schlüssel aus Profil & Sicherheit.",
 
-  // Automatic Delivery Settings
-
   // Agent Configuration Blockers
   agentConfigCheckError:
     "Die Agent-Konfiguration konnte nicht geprüft werden. Versuche es erneut oder prüfe die Einstellungen.",
@@ -106,6 +41,14 @@ export const workspaceDe: MatchingTranslations<typeof workspaceEn> = {
   agentAssignedSkillUnavailable:
     "Ein zugewiesener Skill ist nicht verfügbar. Bitte eine Projektleitung, ihn wieder freizugeben oder auszutauschen.",
   agentOpenSettings: "Einstellungen öffnen",
+  agentTurnStaleTicketNotice:
+    "Das Ticket wurde inzwischen geändert. Sende eine neue Nachricht, um mit dem aktuellen Stand weiterzumachen.",
+  agentTurnStoppedNotice:
+    "Antwort gestoppt. Sende eine neue Nachricht, sobald du weitermachen möchtest.",
+  agentTurnUncertainNotice:
+    "Es konnte nicht bestätigt werden, ob diese Antwort abgeschlossen wurde. Sende eine neue Nachricht für einen neuen Versuch.",
+  agentTurnFailedNotice:
+    "Der Assistent konnte diese Antwort nicht abschließen. Sende eine neue Nachricht für einen neuen Versuch.",
 
   // Runtime Preview Workspace
   runtimeOpeningPreview: "Vorschau wird geöffnet…",
@@ -174,39 +117,6 @@ export const workspaceDe: MatchingTranslations<typeof workspaceEn> = {
     "Die App{{ portSuffix }} hat HTTP {{ status }} zurückgegeben. Prüfe die Logs oder starte sie in der IDE neu.",
   reviewContextImageFailed:
     "Das Kontextbild konnte nicht gespeichert werden. Der Verweis in der Vorschau bleibt erhalten.",
-
-  // Writer Status (Shared Editing)
-  writerTransferFailed: "Bearbeitung konnte nicht übergeben werden. Prüfe den Status.",
-  writerStatusUnavailable:
-    "Bearbeitungsstatus nicht verfügbar. Die Schreibrechte bleiben unverändert.",
-  writerCheckingStatus: "Bearbeitungsstatus wird geprüft…",
-  writerSharedEditingAria: "Gemeinsames Bearbeiten",
-  writerReleaseEditing: "Bearbeitung freigeben",
-  writerTakeOverEditing: "Bearbeitung übernehmen",
-  writerContinueRelease: "Freigabe fortsetzen",
-  writerConfirmIdleTakeover:
-    "Zuletzt gab es keine Änderungen. Beim Übernehmen werden laufende Befehle gestoppt — ungespeicherte Editor-Änderungen bleiben lokal erhalten.",
-  writerConfirmRelease:
-    "Speichere zuerst deine Dateien. Danach werden deine laufenden Befehle gestoppt und deine Schreibrechte beendet.",
-  writerTransferring: "Wird übergeben…",
-  writerChanged:
-    "Die Schreibrechte haben gewechselt. Prüfe kurz den aktuellen Stand und versuche es erneut.",
-  writerStopPending: "Agent-Stopp noch unbestätigt. Prüfe den Status in diesem Ticket.",
-  writerYouAreEditing: "Du bearbeitest gerade",
-  writerAnotherDeveloper: "Ein anderes Teammitglied",
-  writerHoldsEditingIdle: "{{ name }} bearbeitet · aktuell inaktiv",
-  writerIsEditing: "{{ name }} bearbeitet gerade",
-  writerReleasing: "Bearbeitung wird freigegeben · laufende Befehle werden gestoppt",
-  writerTransferringTo: "Bearbeitung wird an {{ name }} übergeben",
-  writerHandoffInProgress: "Übergabe läuft",
-  writerAgentOutcomeUnconfirmed: "Agent-Ergebnis unbestätigt",
-  writerAgentWorkFailed: "Agent-Durchlauf fehlgeschlagen",
-  writerAgentWorkSettled: "Agent fertig",
-  writerAgentPreparing: "Agent bereitet vor",
-  writerAgentWorking: "Agent arbeitet",
-  writerAgentDelegatedBy: "{{ label }} · delegiert von {{ name }}",
-  writerAgentRequestedBy: "{{ label }} · gestartet von {{ name }}",
-  writerEditingAvailable: "Bereit zum Bearbeiten",
 
   // Change Guide
   guideBadgeCiAndReviewPassed: "CI & Review bestanden",
@@ -412,12 +322,6 @@ export const workspaceDe: MatchingTranslations<typeof workspaceEn> = {
   runtimeRemoteDesktopTitle:
     "Zwischen eingebetteter Browser-Vorschau und interaktivem Remote-Desktop (VNC) wechseln",
 
-  // Additional workspace sharing & IDE source checks
-  sharingReasonEditingStatusUnavailable:
-    "Bearbeitungsstatus nicht verfügbar. Die Schreibrechte bleiben unverändert.",
-  sharingListingUnavailable: "Workspace-Liste ist nicht verfügbar.",
-  sharingAccessChanged:
-    "Workspace-Zugriff hat sich geändert. Prüfe den ausgewählten Workspace erneut.",
   ideSourceCheckRunning: "Dateizugriff-Prüfung {{ check }}: Workspace-Dateien werden geprüft…",
   ideSourceStopped:
     "Workspace-Dateien sind gestoppt. Öffne diesen Workspace erneut, um sie vorzubereiten.",

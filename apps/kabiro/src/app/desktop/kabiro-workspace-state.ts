@@ -1,7 +1,6 @@
 import type { Accessor, Setter, SourceAccessor } from "solid-js";
 import { createSignal, onCleanup, onSettled } from "solid-js";
 import type { EpicProposal, NonTicketConversationSpace } from "#domain/conversation";
-import type { WriterView } from "../../agents/agent/contracts";
 import type { createConversationSelection } from "../../agents/orchestrator/selection";
 import type { Change, PersonalTicketDraft, TicketDraft } from "../../coding/change/contracts";
 import type { DeliveryView } from "../../coding/delivery/contracts";
@@ -54,10 +53,6 @@ export function createKabiroWorkspaceSignals() {
       : "project";
   };
   const [ideNavigation, setIDENavigation] = createSignal<ActivityNavigationRequest>();
-  const [codingWriter, setCodingWriter] = createSignal<{
-    changeID: string;
-    view: WriterView | undefined;
-  }>();
   const [pendingInterviewAnswer, setPendingInterviewAnswer] =
     createSignal<PendingInterviewAnswerState>();
   const [detail, setDetail] = createSignal<TicketDetail>();
@@ -93,8 +88,6 @@ export function createKabiroWorkspaceSignals() {
     assistantSpace,
     ideNavigation,
     setIDENavigation,
-    codingWriter,
-    setCodingWriter,
     pendingInterviewAnswer,
     setPendingInterviewAnswer,
     detail,
@@ -299,6 +292,7 @@ export function createKabiroWorkspaceControllers(
     setSyncError: signals.setSyncError,
     assistantTicketID: signals.assistantTicketID,
     assistantSpace: signals.assistantSpace,
+    canDevelopProject,
     workspaceTabs: workspaces.tabs,
     refreshKnowledge: knowledge.refresh,
     agentActivityRevision: agentState.agentActivityRevision,

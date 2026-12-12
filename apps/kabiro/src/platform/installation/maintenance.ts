@@ -11,6 +11,63 @@ export {
 
 const INSTALLATION_MAINTENANCE_KEY = "maintenance";
 
+const runtimeLocks = new Map<string, Promise<void>>();
+
+export async function withRuntimeSingleflight<T>(key: string, fn: () => Promise<T>): Promise<T> {
+  const previous = runtimeLocks.get(key) ?? Promise.resolve();
+  let release = () => {};
+  const current = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const tail = previous.then(() => current);
+  runtimeLocks.set(key, tail);
+  await previous;
+  try {
+    return await fn();
+  } finally {
+    release();
+    if (runtimeLocks.get(key) === tail) runtimeLocks.delete(key);
+  }
+}
+
+function tryAcquireRuntimeSingleflight(key: string): (() => void) | null {
+  if (runtimeLocks.has(key)) return null;
+  let release = () => {};
+  const current = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  runtimeLocks.set(key, current);
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    release();
+    if (runtimeLocks.get(key) === current) runtimeLocks.delete(key);
+  };
+}
+
+export async function withTryRuntimeSingleflight<T>(
+  key: string,
+  fn: () => Promise<T>,
+): Promise<{ acquired: true; value: T } | { acquired: false }> {
+  const release = tryAcquireRuntimeSingleflight(key);
+  if (!release) return { acquired: false };
+  try {
+    return { acquired: true, value: await fn() };
+  } finally {
+    release();
+  }
+}
+
+function tryLockRuntimeWorkspace(workspaceID: string, heldLocks: Map<string, () => void>): boolean {
+  const key = `runtime:${workspaceID}`;
+  if (heldLocks.has(key)) return true;
+  const release = tryAcquireRuntimeSingleflight(key);
+  if (!release) return false;
+  heldLocks.set(key, release);
+  return true;
+}
+
 type Database = ReturnType<typeof createDatabase>;
 export type RetainedMaintenanceStop = {
   changeID: string;
@@ -59,6 +116,7 @@ export async function quarantineExpiredProjectTurn(
 export async function confirmUndispatchedReviewStopsIn(
   sql: DatabaseTransaction,
   target?: { changeID: string; stopID: string },
+  heldLocks?: Map<string, () => void>,
 ) {
   const db = drizzleTransaction(sql);
   const candidates = await db
@@ -95,15 +153,15 @@ export async function confirmUndispatchedReviewStopsIn(
       ),
     )
     .orderBy(asc(runtimeAttempt.workspaceId), asc(change.id));
+  const localLocks = heldLocks ?? new Map<string, () => void>();
   let count = 0;
-  for (const candidate of candidates) {
-    // Native metadata-worker admission uses this same Workspace lock. Never
-    // wait on it while holding maintenance's admission fence, or use the
-    // pre-lock snapshot to decide whether an outstanding worker exists.
-    const [lock] = await sql<{ acquired: boolean }[]>`
-      SELECT pg_try_advisory_xact_lock(hashtextextended(${`runtime:${candidate.workspaceID}`}, 0)) AS acquired`;
-    if (!lock?.acquired) continue;
-    const confirmed = await sql<{ changeID: string }[]>`
+  try {
+    for (const candidate of candidates) {
+      // Native metadata-worker admission uses this same Workspace lock. Never
+      // wait on it while holding maintenance's admission fence, or use the
+      // pre-lock snapshot to decide whether an outstanding worker exists.
+      if (!tryLockRuntimeWorkspace(candidate.workspaceID, localLocks)) continue;
+      const confirmed = await sql<{ changeID: string }[]>`
     UPDATE kabiro.change change SET session_stop_pending=false,
       meta=change.meta || jsonb_build_object('sessionStopDispatched', false, 'sessionLastError', NULL::text),
       session_updated_at=now()
@@ -144,7 +202,12 @@ export async function confirmUndispatchedReviewStopsIn(
       AND NOT EXISTS(SELECT 1 FROM kabiro.agent_turn other WHERE other.change_id=change.id
         AND other.id<>turn.id AND other.state IN ('pending','dispatching','running','uncertain'))
     RETURNING change.id AS "changeID"`;
-    count += confirmed.length;
+      count += confirmed.length;
+    }
+  } finally {
+    if (!heldLocks) {
+      for (const release of localLocks.values()) release();
+    }
   }
   return count;
 }
@@ -185,71 +248,84 @@ export async function beginInstallationMaintenance(
   const usage = createUsageJournal(database);
   for (const { id } of expired)
     if (await quarantineExpiredProjectTurn(database, id)) await usage.abandon(`turn:${id}`);
-  await database.client.begin(async (sql) => {
-    const [state] = await drizzleTransaction(sql)
-      .update(installationSetting)
-      .set({
-        state: "enabled",
-        payload: expression`jsonb_build_object('singleton', true, 'enabled', true, 'requestedAt', now())`,
-        updatedAt: expression`now()`,
-      })
-      .where(eq(installationSetting.key, INSTALLATION_MAINTENANCE_KEY))
-      .returning({ key: installationSetting.key });
-    if (!state) throw new Error("Installation maintenance state is unavailable");
-    // Only the same pure, fenced no-input proof used by normal Stop. Never
-    // interrupt native work or equate an unknown Session with an empty one.
-    // A later rejection rolls this publication back with the admission fence.
-    await confirmUndispatchedReviewStopsIn(sql);
-    const retained: RetainedMaintenanceStop[] = [];
-    if (observeRetainedStop) {
-      const candidates: RetainedMaintenanceStop[] = await drizzleTransaction(sql)
-        .select({
-          changeID: change.id,
-          stopID: expression<string>`${change.meta}->>'sessionStopId'`,
-          attemptID: runtimeAttempt.id,
-          workspaceID: expression<string>`${runtimeAttempt.workspaceId}`,
-          projectID: runtimeAttempt.projectId,
+  const singleflightReleases = new Map<string, () => void>();
+  try {
+    await database.client.begin(async (sql) => {
+      const [state] = await drizzleTransaction(sql)
+        .update(installationSetting)
+        .set({
+          state: "enabled",
+          payload: expression`jsonb_build_object('singleton', true, 'enabled', true, 'requestedAt', now())`,
+          updatedAt: expression`now()`,
         })
-        .from(change)
-        .innerJoin(runtimeAttempt, eq(runtimeAttempt.id, change.sessionRuntimeAttemptId))
-        .where(
-          and(
-            eq(change.sessionState, "stopped"),
-            eq(change.sessionStopPending, true),
-            expression`(${change.meta}->>'sessionStopId') IS NOT NULL`,
-            inArray(runtimeAttempt.state, ["paused", "ready"]),
-            isNotNull(runtimeAttempt.workspaceId),
-          ),
-        )
-        .orderBy(asc(runtimeAttempt.workspaceId), asc(change.id));
-      for (const target of candidates) {
-        // Native lifecycle owns this same lock. Never wait for it while holding
-        // the installation admission fence, or use cached state as native proof.
-        const [lock] = await sql<{ acquired: boolean }[]>`
-          SELECT pg_try_advisory_xact_lock(hashtextextended(${`runtime:${target.workspaceID}`}, 0)) AS acquired`;
-        if (lock?.acquired && (await observeRetainedStop(sql, target))) retained.push(target);
+        .where(eq(installationSetting.key, INSTALLATION_MAINTENANCE_KEY))
+        .returning({ key: installationSetting.key });
+      if (!state) throw new Error("Installation maintenance state is unavailable");
+      // Only the same pure, fenced no-input proof used by normal Stop. Never
+      // interrupt native work or equate an unknown Session with an empty one.
+      // A later rejection rolls this publication back with the admission fence.
+      await confirmUndispatchedReviewStopsIn(sql, undefined, singleflightReleases);
+      const retained: RetainedMaintenanceStop[] = [];
+      if (observeRetainedStop) {
+        const candidates: RetainedMaintenanceStop[] = await drizzleTransaction(sql)
+          .select({
+            changeID: change.id,
+            stopID: expression<string>`${change.meta}->>'sessionStopId'`,
+            attemptID: runtimeAttempt.id,
+            workspaceID: expression<string>`${runtimeAttempt.workspaceId}`,
+            projectID: runtimeAttempt.projectId,
+          })
+          .from(change)
+          .innerJoin(runtimeAttempt, eq(runtimeAttempt.id, change.sessionRuntimeAttemptId))
+          .where(
+            and(
+              eq(change.sessionState, "stopped"),
+              eq(change.sessionStopPending, true),
+              expression`(${change.meta}->>'sessionStopId') IS NOT NULL`,
+              inArray(runtimeAttempt.state, ["paused", "ready"]),
+              isNotNull(runtimeAttempt.workspaceId),
+            ),
+          )
+          .orderBy(asc(runtimeAttempt.workspaceId), asc(change.id));
+        for (const target of candidates) {
+          // Native lifecycle owns this same lock. Never wait for it while holding
+          // the installation admission fence, or use cached state as native proof.
+          if (
+            tryLockRuntimeWorkspace(target.workspaceID, singleflightReleases) &&
+            (await observeRetainedStop(sql, target))
+          )
+            retained.push(target);
+        }
       }
-    }
-    const [work] = await sql<{ active: boolean }[]>`
+      const [work] = await sql<{ active: boolean }[]>`
       SELECT
         EXISTS(SELECT 1 FROM kabiro.agent_turn WHERE state IN ('pending','dispatching','running')
           OR (change_id IS NOT NULL AND state='uncertain'))
-        OR EXISTS(SELECT 1 FROM kabiro.operation WHERE kind='knowledge.generation' AND state IN ('pending','running'))
-        OR EXISTS(SELECT 1 FROM kabiro.operation WHERE kind='models.role_probe' AND state='probing')
-        OR EXISTS(SELECT 1 FROM kabiro.operation WHERE kind='project.setup_inspection' AND state IN ('inspecting','confirming'))
+        OR EXISTS(
+          SELECT 1 FROM kabiro.project p,
+            jsonb_array_elements(COALESCE(p.knowledge_state->'generations', '[]'::jsonb)) AS gen
+          WHERE gen->>'state' IN ('pending','running')
+        )
+        OR EXISTS(
+          SELECT 1 FROM kabiro.project p,
+            jsonb_array_elements(COALESCE(p.setup_state->'inspections', '[]'::jsonb)) AS insp
+          WHERE insp->>'state' IN ('inspecting','confirming')
+        )
         OR EXISTS(SELECT 1 FROM kabiro.change session WHERE session.session_stop_pending
           AND NOT EXISTS(
             SELECT 1 FROM jsonb_to_recordset(${JSON.stringify(retained)}::text::jsonb)
               AS retained("changeID" uuid,"stopID" uuid,"attemptID" uuid)
             WHERE retained."changeID"=session.id AND retained."stopID"=(session.meta->>'sessionStopId')::uuid
               AND retained."attemptID"=session.session_runtime_attempt_id))
-        OR EXISTS(SELECT 1 FROM kabiro.change_commit_operation WHERE state NOT IN ('succeeded','failed'))
         AS active`;
-    if (work?.active)
-      throw new Error(
-        "Finish or explicitly stop active and unresolved work before upgrading. The running installation was not changed.",
-      );
-  });
+      if (work?.active)
+        throw new Error(
+          "Finish or explicitly stop active and unresolved work before upgrading. The running installation was not changed.",
+        );
+    });
+  } finally {
+    for (const release of singleflightReleases.values()) release();
+  }
 }
 
 export async function finishInstallationMaintenance(database: Database) {

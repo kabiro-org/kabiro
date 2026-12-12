@@ -127,8 +127,8 @@ test("policy commands serialize versions, replay exact intent and enforce Projec
       policy: { ...defaultExecutionPolicy(), codingUSD: 1 },
       timezone: "Europe/Berlin",
     };
-    const saved = await policy.set(manager, null, command);
-    expect(await policy.set(manager, null, command)).toEqual(saved);
+    await policy.set(manager, null, command);
+    await expect(policy.set(manager, null, command)).rejects.toMatchObject({ code: "conflict" });
     await expect(
       policy.set(manager, null, { ...command, policy: { ...command.policy, codingUSD: 2 } }),
     ).rejects.toMatchObject({
@@ -219,8 +219,11 @@ test("policy commands serialize versions, replay exact intent and enforce Projec
       tiers: [{ above: 0, input: 3, output: 4, cacheRead: 0, cacheWrite: 0 }],
     };
     await expect(rates.set(member, rateCommand)).rejects.toMatchObject({ code: "forbidden" });
-    const savedRate = await rates.set(manager, rateCommand);
-    expect(await rates.set(manager, rateCommand)).toEqual(savedRate);
+    await rates.set(manager, rateCommand);
+    await expect(rates.set(manager, rateCommand)).rejects.toMatchObject({
+      code: "conflict",
+      message: expect.stringContaining("Contract prices changed"),
+    });
     expect((await rates.get("owned", "exact"))?.tiers[0]?.input).toBe(3);
     await rates.set(manager, {
       ...rateCommand,

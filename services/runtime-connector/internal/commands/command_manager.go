@@ -76,11 +76,16 @@ func (manager *Manager) Context() context.Context {
 }
 
 func (manager *Manager) Start(input protocol.CommandRequest) (protocol.CommandView, error) {
-	if !procutil.CommandIDPattern.MatchString(input.ID) || len(input.Digest) != 64 || input.Command == "" || len(input.Command) > 64<<10 {
+	if !procutil.CommandIDPattern.MatchString(input.ID) || input.Command == "" || len(input.Command) > 64<<10 {
 		return protocol.CommandView{}, errors.New("invalid command identity or input")
 	}
-	if _, err := hex.DecodeString(input.Digest); err != nil {
-		return protocol.CommandView{}, errors.New("invalid command digest")
+	if input.Digest != "" {
+		if len(input.Digest) != 64 {
+			return protocol.CommandView{}, errors.New("invalid command digest")
+		}
+		if _, err := hex.DecodeString(input.Digest); err != nil {
+			return protocol.CommandView{}, errors.New("invalid command digest")
+		}
 	}
 	if input.Cwd == "" {
 		input.Cwd = manager.assignment.WorkspaceFolder
@@ -132,7 +137,7 @@ func (manager *Manager) Start(input protocol.CommandRequest) (protocol.CommandVi
 	manager.commands[input.ID] = command
 	manager.mutex.Unlock()
 
-	err = manager.assignment.StartNativeWriter(process.Start)
+	err = process.Start()
 
 	manager.mutex.Lock()
 	if err != nil {

@@ -77,6 +77,7 @@ function RuntimeWorkspaceTabItem(props: {
   tab: WorkspaceTab;
   projectID: string;
   activeTabID: string | undefined;
+  prewarm?: boolean | undefined;
   attempts: readonly RuntimeAttempt[];
   previews: readonly AppPreview[];
   pending: boolean;
@@ -100,6 +101,7 @@ function RuntimeWorkspaceTabItem(props: {
       attachedURL,
       props.previews,
       active(),
+      Boolean(props.prewarm),
     ),
   );
   const app = () =>
@@ -125,10 +127,15 @@ function RuntimeWorkspaceTabItem(props: {
     };
   });
 
+  const prewarmingHidden = () => !active() && Boolean(props.prewarm && url());
+
   return (
     <div
-      class="runtime-workspace-tab flex min-w-0 min-h-0 col-span-full [&[hidden]]:hidden [&>.runtime-workspace]:relative [&>.runtime-workspace]:flex-1"
-      hidden={!active()}
+      class={`runtime-workspace-tab flex min-w-0 min-h-0 col-span-full [&[hidden]]:hidden [&>.runtime-workspace]:relative [&>.runtime-workspace]:flex-1 ${
+        prewarmingHidden() ? "pointer-events-none invisible absolute inset-0 -z-10 opacity-0" : ""
+      }`}
+      aria-hidden={!active() ? "true" : undefined}
+      hidden={!active() && !prewarmingHidden()}
       inert={!active()}
     >
       <RuntimeWorkspace
@@ -165,6 +172,7 @@ export function RuntimeWorkspaceTabs(props: {
   projectID: string;
   tabs: readonly WorkspaceTab[];
   activeTabID: string | undefined;
+  prewarm?: boolean | undefined;
   attempts: readonly RuntimeAttempt[];
   previews: readonly AppPreview[];
   pending: boolean;
@@ -196,6 +204,7 @@ export function RuntimeWorkspaceTabs(props: {
           tab={tab()}
           projectID={props.projectID}
           activeTabID={props.activeTabID}
+          prewarm={props.prewarm}
           attempts={props.attempts}
           previews={props.previews}
           pending={props.pending}
@@ -210,7 +219,7 @@ export function RuntimeWorkspaceTabs(props: {
   );
 }
 
-export function RuntimeWorkspace(props: {
+function RuntimeWorkspace(props: {
   title: string;
   attemptID?: string | undefined;
   appChannel?: string | undefined;

@@ -233,8 +233,12 @@ function deliveryBlockMessage(block: DeliveryBlock) {
   return DELIVERY_BLOCK_MESSAGES[block.reason](title);
 }
 
-export function deliveryCleanupProgress(cleanupError: string | undefined) {
-  if (!cleanupError) return undefined;
+export function deliveryCleanupProgress(cleanupError: string | undefined, cleanupPending = false) {
+  if (!cleanupError) {
+    return cleanupPending
+      ? "Delivery is complete. Kabiro is cleaning up temporary resources. No action needed."
+      : undefined;
+  }
   // Promotion retains this marker until its automatic resource cleanup settles.
   return cleanupError === "Delivery cleanup pending"
     ? "Delivery is complete. Kabiro is cleaning up temporary resources. No action needed."
@@ -261,6 +265,7 @@ export type TicketProgressInput = {
   threads?: number | undefined;
   approved?: boolean | undefined;
   cleanupError?: string | undefined;
+  cleanupPending?: boolean | undefined;
   promotionState?: string | undefined;
   deliveryBlock?: DeliveryBlock | undefined;
   canDevelop?: boolean | undefined;
@@ -287,7 +292,7 @@ const VERIFICATION_FAILURE_MESSAGES: Record<string, string> = {
 function terminalOrPausedProgress(input: TicketProgressInput): string | undefined {
   if (input.changeState === "delivered")
     return (
-      deliveryCleanupProgress(input.cleanupError) ??
+      deliveryCleanupProgress(input.cleanupError, input.cleanupPending) ??
       "The verified version was delivered to Staging. No action needed."
     );
   if (input.ticketState === "cancelled" || input.changeState === "cancelled")

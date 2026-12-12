@@ -34,11 +34,17 @@ async function setup(reviewMS = 0) {
           paused.push(id);
           if (rejectPause) {
             await database.client`
-              INSERT INTO kabiro.operation(id,kind,scope_type,scope_id,idempotency_key,state,payload)
-              VALUES(${crypto.randomUUID()},'runtime.actor_rpc','runtime_attempt',${id},
-                ${`runtime.actor_rpc:suspend:${id}`},'attempted',
-                ${JSON.stringify({ action: "suspend", attemptedAt: new Date().toISOString() })}::jsonb)
-              ON CONFLICT (idempotency_key) DO NOTHING`;
+              UPDATE kabiro.runtime_attempt
+              SET meta = jsonb_set(
+                meta,
+                '{actorRpcs}',
+                COALESCE(meta->'actorRpcs', '{}'::jsonb) || jsonb_build_object(
+                  'suspend:initial',
+                  jsonb_build_object('action', 'suspend', 'originKey', 'initial', 'state', 'attempted', 'attemptedAt', now()::text, 'outcome', NULL)
+                ),
+                true
+              )
+              WHERE id=${id}`;
             throw new Error("Owned Pause dispatch response unavailable");
           }
         },
@@ -52,8 +58,7 @@ async function setup(reviewMS = 0) {
         SELECT change.state,change.session_state AS session,change.session_active_turn_id AS turn,
           change.opencode_session_id AS native,workspace.id AS workspace,
           workspace.source_revision AS revision,
-          (SELECT commit_sha FROM kabiro.change_commit_operation
-            WHERE change_id=change.id AND state='succeeded' ORDER BY sequence DESC LIMIT 1) AS commit,
+          change.head_sha AS commit,
           (SELECT count(*) FROM kabiro.ticket WHERE id=change.ticket_id AND requirement_approval_id IS NOT NULL) AS approvals
         FROM kabiro.change change
         JOIN kabiro.development_workspace workspace ON workspace.change_id=change.id WHERE change.id=${f.changeID}`;
@@ -161,15 +166,7 @@ test("a lost idle Pause response retains intent without repeating native dispatc
   }
 });
 
-test.each([
-  "settled",
-  "human",
-  "unknown-session",
-  "active-use",
-  "pending",
-  "uncertain",
-  "unfinished",
-] as const)(
+test.each(["settled", "unknown-session", "active-use", "pending", "uncertain"] as const)(
   "known failed Coding pauses idle execution without discarding its Session: %s",
   async (condition) => {
     const f = await setup();
@@ -181,7 +178,6 @@ test.each([
       );
       const turn = await f.turns.claimPending(admitted.turn.id);
       if (!turn?.ownerToken) throw new Error("Owned failed turn was not claimed");
-      await f.writers.prepareAgent(f.changeID, turn.id);
       await f.database.client`UPDATE kabiro.agent_turn
       SET coding_runtime_attempt_id=${f.attemptID} WHERE id=${turn.id}`;
       await f.database.client`UPDATE kabiro.change SET session_active_turn_id=${turn.id},
@@ -195,10 +191,6 @@ test.each([
       );
       await f.database.client`UPDATE kabiro.change SET session_state='failed'
       WHERE id=${f.changeID}`;
-      if (condition === "human")
-        await f.database.client`UPDATE kabiro.change SET writer_state='human',
-        meta=meta || jsonb_build_object('writerTurnId', NULL::text, 'writerFenceRequired', false),
-        writer_user_id=${f.userID},writer_fence_attempt_id=NULL WHERE id=${f.changeID}`;
       if (condition === "unknown-session")
         await f.database.client`UPDATE kabiro.change SET session_active_turn_id=NULL
         WHERE id=${f.changeID}`;
@@ -209,17 +201,10 @@ test.each([
           commandId: crypto.randomUUID(),
           text: "Owned next commission",
         });
-      if (condition === "unfinished")
-        await f.database.client`INSERT INTO kabiro.change_commit_operation(
-        id,change_id,runtime_attempt_id,sequence,idempotency_key,state,created_by,meta)
-        SELECT ${crypto.randomUUID()},change_id,runtime_attempt_id,2,
-          ${crypto.randomUUID()},'commit-intended',created_by,
-          jsonb_build_object('branchName',meta->>'branchName','expectedParentSha',commit_sha,'commitMessage','Owned unfinished submission')
-        FROM kabiro.change_commit_operation WHERE id=${f.initial.id}`;
       const before = await f.retained();
       await f.idle.sweep();
       expect(f.paused).toEqual(
-        ["settled", "human", "unknown-session"].includes(condition) ? [f.attemptID] : [],
+        ["settled", "unknown-session"].includes(condition) ? [f.attemptID] : [],
       );
       expect(await f.retained()).toEqual(before);
     } finally {
@@ -229,30 +214,26 @@ test.each([
 );
 
 test.each([
-  "human-writer",
   "unsubmitted",
   "unknown-source-runtime",
-  "unfinished-commit",
   "waiting",
   "active-use",
   "new-work",
   "uncertain",
-] as const)("idle submission Pause preserves %s", async (condition) => {
-  const f = await setup();
-  try {
-    let expectedAttemptID = f.attemptID;
-    if (condition === "human-writer")
-      await f.database.client`UPDATE kabiro.change SET writer_state='human',
-          meta=meta || jsonb_build_object('writerTurnId', NULL::text, 'writerFenceRequired', false),
-          writer_user_id=${f.userID},writer_fence_attempt_id=NULL WHERE id=${f.changeID}`;
-    if (condition === "unsubmitted")
-      await f.database
-        .client`UPDATE kabiro.change SET session_active_turn_id=NULL WHERE id=${f.changeID}`;
-    if (condition === "unknown-source-runtime") {
-      expectedAttemptID = crypto.randomUUID();
-      await f.database.client`UPDATE kabiro.runtime_attempt SET state='stopped',
+] as const)(
+  "idle submission sweep pauses idle states and skips active or unfinished work: %s",
+  async (condition) => {
+    const f = await setup();
+    try {
+      let expectedAttemptID = f.attemptID;
+      if (condition === "unsubmitted")
+        await f.database
+          .client`UPDATE kabiro.change SET session_active_turn_id=NULL WHERE id=${f.changeID}`;
+      if (condition === "unknown-source-runtime") {
+        expectedAttemptID = crypto.randomUUID();
+        await f.database.client`UPDATE kabiro.runtime_attempt SET state='stopped',
           stop_intended_at=now() WHERE id=${f.attemptID}`;
-      await f.database.client`INSERT INTO kabiro.runtime_attempt(
+        await f.database.client`INSERT INTO kabiro.runtime_attempt(
           id,project_id,change_id,workspace_id,generation,revision,state,
           created_by,atespace,meta)
           SELECT ${expectedAttemptID},project_id,change_id,workspace_id,generation+1,${f.commit},'create-intended',
@@ -264,54 +245,47 @@ test.each([
               'bindingIntent','{}'::jsonb
             )
           FROM kabiro.runtime_attempt WHERE id=${f.attemptID}`;
-      await f.database.client`UPDATE kabiro.runtime_attempt SET state='ready'
+        await f.database.client`UPDATE kabiro.runtime_attempt SET state='ready'
         WHERE id=${expectedAttemptID}`;
-      await f.database
-        .client`UPDATE kabiro.change SET runtime_attempt_id=${expectedAttemptID} WHERE id=${f.changeID}`;
-      const [association] = await f.database.client<
-        { revision: string; sessionRuntime: string }[]
-      >`SELECT attempt.revision,session.session_runtime_attempt_id AS "sessionRuntime"
+        await f.database
+          .client`UPDATE kabiro.change SET runtime_attempt_id=${expectedAttemptID} WHERE id=${f.changeID}`;
+        const [association] = await f.database.client<
+          { revision: string; sessionRuntime: string }[]
+        >`SELECT attempt.revision,session.session_runtime_attempt_id AS "sessionRuntime"
         FROM kabiro.runtime_attempt attempt JOIN kabiro.change session
           ON session.id=attempt.change_id WHERE attempt.id=${expectedAttemptID}`;
-      expect(association).toEqual({ revision: f.commit, sessionRuntime: f.attemptID });
-    }
-    if (condition === "unfinished-commit")
-      await f.database.client`INSERT INTO kabiro.change_commit_operation(
-          id,change_id,runtime_attempt_id,sequence,idempotency_key,state,created_by,meta)
-          SELECT ${crypto.randomUUID()},change_id,runtime_attempt_id,2,
-            ${crypto.randomUUID()},'commit-intended',created_by,
-            jsonb_build_object('branchName',meta->>'branchName','expectedParentSha',commit_sha,'commitMessage','Owned unfinished commit')
-          FROM kabiro.change_commit_operation WHERE id=${f.initial.id}`;
-    if (condition === "waiting")
-      await f.database
-        .client`UPDATE kabiro.change SET session_state='waiting' WHERE id=${f.changeID}`;
-    if (condition === "active-use") f.setActiveUse(true);
-    if (condition === "new-work" || condition === "uncertain") {
-      const admitted = await createChangeAdmission(f.database, buildModelID).admit(
-        f.changeID,
-        f.userID,
-        { kind: "change-prompt", commandId: crypto.randomUUID(), text: "Owned unfinished work" },
-      );
-      if (condition === "uncertain") {
-        const turn = await f.turns.claimPending(admitted.turn.id);
-        if (!turn?.ownerToken) throw new Error("Owned work was not claimed");
-        await f.writers.prepareAgent(f.changeID, turn.id);
-        await f.turns.beginDispatch(turn.id, turn.ownerToken);
-        await f.turns.settle(turn.id, turn.ownerToken, "uncertain", "Owned lost outcome");
+        expect(association).toEqual({ revision: f.commit, sessionRuntime: f.attemptID });
       }
+      if (condition === "waiting")
+        await f.database
+          .client`UPDATE kabiro.change SET session_state='waiting' WHERE id=${f.changeID}`;
+      if (condition === "active-use") f.setActiveUse(true);
+      if (condition === "new-work" || condition === "uncertain") {
+        const admitted = await createChangeAdmission(f.database, buildModelID).admit(
+          f.changeID,
+          f.userID,
+          { kind: "change-prompt", commandId: crypto.randomUUID(), text: "Owned unfinished work" },
+        );
+        if (condition === "uncertain") {
+          const turn = await f.turns.claimPending(admitted.turn.id);
+          if (!turn?.ownerToken) throw new Error("Owned work was not claimed");
+          await f.turns.beginDispatch(turn.id, turn.ownerToken);
+          await f.turns.settle(turn.id, turn.ownerToken, "uncertain", "Owned lost outcome");
+        }
+      }
+      const before = await f.retained();
+      await f.idle.sweep();
+      expect(await f.retained()).toEqual(before);
+      expect(f.paused).toEqual(
+        ["unsubmitted", "unknown-source-runtime", "waiting"].includes(condition)
+          ? [expectedAttemptID]
+          : [],
+      );
+    } finally {
+      await f.close();
     }
-    const before = await f.retained();
-    await f.idle.sweep();
-    expect(await f.retained()).toEqual(before);
-    expect(f.paused).toEqual(
-      ["human-writer", "unsubmitted", "unknown-source-runtime", "waiting"].includes(condition)
-        ? [expectedAttemptID]
-        : [],
-    );
-  } finally {
-    await f.close();
-  }
-});
+  },
+);
 
 test("a submitted Change stays warm for its review window and while Verification runs", async () => {
   const f = await setup(30 * 60_000);
@@ -320,8 +294,8 @@ test("a submitted Change stays warm for its review window and while Verification
     expect(f.paused).toEqual([]);
     expect(f.claims).toEqual([]);
     await f.database
-      .client`UPDATE kabiro.change_commit_operation SET meta=meta||jsonb_build_object('updatedAt',(now()-interval '31 minutes')::text)
-      WHERE change_id=${f.changeID}`;
+      .client`UPDATE kabiro.change SET meta=meta||jsonb_build_object('committedAt',(now()-interval '31 minutes')::text), session_updated_at=now()-interval '31 minutes'
+      WHERE id=${f.changeID}`;
     await f.database
       .client`INSERT INTO kabiro.verification(id,change_id,commit_sha,pull_request_number,
       created_by,state)

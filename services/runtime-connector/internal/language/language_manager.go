@@ -112,7 +112,7 @@ func (manager *Manager) Attach(message protocol.Message) {
 		output, err = command.StdoutPipe()
 	}
 	if err == nil {
-		err = manager.assignment.StartNativeWriter(command.Start)
+		err = command.Start()
 	}
 	if err != nil {
 		if input != nil {

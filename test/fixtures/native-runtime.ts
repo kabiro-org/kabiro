@@ -62,9 +62,6 @@ export async function nativeRuntimeFixture(
   );
   await f.database
     .client`UPDATE kabiro.project SET repository_url=${`file://${repository}`} WHERE id=${f.projectID}`;
-  if (kind === "ticket")
-    await f.database.client`UPDATE kabiro.change
-    SET writer_state='human',writer_user_id=${f.userID},writer_epoch=2 WHERE id=${f.changeID}`;
   const configuration: SubstrateInstallationConfiguration = {
     deployment: "owned-test",
     database: f.config.database,

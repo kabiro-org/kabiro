@@ -94,7 +94,7 @@ func resolveNativeBun(ctx context.Context, assignment protocol.Assignment, bunRo
 		probe.Stderr = newCappedWriter(&stderr, maxProbeStderrBytes)
 		procutil.PrepareAssignedProcess(probe)
 		probe.Cancel = func() error { procutil.StopAssignedProcess(probe); return nil }
-		err := assignment.StartNativeWriter(probe.Start)
+		err := probe.Start()
 		if err == nil {
 			err = probe.Wait()
 		}

@@ -1,6 +1,5 @@
 import { expect } from "bun:test";
 import { createHash } from "node:crypto";
-import type { Sql } from "postgres";
 import type { createDatabase, DatabaseTransaction } from "#db/client";
 import { ticketWorkspaceIdentity } from "#domain/digests";
 import { canonicalRequirementContent } from "#domain/requirement";
@@ -9,7 +8,6 @@ import { createAgentController } from "../../apps/kabiro/src/agents/agent/contro
 import { createSkillController } from "../../apps/kabiro/src/agents/skills/controller";
 import { freezeRuntimeEnvironment } from "../../apps/kabiro/src/coding/environments/runtime";
 import { RuntimeHub } from "../../apps/kabiro/src/coding/runtime/hub";
-import { createChangeWriterController } from "../../apps/kabiro/src/coding/writer/writer-controller";
 import upstream from "../../upstream.json";
 import { kabiroProcess } from "./kabiro-process";
 import { fixtureValue } from "./value";
@@ -123,21 +121,27 @@ export async function fixture(
       VALUES (${workspaceID}, ${projectID}, 'ticket', ${ticketID}, ${changeID}, ${`kabiro/change-${suffix}`},
         ${baseSHA}, ${userID})`;
       if (deferredRuntime) {
-        await sql`INSERT INTO kabiro.operation(
-          id,kind,scope_type,scope_id,idempotency_key,active_key,state,payload,result,created_by,completed_at)
-          VALUES(${crypto.randomUUID()},'delivery.branch_create','change',${changeID},
-            ${`delivery.branch_create:change:${changeID}:create-branch`},NULL,'succeeded',
+        await sql`UPDATE kabiro.change
+          SET meta = meta || jsonb_build_object(
+            'branchCreate',
             ${JSON.stringify({
-              changeId: changeID,
+              id: crypto.randomUUID(),
+              state: "succeeded",
               repositoryOwner: "owned",
               repositoryName: "owned-build",
               branchName: `kabiro/change-${suffix}`,
+              baseSha: baseSHA,
               startSha: baseSHA,
               attemptCount: 1,
               leaseGeneration: 1,
               reconcileAfter: null,
-            })}::jsonb,
-            ${JSON.stringify({ observedHeadSha: baseSHA })}::jsonb,${userID},now())`;
+              leaseOwner: null,
+              leaseExpiresAt: null,
+              observedHeadSha: baseSHA,
+              error: null,
+            })}::jsonb || jsonb_build_object('createdAt', now()::text, 'updatedAt', now()::text, 'completedAt', now()::text)
+          )
+          WHERE id = ${changeID}`;
         return;
       }
       // Controlled ready state only. No native Create has been dispatched.
@@ -454,18 +458,13 @@ export async function fixture(
         }),
       };
     }
-    const records = await database.client<Array<{ state: string; operationState: string }>>`
-      SELECT turn.state, operation.state AS "operationState" FROM kabiro.agent_turn turn
-        JOIN kabiro.change_commit_operation operation ON operation.id = turn.id
-        WHERE turn.id = ${operationID}`;
+    const records = await database.client<Array<{ state: string }>>`
+      SELECT turn.state FROM kabiro.agent_turn turn WHERE turn.id = ${operationID}`;
     expect(records[0]?.state).toBe("completed");
     commitCalls.push(action);
     return { commitSHA: "d".repeat(40), remoteSHA: "d".repeat(40) };
   };
   const controllers = new Set<ReturnType<typeof createAgentController>>();
-  // This controller fixture substitutes its external Source peer just as it
-  // substitutes OpenCode. It is not a native Source fencing qualification.
-  const fenceSource = async () => {};
   async function shutdown() {
     release.resolve();
     const joined = await Promise.allSettled(
@@ -475,15 +474,7 @@ export async function fixture(
     if (failed?.status === "rejected") throw failed.reason;
   }
   const controller = (startPersisted: () => Promise<null> = async () => null) => {
-    const writers = createChangeWriterController({
-      database,
-      agentUsername: "owned-control",
-      runtime: { stop: async () => {}, get: async () => ({ state: "stopped" }) },
-      stopAgent: async () => {},
-      protect: async () => {},
-      fenceSource,
-    });
-    const active = createAgentController(database, hub, { startPersisted }, undefined, writers);
+    const active = createAgentController(database, hub, { startPersisted });
     controllers.add(active);
     return active;
   };
@@ -521,14 +512,6 @@ export async function fixture(
       finished = false;
       loseResponse = true;
     },
-    writers: createChangeWriterController({
-      database,
-      agentUsername: "owned-control",
-      runtime: { stop: async () => {}, get: async () => ({ state: "stopped" }) },
-      stopAgent: async () => {},
-      protect: async () => {},
-      fenceSource,
-    }),
     acceptResponse: () => {
       loseResponse = false;
     },
@@ -603,11 +586,6 @@ export async function fixture(
             WHERE feedback_id IN (SELECT id FROM kabiro.review_feedback WHERE change_id=${changeID})`;
           await sql`DELETE FROM kabiro.review_feedback WHERE change_id=${changeID}`;
           await sql`DELETE FROM kabiro.review_media WHERE change_id=${changeID}`;
-          await sql`DELETE FROM kabiro.staging_promotion WHERE change_id=${changeID}`;
-          await sql`DELETE FROM kabiro.operation
-            WHERE kind IN ('delivery.merge','delivery.pull_request','delivery.branch_create')
-              AND scope_type='change' AND scope_id=${changeID}`;
-          await sql`DELETE FROM kabiro.delivery_approval WHERE change_id=${changeID}`;
           await sql`UPDATE kabiro.change SET session_active_turn_id = NULL WHERE id = ${changeID}`;
           await sql`DELETE FROM kabiro.candidate_review WHERE change_id=${changeID}`;
           await sql`DELETE FROM kabiro.substrate_provision WHERE kind='verification' AND owner_id IN
@@ -616,10 +594,6 @@ export async function fixture(
           await sql`DELETE FROM kabiro.audit_event
             WHERE kind='mcp.observation' AND payload->>'turnId' IN
               (SELECT id::text FROM kabiro.agent_turn WHERE project_id=${projectID})`;
-          await sql`DELETE FROM kabiro.operation
-            WHERE kind = 'coding.session_archive'
-              AND scope_type='agent_turn' AND scope_id IN
-                (SELECT id::text FROM kabiro.agent_turn WHERE project_id=${projectID})`;
           await sql`DELETE FROM kabiro.attachment_reference WHERE attachment_id IN
             (SELECT id FROM kabiro.attachment WHERE project_id=${projectID})`;
           await sql`DELETE FROM kabiro.attachment WHERE project_id=${projectID}`;
@@ -628,10 +602,6 @@ export async function fixture(
               (SELECT id::text FROM kabiro.library_item WHERE kind='mcp' AND scope='project' AND project_id=${projectID})))
                OR (kind='mcp.policy_approval' AND scope_id IN
               (SELECT id::text FROM kabiro.library_item WHERE kind='mcp' AND scope='project' AND project_id=${projectID}))`;
-          await sql`DELETE FROM kabiro.operation
-            WHERE kind IN ('mcp.secret_write','mcp.token_refresh','mcp.connect','mcp.oauth_flow')
-              AND scope_type='connection' AND scope_id IN
-                (SELECT id::text FROM kabiro.library_item WHERE kind='mcp' AND scope='project' AND project_id=${projectID})`;
           await sql`DELETE FROM kabiro.library_choice WHERE context_id=${projectID} OR created_by=${userID}`;
           await sql`DELETE FROM kabiro.library_revision WHERE kind='mcp' AND library_id IN
             (SELECT id FROM kabiro.library_item WHERE kind='mcp' AND scope='project' AND project_id=${projectID})`;
@@ -640,24 +610,9 @@ export async function fixture(
           await sql`SET LOCAL session_replication_role = origin`;
           await sql`DELETE FROM kabiro.agent_turn WHERE project_id = ${projectID}`;
           await sql`SET LOCAL session_replication_role = replica`;
-          await sql`DELETE FROM kabiro.change_commit_operation WHERE change_id = ${changeID}`;
           // Recovery may create another immutable attempt in this exact owned
           // Project. The guard above rejects every actually created runtime.
-          await sql`DELETE FROM kabiro.operation
-            WHERE scope_type='runtime_attempt' AND scope_id IN
-              (SELECT id::text FROM kabiro.runtime_attempt WHERE project_id=${projectID})`;
           await sql`DELETE FROM kabiro.runtime_attempt WHERE project_id = ${projectID}`;
-          await sql`DELETE FROM kabiro.operation
-            WHERE kind='workspace.terminal_op' AND scope_type='operation' AND scope_id IN
-              (SELECT id::text FROM kabiro.operation WHERE kind='workspace.command' AND scope_id=${workspaceID})`;
-          await sql`DELETE FROM kabiro.operation
-            WHERE created_by=${userID}
-               OR (kind='environments.write' AND payload->>'projectID'=${projectID})
-               OR (kind='forge.grant' AND (payload->>'projectId'=${projectID} OR payload->>'userId'=${userID}))
-               OR (kind='forge.branch' AND payload->>'projectId'=${projectID})
-               OR (kind='forge.account' AND scope_type='user' AND scope_id=${userID})
-               OR (scope_type='project' AND scope_id=${projectID})
-               OR (scope_type='workspace' AND scope_id=${workspaceID})`;
           await sql`DELETE FROM kabiro.audit_event
             WHERE actor_id=${userID}
                OR (scope_type IN ('project','learning') AND scope_id=${projectID})
@@ -695,54 +650,6 @@ export async function fixture(
           restoreEnvironment();
         }
       }
-    },
-  };
-}
-
-/** Observe only this controlled operation; normal SQL still reaches the owned database. */
-export function guardWriterCoordination(create: () => Sql) {
-  const held = new Map<string, symbol>();
-  let acquisitions = 0;
-  return {
-    get acquisitions() {
-      return acquisitions;
-    },
-    get heldKeys() {
-      return [...held.keys()];
-    },
-    coordination() {
-      const connection = create();
-      const owner = Symbol("owned coordination connection");
-      return new Proxy(connection, {
-        apply(target, thisArg, args) {
-          const [parts, key] = args;
-          const statement = Array.isArray(parts) ? parts.join("?").trim() : "";
-          const lock = statement === "SELECT pg_advisory_lock(hashtextextended(?, 0))";
-          const unlock = statement === "SELECT pg_advisory_unlock(hashtextextended(?, 0))";
-          if ((!lock && !unlock) || typeof key !== "string")
-            return Reflect.apply(target, thisArg, args);
-          if (lock && held.has(key)) throw new Error("Reentrant writer coordination lock");
-          return Promise.resolve(Reflect.apply(target, thisArg, args)).then((result) => {
-            if (lock) {
-              held.set(key, owner);
-              acquisitions++;
-            } else if (held.get(key) === owner) {
-              held.delete(key);
-            }
-            return result;
-          });
-        },
-        get(target, property, receiver) {
-          if (property !== "end") return Reflect.get(target, property, receiver);
-          return async (options?: { timeout?: number }) => {
-            try {
-              await target.end(options);
-            } finally {
-              for (const [key, holder] of held) if (holder === owner) held.delete(key);
-            }
-          };
-        },
-      });
     },
   };
 }

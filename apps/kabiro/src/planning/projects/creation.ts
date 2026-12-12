@@ -23,7 +23,6 @@ export async function createProjectIn(
     "id" | "slug" | "name" | "repositoryUrl" | "defaultBranch" | "actorTemplatePath" | "createdBy"
   >,
 ) {
-  await transaction`SELECT pg_advisory_xact_lock(hashtextextended('kabiro-project-background-allocation',0))`;
   const db = drizzleTransaction(transaction);
   const used = await db
     .select({ key: project.desktopBackgroundKey, count: count() })

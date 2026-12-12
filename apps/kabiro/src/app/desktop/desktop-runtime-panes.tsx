@@ -1,6 +1,4 @@
-import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
-import { WorkspaceSharingBar } from "../../coding/workspace/workspace-sharing";
-import type { AvailableWorkspace } from "../../coding/workspace/workspace-sharing-state";
+import { createEffect, createMemo, createSignal, Show } from "solid-js";
 import { ticketReference } from "../../planning/projects/contracts";
 import { plainErrorMessage } from "../../shared/command-error";
 import { workspaceTabRuntimeURL } from "../../shared/workspace-tabs";
@@ -8,16 +6,17 @@ import { t } from "../i18n/client";
 import { createChangeEffect } from "../realtime/reads";
 import { PaneBoundary } from "../ui/feedback";
 import { Icon } from "../ui/icon";
-import { Tabs, TabsList, TabsTab } from "../ui/tabs";
-import { KeepMounted } from "../ui/workspace-chrome";
 import {
   browserWarmupEnvironment,
+  type RuntimeContextOption,
+  type RuntimeContextStatusTone,
+  type RuntimeContextSubOption,
   type SplitPaneSlot,
   scheduleWarmup,
   setActiveIDEFile,
 } from "./desktop-space-state";
 import { useDesktopWorkspace } from "./kabiro-view-models";
-import { type RuntimeContextOption, RuntimeContextPicker } from "./runtime-context-picker";
+import { RuntimeContextPicker } from "./runtime-context-picker";
 import {
   LazyDeveloperIDEWorkspace as DeveloperIDEWorkspace,
   prefetchDeveloperWorkspaceChunks,
@@ -44,7 +43,7 @@ function ExternalLinkAction(props: { href: string | undefined; ariaLabel: string
           title={t("desktop.openInNewTab")}
           href={url()}
           target="_blank"
-          rel="noopener"
+          rel="noopener noreferrer"
         >
           <Icon name="external" />
         </a>
@@ -67,47 +66,39 @@ export function DesktopRuntimePanes(props: {
   const { documentWindowModel: doc } = useDesktopWorkspace();
   const space = () => doc.desktopSpace();
 
-  const [pinnedIDETargetID, setPinnedIDETargetID] = createSignal<string | undefined>();
-  const [pinnedPreviewTargetID, setPinnedPreviewTargetID] = createSignal<string | undefined>();
-  const [sharedWorkspaces, setSharedWorkspaces] = createSignal<readonly AvailableWorkspace[]>([]);
+  type ScopedTargetPin = { readonly scopeKey: string; readonly targetID: string };
+
+  const idePinScopeKey = createMemo(() => {
+    const active = doc.activeWorkspaceTab();
+    const mode = doc.ticketArtifactMode();
+    const ticketMode =
+      space() === "ticket" && (mode === "ide" || mode === "split-ide-preview") ? mode : "";
+    return `${doc.selectedProjectID() ?? ""}|${doc.selectedChange()?.id ?? ""}|${active?.view === "ide" ? active.id : ""}|${ticketMode}`;
+  });
+
+  const previewPinScopeKey = createMemo(() => {
+    const active = doc.activeWorkspaceTab();
+    const mode = doc.ticketArtifactMode();
+    const ticketMode =
+      space() === "ticket" && (mode === "preview" || mode === "split-ide-preview") ? mode : "";
+    return `${doc.selectedProjectID() ?? ""}|${doc.selectedChange()?.id ?? ""}|${active?.view === "preview" ? active.id : ""}|${ticketMode}`;
+  });
+
+  const [pinnedIDETarget, setPinnedIDETarget] = createSignal<ScopedTargetPin | undefined>();
+  const [pinnedPreviewTarget, setPinnedPreviewTarget] = createSignal<ScopedTargetPin | undefined>();
   const [ideFocusLogs, setIDEFocusLogs] = createSignal<
     { id: string; process?: string | undefined } | undefined
   >();
 
-  // Reset per-pane context pins when switching project or active ticket change.
-  createChangeEffect(
-    () => [doc.selectedProjectID(), doc.selectedChange()?.id] as const,
-    () => {
-      setPinnedIDETargetID(undefined);
-      setPinnedPreviewTargetID(undefined);
-    },
-    { defer: true },
-  );
+  const pinnedIDETargetID = createMemo(() => {
+    const pin = pinnedIDETarget();
+    return pin && pin.scopeKey === idePinScopeKey() ? pin.targetID : undefined;
+  });
 
-  // Sync per-pane pins when an external action activates an IDE or Preview tab directly.
-  createChangeEffect(
-    () => [doc.activeWorkspaceTab()?.id, doc.activeWorkspaceTab()?.view] as const,
-    ([, view]) => {
-      if (view === "ide") setPinnedIDETargetID(undefined);
-      if (view === "preview") setPinnedPreviewTargetID(undefined);
-    },
-    { defer: true },
-  );
-
-  // Follow explicit Ticket-level IDE/Preview actions.
-  createChangeEffect(
-    () => [space(), doc.ticketArtifactMode()] as const,
-    ([currentSpace, artifactMode]) => {
-      if (currentSpace !== "ticket") return;
-      if (artifactMode === "ide" || artifactMode === "split-ide-preview") {
-        setPinnedIDETargetID(undefined);
-      }
-      if (artifactMode === "preview" || artifactMode === "split-ide-preview") {
-        setPinnedPreviewTargetID(undefined);
-      }
-    },
-    { defer: true },
-  );
+  const pinnedPreviewTargetID = createMemo(() => {
+    const pin = pinnedPreviewTarget();
+    return pin && pin.scopeKey === previewPinScopeKey() ? pin.targetID : undefined;
+  });
 
   const [idleWarm, setIdleWarm] = createSignal(false);
   createChangeEffect(
@@ -132,6 +123,54 @@ export function DesktopRuntimePanes(props: {
       if (wanted) setIDEMounted(true);
     },
   );
+
+  // Pre-warm an already-running Main Preview iframe silently after the page's first idle tick so
+  // clicking Preview reveals an already-hydrated page immediately (never starts stopped runtimes).
+  const prewarmedPreviewKeys = new Set<string>();
+  createChangeEffect(
+    () => [idleWarm(), doc.selectedProjectID(), doc.attempts(), doc.previewTargets()] as const,
+    ([warm, projectID, attempts, targets]) => {
+      if (!warm || !projectID) return;
+      const readyStaging = attempts.find(
+        (attempt) =>
+          attempt.projectId === projectID &&
+          attempt.runtimeKind === "staging" &&
+          attempt.currentStaging &&
+          attempt.state === "ready",
+      );
+      if (!readyStaging) return;
+      const key = `${projectID}:${readyStaging.id}`;
+      if (prewarmedPreviewKeys.has(key)) return;
+      const stagingTargets = targets.filter(
+        (candidate) =>
+          candidate.attemptId === readyStaging.id && candidate.id.startsWith("staging:"),
+      );
+      const target =
+        stagingTargets.find((candidate) => !candidate.appChannel) ??
+        stagingTargets.find((candidate) => candidate.appChannel === "app") ??
+        stagingTargets[0];
+      if (!target) return;
+      prewarmedPreviewKeys.add(key);
+      void doc.openPreviewTarget(target, { activate: false });
+    },
+  );
+
+  // Only attach a workspace during background IDE shell warmup if that personal workspace is
+  // already ready — never race with a paused/resuming gVisor snapshot.
+  const prewarmIDEWorkspaceID = () => {
+    const projectID = doc.selectedProjectID();
+    return doc
+      .attempts()
+      .find(
+        (attempt) =>
+          attempt.projectId === projectID &&
+          attempt.runtimeKind === "personal" &&
+          attempt.state === "ready" &&
+          Boolean(attempt.workspaceId),
+      )?.workspaceId;
+  };
+
+  const hasMountedPreview = () => doc.workspaceTabs().some((tab) => tab.view === "preview");
 
   // Unified IDE tab resolution: respects explicit pane context pick, active IDE tab, or Ticket context.
   const resolvedIDETab = createMemo(() => {
@@ -270,26 +309,7 @@ export function DesktopRuntimePanes(props: {
         group: "ticket",
       };
     });
-    const knownWorkspaceIDs = new Set(
-      doc
-        .ideTargets()
-        .map((target) => target.workspaceId)
-        .filter((id): id is string => Boolean(id)),
-    );
-    const userID = doc.bootstrap.session.user.id;
-    const sharedOptions: RuntimeContextOption[] = sharedWorkspaces()
-      .filter((row) => row.ownerID !== userID && !knownWorkspaceIDs.has(row.workspaceID))
-      .map((row) => ({
-        id: `shared:${row.workspaceID}`,
-        label:
-          row.kind === "ticket" ? row.name : t("desktop.sharedWorkspaceOf", { name: row.name }),
-        triggerLabel:
-          row.kind === "ticket" ? row.name : t("desktop.sharedWorkspaceOf", { name: row.name }),
-        badge: t("desktop.badgeShared"),
-        detail: t("desktop.sharedSource"),
-        group: "ticket",
-      }));
-    return [...baseOptions, ...sharedOptions];
+    return baseOptions;
   });
 
   const previewEnvironmentKey = (target: { id: string; attemptId?: string }) =>
@@ -315,37 +335,18 @@ export function DesktopRuntimePanes(props: {
     return targets.find((candidate) => candidate.id === id) ?? targets[0];
   });
 
-  const selectedPreviewEnvKey = createMemo(() => {
-    const current = selectedPreviewTarget();
-    return current ? previewEnvironmentKey(current) : "";
-  });
-
-  const previewEnvironmentApps = createMemo(() => {
-    const envKey = selectedPreviewEnvKey();
-    if (!envKey) return [];
-    const previews = doc.appPreviews();
-    return doc
-      .previewTargets()
-      .filter((target) => previewEnvironmentKey(target) === envKey)
-      .map((target) => {
-        const preview = previews.find(
-          (item) =>
-            item.channel === target.appChannel &&
-            (target.attemptId ? item.attemptID === target.attemptId : !item.attemptID),
-        );
-        return {
-          id: target.id,
-          label: previewAppPillLabel(target),
-          channel: target.appChannel ?? "app",
-          state: preview?.process?.state ?? preview?.state,
-        };
-      });
-  });
+  const previewStatusTone = (state: string | undefined): RuntimeContextStatusTone | undefined => {
+    if (!state) return undefined;
+    if (state === "running" || state === "ready") return "success";
+    if (state === "failed" || state === "stopped") return "danger";
+    return "warning";
+  };
 
   const previewContextOptions = createMemo<RuntimeContextOption[]>(() => {
     const targets = doc.previewTargets();
     const attempts = doc.attempts();
     const changes = doc.changes();
+    const previews = doc.appPreviews();
     const grouped = new Map<string, (typeof targets)[number][]>();
     for (const target of targets) {
       const key = previewEnvironmentKey(target);
@@ -354,10 +355,26 @@ export function DesktopRuntimePanes(props: {
       else grouped.set(key, [target]);
     }
 
+    const toSubOptions = (envTargets: (typeof targets)[number][]): RuntimeContextSubOption[] =>
+      envTargets.map((target) => {
+        const preview = previews.find(
+          (item) =>
+            item.channel === target.appChannel &&
+            (target.attemptId ? item.attemptID === target.attemptId : !item.attemptID),
+        );
+        return {
+          id: target.id,
+          label: previewAppPillLabel(target),
+          badge: preview?.port ? `:${preview.port}` : undefined,
+          statusTone: previewStatusTone(preview?.process?.state ?? preview?.state),
+        };
+      });
+
     const options: RuntimeContextOption[] = [];
     for (const [envKey, envTargets] of grouped) {
       const first = envTargets[0];
       if (!first) continue;
+      const children = toSubOptions(envTargets);
       const appCountDetail =
         envTargets.length > 1 ? t("desktop.appCount", { count: envTargets.length }) : first.detail;
       if (envKey === "env:staging") {
@@ -368,6 +385,7 @@ export function DesktopRuntimePanes(props: {
           badge: "main",
           detail: appCountDetail,
           group: "project",
+          children,
         });
         continue;
       }
@@ -385,6 +403,7 @@ export function DesktopRuntimePanes(props: {
           badge: ref,
           detail: appCountDetail,
           group: "ticket",
+          children,
         });
         continue;
       }
@@ -396,6 +415,7 @@ export function DesktopRuntimePanes(props: {
           badge: "dev",
           detail: appCountDetail,
           group: "project",
+          children,
         });
         continue;
       }
@@ -405,6 +425,7 @@ export function DesktopRuntimePanes(props: {
         triggerLabel: title,
         detail: appCountDetail,
         group: "other",
+        children,
       });
     }
     return options;
@@ -426,23 +447,6 @@ export function DesktopRuntimePanes(props: {
     return label.startsWith("Preview · ") ? label.slice(10) : label;
   };
 
-  function openSharedWorkspace(workspace: AvailableWorkspace) {
-    const sharedID = `shared:${workspace.workspaceID}`;
-    setPinnedIDETargetID(sharedID);
-    return doc.openIDETarget(
-      {
-        id: sharedID,
-        label:
-          workspace.kind === "ticket"
-            ? workspace.name
-            : t("desktop.sharedWorkspaceOf", { name: workspace.name }),
-        detail: t("desktop.sharedSource"),
-        workspaceId: workspace.workspaceID,
-      },
-      { activate: doc.activeWorkspaceTab()?.view === "ide" },
-    );
-  }
-
   function enterSplitIDEPreview() {
     doc.setChatDock("closed");
     doc.setSecondaryPane(null);
@@ -455,21 +459,15 @@ export function DesktopRuntimePanes(props: {
   }
 
   function selectIDETarget(targetID: string) {
-    if (targetID.startsWith("shared:")) {
-      const workspaceID = targetID.slice("shared:".length);
-      const shared = sharedWorkspaces().find((row) => row.workspaceID === workspaceID);
-      if (shared) void openSharedWorkspace(shared);
-      return;
-    }
     const target = doc.ideTargets().find((candidate) => candidate.id === targetID);
     if (!target) return;
-    setPinnedIDETargetID(target.id);
     const shouldActivate = doc.activeWorkspaceTab()?.view === "ide";
     void doc.openIDETarget(target, { activate: shouldActivate });
     if (target.changeId) {
       const change = doc.changes().find((candidate) => candidate.id === target.changeId);
       if (change) doc.selectTicket(change.ticketId);
     }
+    setPinnedIDETarget({ scopeKey: idePinScopeKey(), targetID: target.id });
   }
 
   function selectPreviewTarget(targetID: string) {
@@ -488,9 +486,9 @@ export function DesktopRuntimePanes(props: {
       ) ??
       targets.find((candidate) => previewEnvironmentKey(candidate) === targetID);
     if (!target) return;
-    setPinnedPreviewTargetID(target.id);
     const shouldActivate = doc.activeWorkspaceTab()?.view === "preview";
     void doc.openPreviewTarget(target, { activate: shouldActivate });
+    setPinnedPreviewTarget({ scopeKey: previewPinScopeKey(), targetID: target.id });
   }
 
   function openLogsInIDE(process?: string) {
@@ -506,8 +504,10 @@ export function DesktopRuntimePanes(props: {
       <section
         class="tiled-split-pane workspace-window workspace-window-ide"
         data-slot={props.slotFor("ide")}
+        data-prewarming={!props.paneVisible("ide") && ideMounted() ? "true" : undefined}
         aria-label={t("desktop.ide")}
-        hidden={!props.paneVisible("ide")}
+        aria-hidden={!props.paneVisible("ide") ? "true" : undefined}
+        hidden={!props.paneVisible("ide") && !ideMounted()}
         inert={!props.paneVisible("ide")}
       >
         <WindowHeader
@@ -527,23 +527,7 @@ export function DesktopRuntimePanes(props: {
             </Show>
           }
           actions={
-            <>
-              <KeepMounted
-                active={ideMounted() && props.paneVisible("ide") && doc.canDevelopProject()}
-                resetKey={doc.selectedProjectID()}
-                class="inline-flex items-center"
-              >
-                <WorkspaceSharingBar
-                  compact
-                  projectID={doc.selectedProjectID()}
-                  workspaceID={resolvedIDETab()?.workspaceID}
-                  userID={doc.bootstrap.session.user.id}
-                  onAvailableWorkspaces={setSharedWorkspaces}
-                  onOpen={openSharedWorkspace}
-                />
-              </KeepMounted>
-              <ExternalLinkAction href={ideExternalURL()} ariaLabel={t("desktop.openIdeNewTab")} />
-            </>
+            <ExternalLinkAction href={ideExternalURL()} ariaLabel={t("desktop.openIdeNewTab")} />
           }
           split={props.isSplit()}
           draggable={props.isSplit()}
@@ -560,13 +544,16 @@ export function DesktopRuntimePanes(props: {
                 projectID={doc.selectedProjectID()}
                 allowed={doc.canDevelopProject()}
                 preparingSelection={doc.projectMenuOpen()}
-                workspaceID={resolvedIDETab()?.workspaceID}
+                workspaceID={
+                  resolvedIDETab()?.workspaceID ??
+                  (idleWarm() ? prewarmIDEWorkspaceID() : undefined)
+                }
                 preparationFailure={resolvedIDETab()?.preparationFailure}
                 onRetrySelection={() => {
                   const tab = resolvedIDETab();
                   const target = doc.ideTargets().find((item) => `ide:${item.id}` === tab?.id);
                   if (target) {
-                    setPinnedIDETargetID(target.id);
+                    setPinnedIDETarget({ scopeKey: idePinScopeKey(), targetID: target.id });
                     void doc.openIDETarget(target, {
                       activate: doc.activeWorkspaceTab()?.view === "ide",
                     });
@@ -575,7 +562,7 @@ export function DesktopRuntimePanes(props: {
                 onStartSelection={async () => {
                   const target = doc.ideTargets().find((item) => !item.changeId);
                   if (target) {
-                    setPinnedIDETargetID(target.id);
+                    setPinnedIDETarget({ scopeKey: idePinScopeKey(), targetID: target.id });
                     await doc.openIDETarget(target, {
                       activate: doc.activeWorkspaceTab()?.view === "ide",
                     });
@@ -590,8 +577,8 @@ export function DesktopRuntimePanes(props: {
                     { activate: false },
                   );
                   if (!tabID) return;
-                  setPinnedPreviewTargetID(tabID);
                   enterSplitIDEPreview();
+                  setPinnedPreviewTarget({ scopeKey: previewPinScopeKey(), targetID: tabID });
                 }}
                 navigation={doc.ideNavigation()}
                 onNavigationOutcome={(id, error) => {
@@ -625,8 +612,10 @@ export function DesktopRuntimePanes(props: {
       <section
         class="tiled-split-pane workspace-window workspace-window-preview"
         data-slot={props.slotFor("preview")}
+        data-prewarming={!props.paneVisible("preview") && hasMountedPreview() ? "true" : undefined}
         aria-label={t("desktop.preview")}
-        hidden={!props.paneVisible("preview")}
+        aria-hidden={!props.paneVisible("preview") ? "true" : undefined}
+        hidden={!props.paneVisible("preview") && !hasMountedPreview()}
         inert={!props.paneVisible("preview")}
       >
         <WindowHeader
@@ -634,55 +623,17 @@ export function DesktopRuntimePanes(props: {
           icon="preview"
           title={t("desktop.preview")}
           leading={
-            <div class="order-2 flex min-w-0 items-center gap-1.5">
-              <Show when={previewContextOptions().length > 0}>
-                <RuntimeContextPicker
-                  ariaLabel={t("desktop.previewContextAria")}
-                  options={previewContextOptions()}
-                  selectedID={selectedPreviewEnvKey()}
-                  fallbackLabel={previewFallbackLabel()}
-                  singleOptionNote={t("desktop.previewSingleOptionNote")}
-                  onSelect={selectPreviewTarget}
-                />
-              </Show>
-              <Show when={previewEnvironmentApps().length > 1}>
-                <Tabs
-                  class="min-w-0"
-                  value={selectedPreviewTargetID() || null}
-                  onValueChange={(next) => {
-                    if (next) selectPreviewTarget(next);
-                  }}
-                >
-                  <TabsList
-                    class="runtime-app-switcher flex min-w-0 overflow-x-auto rounded-pill border border-line-subtle bg-[color-mix(in_srgb,var(--material-chrome)_45%,transparent)] p-0.5"
-                    aria-label={t("desktop.previewAppsAria")}
-                  >
-                    <For each={previewEnvironmentApps()}>
-                      {(app) => {
-                        const dotClass = () =>
-                          app.state === "running" || app.state === "ready"
-                            ? "bg-success"
-                            : app.state === "failed" || app.state === "stopped"
-                              ? "bg-danger"
-                              : "bg-warning";
-                        return (
-                          <TabsTab
-                            value={app.id}
-                            class="inline-flex h-[22px] flex-none items-center gap-1.5 rounded-pill border-0 bg-transparent px-2 text-[11.5px] font-medium whitespace-nowrap text-ink-muted transition-colors hover:text-ink aria-selected:bg-segment-active aria-selected:text-ink aria-selected:shadow-segment-active"
-                          >
-                            <span
-                              class={`size-1.5 flex-none rounded-pill ${dotClass()}`}
-                              aria-hidden="true"
-                            />
-                            <span>{app.label}</span>
-                          </TabsTab>
-                        );
-                      }}
-                    </For>
-                  </TabsList>
-                </Tabs>
-              </Show>
-            </div>
+            <Show when={previewContextOptions().length > 0}>
+              <RuntimeContextPicker
+                ariaLabel={t("desktop.previewContextAria")}
+                subMenuAriaLabel={t("desktop.previewAppsAria")}
+                options={previewContextOptions()}
+                selectedID={selectedPreviewTargetID()}
+                fallbackLabel={previewFallbackLabel()}
+                singleOptionNote={t("desktop.previewSingleOptionNote")}
+                onSelect={selectPreviewTarget}
+              />
+            </Show>
           }
           actions={
             <ExternalLinkAction
@@ -703,6 +654,7 @@ export function DesktopRuntimePanes(props: {
               projectID={doc.selectedProjectID() ?? ""}
               tabs={doc.workspaceTabs()}
               activeTabID={props.paneVisible("preview") ? resolvedPreviewTab()?.id : undefined}
+              prewarm={idleWarm()}
               attempts={doc.attempts()}
               previews={doc.appPreviews()}
               pending={doc.pending()}

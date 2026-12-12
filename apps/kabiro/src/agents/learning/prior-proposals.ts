@@ -16,13 +16,10 @@ export type PriorProposal = {
   applicationState: string | null;
   content: Pick<LearningResult["proposals"][number], "title" | "target" | "change" | "edit">;
 };
+
 type PriorEdit =
   | LearningEdit
-  | {
-      target: LearningEdit["target"];
-      passagesOmitted: true;
-      passagesDigest: string;
-    };
+  | { target: LearningEdit["target"]; passagesOmitted: true; passagesDigest: string };
 
 const historyEntry = z.object({
   id: z.uuid(),
@@ -32,36 +29,35 @@ const historyEntry = z.object({
   edit: z.unknown(),
 });
 
-// The link belongs to the later review, not the original immutable proposal.
-// Only Kabiro's admitted history can identify an existing edit; task prose,
-// omitted passages and merely sharing a Skill do not establish that association.
+const rejectLink = (): never => {
+  throw new LearningResultRejected("A related proposal must match observed pending guidance");
+};
+
 export function relatedProposalEdit(
   finding: LearningResult["findings"][number],
   cases: LearningCase[],
 ): LearningEdit | null {
   if (!finding.relatedProposalId) return null;
-  const reject = () => {
-    throw new LearningResultRejected("A related proposal must match observed pending guidance");
-  };
   const scope = cases[0];
   if (
     !scope ||
     finding.dimension !== "method" ||
     cases.some(
-      (item) =>
-        item.projectId !== scope.projectId ||
-        item.ownerId !== scope.ownerId ||
-        item.developerOnly !== scope.developerOnly,
+      (c) =>
+        c.projectId !== scope.projectId ||
+        c.ownerId !== scope.ownerId ||
+        c.developerOnly !== scope.developerOnly,
     )
   )
-    return reject();
-  const history = cases.flatMap((item) =>
-    item.evidence.filter(
-      (source) =>
-        source.kind === "configuration" && source.id.startsWith("learning:prior-proposals:"),
+    return rejectLink();
+
+  const history = cases.flatMap((c) =>
+    c.evidence.filter(
+      (s) => s.kind === "configuration" && s.id.startsWith("learning:prior-proposals:"),
     ),
   );
-  if (history.length !== 1 || history[0]?.truncated) return reject();
+  if (history.length !== 1 || history[0]?.truncated) return rejectLink();
+
   let entries: z.infer<typeof historyEntry>[];
   try {
     entries = z
@@ -69,8 +65,9 @@ export function relatedProposalEdit(
       .max(12)
       .parse(JSON.parse(history[0]?.body ?? ""));
   } catch {
-    return reject();
+    return rejectLink();
   }
+
   const matches = entries.filter((item) => item.id === finding.relatedProposalId);
   const previous = matches[0];
   if (
@@ -79,41 +76,38 @@ export function relatedProposalEdit(
     previous.state !== "proposed" ||
     previous.applicationState !== null
   )
-    return reject();
+    return rejectLink();
+
   const parsed = learningEdit.safeParse(previous.edit);
-  if (!parsed.success || previous.target !== parsed.data.target.kind) return reject();
+  if (!parsed.success || previous.target !== parsed.data.target.kind) return rejectLink();
   const edit = parsed.data;
+  const { target } = edit;
+
   for (const id of finding.caseIds) {
     const source = cases.find((item) => item.id === id);
-    if (
-      !source?.evidence.some(
-        (item) =>
-          finding.evidenceIds.includes(item.id) &&
-          ["outcome", "artifact", "feedback"].includes(item.kind),
-      )
-    )
-      return reject();
-    const observed = source.targets.find(
+    const hasObservedWork = source?.evidence.some(
       (item) =>
-        item.target.kind === edit.target.kind &&
-        item.target.id === edit.target.id &&
-        item.target.revisionId === edit.target.revisionId &&
-        item.target.version === edit.target.version &&
-        item.target.field === edit.target.field &&
+        finding.evidenceIds.includes(item.id) &&
+        (item.kind === "outcome" || item.kind === "artifact" || item.kind === "feedback"),
+    );
+    const observed = source?.targets.find(
+      (item) =>
+        item.target.kind === target.kind &&
+        item.target.id === target.id &&
+        item.target.revisionId === target.revisionId &&
+        item.target.version === target.version &&
+        item.target.field === target.field &&
         !item.truncated &&
         finding.evidenceIds.includes(item.evidenceId) &&
         source.evidence.some(
-          (evidence) =>
-            evidence.id === item.evidenceId &&
-            evidence.kind === "configuration" &&
-            !evidence.truncated,
+          (ev) => ev.id === item.evidenceId && ev.kind === "configuration" && !ev.truncated,
         ),
     );
-    if (!observed) return reject();
+    if (!hasObservedWork || !observed) return rejectLink();
     try {
       applyLearningEdit(observed.text, edit);
     } catch {
-      return reject();
+      return rejectLink();
     }
   }
   return edit;
@@ -125,8 +119,6 @@ export function validateWorkReviewResult(input: unknown, cases: LearningCase[]):
   return result;
 }
 
-// Keep every admitted history entry's state and target identity. Prefer complete
-// edits, but never silently cut a passage or exceed one evidence item's bound.
 export function priorProposalEvidence(
   previous: PriorProposal[],
   judgeKey: string,
@@ -141,10 +133,12 @@ export function priorProposalEvidence(
     change: item.content.change.slice(0, 400),
     edit: (item.content.edit ?? null) as PriorEdit | null,
   }));
+
   let body = JSON.stringify(history);
-  for (const item of [...history].sort(
+  const byEditSize = [...history].sort(
     (a, b) => JSON.stringify(b.edit).length - JSON.stringify(a.edit).length,
-  )) {
+  );
+  for (const item of byEditSize) {
     if (body.length <= 12_000) break;
     if (!item.edit || !("before" in item.edit)) continue;
     truncated = true;
@@ -156,8 +150,6 @@ export function priorProposalEvidence(
     };
     body = JSON.stringify(history);
   }
-  // Escape-heavy titles/descriptions can exceed the bound even after passages
-  // are omitted. Retain all identities and fingerprints before spending on prose.
   while (body.length > 12_000 && history.some((item) => item.title.length || item.change.length)) {
     truncated = true;
     for (const item of history) {
@@ -166,10 +158,6 @@ export function priorProposalEvidence(
     }
     body = JSON.stringify(history);
   }
-  return {
-    id: `learning:prior-proposals:${judgeKey}`,
-    kind: "configuration",
-    truncated,
-    body,
-  };
+
+  return { id: `learning:prior-proposals:${judgeKey}`, kind: "configuration", truncated, body };
 }

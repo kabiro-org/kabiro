@@ -3,7 +3,6 @@ import {
   desc,
   eq,
   exists,
-  inArray,
   isNotNull,
   isNull,
   ne,
@@ -13,13 +12,7 @@ import {
 } from "drizzle-orm";
 import type { z } from "zod";
 import { drizzleTransaction, isUniqueViolation } from "#db/client";
-import {
-  operation as operationTable,
-  projectRelease,
-  project as projectTable,
-  releaseAccessGrant,
-  runtimeAttempt,
-} from "#db/schema";
+import { projectRelease, project as projectTable, runtimeAttempt } from "#db/schema";
 import {
   publishRelease,
   releaseContract,
@@ -36,6 +29,7 @@ import {
   createReleaseAccessGrants,
   publicationWorkflow,
   type ReleaseControllerOptions,
+  readProjectReleaseGrants,
   validatePublicationWorkflow,
 } from "./access-grants";
 import { createReleaseCredentialsEndpoint, createReleaseReconciler } from "./reconciler";
@@ -175,23 +169,7 @@ export function createReleaseController(options: ReleaseControllerOptions) {
           .where(eq(projectRelease.projectId, projectID))
           .orderBy(desc(projectRelease.createdAt))
           .limit(100),
-        canManageAccess
-          ? database.db
-              .select({
-                id: releaseAccessGrant.id,
-                state: releaseAccessGrant.state,
-                createdAt: query<string>`${releaseAccessGrant.createdAt}::text`,
-                payload: releaseAccessGrant.payload,
-              })
-              .from(releaseAccessGrant)
-              .where(
-                and(
-                  eq(releaseAccessGrant.projectId, projectID),
-                  query<boolean>`${releaseAccessGrant.payload}->>'scope' <> 'publish'`,
-                ),
-              )
-              .orderBy(desc(releaseAccessGrant.createdAt))
-          : Promise.resolve([]),
+        canManageAccess ? readProjectReleaseGrants(database.db, projectID) : Promise.resolve([]),
         database.db
           .select({ version: projectRelease.version })
           .from(projectRelease)
@@ -202,14 +180,17 @@ export function createReleaseController(options: ReleaseControllerOptions) {
           .limit(1),
       ]);
 
-      const accessGrants = accessGrantRows.map((grant) => ({
-        id: grant.id,
-        name: String(grant.payload["name"] ?? ""),
-        scope: grant.payload["scope"] as "git" | "packages" | "publish",
-        state: grant.state,
-        createdAt: grant.createdAt,
-        username: String(grant.payload["username"] ?? ""),
-      }));
+      const accessGrants = accessGrantRows
+        .filter((grant) => grant.scope !== "publish")
+        .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))
+        .map((grant) => ({
+          id: grant.id,
+          name: grant.name,
+          scope: grant.scope,
+          state: grant.state,
+          createdAt: grant.createdAt,
+          username: grant.username,
+        }));
       const lastVersion = lastPublished?.version;
       return releaseSettingsView.parse({
         canPublish,
@@ -271,6 +252,7 @@ export function createReleaseController(options: ReleaseControllerOptions) {
           await sql.begin(async (tx) => {
             await projectDevelopmentAuthorityIn(tx, userID, projectID);
             const db = drizzleTransaction(tx);
+            const nowIso = new Date().toISOString();
             await db.insert(projectRelease).values({
               id,
               projectId: projectID,
@@ -281,21 +263,12 @@ export function createReleaseController(options: ReleaseControllerOptions) {
               contract,
               notes: command.notes,
               createdBy: userID,
-            });
-            await db.insert(operationTable).values({
-              id,
-              kind: "releases.attempt",
-              scopeType: "project_release",
-              scopeId: id,
-              idempotencyKey: `releases.attempt:${command.commandID}`,
-              activeKey: `releases.attempt.ordinal:${id}:1`,
-              state: "pending",
-              createdBy: userID,
-              payload: {
+              attempt: {
                 id,
                 releaseId: id,
                 commandId: command.commandID,
                 ordinal: 1,
+                state: "pending",
                 dispatchIntendedAt: null,
                 runId: null,
                 runnerId: null,
@@ -304,6 +277,8 @@ export function createReleaseController(options: ReleaseControllerOptions) {
                 jobHandle: null,
                 runtimeAttemptId: null,
                 cleanedAt: null,
+                completedAt: null,
+                updatedAt: nowIso,
               },
             });
           });
@@ -361,44 +336,28 @@ export function createReleaseController(options: ReleaseControllerOptions) {
               notInArray(projectRelease.state, ["published", "failed"]),
               isNull(projectRelease.endedAt),
             ),
-            exists(
-              db
-                .select({ id: operationTable.id })
-                .from(operationTable)
-                .where(
-                  and(
-                    eq(operationTable.kind, "releases.attempt"),
-                    eq(operationTable.scopeType, "project_release"),
-                    eq(operationTable.scopeId, query<string>`${projectRelease.id}::text`),
-                    isNull(operationTable.completedAt),
-                  ),
-                ),
+            and(
+              isNotNull(projectRelease.attempt),
+              query`(${projectRelease.attempt}->>'completedAt') IS NULL`,
             ),
           ),
         );
       for (const row of rows)
         await reconcileOne(row.id).catch(reportFailure("Release reconciliation"));
-      const pendingGrants = await db
-        .select({ id: releaseAccessGrant.id, projectID: releaseAccessGrant.projectId })
-        .from(releaseAccessGrant)
-        .where(
-          and(
-            inArray(releaseAccessGrant.state, ["pending", "revoking", "uncertain"]),
-            query<boolean>`${releaseAccessGrant.payload}->>'scope' <> 'publish'`,
-          ),
-        );
+      const pendingGrants = await database.client<{ id: string; projectID: string }[]>`
+        SELECT g->>'id' AS id, p.id AS "projectID"
+        FROM kabiro.project p, jsonb_array_elements(p.release_grants) AS g
+        WHERE g->>'state' IN ('pending', 'revoking', 'uncertain')
+          AND g->>'scope' <> 'publish'
+      `;
       for (const grant of pendingGrants)
         await lock(grant.projectID, async (sql) => {
-          const [current] = await drizzleTransaction(sql)
-            .select({ id: releaseAccessGrant.id })
-            .from(releaseAccessGrant)
-            .where(
-              and(
-                eq(releaseAccessGrant.id, grant.id),
-                inArray(releaseAccessGrant.state, ["pending", "revoking", "uncertain"]),
-              ),
-            );
-          if (current) await revoke(grant.id);
+          const current = (
+            await readProjectReleaseGrants(drizzleTransaction(sql), grant.projectID)
+          ).find(
+            (g) => g.id === grant.id && ["pending", "revoking", "uncertain"].includes(g.state),
+          );
+          if (current) await revoke(grant.projectID, grant.id);
         }).catch(reportFailure("Release access revocation"));
     },
   };

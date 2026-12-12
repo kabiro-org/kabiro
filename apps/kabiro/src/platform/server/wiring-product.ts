@@ -38,8 +38,13 @@ export async function wireProduct({
   const { resolvePlanningModelRefIn, resolvePlanningConnection, broadcastPhraser } =
     createPlanningBroadcast({ database, platform });
 
-  const { protectChange, ticketDocuments, changeController, changeWriters } =
-    await wireCodingFoundation({ config, database, platform, runtime, hooks });
+  const { protectChange, ticketDocuments, changeController } = await wireCodingFoundation({
+    config,
+    database,
+    platform,
+    runtime,
+    hooks,
+  });
 
   const agentController = await wireCodingAgent({
     config,
@@ -47,7 +52,6 @@ export async function wireProduct({
     platform,
     runtime,
     hooks,
-    changeWriters,
     broadcastPhraser,
   });
 
@@ -116,7 +120,6 @@ export async function wireProduct({
   return {
     ticketDocuments,
     changeController,
-    changeWriters,
     agentController,
     deliveryController,
     ticketTrash,

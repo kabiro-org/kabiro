@@ -30,6 +30,7 @@ export function SystemReleasesPanel(props: {
   sharedDeployData?: SystemDeployData | null | undefined;
   onRefresh?: (() => Promise<void> | void) | undefined;
   onPlanReady?: ((targetID: string) => void) | undefined;
+  onCloseWindow?: (() => void) | undefined;
 }) {
   const [localTargets, setLocalTargets] = createSignal<DeployTargetView[]>([]);
   const [localPromotions, setLocalPromotions] = createSignal<DeployPromotionView[]>([]);
@@ -111,14 +112,29 @@ export function SystemReleasesPanel(props: {
             {props.headerNav}
           </Show>
         </div>
-        <button
-          type="button"
-          class="inline-flex h-7.5 cursor-pointer items-center gap-1.5 rounded-[6px] border-0 bg-transparent px-2 text-xs font-medium text-ink-muted shadow-none transition-colors hover:bg-code hover:text-ink [&_svg]:size-3.5"
-          onClick={() => void refresh()}
-        >
-          <Icon name="refresh" />
-          <span>{t("desktop.systemRefresh")}</span>
-        </button>
+        <div class="flex flex-none items-center gap-1.5">
+          <button
+            type="button"
+            class="inline-flex h-7.5 cursor-pointer items-center gap-1.5 rounded-[6px] border-0 bg-transparent px-2 text-xs font-medium text-ink-muted shadow-none transition-colors hover:bg-code hover:text-ink [&_svg]:size-3.5"
+            onClick={() => void refresh()}
+          >
+            <Icon name="refresh" />
+            <span>{t("desktop.systemRefresh")}</span>
+          </button>
+          <Show when={props.onCloseWindow}>
+            {(close) => (
+              <button
+                type="button"
+                class="inline-grid size-7 flex-none cursor-pointer place-items-center rounded-full border-0 bg-transparent text-ink-muted transition-colors hover:bg-code hover:text-ink [&_svg]:size-3.5"
+                aria-label={t("desktop.closeWindow")}
+                title={t("desktop.closeWindow")}
+                onClick={() => close()()}
+              >
+                <Icon name="close" />
+              </button>
+            )}
+          </Show>
+        </div>
       </header>
 
       <div class="min-h-0 flex-1 overflow-y-auto">
@@ -349,6 +365,7 @@ export function SystemSignalsPanel(props: {
   onOpenMCP: () => void;
   onOpenTicket?: ((ticketID: string, projectID: string) => void) | undefined;
   onBuildWithOrchestrator: (input: { title: string; prompt: string }) => void;
+  onCloseWindow?: (() => void) | undefined;
 }) {
   const [localIncidents, setLocalIncidents] = createSignal<SystemTopologyIncidentRef[]>([]);
   const incidents = createMemo(() => props.sharedIncidents ?? localIncidents());
@@ -376,6 +393,7 @@ export function SystemSignalsPanel(props: {
       active={props.active}
       embedded
       headerNav={props.headerNav}
+      onCloseWindow={props.onCloseWindow}
       project={{ id: props.projectID, name: props.projectName }}
       onOpenMCP={props.onOpenMCP}
       onOpenTicket={props.onOpenTicket}

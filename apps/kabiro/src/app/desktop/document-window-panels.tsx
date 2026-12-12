@@ -121,7 +121,7 @@ function latestBuildActivity(model: DocumentWindowModel, ticketID: string): stri
   return undefined;
 }
 
-export function DocumentWindowPanels() {
+export function DocumentWindowPanels(props: { onCloseWindow?: (() => void) | undefined }) {
   const { documentWindowModel: model } = useDesktopWorkspace();
 
   const optimisticTicket = () => {
@@ -407,6 +407,7 @@ export function DocumentWindowPanels() {
             active={model.workspaceVisible() && model.workspaceView() === "system"}
             initialTab={model.systemInitialTab()}
             orchestratorOpen={model.chatDock() !== "closed"}
+            onCloseWindow={props.onCloseWindow}
             onFocusForOrchestrator={(focus) => model.setActiveStudioFocus(focus)}
             onOpenStudioOrchestrator={(input) => void model.openStudioOrchestrator(input)}
             onBuildWithOrchestrator={(input) =>
@@ -518,6 +519,7 @@ export function DocumentWindowPanels() {
             initialTarget={model.agentsInitialTarget()}
             orchestratorOpen={model.chatDock() !== "closed"}
             personalWorkspaceID={model.personalWorkspaceID()}
+            onCloseWindow={props.onCloseWindow}
             onOpenTicket={(ticketID) => model.selectTicket(ticketID)}
             onBuildWithOrchestrator={(input) =>
               void model.openStudioOrchestrator({

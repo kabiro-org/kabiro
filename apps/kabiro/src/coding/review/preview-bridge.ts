@@ -611,7 +611,7 @@ function installPreviewBridge(
       dom.announce("");
     }
     drawPins();
-    send({ type: "kabiro-review-ready", page: location.pathname });
+    if (phase.kind === "waiting") send({ type: "kabiro-review-ready", page: location.pathname });
   }
 
   function handleReviewMessage(data: {

@@ -22,7 +22,7 @@ Do not keep interviewing merely to visit every possible branch. See references/d
       body: `For each unresolved decision, check whether it changes observable behavior or acceptance.
 Ask about user choices, not facts available from cited Project sources.
 Keep each question focused. A round may contain independent questions, never questions dependent on earlier answers.
-Write acceptance criteria that a person can verify. State exclusions only when they prevent likely scope creep.
+Write acceptance criteria that a person can verify, keeping them concise and proportional to what was actually decided (typically 3–6 items, at most 8 unless the user explicitly specified more; never pad with unasked edge cases). State exclusions only when they prevent likely scope creep.
 Investigation may answer or identify uncertainty. Only Plan may propose a Requirement; neither mode implements it.`,
     },
   ],

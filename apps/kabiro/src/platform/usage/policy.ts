@@ -1,12 +1,6 @@
-import { createHash } from "node:crypto";
 import { and, eq, isNotNull, or, sql as query } from "drizzle-orm";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
-import {
-  accountAccess,
-  auditEvent,
-  executionPolicy as policyTable,
-  usageOperation,
-} from "#db/schema";
+import { accountAccess, executionPolicy as policyTable, usageOperation } from "#db/schema";
 import {
   codingDecision,
   defaultExecutionPolicy,
@@ -22,7 +16,6 @@ export type ComputeResources = { cpuMilli: number; memoryMiB: number };
 export type ComputeAllocation = ComputeResources & { sandboxes: number };
 type AllocationSQL = ReturnType<typeof createDatabase>["client"] | DatabaseTransaction;
 
-// Caller holds kabiro-execution-capacity until the native Attempt/Browser intent is inserted.
 export async function computeAllocationIn(sql: AllocationSQL, projectID: string | null) {
   const [allocation] = await sql<ComputeAllocation[]>`
     WITH allocations AS (
@@ -36,49 +29,34 @@ export async function computeAllocationIn(sql: AllocationSQL, projectID: string 
           AND attempt.observation#>'{status,workerAssignment}' IS NULL),false)
         AND (${projectID}::uuid IS NULL OR project_id=${projectID})
       UNION ALL
-      SELECT coalesce((browser.payload->>'reservedCpuMilli')::int,(browser.payload->>'cpuMilli')::int) AS cpu,
-        coalesce((browser.payload->>'reservedMemoryMiB')::int,(browser.payload->>'memoryMiB')::int) AS memory
-      FROM kabiro.operation browser
-        JOIN kabiro.build_browser_session session ON session.id=browser.id
-        JOIN kabiro.runtime_attempt attempt ON attempt.id=session.runtime_attempt_id
-      WHERE browser.kind='runtime.browser'
-        AND (browser.payload->>'actorDeletedAt') IS NULL
+      SELECT coalesce((session->'native'->>'reservedCpuMilli')::int,(session->'native'->>'cpuMilli')::int) AS cpu,
+        coalesce((session->'native'->>'reservedMemoryMiB')::int,(session->'native'->>'memoryMiB')::int) AS memory
+      FROM kabiro.runtime_attempt attempt
+        CROSS JOIN LATERAL jsonb_array_elements(attempt.browser_sessions) AS session
+      WHERE jsonb_typeof(session->'native') = 'object'
+        AND (session->'native'->>'actorDeletedAt') IS NULL
         AND (${projectID}::uuid IS NULL OR attempt.project_id=${projectID})
       UNION ALL
-      SELECT coalesce((preview.payload->>'reservedCpuMilli')::int,(preview.payload->>'cpuMilli')::int) AS cpu,
-        coalesce((preview.payload->>'reservedMemoryMiB')::int,(preview.payload->>'memoryMiB')::int) AS memory
-      FROM kabiro.operation preview
-        JOIN kabiro.runtime_attempt attempt ON attempt.id::text=preview.scope_id
-      WHERE preview.kind='runtime.preview_desktop'
-        AND preview.scope_type='runtime_attempt'
-        AND (preview.payload->>'actorDeletedAt') IS NULL
+      SELECT coalesce((attempt.preview_desktop->>'reservedCpuMilli')::int,(attempt.preview_desktop->>'cpuMilli')::int) AS cpu,
+        coalesce((attempt.preview_desktop->>'reservedMemoryMiB')::int,(attempt.preview_desktop->>'memoryMiB')::int) AS memory
+      FROM kabiro.runtime_attempt attempt
+      WHERE attempt.preview_desktop IS NOT NULL
+        AND (attempt.preview_desktop->>'actorDeletedAt') IS NULL
+        AND (${projectID}::uuid IS NULL OR attempt.project_id=${projectID})
+      UNION ALL
+      SELECT coalesce((orphan->>'reservedCpuMilli')::int,(orphan->>'cpuMilli')::int) AS cpu,
+        coalesce((orphan->>'reservedMemoryMiB')::int,(orphan->>'memoryMiB')::int) AS memory
+      FROM kabiro.runtime_attempt attempt
+        CROSS JOIN LATERAL jsonb_array_elements(COALESCE(attempt.preview_desktop->'orphans', '[]'::jsonb)) AS orphan
+      WHERE attempt.preview_desktop IS NOT NULL
+        AND (orphan->>'actorDeletedAt') IS NULL
         AND (${projectID}::uuid IS NULL OR attempt.project_id=${projectID})
     ) SELECT count(*)::int AS sandboxes,coalesce(sum(cpu),0)::int AS "cpuMilli",coalesce(sum(memory),0)::int AS "memoryMiB" FROM allocations`;
   if (!allocation) throw new Error("Compute allocation is unavailable");
   return allocation;
 }
 
-function fingerprint(value: unknown) {
-  const normalize = (input: unknown): unknown =>
-    Array.isArray(input)
-      ? input.map(normalize)
-      : input && typeof input === "object"
-        ? Object.fromEntries(
-            Object.entries(input)
-              .sort(([a], [b]) => a.localeCompare(b))
-              .map(([key, value]) => [key, normalize(value)]),
-          )
-        : input;
-  return createHash("sha256")
-    .update(JSON.stringify(normalize(value)))
-    .digest("hex");
-}
-
 type SQL = DatabaseTransaction | ReturnType<typeof createDatabase>["client"];
-const usageAdmissionLock = "kabiro-usage-admission";
-export async function lockUsageIn(sql: SQL) {
-  await sql`SELECT pg_advisory_xact_lock(hashtextextended(${usageAdmissionLock}, 0))`;
-}
 export async function policyIn(sql: SQL, projectID: string | null) {
   const rows = await drizzleTransaction(sql)
     .select({
@@ -180,41 +158,14 @@ export async function codingBudgetIn(
   sql: SQL,
   projectID: string | null,
   continuation: boolean,
-  options: { lock?: boolean } = {},
+  _options: { lock?: boolean } = {},
 ) {
-  if (options.lock ?? true) await lockUsageIn(sql);
   const policy = await policyIn(sql, projectID);
   const usage = await queryCodingUsageIn(sql, projectID, policy.timezone);
   return buildCodingBudget(policy, usage, projectID, continuation);
 }
 type PolicyCommandInput = typeof executionPolicyCommand._output;
 type TransactionDB = ReturnType<typeof drizzleTransaction>;
-
-async function findPolicyCommandReplayIn(
-  db: TransactionDB,
-  dedupeKey: string,
-  actorID: string,
-  scope: string,
-  input: PolicyCommandInput,
-): Promise<{ found: true; result: unknown } | { found: false }> {
-  const [old] = await db
-    .select({
-      actorId: auditEvent.actorId,
-      input: query`${auditEvent.payload}->'input'`,
-      result: query`${auditEvent.payload}->'result'`,
-      scope: auditEvent.scopeId,
-    })
-    .from(auditEvent)
-    .where(eq(auditEvent.dedupeKey, dedupeKey));
-  if (!old) return { found: false };
-  if (
-    old.actorId !== actorID ||
-    old.scope !== scope ||
-    fingerprint(old.input) !== fingerprint(input)
-  )
-    throw new CommandError("conflict", "Policy command changed input");
-  return { found: true, result: old.result };
-}
 
 async function resolveUpdatedPolicyTimezoneIn(
   db: TransactionDB,
@@ -324,19 +275,15 @@ export function createUsagePolicy(database: ReturnType<typeof createDatabase>) {
         projectAgentTotal: projectAgentTotal ?? { knownNanoUSD: "0", incomplete: false },
       };
     },
-    async set(actorID: string, projectID: string | null, raw: unknown) {
+    async set(actorID: string, projectID: string | null, raw: unknown): Promise<unknown> {
       const input = executionPolicyCommand.parse(raw);
       return database.client.begin(async (sql) => {
         await authorize(sql, actorID, projectID, true);
-        await lockUsageIn(sql);
         const db = drizzleTransaction(sql);
         const scope = projectID ?? "kabiro";
-        const dedupeKey = `usage.policy_command:${input.commandID}`;
-        const replay = await findPolicyCommandReplayIn(db, dedupeKey, actorID, scope, input);
-        if (replay.found) return replay.result;
         const current = await policyIn(sql, projectID);
         const timezone = await resolveUpdatedPolicyTimezoneIn(db, projectID, current, input);
-        await db
+        const [updated] = await db
           .insert(policyTable)
           .values({
             scope,
@@ -354,24 +301,12 @@ export function createUsagePolicy(database: ReturnType<typeof createDatabase>) {
               updatedBy: actorID,
               updatedAt: query`now()`,
             },
-          });
-        const result = await policyIn(sql, projectID);
-        await db.insert(auditEvent).values({
-          id: input.commandID,
-          kind: "usage.policy_command",
-          scopeType: "execution_policy",
-          scopeId: scope,
-          actorId: actorID,
-          dedupeKey,
-          payload: {
-            commandId: input.commandID,
-            scope,
-            actorId: actorID,
-            input,
-            result,
-          },
-        });
-        return result;
+            where: eq(policyTable.version, current.version),
+          })
+          .returning({ version: policyTable.version });
+        if (!updated)
+          throw new CommandError("conflict", "Usage settings changed; reload before saving");
+        return policyIn(sql, projectID);
       });
     },
   };

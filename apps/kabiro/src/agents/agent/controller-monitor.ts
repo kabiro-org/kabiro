@@ -103,7 +103,7 @@ export function createAgentMonitor(deps: AgentMonitorDeps): {
         observedAt: current.observedAt,
         expired: current.expired,
       });
-      await stop.persist(changeID, undefined, "authority-loss");
+      await stop.persist(changeID, "authority-loss");
       activity.run(reconcileStop(changeID));
     }
   }
@@ -207,7 +207,7 @@ export function createAgentMonitor(deps: AgentMonitorDeps): {
   }
 
   async function settleSucceededTurn(ctx: StepContext, summaryText?: string) {
-    const { changeID, userID, turnID, ownerToken, session, sessionID, intent, client } = ctx;
+    const { changeID, turnID, ownerToken, session, sessionID, intent, client } = ctx;
     if (!(await confirmSettledOpenCodeInput(client, sessionID, intent.promptID)))
       throw new Error(
         "OpenCode reported a final answer but its execution tree or queued input is not settled",
@@ -284,14 +284,14 @@ export function createAgentMonitor(deps: AgentMonitorDeps): {
           .returning({ id: change.id });
         if (!accepted[0])
           throw new CommandError("conflict", "Build outcome no longer owns this session");
-        await candidates.record(sql, session, userID, turnID);
+        await candidates.assertCommitAuthority(sql, turnID);
       },
     );
     if (!settled)
       throw new CommandError("conflict", "Build outcome no longer owns its current authority");
     activity.notifyActivity(changeID);
     activity.run(archives.savePending());
-    await candidates.reconcile(turnID);
+    await candidates.commitTurn(turnID);
   }
 
   async function verifyMonitorSession(

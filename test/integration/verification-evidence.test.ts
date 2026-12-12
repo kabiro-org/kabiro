@@ -14,19 +14,33 @@ type ForgeClient = ReturnType<typeof createForgejoClient>;
 
 const uid = () => crypto.randomUUID();
 
-async function seedRunningVerificationPR(f: ReviewFixture, keyPrefix: string) {
+async function seedRunningVerificationPR(f: ReviewFixture, _keyPrefix: string) {
   const sql = f.database.client;
   await sql`UPDATE kabiro.verification SET state='running',completed_at=NULL WHERE id=${f.verificationID}`;
-  await sql`INSERT INTO kabiro.operation(
-    id,kind,scope_type,scope_id,idempotency_key,active_key,state,payload,result,created_by,completed_at)
-    SELECT ${uid()},'delivery.pull_request','change',id::text,${`delivery.pull_request:${keyPrefix}-`}||id,NULL,'succeeded',
+  await sql`UPDATE kabiro.change
+    SET meta = meta || jsonb_build_object(
+      'pullRequest',
       jsonb_build_object(
-        'changeId',id::text,'repositoryOwner','owned','repositoryName','review',
-        'baseBranch','main','headBranch',branch_name,'commitSha',${f.commit}::text,
-        'firstHeadSha',${f.commit}::text,'title','Owned diagnostics','body',''
-      ),
-      jsonb_build_object('number',1,'url','https://forge.invalid/owned/review/pulls/1'),created_by,now()
-    FROM kabiro.change WHERE id=${f.changeID}`;
+        'id', ${uid()}::text,
+        'state', 'succeeded',
+        'repositoryOwner', 'owned',
+        'repositoryName', 'review',
+        'baseBranch', 'main',
+        'headBranch', branch_name,
+        'commitSha', ${f.commit}::text,
+        'firstHeadSha', ${f.commit}::text,
+        'title', 'Owned diagnostics',
+        'body', '',
+        'number', 1,
+        'url', 'https://forge.invalid/owned/review/pulls/1',
+        'error', NULL::text,
+        'createdBy', created_by::text,
+        'createdAt', now()::text,
+        'updatedAt', now()::text,
+        'completedAt', now()::text
+      )
+    )
+    WHERE id=${f.changeID}`;
 }
 
 function makeDelivery(
@@ -282,7 +296,6 @@ test("Verification output is bound to the correction, exact failed job/attempt a
     );
     const turn = await createAgentTurnStore(f.database).claimPending(admitted.turn.id);
     if (!turn?.ownerToken) throw new Error("Missing owned correction lease");
-    await f.writers.prepareAgent(f.changeID, turn.id);
     const tools = createVerificationTools(f.database, forge);
     expect((await tools.tools(turn.id)).map((i) => i.name)).toEqual(["verification_read"]);
     const call = {

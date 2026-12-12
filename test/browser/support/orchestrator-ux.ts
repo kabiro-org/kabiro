@@ -94,14 +94,6 @@ export async function seedOrchestratorUxProject(database: Database, userID: stri
         ${changeID}, ${projectID}, ${buildTicketID}, ${approvalID}, ${`kabiro/change-${changeID.replace(/-/g, "").slice(0, 12)}`}, ${"a".repeat(40)}, 'active', ${userID}
       )
     `;
-    await sql`
-      INSERT INTO kabiro.operation(
-        id, kind, scope_type, scope_id, idempotency_key, state, created_by, completed_at, payload
-      ) VALUES (
-        ${crypto.randomUUID()}, 'delivery.branch_create', 'change', ${changeID},
-        ${`delivery.branch_create:${changeID}`}, 'succeeded', ${userID}, now(), '{}'::jsonb
-      )
-    `;
   });
 
   return { projectID, slug, questionTicketID };

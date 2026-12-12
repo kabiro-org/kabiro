@@ -1,13 +1,8 @@
-import { and, desc, eq, ne, sql as query } from "drizzle-orm";
+import { and, eq, isNotNull, sql as query } from "drizzle-orm";
 import { parse } from "yaml";
 import { z } from "zod";
-import { type createDatabase, drizzleTransaction, withAdvisoryLock } from "#db/client";
-import {
-  operation as operationTable,
-  projectRelease,
-  project as projectTable,
-  releaseAccessGrant,
-} from "#db/schema";
+import { type createDatabase, drizzleTransaction } from "#db/client";
+import { projectRelease, project as projectTable, type ReleaseAccessGrantRecord } from "#db/schema";
 import {
   externalAccessInput,
   type ReleaseArtifact,
@@ -90,6 +85,18 @@ export function validatePublicationWorkflow(source: string) {
 
 type ReleaseDatabase = ReturnType<typeof createDatabase>;
 export type ReleaseSQL = ReleaseDatabase["client"];
+export type ReleaseDb = ReturnType<typeof drizzleTransaction> | ReleaseDatabase["db"];
+
+export async function readProjectReleaseGrants(
+  db: ReleaseDb,
+  projectID: string,
+): Promise<ReleaseAccessGrantRecord[]> {
+  const [row] = await db
+    .select({ releaseGrants: projectTable.releaseGrants })
+    .from(projectTable)
+    .where(eq(projectTable.id, projectID));
+  return row?.releaseGrants ?? [];
+}
 
 type PublicationRuntime = {
   startPublication(id: string, userID: string): Promise<unknown>;
@@ -134,8 +141,6 @@ export type ReleaseRow = {
   dispatchIntended: boolean;
 };
 
-const RELEASE_ATTEMPT_KIND = "releases.attempt";
-
 function nullableNumber(value: unknown): number | null {
   if (typeof value === "number" && Number.isFinite(value)) return value;
   if (typeof value === "string" && value.length > 0 && Number.isFinite(Number(value)))
@@ -146,6 +151,8 @@ function nullableNumber(value: unknown): number | null {
 function nullableString(value: unknown): string | null {
   return typeof value === "string" ? value : null;
 }
+
+const releaseLocks = new Map<string, Promise<void>>();
 
 export function createReleaseAccessGrants(options: ReleaseControllerOptions) {
   const { database, forge, publication, secrets, runtime } = options;
@@ -170,7 +177,21 @@ export function createReleaseAccessGrants(options: ReleaseControllerOptions) {
   }
 
   async function lock<T>(key: string, execute: (sql: ReleaseSQL) => Promise<T>): Promise<T> {
-    return withAdvisoryLock(database, `release:${key}`, execute, { hash: "64" });
+    const lockKey = `release:${key}`;
+    const previous = releaseLocks.get(lockKey) ?? Promise.resolve();
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const tail = previous.then(() => gate);
+    releaseLocks.set(lockKey, tail);
+    await previous;
+    try {
+      return await execute(database.client);
+    } finally {
+      release();
+      if (releaseLocks.get(lockKey) === tail) releaseLocks.delete(lockKey);
+    }
   }
 
   async function authorize(sql: ReleaseSQL, userID: string, projectID: string, manage = false) {
@@ -181,23 +202,6 @@ export function createReleaseAccessGrants(options: ReleaseControllerOptions) {
   }
 
   async function record(id: string): Promise<ReleaseRow | undefined> {
-    const attempt = database.db
-      .select({
-        id: operationTable.id,
-        state: operationTable.state,
-        payload: operationTable.payload,
-      })
-      .from(operationTable)
-      .where(
-        and(
-          eq(operationTable.kind, RELEASE_ATTEMPT_KIND),
-          eq(operationTable.scopeType, "project_release"),
-          eq(operationTable.scopeId, query<string>`${projectRelease.id}::text`),
-        ),
-      )
-      .orderBy(desc(query<number>`(${operationTable.payload}->>'ordinal')::int`))
-      .limit(1)
-      .as("attempt");
     const [row] = await database.db
       .select({
         id: projectRelease.id,
@@ -210,15 +214,12 @@ export function createReleaseAccessGrants(options: ReleaseControllerOptions) {
         artifacts: query<ReleaseArtifact[]>`${projectRelease.artifacts}`,
         createdBy: projectRelease.createdBy,
         ended: query<boolean>`${projectRelease.endedAt} IS NOT NULL`,
-        attemptID: attempt.id,
-        attemptState: attempt.state,
-        attemptPayload: attempt.payload,
+        attempt: projectRelease.attempt,
       })
       .from(projectRelease)
-      .innerJoinLateral(attempt, query`true`)
-      .where(eq(projectRelease.id, id));
-    if (!row) return undefined;
-    const payload = row.attemptPayload;
+      .where(and(eq(projectRelease.id, id), isNotNull(projectRelease.attempt)));
+    if (!row?.attempt) return undefined;
+    const payload = row.attempt;
     return {
       id: row.id,
       projectID: row.projectID,
@@ -230,8 +231,8 @@ export function createReleaseAccessGrants(options: ReleaseControllerOptions) {
       artifacts: row.artifacts,
       createdBy: row.createdBy,
       ended: row.ended,
-      attemptID: row.attemptID,
-      attemptState: row.attemptState,
+      attemptID: nullableString(payload["id"]) ?? row.id,
+      attemptState: nullableString(payload["state"]) ?? row.state,
       runID: nullableNumber(payload["runId"]),
       dispatchIntended: payload["dispatchIntendedAt"] != null,
       runnerID: nullableNumber(payload["runnerId"]),
@@ -249,35 +250,99 @@ export function createReleaseAccessGrants(options: ReleaseControllerOptions) {
   ) {
     await database.client.begin(async (sql) => {
       const db = drizzleTransaction(sql);
-      await db
-        .update(operationTable)
-        .set({ state: next, updatedAt: query`now()` })
-        .where(
-          and(eq(operationTable.id, row.attemptID), eq(operationTable.kind, RELEASE_ATTEMPT_KIND)),
-        );
+      const [locked] = await db
+        .select({ state: projectRelease.state, attempt: projectRelease.attempt })
+        .from(projectRelease)
+        .where(eq(projectRelease.id, row.id))
+        .for("no key update");
+      if (!locked) return;
+      const nextAttempt =
+        locked.attempt && locked.attempt["id"] === row.attemptID
+          ? { ...locked.attempt, state: next, updatedAt: new Date().toISOString() }
+          : locked.attempt;
       await db
         .update(projectRelease)
-        .set({ state: next, failure })
-        .where(and(eq(projectRelease.id, row.id), ne(projectRelease.state, "published")));
+        .set({
+          ...(locked.state !== "published" ? { state: next, failure } : {}),
+          attempt: nextAttempt,
+        })
+        .where(eq(projectRelease.id, row.id));
     });
     row.state = next;
     row.attemptState = next;
   }
 
-  async function provisionGrant(id: string) {
-    const [grantRow] = await database.db
-      .select({
-        projectID: releaseAccessGrant.projectId,
-        payload: releaseAccessGrant.payload,
-      })
-      .from(releaseAccessGrant)
-      .where(eq(releaseAccessGrant.id, id));
+  function pruneReleaseGrants(grants: ReleaseAccessGrantRecord[]): ReleaseAccessGrantRecord[] {
+    const active: ReleaseAccessGrantRecord[] = [];
+    const revokedExternal: ReleaseAccessGrantRecord[] = [];
+    const revokedPublish: ReleaseAccessGrantRecord[] = [];
+    for (const grant of grants) {
+      if (grant.state !== "revoked") active.push(grant);
+      else if (grant.scope === "publish") revokedPublish.push(grant);
+      else revokedExternal.push(grant);
+    }
+    return [...active, ...revokedExternal.slice(-50), ...revokedPublish.slice(-20)];
+  }
+
+  async function mutateProjectGrants<T>(
+    projectID: string,
+    tx: ReleaseDb | undefined,
+    mutate: (
+      grants: ReleaseAccessGrantRecord[],
+    ) => { grants: ReleaseAccessGrantRecord[]; result: T } | { skip: true; result: T },
+  ): Promise<T> {
+    const run = async (db: ReleaseDb): Promise<T> => {
+      const [row] = await db
+        .select({ releaseGrants: projectTable.releaseGrants })
+        .from(projectTable)
+        .where(eq(projectTable.id, projectID))
+        .for("no key update");
+      if (!row) throw new CommandError("not-found", "Project not found");
+      const outcome = mutate(row.releaseGrants);
+      if ("skip" in outcome) return outcome.result;
+      await db
+        .update(projectTable)
+        .set({ releaseGrants: pruneReleaseGrants(outcome.grants), updatedAt: query`now()` })
+        .where(eq(projectTable.id, projectID));
+      return outcome.result;
+    };
+    return tx ? run(tx) : database.client.begin((t) => run(drizzleTransaction(t)));
+  }
+
+  async function updateGrant(
+    projectID: string,
+    grantID: string,
+    updater: (grant: ReleaseAccessGrantRecord) => ReleaseAccessGrantRecord,
+    tx?: ReleaseDb,
+  ): Promise<ReleaseAccessGrantRecord | undefined> {
+    return mutateProjectGrants(projectID, tx, (grants) => {
+      let updated: ReleaseAccessGrantRecord | undefined;
+      const next = grants.map((grant) => {
+        if (grant.id !== grantID) return grant;
+        updated = updater(grant);
+        return updated;
+      });
+      if (!updated) return { skip: true, result: undefined };
+      if (
+        updated.activeKey !== null &&
+        next.some((g) => g.id !== grantID && g.activeKey === updated?.activeKey)
+      ) {
+        throw new CommandError("conflict", "Active release access grant already exists");
+      }
+      return { grants: next, result: updated };
+    });
+  }
+
+  async function provisionGrant(projectID: string, id: string) {
+    const grantRow = (await readProjectReleaseGrants(database.db, projectID)).find(
+      (g) => g.id === id,
+    );
     const grant = grantRow
       ? {
-          projectID: grantRow.projectID,
-          username: String(grantRow.payload["username"] ?? ""),
-          secretKey: String(grantRow.payload["secretKey"] ?? ""),
-          scope: grantRow.payload["scope"] as "git" | "packages" | "publish",
+          projectID,
+          username: grantRow.username,
+          secretKey: grantRow.secretKey,
+          scope: grantRow.scope,
         }
       : undefined;
     if (!grant || !secrets.configured)
@@ -310,7 +375,7 @@ export function createReleaseAccessGrants(options: ReleaseControllerOptions) {
   }
 
   async function grantIntent(
-    sql: ReleaseSQL,
+    _sql: ReleaseSQL,
     projectID: string,
     userID: string,
     id: string,
@@ -321,91 +386,94 @@ export function createReleaseAccessGrants(options: ReleaseControllerOptions) {
   ) {
     const username = `fr-${id.replaceAll("-", "")}`;
     const secretKey = `release-access/${projectID}/${id}`;
-    await drizzleTransaction(sql)
-      .insert(releaseAccessGrant)
-      .values({
+    const activeKey =
+      scope === "publish" && releaseID ? `releases.access.publish:${releaseID}` : null;
+    const now = new Date().toISOString();
+    await mutateProjectGrants(projectID, undefined, (grants) => {
+      if (grants.some((g) => g.id === id || (activeKey !== null && g.activeKey === activeKey))) {
+        throw new CommandError("conflict", "Machine access command identity was already used");
+      }
+      const next: ReleaseAccessGrantRecord = {
         id,
-        projectId: projectID,
-        activeKey: scope === "publish" && releaseID ? `releases.access.publish:${releaseID}` : null,
+        activeKey,
         state: "pending",
+        name,
+        scope,
+        username,
+        secretKey,
         createdBy: userID,
+        releaseId: releaseID ?? null,
+        replacesId: replacesID ?? null,
+        tokenId: null,
+        createdAt: now,
+        updatedAt: now,
         completedAt: null,
-        payload: {
-          id,
-          projectId: projectID,
-          commandId: id,
-          name,
-          scope,
-          username,
-          secretKey,
-          createdBy: userID,
-          releaseId: releaseID ?? null,
-          revokedAt: null,
-          tokenId: null,
-          replacesId: replacesID ?? null,
-        },
-      });
+        revokedAt: null,
+      };
+      return { grants: [...grants, next], result: undefined };
+    });
   }
 
-  async function revoke(id: string) {
-    const [grantRow] = await database.db
-      .select({
-        projectID: releaseAccessGrant.projectId,
-        state: releaseAccessGrant.state,
-        payload: releaseAccessGrant.payload,
-      })
-      .from(releaseAccessGrant)
-      .where(eq(releaseAccessGrant.id, id));
+  async function revoke(projectID: string, id: string) {
+    const grantRow = (await readProjectReleaseGrants(database.db, projectID)).find(
+      (g) => g.id === id,
+    );
     if (!grantRow || grantRow.state === "revoked") return;
-    const username = String(grantRow.payload["username"] ?? "");
-    await database.db
-      .update(releaseAccessGrant)
-      .set({ state: "revoking", activeKey: null, updatedAt: query`now()` })
-      .where(eq(releaseAccessGrant.id, id));
-    const context = await project(grantRow.projectID);
+    await updateGrant(projectID, id, (g) => ({
+      ...g,
+      state: "revoking",
+      activeKey: null,
+      updatedAt: new Date().toISOString(),
+    }));
+    const context = await project(projectID);
     await publication.revokeMachine(
       context.repository,
-      releasePackageOwner(grantRow.projectID),
-      username,
+      releasePackageOwner(projectID),
+      grantRow.username,
     );
-    await database.db
-      .update(releaseAccessGrant)
-      .set({
-        state: "revoked",
-        activeKey: null,
-        completedAt: query`now()`,
-        updatedAt: query`now()`,
-        payload: query`jsonb_set(${releaseAccessGrant.payload}, '{revokedAt}', to_jsonb(now()))`,
-      })
-      .where(eq(releaseAccessGrant.id, id));
+    const now = new Date().toISOString();
+    await updateGrant(projectID, id, (g) => ({
+      ...g,
+      state: "revoked",
+      activeKey: null,
+      completedAt: now,
+      updatedAt: now,
+      revokedAt: now,
+    }));
   }
 
   async function cleanup(row: ReleaseRow) {
-    const grants = await database.db
-      .select({ id: releaseAccessGrant.id })
-      .from(releaseAccessGrant)
-      .where(
-        and(
-          query<boolean>`${releaseAccessGrant.payload}->>'releaseId' = ${row.id}`,
-          ne(releaseAccessGrant.state, "revoked"),
-        ),
-      );
-    for (const grant of grants) await revoke(grant.id);
+    const grants = (await readProjectReleaseGrants(database.db, row.projectID)).filter(
+      (g) => g.releaseId === row.id && g.state !== "revoked",
+    );
+    for (const grant of grants) await revoke(row.projectID, grant.id);
     if (row.runtimeAttemptID) await runtime.stop(row.runtimeAttemptID);
     if (row.runnerID) {
       const context = await project(row.projectID);
       await forge.deleteRunner(context.repository, row.runnerID);
     }
-    await database.db
-      .update(operationTable)
-      .set({
-        completedAt: query`now()`,
-        updatedAt: query`now()`,
-        payload: query`${operationTable.payload} || jsonb_build_object('cleanedAt', now(), 'runnerToken', NULL::text)`,
-      })
-      .where(
-        and(eq(operationTable.id, row.attemptID), eq(operationTable.kind, RELEASE_ATTEMPT_KIND)),
-      );
+    await database.client.begin(async (sql) => {
+      const db = drizzleTransaction(sql);
+      const [locked] = await db
+        .select({ attempt: projectRelease.attempt })
+        .from(projectRelease)
+        .where(eq(projectRelease.id, row.id))
+        .for("no key update");
+      if (!locked?.attempt || locked.attempt["id"] !== row.attemptID) return;
+      const nowIso = new Date().toISOString();
+      await db
+        .update(projectRelease)
+        .set({
+          attempt: {
+            ...locked.attempt,
+            cleanedAt: nowIso,
+            completedAt: nowIso,
+            updatedAt: nowIso,
+            runnerToken: null,
+          },
+        })
+        .where(eq(projectRelease.id, row.id));
+    });
   }
 
   async function createAccess(
@@ -419,26 +487,24 @@ export function createReleaseAccessGrants(options: ReleaseControllerOptions) {
       await authorize(sql, userID, projectID, true);
       if (!secrets.configured || !publication.configuredAccess)
         throw new CommandError("unavailable", "Machine access is unavailable");
-      const [existingRow] = await drizzleTransaction(sql)
-        .select({
-          projectID: releaseAccessGrant.projectId,
-          createdBy: releaseAccessGrant.createdBy,
-          payload: releaseAccessGrant.payload,
-        })
-        .from(releaseAccessGrant)
-        .where(eq(releaseAccessGrant.id, command.commandID));
+      const [existingRow] = await sql<{ projectID: string; grant: ReleaseAccessGrantRecord }[]>`
+        SELECT p.id AS "projectID", g AS grant
+        FROM kabiro.project p, jsonb_array_elements(p.release_grants) AS g
+        WHERE g->>'id' = ${command.commandID}
+        LIMIT 1
+      `;
       if (existingRow) {
         if (
           existingRow.projectID !== projectID ||
-          existingRow.createdBy !== userID ||
-          existingRow.payload["name"] !== command.name ||
-          existingRow.payload["scope"] !== command.scope ||
-          nullableString(existingRow.payload["replacesId"]) !== (replacesID ?? null)
+          existingRow.grant.createdBy !== userID ||
+          existingRow.grant.name !== command.name ||
+          existingRow.grant.scope !== command.scope ||
+          existingRow.grant.replacesId !== (replacesID ?? null)
         )
           throw new CommandError("conflict", "Machine access command identity was already used");
         return {
           id: command.commandID,
-          username: String(existingRow.payload["username"] ?? ""),
+          username: existingRow.grant.username,
           token: null,
         };
       }
@@ -453,34 +519,40 @@ export function createReleaseAccessGrants(options: ReleaseControllerOptions) {
         replacesID,
       );
       try {
-        return await sql.begin(async (tx) => {
+        const credential = await provisionGrant(projectID, command.commandID);
+        const token = await publication.issueToken(
+          credential.repository,
+          credential.username,
+          credential.password,
+          command.scope,
+          command.commandID,
+        );
+        await sql.begin(async (tx) => {
+          const txDb = drizzleTransaction(tx);
           await projectAuthorityIn(tx, userID, projectID, true);
           await projectDevelopmentAuthorityIn(tx, userID, projectID);
-          const credential = await provisionGrant(command.commandID);
-          const token = await publication.issueToken(
-            credential.repository,
-            credential.username,
-            credential.password,
-            command.scope,
+          await updateGrant(
+            projectID,
             command.commandID,
-          );
-          await drizzleTransaction(tx)
-            .update(releaseAccessGrant)
-            .set({
+            (g) => ({
+              ...g,
               state: "active",
-              updatedAt: query`now()`,
-              payload: query`jsonb_set(${releaseAccessGrant.payload}, '{tokenId}', to_jsonb(${token.id}::bigint))`,
-            })
-            .where(eq(releaseAccessGrant.id, command.commandID));
-          if (replacesID) await revoke(replacesID);
-          return { id: command.commandID, username: credential.username, token: token.sha1 };
+              tokenId: token.id,
+              updatedAt: new Date().toISOString(),
+            }),
+            txDb,
+          );
         });
+        if (replacesID) await revoke(projectID, replacesID);
+        return { id: command.commandID, username: credential.username, token: token.sha1 };
       } catch (cause) {
-        await drizzleTransaction(sql)
-          .update(releaseAccessGrant)
-          .set({ state: "revoking", activeKey: null, updatedAt: query`now()` })
-          .where(eq(releaseAccessGrant.id, command.commandID));
-        await revoke(command.commandID).catch(
+        await updateGrant(projectID, command.commandID, (g) => ({
+          ...g,
+          state: "revoking",
+          activeKey: null,
+          updatedAt: new Date().toISOString(),
+        }));
+        await revoke(projectID, command.commandID).catch(
           reportFailure("Release access revocation failed after grant error"),
         );
         throw cause;
@@ -488,21 +560,10 @@ export function createReleaseAccessGrants(options: ReleaseControllerOptions) {
     });
   }
 
-  async function requireExternalGrant(
-    db: ReturnType<typeof drizzleTransaction> | ReleaseDatabase["db"],
-    projectID: string,
-    id: string,
-  ) {
-    const [grant] = await db
-      .select({ id: releaseAccessGrant.id, payload: releaseAccessGrant.payload })
-      .from(releaseAccessGrant)
-      .where(
-        and(
-          eq(releaseAccessGrant.id, id),
-          eq(releaseAccessGrant.projectId, projectID),
-          query<boolean>`${releaseAccessGrant.payload}->>'scope' <> 'publish'`,
-        ),
-      );
+  async function requireExternalGrant(db: ReleaseDb, projectID: string, id: string) {
+    const grant = (await readProjectReleaseGrants(db, projectID)).find(
+      (g) => g.id === id && g.scope !== "publish",
+    );
     if (!grant) throw new CommandError("not-found", "Machine access not found");
     return grant;
   }
@@ -512,8 +573,8 @@ export function createReleaseAccessGrants(options: ReleaseControllerOptions) {
     await access.requireDevelopment(userID, projectID);
     const previousRow = await requireExternalGrant(database.db, projectID, id);
     const previous = {
-      name: String(previousRow.payload["name"] ?? ""),
-      scope: previousRow.payload["scope"] as "git" | "packages",
+      name: previousRow.name,
+      scope: previousRow.scope as "git" | "packages",
     };
     return createAccess(userID, projectID, { commandID, ...previous }, id);
   }
@@ -522,7 +583,7 @@ export function createReleaseAccessGrants(options: ReleaseControllerOptions) {
     return lock(projectID, async (sql) => {
       await authorize(sql, userID, projectID, true);
       await requireExternalGrant(drizzleTransaction(sql), projectID, id);
-      await revoke(id);
+      await revoke(projectID, id);
     });
   }
 
@@ -531,20 +592,15 @@ export function createReleaseAccessGrants(options: ReleaseControllerOptions) {
     userID: string,
   ): Promise<{ username: string; password: string } | null> {
     if (!secrets.configured) return null;
-    const rows = await database.db
-      .select({ payload: releaseAccessGrant.payload })
-      .from(releaseAccessGrant)
-      .where(
-        and(eq(releaseAccessGrant.projectId, projectID), eq(releaseAccessGrant.state, "active")),
-      )
-      .orderBy(desc(releaseAccessGrant.createdAt))
-      .limit(10);
+    const rows = (await readProjectReleaseGrants(database.db, projectID))
+      .filter((g) => g.state === "active")
+      .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))
+      .slice(0, 10);
 
     for (const row of rows) {
-      if (row.payload["scope"] !== "packages") continue;
-      const secretKey = nullableString(row.payload["secretKey"]);
-      if (!secretKey) continue;
-      const cred = await secrets.read(secretKey).catch(() => undefined);
+      if (row.scope !== "packages") continue;
+      if (!row.secretKey) continue;
+      const cred = await secrets.read(row.secretKey).catch(() => undefined);
       if (cred?.username && (cred.token || cred.password)) {
         return { username: cred.username, password: cred.token || cred.password };
       }
@@ -573,6 +629,7 @@ export function createReleaseAccessGrants(options: ReleaseControllerOptions) {
     authorize,
     record,
     state,
+    updateGrant,
     provisionGrant,
     grantIntent,
     revoke,

@@ -78,16 +78,12 @@ export class KabiroWorkspaceSelection extends WorkspaceService {
   }
 
   protected override async doInit(): Promise<void> {
-    this.kabiroOrigin = await authorizedKabiroOrigin(window.location.href, document.referrer);
+    const [origin] = await Promise.all([
+      authorizedKabiroOrigin(window.location.href, document.referrer),
+      super.doInit(),
+    ]);
+    this.kabiroOrigin = origin;
     const workspaceID = requestedWorkspace(window.location.href);
-    await super.doInit();
-    if (workspaceID) {
-      try {
-        await this.select(workspaceID);
-      } catch {
-        this.messageService.error("Workspace source is unavailable. Retry opening the Workspace.");
-      }
-    }
     window.addEventListener("message", this.selected);
     // The embedded opener may have no Workspace query. Signal the parent below,
     // but keep roots/layout storage gated until select installs its first root.
@@ -95,9 +91,19 @@ export class KabiroWorkspaceSelection extends WorkspaceService {
     if (!workspaceID && window.parent === window) this.sourceReady.resolve();
     if (this.kabiroOrigin && window.parent !== window)
       window.parent.postMessage({ type: "kabiro:ide-ready" }, this.kabiroOrigin);
+    if (workspaceID) {
+      void this.select(workspaceID).catch(() =>
+        this.messageService.error("Workspace source is unavailable. Retry opening the Workspace."),
+      );
+    }
   }
 
   async select(workspaceID: string): Promise<void> {
+    if (this.workspace?.resource.toString() === `${workspaceScheme}://${workspaceID}/`) {
+      this.sourceReady.resolve();
+      if (this.navigatorWorkspace === workspaceID) this.acknowledge(workspaceID);
+      return;
+    }
     const serial = ++this.selection;
     const root = new URI(`${workspaceScheme}://${workspaceID}/`);
     workspaceResource(root);

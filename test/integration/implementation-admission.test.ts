@@ -159,8 +159,8 @@ test("Implement atomically freezes requirements and Build before branch create; 
     if (!first) throw new Error("Owned Change missing");
     await eventually(
       () =>
-        database.client`SELECT state FROM kabiro.operation
-          WHERE kind='delivery.branch_create' AND scope_type='change' AND scope_id=${first.id}`,
+        database.client`SELECT meta->'branchCreate'->>'state' AS state FROM kabiro.change
+          WHERE id=${first.id}`,
       (rows) => rows[0]?.["state"] === "ambiguous",
       "Protection failure must retain recoverable branch intent",
       30_000,

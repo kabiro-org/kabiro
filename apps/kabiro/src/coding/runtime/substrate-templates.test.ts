@@ -343,6 +343,9 @@ describe("native Actor template rendering and resources", () => {
         expect(a.env.filter((v) => v.name === name)).toEqual([
           { name, value: "/run/kabiro-public/trust.pem" },
         ]);
+      expect(a.env.filter((v) => v.name === "NODE_USE_ENV_PROXY")).toEqual([
+        { name: "NODE_USE_ENV_PROXY", value: "1" },
+      ]);
       expect(a.env.filter((v) => v.name === "KABIRO_NATIVE_PROJECT")).toHaveLength(1);
       expect(JSON.stringify(a)).not.toContain("/tmp/project-ca.pem");
       expect(wireOf(te, p.name)).not.toHaveProperty("caFile");

@@ -94,9 +94,14 @@ test("document titles share their action row and remain editable, wrapping and k
       await sql`UPDATE kabiro.knowledge_page SET current_revision_id=${revisionID} WHERE id=${pageID}`;
     });
     const generationID = crypto.randomUUID();
-    await database.client`INSERT INTO kabiro.operation(id,kind,scope_type,scope_id,idempotency_key,active_key,state,created_by,completed_at,payload)
-      VALUES(${generationID},'knowledge.generation','project',${projectID},${`knowledge.generation:${generationID}`},NULL,'succeeded',${session.user.id},now(),
-        ${JSON.stringify({ id: generationID, projectId: projectID, sourceCommitSha: "a".repeat(40), pageCount: 1, conflictCount: 0, failure: null, createdBy: session.user.id, modelId: null, attemptId: null, modelConnectionId: null, modelConnectionVersion: null, progress: null })}::jsonb)`;
+    const nowIso = new Date().toISOString();
+    await database.client`UPDATE kabiro.project
+      SET knowledge_state = jsonb_build_object(
+        'generations', jsonb_build_array(
+          ${JSON.stringify({ id: generationID, projectId: projectID, state: "succeeded", sourceCommitSha: "a".repeat(40), pageCount: 1, conflictCount: 0, failure: null, createdBy: session.user.id, modelId: null, attemptId: null, modelConnectionId: null, modelConnectionVersion: null, progress: null, createdAt: nowIso, updatedAt: nowIso, completedAt: nowIso })}::jsonb
+        )
+      )
+      WHERE id = ${projectID}`;
     await openProjectMenu(page);
     await page.getByRole("button").filter({ hasText: slug }).click();
     await page.getByRole("button", { name: "New ticket", exact: true }).click();

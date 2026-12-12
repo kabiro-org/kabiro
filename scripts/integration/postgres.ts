@@ -206,7 +206,6 @@ try {
     const otherApprovalID = crypto.randomUUID();
     const changeID = crypto.randomUUID();
     const ticketWorkspaceID = crypto.randomUUID();
-    const branchOperationID = crypto.randomUUID();
     const changeAttemptID = crypto.randomUUID();
     const canonicalContent = JSON.stringify({ summary: "PostgreSQL integration requirement" });
     const otherCanonicalContent = JSON.stringify({ summary: "Other requirement" });
@@ -352,88 +351,6 @@ try {
       (cause) => cause.code === "23505",
       "PostgreSQL allowed a second active Change for one Ticket",
     );
-    await transaction`
-      INSERT INTO kabiro.operation(
-        id, kind, scope_type, scope_id, idempotency_key, active_key, state,
-        payload, created_by, lease_owner, lease_expires_at
-      ) VALUES (
-        ${branchOperationID}, 'delivery.branch_create', 'change', ${changeID},
-        ${`delivery.branch_create:change:${changeID}:create-branch`},
-        ${`delivery.branch_create:${changeID}`}, 'executing',
-        jsonb_build_object(
-          'changeId', ${changeID}::text, 'repositoryOwner', 'kabiro', 'repositoryName', 'fixture',
-          'branchName', ${branchName}::text, 'startSha', ${baseSHA}::text,
-          'attemptCount', 1, 'leaseGeneration', 1, 'reconcileAfter', NULL
-        ),
-        ${userID}, 'stale-worker', now() - interval '1 second'
-      )
-    `;
-    await expectRejected(
-      transaction,
-      async (savepoint) => {
-        await savepoint`
-          INSERT INTO kabiro.operation(
-            id, kind, scope_type, scope_id, idempotency_key, active_key, state, payload, created_by
-          ) VALUES (
-            ${crypto.randomUUID()}, 'delivery.branch_create', 'change', ${changeID},
-            ${`delivery.branch_create:change:${changeID}:duplicate-active`},
-            ${`delivery.branch_create:${changeID}`}, 'pending',
-            jsonb_build_object(
-              'changeId', ${changeID}::text, 'repositoryOwner', 'kabiro', 'repositoryName', 'fixture',
-              'branchName', ${branchName}::text, 'startSha', ${baseSHA}::text,
-              'attemptCount', 0, 'leaseGeneration', 0, 'reconcileAfter', NULL
-            ),
-            ${userID}
-          )
-        `;
-      },
-      (cause) => cause.code === "23505",
-      "PostgreSQL allowed two active branch operations for one Change",
-    );
-    const reclaimed = await transaction`
-      UPDATE kabiro.operation
-      SET lease_owner = 'recovery-worker',
-        payload = jsonb_set(
-          payload,
-          '{leaseGeneration}',
-          to_jsonb(COALESCE((payload->>'leaseGeneration')::integer, 0) + 1)
-        ),
-        lease_expires_at = now() + interval '30 seconds',
-        updated_at = now()
-      WHERE id = ${branchOperationID} AND kind = 'delivery.branch_create'
-        AND state = 'executing' AND lease_expires_at < now()
-      RETURNING id
-    `;
-    if (reclaimed.length !== 1)
-      throw new Error("PostgreSQL did not reclaim an expired branch lease");
-    await transaction`
-      UPDATE kabiro.operation
-      SET state = 'succeeded', active_key = NULL,
-        result = jsonb_build_object('observedHeadSha', ${baseSHA}::text),
-        lease_owner = NULL, lease_expires_at = NULL, completed_at = now(), updated_at = now()
-      WHERE id = ${branchOperationID} AND kind = 'delivery.branch_create'
-    `;
-    await expectRejected(
-      transaction,
-      async (savepoint) => {
-        await savepoint`
-          INSERT INTO kabiro.operation(
-            id, kind, scope_type, scope_id, idempotency_key, state, payload, created_by
-          ) VALUES (
-            ${crypto.randomUUID()}, 'delivery.branch_create', 'change', ${changeID},
-            ${`delivery.branch_create:change:${changeID}:create-branch`}, 'pending',
-            jsonb_build_object(
-              'changeId', ${changeID}::text, 'repositoryOwner', 'kabiro', 'repositoryName', 'fixture',
-              'branchName', ${branchName}::text, 'startSha', ${baseSHA}::text,
-              'attemptCount', 0, 'leaseGeneration', 0, 'reconcileAfter', NULL
-            ),
-            ${userID}
-          )
-        `;
-      },
-      (cause) => cause.code === "23505",
-      "PostgreSQL allowed a duplicate branch operation idempotency key",
-    );
     await expectRejected(
       transaction,
       async (savepoint) => {
@@ -489,22 +406,6 @@ try {
     const candidateSHA = "d".repeat(40);
     const verificationID = crypto.randomUUID();
     await transaction`
-      INSERT INTO kabiro.operation(
-        id, kind, scope_type, scope_id, idempotency_key, active_key, state,
-        payload, result, created_by, completed_at
-      ) VALUES (
-        ${crypto.randomUUID()}, 'delivery.pull_request', 'change', ${changeID},
-        ${`delivery.pull_request:change:${changeID}:pull-request`}, NULL, 'succeeded',
-        jsonb_build_object(
-          'changeId', ${changeID}::text, 'repositoryOwner', 'kabiro', 'repositoryName', 'fixture',
-          'baseBranch', 'main', 'headBranch', ${branchName}::text, 'commitSha', ${candidateSHA}::text,
-          'firstHeadSha', ${candidateSHA}::text, 'title', 'Integration Ticket', 'body', ''
-        ),
-        jsonb_build_object('number', 1, 'url', 'https://example.invalid/pr/1'),
-        ${userID}, now()
-      )
-    `;
-    await transaction`
       INSERT INTO kabiro.verification(
         id, change_id, commit_sha, pull_request_number, action_run_id, action_run_url,
         state, summary, completed_at, created_by
@@ -518,23 +419,28 @@ try {
       transaction,
       async (savepoint) => {
         await savepoint`
-          INSERT INTO kabiro.delivery_approval(
-            id, change_id, verification_id, commit_sha, approved_by
-          ) VALUES (
-            ${crypto.randomUUID()}, ${changeID}, ${verificationID}, ${"c".repeat(40)}, ${userID}
-          )
+          UPDATE kabiro.change SET delivery_approvals = '{}'::jsonb WHERE id = ${changeID}
         `;
       },
-      (cause) => cause.code === "23503",
-      "PostgreSQL allowed Delivery Approval to name a different commit",
+      (cause) => cause.code === "23514",
+      "PostgreSQL allowed non-array JSONB in change.delivery_approvals",
     );
     const deliveryApprovalID = crypto.randomUUID();
     await transaction`
-      INSERT INTO kabiro.delivery_approval(
-        id, change_id, verification_id, commit_sha, approved_by
-      ) VALUES (
-        ${deliveryApprovalID}, ${changeID}, ${verificationID}, ${candidateSHA}, ${userID}
-      )
+      UPDATE kabiro.change
+      SET delivery_approvals = ${JSON.stringify([
+        {
+          id: deliveryApprovalID,
+          verificationId: verificationID,
+          commitSha: candidateSHA,
+          approvedBy: userID,
+          approvedAt: new Date().toISOString(),
+          candidateReviewId: null,
+          monitoringIncidentId: null,
+          monitoringPolicyId: null,
+        },
+      ])}::jsonb
+      WHERE id = ${changeID}
     `;
 
     const generationID = crypto.randomUUID();
@@ -542,16 +448,6 @@ try {
     const knowledgeRevisionID = crypto.randomUUID();
     const sourceCommitSHA = "a".repeat(40);
     const citations = JSON.stringify([{ path: "README.md", commitSha: sourceCommitSHA }]);
-    await transaction`
-      INSERT INTO kabiro.operation(
-        id, kind, scope_type, scope_id, idempotency_key, active_key, state, payload, created_by, completed_at
-      ) VALUES (
-        ${generationID}, 'knowledge.generation', 'project', ${projectID},
-        ${`knowledge.generation:${generationID}`}, NULL, 'succeeded',
-        ${JSON.stringify({ id: generationID, projectId: projectID, sourceCommitSha: sourceCommitSHA, pageCount: 1, conflictCount: 0, failure: null, createdBy: userID, modelId: null, attemptId: null, modelConnectionId: null, modelConnectionVersion: null, progress: null })}::text::jsonb,
-        ${userID}, now()
-      )
-    `;
     await transaction`
       INSERT INTO kabiro.knowledge_page(
         id, project_id, slug, title, current_body, generated_body,
@@ -574,35 +470,6 @@ try {
       UPDATE kabiro.knowledge_page SET current_revision_id = ${knowledgeRevisionID}
       WHERE id = ${pageID}
     `;
-    const activeGenerationID = crypto.randomUUID();
-    await transaction`
-      INSERT INTO kabiro.operation(
-        id, kind, scope_type, scope_id, idempotency_key, active_key, state, payload, created_by
-      ) VALUES (
-        ${activeGenerationID}, 'knowledge.generation', 'project', ${projectID},
-        ${`knowledge.generation:${activeGenerationID}`}, ${`knowledge.generation:${projectID}`}, 'pending',
-        ${JSON.stringify({ id: activeGenerationID, projectId: projectID, sourceCommitSha: sourceCommitSHA, pageCount: null, conflictCount: null, failure: null, createdBy: userID, modelId: null, attemptId: null, modelConnectionId: null, modelConnectionVersion: null, progress: null })}::text::jsonb,
-        ${userID}
-      )
-    `;
-    await expectRejected(
-      transaction,
-      async (savepoint) => {
-        const duplicateID = crypto.randomUUID();
-        await savepoint`
-          INSERT INTO kabiro.operation(
-            id, kind, scope_type, scope_id, idempotency_key, active_key, state, payload, created_by
-          ) VALUES (
-            ${duplicateID}, 'knowledge.generation', 'project', ${projectID},
-            ${`knowledge.generation:${duplicateID}`}, ${`knowledge.generation:${projectID}`}, 'pending',
-            ${JSON.stringify({ id: duplicateID, projectId: projectID, sourceCommitSha: sourceCommitSHA, pageCount: null, conflictCount: null, failure: null, createdBy: userID, modelId: null, attemptId: null, modelConnectionId: null, modelConnectionVersion: null, progress: null })}::text::jsonb,
-            ${userID}
-          )
-        `;
-      },
-      (cause) => cause.code === "23505",
-      "PostgreSQL allowed two active Knowledge Generations for one Project",
-    );
     const conversationProjectID = crypto.randomUUID();
     const conversationID = crypto.randomUUID();
     const conversationEntryID = crypto.randomUUID();

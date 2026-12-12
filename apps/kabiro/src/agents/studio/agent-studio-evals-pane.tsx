@@ -20,6 +20,7 @@ import { MARKDOWN_BODY_CLASS } from "../conversations/conversation-components";
 import { formatDuration, parseEvalImportText } from "./agent-detail-helpers";
 import type { useAgentWorkbenchState } from "./agent-detail-workbench-state";
 import { AgentOrb } from "./agent-orb";
+import { AgentVoiceOrb } from "./agent-voice-orb";
 import { McpAppFrame } from "./mcp-app-frame";
 
 const EVAL_ACTION_BTN =
@@ -546,6 +547,7 @@ function ToolStepInspectorCard(props: {
 export function AgentStudioChatPane(props: {
   agentName: string;
   hasModel: boolean;
+  modelMismatch?: string | undefined;
   starterEvals: readonly ProjectAgentEvalView[];
   wb: ReturnType<typeof useAgentWorkbenchState>;
   onOpenSettings?: (() => void) | undefined;
@@ -561,10 +563,26 @@ export function AgentStudioChatPane(props: {
   );
 
   return (
-    <div class="flex min-h-0 flex-1 flex-col">
-      <Show when={!props.hasModel}>
+    <div class="relative flex min-h-0 flex-1 flex-col">
+      <Show when={wb().liveVoiceSession()} keyed>
+        {(session) => (
+          <AgentVoiceOrb
+            agentName={props.agentName}
+            wsUrl={session.wsUrl}
+            audio={session.audio}
+            onAudioEvent={session.onAudioEvent}
+            onTurnCommit={(turn) => wb().commitLiveVoiceTurn(turn)}
+            onClose={() => wb().closeLiveVoice()}
+          />
+        )}
+      </Show>
+      <Show when={!props.hasModel || Boolean(props.modelMismatch)}>
         <div class="flex items-center justify-between gap-2 border-b border-line-subtle bg-accent/60 px-5 py-2 text-xs text-ink">
-          <span>{t("desktop.agentsNoModelWarning")}</span>
+          <span>
+            {!props.hasModel
+              ? t("desktop.agentsNoModelWarning")
+              : t("desktop.agentsModelMismatchBanner", { model: props.modelMismatch ?? "" })}
+          </span>
           <Show when={props.onOpenSettings}>
             <button
               type="button"
@@ -765,14 +783,18 @@ export function AgentStudioChatPane(props: {
             />
             <div class="min-w-0 self-center [grid-area:attachments]">
               <Show
-                when={wb().voiceSpeaking()}
+                when={wb().voicePlaybackSource() !== "idle"}
                 fallback={
                   <span class="block truncate text-[11px] text-ink-faint">
                     {t("desktop.agentsPlaygroundComposerHint")}
                   </span>
                 }
               >
-                <span class="inline-flex items-center gap-2 rounded-pill border border-river-deep/40 bg-accent px-2.5 py-0.5 text-[11px] font-medium text-river-deep">
+                <span class="inline-flex items-center gap-2 rounded-pill border border-river-deep/40 bg-accent py-0.5 pr-2.5 pl-1 text-[11px] font-medium text-river-deep">
+                  <span
+                    class="relative inline-grid size-5 flex-none animate-pulse place-items-center rounded-full bg-[radial-gradient(circle_at_30%_30%,#ffffff,var(--color-river-deep)_55%,#111_100%)] shadow-[0_0_12px_color-mix(in_srgb,var(--color-river-deep)_55%,transparent)]"
+                    aria-hidden="true"
+                  />
                   <span class="inline-flex h-3 items-center gap-0.5" aria-hidden="true">
                     <span class="h-1.5 w-0.5 animate-pulse rounded-full bg-current" />
                     <span class="h-3 w-0.5 animate-pulse rounded-full bg-current [animation-delay:120ms]" />
@@ -780,7 +802,13 @@ export function AgentStudioChatPane(props: {
                     <span class="h-3 w-0.5 animate-pulse rounded-full bg-current [animation-delay:360ms]" />
                     <span class="h-1.5 w-0.5 animate-pulse rounded-full bg-current [animation-delay:480ms]" />
                   </span>
-                  <span>{t("desktop.agentsVoiceSpeaking")}</span>
+                  <span>
+                    {wb().voicePlaybackSource() === "synthesizing"
+                      ? t("desktop.agentsVoiceSynthesizing")
+                      : wb().voicePlaybackSource() === "mastra"
+                        ? t("desktop.agentsVoiceSourceMastra")
+                        : t("desktop.agentsVoiceSourceBrowser")}
+                  </span>
                   <button
                     type="button"
                     class="cursor-pointer border-0 bg-transparent p-0 text-[10.5px] font-semibold text-river-deep underline"
@@ -792,6 +820,19 @@ export function AgentStudioChatPane(props: {
               </Show>
             </div>
             <div class="composer-actions [grid-area:send] m-0 flex flex-none items-center gap-1.5 justify-self-end self-center">
+              <Show when={wb().realtimeVoiceActive()}>
+                <button
+                  type="button"
+                  disabled={
+                    wb().sending() || wb().startingLiveVoice() || Boolean(wb().liveVoiceSession())
+                  }
+                  class="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-pill border border-river-deep/45 bg-accent px-2.5 text-[11px] font-semibold text-river-deep transition-colors hover:border-river-deep hover:bg-accent/85 disabled:cursor-not-allowed disabled:opacity-50"
+                  onClick={() => void wb().startLiveVoice()}
+                >
+                  <span class="size-2 rounded-full bg-river-deep" aria-hidden="true" />
+                  <span>{t("desktop.agentsVoiceLiveStart")}</span>
+                </button>
+              </Show>
               <VoiceInputButton
                 compact
                 disabled={wb().sending()}
@@ -800,7 +841,12 @@ export function AgentStudioChatPane(props: {
                     insertDictatedText(chatTextarea, transcript);
                     wb().setChatInput(chatTextarea.value);
                     resizeComposer(chatTextarea);
-                    if (wb().voiceActive() && wb().voiceAutoSend() && chatTextarea.value.trim()) {
+                    if (
+                      wb().voiceActive() &&
+                      !wb().realtimeVoiceActive() &&
+                      wb().voiceAutoSend() &&
+                      chatTextarea.value.trim()
+                    ) {
                       void wb().sendChat();
                     }
                   }

@@ -11,7 +11,6 @@ import {
   text,
   timestamp,
   unique,
-  uniqueIndex,
   uuid,
 } from "drizzle-orm/pg-core";
 import type { DesktopBackgroundKey } from "#domain/interface";
@@ -46,6 +45,24 @@ export type ProjectSetupReadinessEntry = {
   completedAt: string | null;
 };
 
+export type ReleaseAccessGrantRecord = {
+  id: string;
+  activeKey: string | null;
+  state: "pending" | "active" | "revoking" | "revoked" | "uncertain";
+  name: string;
+  scope: "git" | "packages" | "publish";
+  username: string;
+  secretKey: string;
+  createdBy: string | null;
+  releaseId: string | null;
+  replacesId: string | null;
+  tokenId: number | null;
+  createdAt: string;
+  updatedAt: string;
+  completedAt: string | null;
+  revokedAt: string | null;
+};
+
 export const project = kabiroSchema.table(
   "project",
   {
@@ -70,6 +87,12 @@ export const project = kabiroSchema.table(
     setupReadiness: jsonb("setup_readiness")
       .$type<Record<string, ProjectSetupReadinessEntry>>()
       .default({})
+      .notNull(),
+    setupState: jsonb("setup_state").$type<Record<string, unknown>>().default({}).notNull(),
+    knowledgeState: jsonb("knowledge_state").$type<Record<string, unknown>>().default({}).notNull(),
+    releaseGrants: jsonb("release_grants")
+      .$type<ReleaseAccessGrantRecord[]>()
+      .default([])
       .notNull(),
   },
   (table): PgTableExtraConfigValue[] => [
@@ -100,6 +123,10 @@ export const project = kabiroSchema.table(
     check(
       "project_staging_preview_check",
       sql`${table.stagingPreview} IS NULL OR (jsonb_typeof(${table.stagingPreview}) = 'object'::text AND (${table.stagingPreview}->>'state') = ANY (ARRAY['pending'::text, 'attached'::text]))`,
+    ),
+    check(
+      "project_release_grants_array_check",
+      sql`jsonb_typeof(${table.releaseGrants}) = 'array'::text`,
     ),
   ],
 );
@@ -177,51 +204,5 @@ export const projectEnvironment = kabiroSchema.table(
       sql`${table.environment} = ANY (ARRAY['development'::text, 'main-preview'::text])`,
     ),
     check("project_environment_version_check", sql`${table.version} >= 0`),
-  ],
-);
-
-export const projectSetupDraft = kabiroSchema.table(
-  "project_setup_draft",
-  {
-    id: uuid("id").primaryKey().defaultRandom().notNull(),
-    userId: uuid("user_id").notNull(),
-    state: text("state")
-      .$type<"draft" | "creating" | "checking" | "failed" | "created">()
-      .notNull(),
-    payload: jsonb("payload").$type<Record<string, unknown>>().default({}).notNull(),
-    result: jsonb("result").$type<Record<string, unknown>>(),
-    error: text("error"),
-    createdBy: uuid("created_by"),
-    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
-    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
-    completedAt: timestamp("completed_at", { withTimezone: true }),
-  },
-  (table): PgTableExtraConfigValue[] => [
-    uniqueIndex("project_setup_draft_one_active_per_user")
-      .using("btree", table.userId.asc().nullsLast())
-      .where(sql`${table.completedAt} IS NULL`),
-    index("project_setup_draft_user_idx").using(
-      "btree",
-      table.userId.asc().nullsLast(),
-      table.createdAt.desc().nullsFirst(),
-    ),
-    foreignKey({
-      columns: [table.userId],
-      foreignColumns: [authUser.id],
-      name: "project_setup_draft_user_id_fkey",
-    }).onDelete("cascade"),
-    foreignKey({
-      columns: [table.createdBy],
-      foreignColumns: [authUser.id],
-      name: "project_setup_draft_created_by_fkey",
-    }).onDelete("set null"),
-    check(
-      "project_setup_draft_state_check",
-      sql`${table.state} = ANY (ARRAY['draft'::text, 'creating'::text, 'checking'::text, 'failed'::text, 'created'::text])`,
-    ),
-    check(
-      "project_setup_draft_created_completed_check",
-      sql`(${table.state} <> 'created'::text) OR (${table.completedAt} IS NOT NULL)`,
-    ),
   ],
 );

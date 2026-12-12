@@ -21,7 +21,6 @@ import type { repositorySkillImportInput, skillImportInput } from "./commands";
 import {
   createSkillLibraryController,
   hashSkillContent,
-  lockSkillsIn,
   parseSkillRevisionRow,
   skillRevisionColumns,
 } from "./library-controller";
@@ -37,7 +36,6 @@ export function createSkillController(database: ReturnType<typeof createDatabase
   return {
     async invocations(projectID: string, userID: string, role: SkillRole, changeID?: string) {
       return database.client.begin(async (sql) => {
-        await lockSkillsIn(sql);
         await projectAuthorityIn(sql, userID, projectID);
         let ids: string[] | undefined;
         if (changeID) {
@@ -101,7 +99,6 @@ export function createSkillController(database: ReturnType<typeof createDatabase
     },
     async setPublication(revisionID: string, published: boolean, userID: string) {
       return database.client.begin(async (sql) => {
-        await lockSkillsIn(sql);
         await requireSystemManagerIn(sql, userID);
         const [changed] = await drizzleTransaction(sql)
           .update(libraryRevision)

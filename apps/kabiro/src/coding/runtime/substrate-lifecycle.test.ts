@@ -15,11 +15,6 @@ import {
   substrateTemplateSHA256,
 } from "./substrate";
 import {
-  classifyActorState,
-  classifyTemplateState,
-  planBrowserUpdate,
-} from "./substrate-browser-state";
-import {
   absentBoundNativeResource,
   applyProjectExecutionPolicy,
   type BoundNativeProvisioningFacts,
@@ -354,101 +349,7 @@ describe("bound native provisioning", () => {
   });
 });
 
-describe("Browser state, Substrate config, Actor/ROOTFS invariants, lock & lifecycle", () => {
-  test("Browser state classifiers and planBrowserUpdate enforce valid and illegal transitions", () => {
-    const at = "2026-01-01T00:00:00.000Z";
-    const dt = new Date(at);
-    const tUid = "11111111-1111-4111-8111-111111111111";
-    const aUid = "22222222-2222-4222-8222-222222222222";
-    const ct = classifyTemplateState;
-    const ca = classifyActorState;
-    const plan = planBrowserUpdate;
-
-    expect([
-      ct({}),
-      ct({ templateAttemptedAt: at }),
-      ct({ templateAttemptedAt: at, templateUid: tUid, templateVersion: "1" }),
-      ct({ templateAttemptedAt: at, templateRejected: true }),
-    ]).toEqual([
-      { phase: "pending" },
-      { phase: "attempted", attemptedAt: dt },
-      { phase: "confirmed", attemptedAt: dt, uid: tUid, version: "1" },
-      { phase: "rejected", attemptedAt: dt },
-    ]);
-    expect([
-      ca({}, {}),
-      ca({ actorAttemptedAt: at }, {}),
-      ca({ actorAttemptedAt: at }, { actorUid: aUid }),
-      ca({ actorAttemptedAt: at, actorRejected: true }, {}),
-    ]).toEqual([
-      { phase: "pending" },
-      { phase: "attempted", attemptedAt: dt },
-      { phase: "confirmed", attemptedAt: dt, uid: aUid },
-      { phase: "rejected", attemptedAt: dt },
-    ]);
-
-    const tDone = { templateAttemptedAt: at, templateUid: tUid, templateVersion: "1" };
-    expect([
-      plan("intended", {}, {}, { templateAttemptedAt: true }),
-      plan(
-        "intended",
-        { templateAttemptedAt: at },
-        {},
-        { templateUid: tUid, templateVersion: "1" },
-      ),
-      plan("intended", tDone, {}, { templateUid: tUid, templateVersion: "1" }),
-      plan("intended", { ...tDone, actorAttemptedAt: at }, {}, { actorUid: aUid }),
-      plan(
-        "intended",
-        { ...tDone, actorAttemptedAt: at },
-        { actorUid: aUid },
-        { resumeAttemptedAt: true },
-      ),
-      plan(
-        "intended",
-        { resumeAttemptedAt: at, resumeConfirmedAt: at },
-        {},
-        { connectAttemptedAt: true },
-      ),
-      plan("closing", { actorDeletedAt: at }, {}, { templateDeletedAt: true }),
-    ]).toEqual([
-      { kind: "timestamp", field: "templateAttemptedAt" },
-      { kind: "template-identity", uid: tUid, version: "1" },
-      { kind: "noop" },
-      { kind: "actor-identity", uid: aUid },
-      { kind: "timestamp", field: "resumeAttemptedAt" },
-      { kind: "timestamp", field: "connectAttemptedAt", activate: true },
-      { kind: "timestamp", field: "templateDeletedAt", close: true },
-    ]);
-
-    const imm = "Native Browser intent, identity and external outcomes are immutable";
-    const illegal: Array<[Parameters<typeof plan>, string]> = [
-      [["closed", {}, {}, { templateAttemptedAt: true }], imm],
-      [
-        ["closing", {}, {}, { actorAttemptedAt: true }],
-        "Closing Browser cannot start native execution",
-      ],
-      [
-        ["intended", { actorAttemptedAt: at }, {}, { resumeAttemptedAt: true }],
-        "Native Browser Resume requires confirmed Actor UID",
-      ],
-      [
-        ["intended", { resumeAttemptedAt: at }, {}, { connectAttemptedAt: true }],
-        "Native Browser connect requires confirmed Resume",
-      ],
-      [["intended", tDone, {}, { templateUid: tUid, templateVersion: "2" }], imm],
-      [
-        ["closing", { actorAttemptedAt: at }, {}, { actorDeletedAt: true }],
-        "Native Browser deletion requires confirmed identity",
-      ],
-      [
-        ["active", {}, {}, { actorDeletedAt: true }],
-        "Native Browser deletion requires saved cleanup intent",
-      ],
-    ];
-    for (const [args, err] of illegal) expect(() => plan(...args)).toThrow(err);
-  });
-
+describe("Substrate config, Actor/ROOTFS invariants, lock & lifecycle", () => {
   test("Substrate installation/workspace configuration preserves immutable Project intent and egress", () => {
     const conn = (token: string) => ({
       bridge: "/usr/local/bin/kabiro-substrate-control",

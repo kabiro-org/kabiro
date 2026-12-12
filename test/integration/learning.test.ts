@@ -400,11 +400,10 @@ test("Build learning binds exact Verification and keeps loaded personal guidance
     }
     const [publicTurn, privateTurn, cleanTurn] = [must(turns[0]), must(turns[1]), must(turns[2])];
     const verification = uid();
-    const branch = `kabiro/change-${o.projectID.replaceAll("-", "").slice(0, 12)}`;
-    const addCommit = (turnId: string, seq: number, sha: string, msg: string) =>
-      db.client`INSERT INTO kabiro.change_commit_operation(id,change_id,runtime_attempt_id,sequence,commit_sha,idempotency_key,state,created_by,completed_at,meta)
-        VALUES(${turnId},${o.changeID},${o.attemptID},${seq},${sha},${`owned:${turnId}`},'succeeded',${o.userID},now(),
-          ${JSON.stringify({ branchName: branch, expectedParentSha: "a".repeat(40), observedRemoteSha: sha, commitMessage: msg })}::jsonb)`;
+    const addCommit = async (turnId: string, _seq: number, sha: string, _msg: string) => {
+      await db.client`UPDATE kabiro.agent_turn SET meta = meta || jsonb_build_object('committedSha', ${sha}::text, 'parentSha', ${"a".repeat(40)}::text, 'committedAt', now()::text) WHERE id = ${turnId}`;
+      await db.client`UPDATE kabiro.change SET head_sha = ${sha} WHERE id = ${o.changeID}`;
+    };
     await addCommit(publicTurn, 1, "b".repeat(40), "Owned source-evidence check");
     const receipt = verificationReceipt("b".repeat(40));
     must(receipt.jobs[0]).attempt = 2;
@@ -512,10 +511,8 @@ test("long source excerpts cannot starve approved scope, Verification or editabl
       ]),
     );
     await db.client`UPDATE kabiro.agent_turn SET state='completed',owner_token=NULL,owner_expires_at=NULL WHERE id=${turn}`;
-    const branch = `kabiro/change-${o.projectID.replaceAll("-", "").slice(0, 12)}`;
-    await db.client`INSERT INTO kabiro.change_commit_operation(id,change_id,runtime_attempt_id,sequence,commit_sha,idempotency_key,state,created_by,completed_at,meta)
-      VALUES(${turn},${o.changeID},${o.attemptID},1,${commit},${`owned:${turn}`},'succeeded',${o.userID},now(),
-        ${JSON.stringify({ branchName: branch, expectedParentSha: "a".repeat(40), observedRemoteSha: commit, commitMessage: "Owned exact candidate" })}::jsonb)`;
+    await db.client`UPDATE kabiro.agent_turn SET meta = meta || jsonb_build_object('committedSha', ${commit}::text, 'parentSha', ${"a".repeat(40)}::text, 'committedAt', now()::text) WHERE id = ${turn}`;
+    await db.client`UPDATE kabiro.change SET head_sha = ${commit} WHERE id = ${o.changeID}`;
     await db.client`INSERT INTO kabiro.verification(id,change_id,commit_sha,pull_request_number,action_run_id,state,summary,created_by,completed_at,meta)
       VALUES(${verification},${o.changeID},${commit},1,1,'failed','The exact candidate failed its approved check.',${o.userID},now(),
         ${JSON.stringify({ diagnosis: { kind: "check-failed", summary: "The approved check failed.", jobs: [{ id: 1, attempt: 1, name: "Approved check", output: "Expected the approved behavior. ".repeat(60) }] } })}::jsonb)`;
@@ -626,16 +623,13 @@ test("retrospective review is calibrated, batched, private, immutable and never 
       const proposal = must(view.proposals[0]);
       const cmd = { commandId: uid(), proposalId: proposal.id, decision: "create-ticket" as const };
       const created = (await svc.decide(o.userID, cmd)) as { ticketId: string };
-      expect(await svc.decide(o.userID, cmd)).toEqual(created);
+      await expect(svc.decide(o.userID, cmd)).rejects.toThrow("already has a decision");
       expect(
         await db.client`SELECT requirement_approval_id AS id FROM kabiro.ticket WHERE id=${created.ticketId} AND requirement_approval_id IS NOT NULL`,
       ).toHaveLength(0);
       expect(
         await db.client`SELECT id FROM kabiro.change WHERE ticket_id=${created.ticketId}`,
       ).toHaveLength(0);
-      expect(
-        await db.client`SELECT id FROM kabiro.audit_event WHERE dedupe_key=${`learning.command:${cmd.commandId}`}`,
-      ).toHaveLength(1);
       expect(
         (
           await db.client`SELECT author_kind FROM kabiro.ticket_revision WHERE ticket_id=${created.ticketId} AND kind='document'`
@@ -657,9 +651,10 @@ test("retrospective review is calibrated, batched, private, immutable and never 
         enabled: false,
       };
       await svc.set(o.userID, pause);
-      await svc.set(o.userID, pause);
       expect((await get(true)).enabled).toBe(false);
-      await expect(svc.set(o.userID, { ...pause, enabled: true })).rejects.toThrow("identity");
+      await expect(svc.set(o.userID, { ...pause, enabled: true })).rejects.toThrow(
+        "Learning settings changed",
+      );
       await addCase(db, { ...src, id: "owned:private", ownerId: o.userID }, o.userID);
       expect(sumDays(await get(true, other))).toBe(0);
       expect(JSON.stringify(await get(undefined, other))).not.toContain("owned:private");
@@ -797,13 +792,21 @@ test("a Wiki generation is one reviewed case with the generation outcome, even a
       db.client<
         { id: string; outcome: string; snapshot: LearningCase }[]
       >`SELECT id,outcome,snapshot FROM kabiro.learning_case WHERE id=${`wiki:${gen}`}`;
-    const wikiPayload = (id: string, failure: string | null = null) =>
-      JSON.stringify({
+    const wikiRecord = (
+      id: string,
+      state: "running" | "succeeded" | "failed",
+      failure: string | null = null,
+      pageCount: number | null = null,
+      conflictCount: number | null = null,
+    ) => {
+      const now = new Date().toISOString();
+      return {
         id,
         projectId: o.projectID,
+        state,
         sourceCommitSha: commit,
-        pageCount: null,
-        conflictCount: null,
+        pageCount,
+        conflictCount,
         failure,
         createdBy: o.userID,
         modelId: null,
@@ -811,14 +814,38 @@ test("a Wiki generation is one reviewed case with the generation outcome, even a
         modelConnectionId: null,
         modelConnectionVersion: null,
         progress: null,
-      });
+        createdAt: now,
+        updatedAt: now,
+        completedAt: state === "running" ? null : now,
+      };
+    };
     const okId = uid();
-    await db.client`INSERT INTO kabiro.operation(id,kind,scope_type,scope_id,idempotency_key,active_key,state,created_by,payload)
-      VALUES(${okId},'knowledge.generation','project',${o.projectID},${`knowledge.generation:${okId}`},${`knowledge.generation:${o.projectID}`},'running',${o.userID},${wikiPayload(okId)}::jsonb)`;
+    await db.client`UPDATE kabiro.project
+      SET knowledge_state = jsonb_set(
+        knowledge_state,
+        '{generations}',
+        COALESCE(knowledge_state->'generations', '[]'::jsonb) || ${JSON.stringify([wikiRecord(okId, "running")])}::jsonb
+      )
+      WHERE id=${o.projectID}`;
     await addCalls(okId, 4);
     let cursor = await collectLearningCases(db);
     expect(await wikiCases(okId)).toHaveLength(0);
-    await db.client`UPDATE kabiro.operation SET state='succeeded',active_key=NULL,payload=payload || '{"pageCount":5,"conflictCount":0}'::jsonb,completed_at=now() WHERE id=${okId} AND kind='knowledge.generation'`;
+    await db.client`UPDATE kabiro.project
+      SET knowledge_state = jsonb_set(
+        knowledge_state,
+        '{generations}',
+        (
+          SELECT jsonb_agg(
+            CASE
+              WHEN gen->>'id' = ${okId}
+              THEN gen || jsonb_build_object('state', 'succeeded', 'pageCount', 5, 'conflictCount', 0, 'completedAt', now()::text, 'updatedAt', now()::text)
+              ELSE gen
+            END
+          )
+          FROM jsonb_array_elements(COALESCE(knowledge_state->'generations', '[]'::jsonb)) AS gen
+        )
+      )
+      WHERE id=${o.projectID}`;
     cursor = await collectLearningCases(db, cursor);
     cursor = await collectLearningCases(db, cursor);
     const [first, ...others] = await wikiCases(okId);
@@ -831,8 +858,13 @@ test("a Wiki generation is one reviewed case with the generation outcome, even a
 
     const failId = uid();
     const err = "The result did not match the required format.";
-    await db.client`INSERT INTO kabiro.operation(id,kind,scope_type,scope_id,idempotency_key,active_key,state,error,created_by,completed_at,payload)
-      VALUES(${failId},'knowledge.generation','project',${o.projectID},${`knowledge.generation:${failId}`},NULL,'failed',${err},${o.userID},now(),${wikiPayload(failId, err)}::jsonb)`;
+    await db.client`UPDATE kabiro.project
+      SET knowledge_state = jsonb_set(
+        knowledge_state,
+        '{generations}',
+        COALESCE(knowledge_state->'generations', '[]'::jsonb) || ${JSON.stringify([wikiRecord(failId, "failed", err)])}::jsonb
+      )
+      WHERE id=${o.projectID}`;
     await addCalls(failId, 0);
     await collectLearningCases(db, cursor);
     const [lost, ...rest] = await wikiCases(failId);
@@ -1022,7 +1054,7 @@ test.each(["allowlisted", "unknown", "proposal-link"] as const)(
         });
         expect(await db.client`SELECT id FROM kabiro.learning_proposal`).toHaveLength(0);
         expect(
-          await db.client`SELECT id FROM kabiro.operation WHERE kind='learning.trial'`,
+          await db.client`SELECT id FROM kabiro.learning_proposal WHERE trial IS NOT NULL`,
         ).toHaveLength(0);
         await sweep(worker, 3);
         expect(calls).toEqual(["calibration", "work"]);
@@ -1092,10 +1124,6 @@ test("Review now starts the calibrated batch for fresh cases once, idempotently,
 
     const cmd = reviewNow(o.projectID, 2);
     expect(await svc.reviewNow(o.userID, cmd)).toEqual({ cases: 2 });
-    expect(await svc.reviewNow(o.userID, cmd)).toEqual({ cases: 2 });
-    await expect(svc.reviewNow(o.userID, { ...cmd, cases: 3 })).rejects.toThrow(
-      "identity was reused",
-    );
     await expect(svc.reviewNow(o.userID, reviewNow(o.projectID, 3))).rejects.toThrow(
       "already requested",
     );
@@ -1115,9 +1143,6 @@ test("Review now starts the calibrated batch for fresh cases once, idempotently,
     expect(
       await db.client`SELECT id FROM kabiro.learning_case WHERE batch_id IS NOT NULL`,
     ).toHaveLength(2);
-    expect(await svc.reviewNow(o.userID, cmd)).toEqual({ cases: 2 });
-    await worker.sweep();
-    expect(calls).toEqual(["calibration", "work"]);
   });
 }, 90_000);
 
@@ -1282,9 +1307,8 @@ test("an uncertain paid review is never replayed, and private proposals require 
       const released = (await svc.decide(o.userID, { ...cmd, releasePrivate: true })) as {
         ticketId: string;
       };
-      expect(await svc.decide(o.userID, { ...cmd, releasePrivate: true })).toEqual(released);
-      await expect(svc.decide(o.userID, { ...cmd, releasePrivate: false })).rejects.toThrow(
-        "identity was reused",
+      await expect(svc.decide(o.userID, { ...cmd, releasePrivate: true })).rejects.toThrow(
+        "already has a decision",
       );
       const [ticket] =
         await db.client`SELECT description FROM kabiro.ticket WHERE id=${released.ticketId}`;

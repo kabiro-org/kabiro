@@ -17,6 +17,8 @@ export {
 } from "./hub";
 export { type BrowserExecutionAuthority, createSubstrateBrowsers } from "./substrate-browser";
 export {
+  latestWorkspaceAttemptWhere,
+  liveNativeActorWhere,
   nativeProjectEntryIn,
   substrateRuntimePrincipalIn,
   substrateWorkspaceGrantIn,

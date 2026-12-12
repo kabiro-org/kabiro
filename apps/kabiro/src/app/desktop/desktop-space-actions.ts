@@ -333,7 +333,7 @@ export function createDesktopSpaceActions(dependencies: DesktopSpaceActionDepend
       await openPreviewWithCompanion(currentSpace, target, companion);
       return;
     }
-    if (isIDECurrentlyOpen(currentSpace) && !beside) {
+    if (isIDECurrentlyOpen(currentSpace) && !beside && companion !== null) {
       await openPreviewWithOpenIDE(currentSpace, target);
       return;
     }
@@ -345,12 +345,12 @@ export function createDesktopSpaceActions(dependencies: DesktopSpaceActionDepend
     await runtimeNavigation.openPreviewTarget(target);
   }
 
-  async function openTicketPreview(beside = false) {
+  async function openTicketPreview(beside = false, options?: { solo?: boolean }) {
     const target = await resolveOrStartTicketPreviewTarget();
     if (!target) return;
     const ideCurrentlyOpen =
       windowState.ticketArtifactMode() === "ide" || windowState.secondaryPane() === "ide";
-    if (ideCurrentlyOpen && !beside) {
+    if (ideCurrentlyOpen && !beside && !options?.solo) {
       clearAllSplits();
       windowState.setTicketArtifactMode("split-ide-preview");
       if (windowState.narrowViewport()) windowState.setNarrowSplitPane("secondary");
@@ -413,7 +413,7 @@ export function createDesktopSpaceActions(dependencies: DesktopSpaceActionDepend
     if (next.kind === "orchestrator") {
       ensureThreadSelection(projectID, undefined);
     }
-    if (next.kind === "coding" && next.space === "ide") {
+    if (next.kind === "coding" && (next.space === "ide" || dependencies.canDevelopProject())) {
       focusChatComposer();
       return;
     }

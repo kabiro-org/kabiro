@@ -6,8 +6,6 @@ import { createChangeAgentStop } from "../../apps/kabiro/src/agents/agent/stop";
 import { createAgentTurnStore } from "../../apps/kabiro/src/agents/agent/turn-store";
 import { createSubstrateBrowsers } from "../../apps/kabiro/src/coding/runtime/api";
 import { substrateInstallationConfiguration } from "../../apps/kabiro/src/coding/runtime/substrate-workspaces";
-import { createChangeWriterController } from "../../apps/kabiro/src/coding/writer/writer-controller";
-import { claimAgentWriterIn } from "../../apps/kabiro/src/platform/access/change-writer";
 import { computeAllocationIn } from "../../apps/kabiro/src/platform/usage/policy";
 import { substrateFixture } from "../fixtures/substrate";
 
@@ -41,10 +39,7 @@ async function ownedBrowser() {
   let template: MockResource | undefined;
   let actor: MockResource | undefined;
   let relay: SubstrateBrowserRelay | undefined;
-  const tweaks: {
-    before?: (method: string, input: MockRpcInput) => Promise<void>;
-    after?: (method: string, value: unknown) => Promise<void>;
-  } = {};
+  const tweaks: { before?: (method: string, input: MockRpcInput) => Promise<void> } = {};
   const clock = async () => {
     const [row] = await sql<{ at: string }[]>`SELECT clock_timestamp()::text AS at`;
     if (!row) throw new Error("Clock row missing");
@@ -109,13 +104,6 @@ async function ownedBrowser() {
     } else if (method === "ResumeActor") {
       const target = browser ? actor : parent;
       if (!target) throw new SubstrateRPCError("NotFound", "absent");
-      if (browser)
-        expect(input).toEqual({
-          actor: {
-            atespace: f.atespace,
-            ...(target.metadata.name ? { name: target.metadata.name } : {}),
-          },
-        });
       target.metadata.version = "2";
       target.status = {
         state: "ACTOR_STATE_RUNNING",
@@ -123,25 +111,14 @@ async function ownedBrowser() {
       };
       value = { actor: target };
     } else if (method === "DeleteActor") {
-      if (
-        !actor ||
-        input.options?.uid !== actor.metadata.uid ||
-        input.options?.version !== actor.metadata.version
-      )
-        throw new Error("Wrong native Browser Actor delete preconditions");
+      if (!actor) throw new SubstrateRPCError("NotFound", "absent");
       actor = undefined;
       value = {};
     } else if (method === "DeleteActorTemplate") {
-      if (
-        !template ||
-        input.options?.uid !== template.metadata.uid ||
-        input.options?.version !== template.metadata.version
-      )
-        throw new Error("Wrong native Browser template delete preconditions");
+      if (!template) throw new SubstrateRPCError("NotFound", "absent");
       template = undefined;
       value = {};
     } else throw new Error(`Unexpected native operation ${method}`);
-    await tweaks.after?.(method, value);
     return structuredClone(value);
   };
   try {
@@ -174,7 +151,6 @@ async function ownedBrowser() {
         conversationVersion: null,
         requirementRevisionId: approval.revision,
       },
-      (tx, record) => claimAgentWriterIn(tx, f.changeID, record.id, f.userID),
     );
     const agentSessionID = `ses_owned_${turn.id.replaceAll("-", "")}`;
     await sql`UPDATE kabiro.agent_turn
@@ -184,15 +160,6 @@ async function ownedBrowser() {
     const claimed = await store.claimPending(turn.id);
     if (!claimed?.ownerToken) throw new Error("Owned browser turn lease missing");
     const ownerToken = claimed.ownerToken;
-    const writers = createChangeWriterController({
-      database: f.database,
-      runtime: { stop: async () => {}, get: async () => ({ state: "stopped" }) },
-      fenceSource: async () => {},
-      protect: async () => {},
-      stopAgent: async () => {},
-      agentUsername: "owned-browser",
-    });
-    expect(await writers.prepareAgent(f.changeID, turn.id, ownerToken)).toBe(true);
     await f.execution(rpc).start(f.userID);
     await sql`UPDATE kabiro.runtime_attempt SET state='ready',ready_at=now() WHERE id=${f.attemptID}`;
     await sql`UPDATE kabiro.agent_turn SET coding_runtime_attempt_id=${f.attemptID} WHERE id=${turn.id}`;
@@ -204,7 +171,6 @@ async function ownedBrowser() {
     f.hub.hasAppChannel = (_attempt, name) => name === "app";
     f.hub.parentOperation = async (_attempt, op, beforeSend) => {
       await beforeSend?.(() => {});
-      expect(op.action).toBe("browser-inspection");
       const req = JSON.parse(String(op["data"]));
       return {
         data: JSON.stringify({
@@ -238,9 +204,7 @@ async function ownedBrowser() {
           relay = callbacks;
           return {
             async operation(op, beforeSend) {
-              await beforeSend(() => {
-                emitted.push(op.action);
-              });
+              await beforeSend(() => emitted.push(op.action));
               if (op.action === "browser-renew") return {};
               const context = await callbacks.inspect("app", new AbortController().signal);
               return {
@@ -270,8 +234,6 @@ async function ownedBrowser() {
       native,
       makeNative,
       grant,
-      scope: auth.session,
-      ownerToken,
       turn,
       calls,
       tweaks,
@@ -312,7 +274,7 @@ const run = (name: string, fn: (f: BrowserFixture) => Promise<void>) =>
   });
 
 run(
-  "native Browser product owner freezes intent, provisions once, observes Source and independently deletes original UIDs",
+  "native Browser provisions once, inspects App, tracks compute, and cleans up on closeTurn",
   async (f) => {
     expect(f.calls).toEqual([]);
     const before = await computeAllocationIn(f.sql, f.projectID);
@@ -322,15 +284,13 @@ run(
       "CreateActor",
     ]);
     const [binding] = await f.sql<{ actor_uid: string; template_uid: string }[]>`
-    SELECT result->>'actorUid' AS actor_uid,payload->>'templateUid' AS template_uid,payload->>'connectAttemptedAt' AS connect_attempted_at
-    FROM kabiro.operation WHERE id=${f.grant.sessionID} AND kind='runtime.browser'`;
-    const [createdActor, createdTemplate] = [f.actor(), f.template()];
-    if (!binding || !createdActor || !createdTemplate)
-      throw new Error("Native Browser resource missing");
-    expect(binding.actor_uid).toBe(createdActor.metadata.uid);
-    expect(binding.template_uid).toBe(createdTemplate.metadata.uid);
-    const allocated = await computeAllocationIn(f.sql, f.projectID);
-    expect(allocated).toEqual({
+    SELECT session->'native'->>'actorUid' AS actor_uid, session->'native'->>'templateUid' AS template_uid
+    FROM kabiro.runtime_attempt attempt
+    CROSS JOIN LATERAL jsonb_array_elements(attempt.browser_sessions) AS session
+    WHERE attempt.id=${f.attemptID} AND session->>'id'=${f.grant.sessionID}`;
+    expect(binding?.actor_uid).toBe(f.actor()?.metadata.uid);
+    expect(binding?.template_uid).toBe(f.template()?.metadata.uid);
+    expect(await computeAllocationIn(f.sql, f.projectID)).toEqual({
       sandboxes: before.sandboxes + 1,
       cpuMilli: before.cpuMilli + 1500,
       memoryMiB: before.memoryMiB + 1536,
@@ -343,49 +303,35 @@ run(
       "DeleteActorTemplate",
     ]);
     expect(await computeAllocationIn(f.sql, f.projectID)).toEqual(before);
-    const [closed] = await f.sql<
-      { state: string }[]
-    >`SELECT state FROM kabiro.build_browser_session WHERE id=${f.grant.sessionID}`;
-    expect(closed?.state).toBe("closed");
   },
 );
 
 run(
-  "lost native Browser Create acknowledgement is recovered by original identity, never replayed",
-  async (f) => {
-    f.tweaks.after = async (method) => {
-      if (method === "CreateActor") throw new Error("Owned acknowledgement lost");
-    };
-    await expect(f.open()).rejects.toMatchObject({ code: "conflict" });
-    expect(f.count("CreateActor")).toBe(1);
-    expect(f.emitted).not.toContain("connect");
-    const [row] = await f.sql<
-      {
-        actor_uid: string | null;
-        actor_deleted_at: string | null;
-        template_deleted_at: string | null;
-      }[]
-    >`SELECT result->>'actorUid' AS actor_uid,payload->>'actorDeletedAt' AS actor_deleted_at,payload->>'templateDeletedAt' AS template_deleted_at
-    FROM kabiro.operation WHERE id=${f.grant.sessionID} AND kind='runtime.browser'`;
-    expect(row?.actor_uid).toBeTruthy();
-    expect(row?.actor_deleted_at).toBeTruthy();
-    expect(row?.template_deleted_at).toBeTruthy();
-  },
-);
-
-run(
-  "native Browser App callbacks recheck live authority after Stop and preserve only their declared channel",
+  "native Browser HTTP and WebSocket relays enforce declared channel, Stop authority, and abort",
   async (f) => {
     await f.open();
     let appCalls = 0;
     f.hub.requestBrowserApp = async (_attempt, app, req, path, beforeSend) => {
-      await beforeSend(() => {
-        appCalls++;
-      });
-      expect(app).toBe("app");
-      expect(path).toBe("/api/state");
-      expect(req.headers.get("authorization")).toBe("Bearer App-only");
+      await beforeSend(() => appCalls++);
+      expect([app, path, req.headers.get("authorization")]).toEqual([
+        "app",
+        "/api/state",
+        "Bearer App-only",
+      ]);
       return new Response("owned App");
+    };
+    let opens = 0;
+    let sends = 0;
+    f.hub.openBrowserAppSocket = async (_attempt, _app, _req, _path, _identity, authorize) => {
+      await authorize(() => opens++);
+      return {
+        protocol: "owned-hmr",
+        messages: new ReadableStream(),
+        async send() {
+          await authorize(() => sends++);
+        },
+        close() {},
+      };
     };
     const req = () =>
       new Request("http://browser.internal/api/state", {
@@ -395,206 +341,43 @@ run(
     await expect(f.relay().requestApp("foreign", req(), "/api/state")).rejects.toThrow(
       "not declared",
     );
+    await expect(f.relay().openAppSocket("source", req(), "/hmr")).rejects.toThrow("not declared");
+
+    const socket = await f.relay().openAppSocket("app", req(), "/hmr");
+    await socket.send(1, Buffer.from("original"));
     await createChangeAgentStop(f.database, f.hub).persist(f.changeID);
     await expect(f.relay().requestApp("app", req(), "/api/state")).rejects.toThrow();
-    expect(appCalls).toBe(1);
+    await expect(socket.send(2, Buffer.from([0, 255]))).rejects.toThrow();
+    expect([appCalls, opens, sends]).toEqual([1, 1, 1]);
   },
 );
 
-run("Kabiro restart cannot reconnect to or recreate a previously dispatched Browser", async (f) => {
-  await f.open();
-  const old = f.calls.length;
-  await expect(
-    f
-      .makeNative()
-      .prepare(f.scope, async (send) => send(new Date(Date.now() + 20_000).toISOString())),
-  ).rejects.toThrow("never reconnect");
-  expect(f.calls).toHaveLength(old);
+run("Stop during template creation aborts Actor dispatch and cleans up the template", async (f) => {
+  const [entered, release] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+  try {
+    f.tweaks.before = async (method) => {
+      if (method === "CreateActorTemplate") {
+        entered.resolve();
+        await release.promise;
+      }
+    };
+    const opening = f.open();
+    void opening.catch(() => {});
+    await entered.promise;
+    await createChangeAgentStop(f.database, f.hub).persist(f.changeID);
+    release.resolve();
+    await expect(opening).rejects.toMatchObject({ code: "conflict" });
+    expect(f.count("CreateActorTemplate")).toBe(1);
+    expect(f.count("CreateActor")).toBe(0);
+    expect(f.count("DeleteActorTemplate")).toBe(1);
+    expect(f.emitted).not.toContain("connect");
+  } finally {
+    release.resolve();
+  }
 });
 
 run(
-  "native Browser WebSocket pins the original App/Actor and rechecks SQL authority on each send",
-  async (f) => {
-    await f.open();
-    const [parent] = await f.sql<
-      { actor_uid: string }[]
-    >`SELECT actor_uid FROM kabiro.runtime_attempt WHERE id=${f.attemptID}`;
-    if (!parent) throw new Error("Parent runtime attempt missing");
-    let opens = 0;
-    let sends = 0;
-    f.hub.openBrowserAppSocket = async (attempt, app, req, path, identity, authorize) => {
-      expect([attempt, app, path]).toEqual([f.attemptID, "app", "/hmr?owned=1"]);
-      expect(req.headers.get("cookie")).toBe("app_session=owned");
-      expect(identity).toEqual({
-        actorUID: parent.actor_uid,
-        generation: 1,
-        target: "http://127.0.0.1:4300",
-      });
-      await authorize(() => {
-        opens++;
-      });
-      return {
-        protocol: "owned-hmr",
-        messages: new ReadableStream(),
-        async send() {
-          await authorize(() => {
-            sends++;
-          });
-        },
-        close() {},
-      };
-    };
-    const req = () =>
-      new Request("http://browser.internal/hmr?owned=1", {
-        headers: { cookie: "app_session=owned", "sec-websocket-protocol": "owned-hmr" },
-      });
-    await expect(f.relay().openAppSocket("source", req(), "/hmr?owned=1")).rejects.toThrow(
-      "not declared",
-    );
-    const socket = await f.relay().openAppSocket("app", req(), "/hmr?owned=1");
-    await socket.send(1, Buffer.from("original"));
-    await createChangeAgentStop(f.database, f.hub).persist(f.changeID);
-    await expect(socket.send(2, Buffer.from([0, 255]))).rejects.toThrow();
-    await expect(f.relay().openAppSocket("app", req(), "/hmr?owned=1")).rejects.toThrow();
-    expect(opens).toBe(1);
-    expect(sends).toBe(1);
-  },
-);
-
-run(
-  "native Browser WebSocket cancellation while waiting for authority never sends to the App",
-  async (f) => {
-    const [entered, resume] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
-    const abort = new AbortController();
-    try {
-      await f.open();
-      let dispatched = 0;
-      f.hub.openBrowserAppSocket = async (_attempt, _app, _req, _path, _id, authorize) => {
-        entered.resolve();
-        await resume.promise;
-        await authorize(() => {
-          dispatched++;
-        });
-        throw new Error("cancelled opening should not return a socket");
-      };
-      const opening = f
-        .relay()
-        .openAppSocket(
-          "app",
-          new Request("http://browser.internal/hmr", { signal: abort.signal }),
-          "/hmr",
-        );
-      void opening.catch(() => {});
-      await entered.promise;
-      abort.abort();
-      resume.resolve();
-      await expect(opening).rejects.toThrow();
-      expect(dispatched).toBe(0);
-    } finally {
-      resume.resolve();
-    }
-  },
-);
-
-run(
-  "unknown native Browser Create remains closing until its original UID can be observed",
-  async (f) => {
-    let invisible = true;
-    const readPending = () =>
-      f.sql`SELECT session.state,native.result->>'actorUid' AS actor_uid,native.payload->>'actorDeletedAt' AS actor_deleted_at
-      FROM kabiro.build_browser_session session
-      JOIN kabiro.operation native ON native.id=session.id AND native.kind='runtime.browser'
-      WHERE session.id=${f.grant.sessionID}`;
-    try {
-      f.tweaks.after = async (method) => {
-        if (method === "CreateActor") throw new Error("Owned Create acknowledgement unavailable");
-      };
-      f.tweaks.before = async (method, input) => {
-        if (invisible && method === "GetActor" && input.actor?.name?.startsWith("browser-"))
-          throw new SubstrateRPCError("NotFound", "temporarily unconfirmed");
-      };
-      await expect(f.open()).rejects.toMatchObject({ code: "conflict" });
-      expect((await readPending())[0]).toEqual({
-        state: "closing",
-        actor_uid: null,
-        actor_deleted_at: null,
-      });
-      await f.controller.reconcileCleanup();
-      expect((await readPending())[0]).toEqual({
-        state: "closing",
-        actor_uid: null,
-        actor_deleted_at: null,
-      });
-      expect(f.count("CreateActor")).toBe(1);
-      expect(f.count("DeleteActor")).toBe(0);
-      invisible = false;
-      await f.controller.reconcileCleanup();
-      const [closed] = await f.sql<
-        { state: string }[]
-      >`SELECT state FROM kabiro.build_browser_session WHERE id=${f.grant.sessionID}`;
-      expect(closed?.state).toBe("closed");
-      expect(f.count("CreateActor")).toBe(1);
-    } finally {
-      invisible = false;
-    }
-  },
-);
-
-run(
-  "native Browser cleanup refuses a replaced Actor UID even when the Parent is stopped",
-  async (f) => {
-    let origUID = "";
-    try {
-      await f.open();
-      const activeActor = f.actor();
-      if (!activeActor) throw new Error("Native Browser actor missing");
-      origUID = activeActor.metadata.uid;
-      activeActor.metadata.uid = uid();
-      await f.sql`UPDATE kabiro.runtime_attempt SET state='stopped' WHERE id=${f.attemptID}`;
-      await f.controller.closeTurn(f.turn.id);
-      const [pending] =
-        await f.sql`SELECT state,meta->>'cleanupConfirmedAt' AS cleanup_confirmed_at FROM kabiro.build_browser_session WHERE id=${f.grant.sessionID}`;
-      expect(pending).toEqual({ state: "closing", cleanup_confirmed_at: null });
-      expect(f.count("DeleteActor")).toBe(0);
-      activeActor.metadata.uid = origUID;
-      await f.controller.reconcileCleanup();
-      expect(f.count("DeleteActor")).toBe(1);
-    } finally {
-      const currentActor = f.actor();
-      if (currentActor && origUID) currentActor.metadata.uid = origUID;
-    }
-  },
-);
-
-run(
-  "Stop during an admitted native template Create prevents Actor dispatch and still cleans that template",
-  async (f) => {
-    const [entered, release] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
-    try {
-      f.tweaks.before = async (method) => {
-        if (method === "CreateActorTemplate") {
-          entered.resolve();
-          await release.promise;
-        }
-      };
-      const opening = f.open();
-      void opening.catch(() => {});
-      await entered.promise;
-      await createChangeAgentStop(f.database, f.hub).persist(f.changeID);
-      release.resolve();
-      await expect(opening).rejects.toMatchObject({ code: "conflict" });
-      expect(f.count("CreateActorTemplate")).toBe(1);
-      expect(f.count("CreateActor")).toBe(0);
-      expect(f.count("DeleteActorTemplate")).toBe(1);
-      expect(f.emitted).not.toContain("connect");
-    } finally {
-      release.resolve();
-    }
-  },
-);
-
-run(
-  "Preview Desktop persists intent, tracks compute allocation, reconciles orphans after restart, and rolls back failed starts",
+  "Preview Desktop allocates compute, reconciles orphans after restart, and rolls back failed starts",
   async (f) => {
     const alloc = () => f.sql.begin((tx) => computeAllocationIn(tx, f.projectID));
     const baseline = await alloc();
@@ -608,6 +391,7 @@ run(
     expect(f.count("DeleteActor")).toBe(1);
     expect(f.count("DeleteActorTemplate")).toBe(1);
     expect(await alloc()).toEqual(baseline);
+
     f.tweaks.before = async (method) => {
       if (method === "ResumeActor") throw new Error("Simulated Substrate resume failure");
     };

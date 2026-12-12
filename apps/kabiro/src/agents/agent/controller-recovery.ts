@@ -16,6 +16,7 @@ import { agentTurn, change as changeTable } from "#db/schema";
 import { nativeLifecycleWindowMS } from "#domain/runtime";
 import type { RuntimeHub } from "../../coding/runtime/api";
 import { CommandError } from "../../shared/command-error";
+import { createAgentCandidates } from "./candidate-agent";
 import {
   type AgentActivity,
   type AgentAdmission,
@@ -25,7 +26,6 @@ import {
   type AgentStop,
   type AgentTurnStore,
   type AgentUsageJournal,
-  type AgentWriters,
   confirmNativeSession,
   type Database,
   type ExecuteTurn,
@@ -61,7 +61,6 @@ type ExternalTurnRecoveryDeps = {
   database: Database;
   hub: RuntimeHub;
   browser: AgentBrowser | undefined;
-  writers: AgentWriters | undefined;
   turns: AgentTurnStore;
   admission: AgentAdmission;
   usageJournal: AgentUsageJournal;
@@ -77,7 +76,6 @@ function createExternalTurnRecovery(deps: ExternalTurnRecoveryDeps) {
     database,
     hub,
     browser,
-    writers,
     turns,
     admission,
     usageJournal,
@@ -401,13 +399,6 @@ function createExternalTurnRecovery(deps: ExternalTurnRecoveryDeps) {
       const changeID = owned.command.changeId;
       const intent = await admission.intent(turnID);
       stopRenewal = startExecutionRenewal(activity, renewExecution, turnID, ownerToken);
-      if (!writers)
-        throw new CommandError("unavailable", "Change writer enforcement is not configured");
-      if (!(await writers.prepareAgent(changeID, turnID)))
-        throw new CommandError(
-          "conflict",
-          "Previous Workspace commands have not stopped during execution recovery",
-        );
       await runRecoveryLoop({ owned, changeID, turnID, ownerToken, intent });
     } catch (cause) {
       if (!activity.isClosed() && owned?.ownerToken && "changeId" in owned.command) {
@@ -512,12 +503,11 @@ type AgentRecoveryDeps = {
   hub: RuntimeHub;
   runtime: RuntimeController;
   browser: AgentBrowser | undefined;
-  writers: AgentWriters | undefined;
   turns: AgentTurnStore;
   admission: AgentAdmission;
   usageJournal: AgentUsageJournal;
   archives: AgentSessionArchives;
-  candidates: AgentCandidates;
+  candidates?: AgentCandidates;
   activity: AgentActivity;
   renewExecution: RenewExecution;
   reconcileStop: ReconcileStop;
@@ -566,7 +556,8 @@ async function reconcileFailedSessionProjections(database: Database): Promise<vo
 }
 
 export function createAgentRecovery(deps: AgentRecoveryDeps) {
-  const { database, archives, candidates, activity, reconcileStop, execute } = deps;
+  const { database, hub, archives, activity, reconcileStop, execute } = deps;
+  const candidates = deps.candidates ?? createAgentCandidates(database, hub, activity.isClosed);
   const recoverExternal = createExternalTurnRecovery(deps);
 
   const listTurnsByState = (
@@ -582,11 +573,27 @@ export function createAgentRecovery(deps: AgentRecoveryDeps) {
     if (activity.isClosed()) return;
     activity.run(archives.savePending());
     await reconcileFailedSessionProjections(database);
-    for (const operation of await candidates.pending())
-      activity.run(candidates.reconcile(operation.id, true));
     for (const turn of await listTurnsByState(["dispatching", "running", "uncertain"]))
       activity.run(recoverExternal(turn.id));
     for (const turn of await listTurnsByState(["pending"])) activity.run(execute(turn.id));
+    const uncommitted = await database.db
+      .select({ id: agentTurn.id })
+      .from(changeTable)
+      .innerJoin(agentTurn, eq(agentTurn.id, changeTable.sessionActiveTurnId))
+      .where(
+        and(
+          inArray(changeTable.state, ["starting", "active"]),
+          eq(changeTable.sessionState, "waiting"),
+          not(changeTable.sessionStopPending),
+          eq(agentTurn.changeId, changeTable.id),
+          eq(agentTurn.state, "completed"),
+          expression`(${agentTurn.authority}->'review') IS NULL`,
+          expression`(${agentTurn.meta}->>'committedSha') IS NULL`,
+          expression`(${agentTurn.meta}->>'emptyCommitSummary') IS NULL`,
+        ),
+      )
+      .orderBy(asc(agentTurn.createdAt));
+    for (const turn of uncommitted) activity.run(candidates.commitTurn(turn.id));
     const stopped = await database.db
       .select({ changeID: changeTable.id })
       .from(changeTable)
@@ -595,24 +602,21 @@ export function createAgentRecovery(deps: AgentRecoveryDeps) {
   }
 
   // Startup runs before the Connector listener exists. Readiness resumes
-  // recorded commits and Stop only, never an inference request or new runtime.
+  // recorded Stop only, never an inference request or new runtime.
   function recoverRuntimeWork(attemptID: string) {
     activity.run(archives.savePending());
-    const work = Promise.all([
-      candidates.recoverRuntime(attemptID),
-      (async () => {
-        const stopped = await database.db
-          .select({ changeID: changeTable.id })
-          .from(changeTable)
-          .where(
-            and(
-              eq(changeTable.sessionRuntimeAttemptId, attemptID),
-              eq(changeTable.sessionStopPending, true),
-            ),
-          );
-        await Promise.all(stopped.map((session) => reconcileStop(session.changeID, true)));
-      })(),
-    ]).then(() => {});
+    const work = (async () => {
+      const stopped = await database.db
+        .select({ changeID: changeTable.id })
+        .from(changeTable)
+        .where(
+          and(
+            eq(changeTable.sessionRuntimeAttemptId, attemptID),
+            eq(changeTable.sessionStopPending, true),
+          ),
+        );
+      await Promise.all(stopped.map((session) => reconcileStop(session.changeID, true)));
+    })();
     activity.run(work);
     return work;
   }
@@ -652,15 +656,7 @@ export function createAgentRecovery(deps: AgentRecoveryDeps) {
           SELECT 1 FROM kabiro.change change
           JOIN kabiro.runtime_attempt prepared ON prepared.id=change.runtime_attempt_id
             AND prepared.change_id=change.id AND prepared.project_id=change.project_id
-          WHERE change.id=turn.change_id AND (change.meta->>'writerTurnId')::uuid=turn.id
-            AND change.writer_state='agent' AND NOT COALESCE((change.meta->>'writerFenceRequired')::boolean, false) AND prepared.state='ready'
-        ))
-        OR (turn.coding_runtime_attempt_id IS NULL AND EXISTS(
-          SELECT 1 FROM kabiro.change change
-          JOIN kabiro.runtime_attempt previous ON previous.id=change.writer_fence_attempt_id
-          WHERE change.id=turn.change_id AND (change.meta->>'writerTurnId')::uuid=turn.id
-            AND change.writer_state='agent-preparing' AND COALESCE((change.meta->>'writerFenceRequired')::boolean, false)
-            AND (previous.state='stopped' OR (previous.state='paused'))
+          WHERE change.id=turn.change_id AND prepared.state IN ('ready','paused','stopped')
         )))
         AND (turn.owner_token IS NULL OR turn.owner_expires_at<=clock_timestamp())
       ORDER BY turn.created_at LIMIT 16`;

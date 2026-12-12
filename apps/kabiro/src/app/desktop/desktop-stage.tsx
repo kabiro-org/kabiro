@@ -73,16 +73,23 @@ export function DesktopStage() {
     const onDragStart = (event: DragEvent) => {
       if (isDockDrag(event)) setDockDragActive(true);
     };
+    const onPointerRecover = (event: PointerEvent) => {
+      if ((dockDragActive() || dropSide()) && event.buttons === 0) resetDrag();
+    };
     window.addEventListener("dragstart", onDragStart, true);
     window.addEventListener("dragend", resetDrag, true);
     window.addEventListener("drop", resetDrag, false);
     window.addEventListener("blur", resetDrag);
+    window.addEventListener("pointerdown", resetDrag, true);
+    window.addEventListener("pointermove", onPointerRecover, true);
     return () => {
       clearDragLeaveTimer();
       window.removeEventListener("dragstart", onDragStart, true);
       window.removeEventListener("dragend", resetDrag, true);
       window.removeEventListener("drop", resetDrag, false);
       window.removeEventListener("blur", resetDrag);
+      window.removeEventListener("pointerdown", resetDrag, true);
+      window.removeEventListener("pointermove", onPointerRecover, true);
     };
   });
 
@@ -151,11 +158,12 @@ export function DesktopStage() {
     }
     if (slot === "ide") {
       if (space() === "ticket" && hasTicketIDE()) void doc.openTicketIDE(false);
-      else doc.openIDESpace(false);
+      else doc.openIDESpace(false, null);
       return;
     }
-    if (space() === "ticket" && hasTicketPreview()) void doc.openTicketPreview(false);
-    else doc.openPreviewSpace(false);
+    if (space() === "ticket" && hasTicketPreview())
+      void doc.openTicketPreview(false, { solo: true });
+    else doc.openPreviewSpace(false, null);
   }
 
   function expandPane(slot: SplitPaneSlot) {
@@ -285,6 +293,7 @@ export function DesktopStage() {
     dragLeaveTimer = setTimeout(() => {
       dragLeaveTimer = undefined;
       setDropSide(null);
+      setDockDragActive(false);
     }, DRAG_LEAVE_GRACE_MS);
   }
 
@@ -552,7 +561,9 @@ export function DesktopStage() {
           </Show>
 
           <div class="workspace-view-body" id="workspace-view-panel" tabindex="-1">
-            <DocumentWindowPanels />
+            <DocumentWindowPanels
+              onCloseWindow={layout().split ? undefined : () => closePane("document")}
+            />
             <For
               each={doc.workspaceTabs().filter((tab) => tab.view === "settings")}
               keyed={(tab) => tab.id}

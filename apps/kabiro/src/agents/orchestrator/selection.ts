@@ -27,7 +27,19 @@ export function createConversationSelection(
   );
   const selected = () => selections()[scope()];
   const key = () => `assistant:${scope()}:${selected() ?? "original"}`;
-  const [readyKey, setReadyKey] = createSignal<string>();
+  const [readyKey, setReadyKeySignal] = createSignal<string>();
+  const [readyKeys, setReadyKeys] = createSignal<ReadonlySet<string>>(new Set());
+  function setReadyKey(next: string | undefined) {
+    setReadyKeySignal(next);
+    if (!next) return;
+    setReadyKeys((previous) => {
+      if (previous.has(next)) return previous;
+      const updated = new Set(previous);
+      updated.add(next);
+      return updated;
+    });
+  }
+  const isReady = (targetKey = key()) => readyKeys().has(targetKey);
   createEffect(selections, (value) => {
     try {
       sessionStorage.setItem(`chat-contexts:${userID}`, JSON.stringify(value));
@@ -41,6 +53,7 @@ export function createConversationSelection(
     key,
     readyKey,
     setReadyKey,
+    isReady,
     setSelections,
   };
 }

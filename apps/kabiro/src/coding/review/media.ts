@@ -4,7 +4,6 @@ import {
   eq,
   exists,
   sql as expression,
-  gt,
   inArray,
   isNotNull,
   isNull,
@@ -16,8 +15,6 @@ import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import {
-  agentTurn,
-  buildBrowserSession,
   candidateReview,
   change,
   installationSetting,
@@ -316,19 +313,19 @@ export function createReviewMedia(
       const id = z.uuid().parse(uploadID).toLowerCase();
       const sha = createHash("sha256").update(data).digest("hex");
       let page: string | undefined;
+      const previousSelect = {
+        changeID: reviewMedia.changeId,
+        author: reviewMedia.createdBy,
+        kind: reviewMedia.kind,
+        context: expression<Record<string, unknown>>`${reviewMedia.sourceContext}`,
+        sha: reviewMedia.sha256,
+        state: reviewMedia.state,
+      };
       await database.client.begin(async (sql) => {
         await reviewChangeIn(sql, changeID, userID, true);
-        await sql`SELECT pg_advisory_xact_lock(hashtextextended(${`review-media:${id}`}, 0))`;
         const db = drizzleTransaction(sql);
         const [previous] = await db
-          .select({
-            changeID: reviewMedia.changeId,
-            author: reviewMedia.createdBy,
-            kind: reviewMedia.kind,
-            context: expression<Record<string, unknown>>`${reviewMedia.sourceContext}`,
-            sha: reviewMedia.sha256,
-            state: reviewMedia.state,
-          })
+          .select(previousSelect)
           .from(reviewMedia)
           .where(eq(reviewMedia.id, id));
         if (previous) {
@@ -349,18 +346,30 @@ export function createReviewMedia(
               }
             : {}),
         };
-        await db.insert(reviewMedia).values({
-          id,
-          changeId: changeID,
-          createdBy: userID,
-          kind: "still",
-          commitSha: origin.commitSHA,
-          runtimeAttemptId: origin.attemptID,
-          sourceContext,
-          sha256: sha,
-          byteLength: data.byteLength,
-          state: "intended",
-        });
+        const [inserted] = await db
+          .insert(reviewMedia)
+          .values({
+            id,
+            changeId: changeID,
+            createdBy: userID,
+            kind: "still",
+            commitSha: origin.commitSHA,
+            runtimeAttemptId: origin.attemptID,
+            sourceContext,
+            sha256: sha,
+            byteLength: data.byteLength,
+            state: "intended",
+          })
+          .onConflictDoNothing()
+          .returning({ id: reviewMedia.id });
+        if (!inserted) {
+          const [raced] = await db
+            .select(previousSelect)
+            .from(reviewMedia)
+            .where(eq(reviewMedia.id, id));
+          if (!raced) throw new CommandError("conflict", "Frame upload identity changed input");
+          page = assertMatchingPreviousStill({ previous: raced, changeID, userID, sha, input });
+        }
       });
       const proof = await stage(id, data);
       await database.client.begin(async (sql) => {
@@ -543,20 +552,18 @@ export function createReviewMedia(
           and(
             eq(reviewMedia.kind, "recording"),
             inArray(reviewMedia.state, ["intended", "recording"]),
-            notExists(
-              db
-                .select({ id: buildBrowserSession.id })
-                .from(buildBrowserSession)
-                .innerJoin(agentTurn, eq(agentTurn.id, buildBrowserSession.turnId))
-                .where(
-                  and(
-                    eq(buildBrowserSession.id, reviewMedia.browserSessionId),
-                    inArray(buildBrowserSession.state, ["intended", "active"]),
-                    inArray(agentTurn.state, ["dispatching", "running"]),
-                    gt(agentTurn.ownerExpiresAt, expression`now()`),
-                  ),
-                ),
-            ),
+            expression`NOT EXISTS (
+              SELECT 1
+              FROM kabiro.runtime_attempt attempt
+              CROSS JOIN LATERAL jsonb_array_elements(attempt.browser_sessions) AS session
+              JOIN kabiro.agent_turn turn ON turn.id = (session->>'turnId')::uuid
+              WHERE (${reviewMedia.runtimeAttemptId} IS NULL OR attempt.id = ${reviewMedia.runtimeAttemptId})
+                AND ${reviewMedia.browserSessionId} IS NOT NULL
+                AND (session->>'id')::uuid = ${reviewMedia.browserSessionId}
+                AND (session->>'state') IN ('intended', 'active')
+                AND turn.state IN ('dispatching', 'running')
+                AND turn.owner_expires_at > now()
+            )`,
           ),
         );
       const deleted = await db

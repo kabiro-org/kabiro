@@ -199,12 +199,12 @@ async function isolatedFixture() {
           SELECT attempt.meta->>'createAttemptedAt' AS attempted_at,attempt.workspace_id,attempt.change_id,attempt.verification_id,
             attempt.isolated_kind::text=isolated.kind AS exact_kind,
             CASE WHEN isolated.kind='publication' THEN EXISTS(
-              SELECT 1 FROM kabiro.operation WHERE id=isolated.owner_id AND kind='releases.attempt'
-                AND payload->>'runtimeAttemptId'=attempt.id::text)
+              SELECT 1 FROM kabiro.project_release WHERE attempt->>'id'=isolated.owner_id::text
+                AND attempt->>'runtimeAttemptId'=attempt.id::text)
             WHEN attempt.meta#>>'{bindingIntent,promotionID}' IS NOT NULL THEN EXISTS(
-              SELECT 1 FROM kabiro.staging_promotion
-              WHERE id=(attempt.meta#>>'{bindingIntent,promotionID}')::uuid
-                AND replacement_runtime_attempt_id=attempt.id AND state='starting')
+              SELECT 1 FROM kabiro.change, jsonb_array_elements(staging_promotions) AS el
+              WHERE el->>'id'=(attempt.meta#>>'{bindingIntent,promotionID}')
+                AND el->>'replacementRuntimeAttemptId'=attempt.id::text AND el->>'state'='starting')
             ELSE EXISTS(SELECT 1 FROM kabiro.project
               WHERE id=attempt.project_id AND (staging_preview->>'runtimeAttemptId')::uuid=attempt.id) END AS linked
           FROM kabiro.runtime_attempt attempt
@@ -358,7 +358,11 @@ async function withIsolated<T>(fn: (owned: IsolatedFixture) => Promise<T>) {
 }
 
 const rpcFacts = (owned: IsolatedFixture, attemptID: string) =>
-  owned.sql`SELECT * FROM kabiro.operation WHERE kind='runtime.actor_rpc' AND scope_type='runtime_attempt' AND scope_id=${attemptID}`;
+  owned.sql`SELECT id AS scope_id, v->>'state' AS state, NULLIF(v->'outcome', 'null'::jsonb) AS result,
+    v->>'completedAt' AS completed_at, v AS payload
+    FROM kabiro.runtime_attempt, jsonb_each(COALESCE(meta->'actorRpcs', '{}'::jsonb)) AS rpc(k, v)
+    WHERE id=${attemptID}
+    ORDER BY v->>'action', v->>'originKey'`;
 
 const provisions = (owned: IsolatedFixture, attemptID: string) =>
   owned.sql`SELECT * FROM kabiro.substrate_provision WHERE runtime_attempt_id=${attemptID}`;
@@ -591,7 +595,10 @@ test.each([
       const binding = () =>
         sql`SELECT atespace,meta->>'actorName' AS actor,NULLIF(meta->'bindingIntent', 'null'::jsonb) AS intent,actor_uid,meta->>'createAttemptedAt' AS attempted_at,COALESCE((meta->>'createRejected')::boolean, false) AS rejected,delete_intended_at,deleted_at,observation,NULLIF(meta->'checkpoint', 'null'::jsonb) AS checkpoint FROM kabiro.runtime_attempt WHERE id=${attemptID}`;
       const facts = () =>
-        sql`SELECT * FROM kabiro.operation WHERE kind='runtime.actor_rpc' AND scope_type='runtime_attempt' AND scope_id=${attemptID} ORDER BY payload->>'action',payload->>'originKey'`;
+        sql`SELECT id AS scope_id, v->>'state' AS state, NULLIF(v->'outcome', 'null'::jsonb) AS result,
+          v->>'completedAt' AS completed_at, v AS payload
+          FROM kabiro.runtime_attempt, jsonb_each(COALESCE(meta->'actorRpcs', '{}'::jsonb)) AS rpc(k, v)
+          WHERE id=${attemptID} ORDER BY v->>'action', v->>'originKey'`;
       const source = () => sql.begin((tx) => substrateIsolatedSourceIn(tx, attemptID));
       const mutations = () => owned.calls.filter((m) => !m.startsWith("Get"));
       try {
@@ -620,7 +627,6 @@ test.each([
           result: null,
           completed_at: null,
           payload: {
-            runtimeAttemptId: attemptID,
             action: "resume",
             originKey: "initial",
             actorUid: originalActor.metadata.uid,
@@ -674,9 +680,10 @@ test.each([
             expect(await source()).toBe(`file://${owned.repo}`);
           }
           expect(
-            await sql`SELECT payload->>'originKey' AS origin_key FROM kabiro.operation
-              WHERE kind='runtime.actor_rpc' AND scope_type='runtime_attempt' AND scope_id=${attemptID}
-                AND payload->>'action'='resume' AND payload->>'originKey'=${checkpoint.uuid}`,
+            await sql`SELECT v->>'originKey' AS origin_key
+              FROM kabiro.runtime_attempt, jsonb_each(COALESCE(meta->'actorRpcs', '{}'::jsonb)) AS rpc(k, v)
+              WHERE id=${attemptID}
+                AND v->>'action'='resume' AND v->>'originKey'=${checkpoint.uuid}`,
           ).toHaveLength(0);
         }
         const attemptBefore = await sql`SELECT * FROM kabiro.runtime_attempt WHERE id=${attemptID}`;
@@ -818,17 +825,15 @@ test(
         },
         async () => {
           await sql`UPDATE kabiro.project SET repository_url=${repository} WHERE id=${f.projectID}`;
-          await sql`INSERT INTO kabiro.project_release(id,project_id,command_id,version,commit_sha,notes,state,created_by)
-          VALUES(${releaseID},${f.projectID},${uid()},'1.2.3',${revision},'Owned controller fixture','running',${f.userID})`;
           const publicationCommandID = uid();
-          await sql`INSERT INTO kabiro.operation(id,kind,scope_type,scope_id,idempotency_key,active_key,state,payload,created_by)
-          VALUES(${publicationID},'releases.attempt','project_release',${releaseID},${`releases.attempt:${publicationCommandID}`},
-            ${`releases.attempt.ordinal:${releaseID}:1`},'running',
+          await sql`INSERT INTO kabiro.project_release(id,project_id,command_id,version,commit_sha,notes,state,attempt,created_by)
+          VALUES(${releaseID},${f.projectID},${uid()},'1.2.3',${revision},'Owned controller fixture','running',
             ${JSON.stringify({
               id: publicationID,
               releaseId: releaseID,
               commandId: publicationCommandID,
               ordinal: 1,
+              state: "running",
               dispatchIntendedAt: new Date().toISOString(),
               runId: 1,
               runnerId: null,
@@ -837,6 +842,8 @@ test(
               jobHandle: "owned-original-publication-job",
               runtimeAttemptId: null,
               cleanedAt: null,
+              completedAt: null,
+              updatedAt: new Date().toISOString(),
             })}::jsonb,${f.userID})`;
           const runtime = owned.controller();
           await expect(runtime.startPublication(publicationID, uid())).rejects.toThrow();
@@ -893,7 +900,7 @@ test(
           });
           expect((await expired.startPublication(publicationID, f.userID))?.id).toBe(attemptID);
           expect(owned.counts().resumes).toBe(1);
-          await sql`UPDATE kabiro.operation SET state='succeeded', updated_at=now() WHERE id=${publicationID} AND kind='releases.attempt'`;
+          await sql`UPDATE kabiro.project_release SET attempt = attempt || '{"state":"succeeded"}'::jsonb WHERE attempt->>'id'=${publicationID}`;
           await expect(
             sql.begin((tx) => substrateIsolatedSourceIn(tx, attemptID)),
           ).rejects.toThrow();
@@ -926,21 +933,59 @@ test.each(["missing", "pending", "passed", "capacity-refused", "unknown-resume"]
             ${reviewState === "passed" ? '{"verdict":"passed"}' : null}::jsonb,
             CASE WHEN ${reviewState === "passed"} THEN now() ELSE NULL END)`;
       }
-      await sql`INSERT INTO kabiro.delivery_approval(id,change_id,verification_id,commit_sha,approved_by,candidate_review_id)
-        VALUES(${approvalID},${f.changeID},${verificationID},${owned.revision},${f.userID},${reviewState === "missing" ? null : reviewID})`;
-      await sql`INSERT INTO kabiro.operation(
-        id,kind,scope_type,scope_id,idempotency_key,active_key,state,payload,result,created_by,completed_at)
-        VALUES(${uid()},'delivery.merge','change',${f.changeID},${`delivery.merge:owned-merge:${promotionID}`},NULL,'succeeded',
-          jsonb_build_object(
-            'changeId',${f.changeID}::text,'commitSha',${owned.revision}::text,'baseSha',${"a".repeat(40)}::text,
-            'pullRequestNumber',1,'approvalId',${approvalID}::text,'deliveryPolicyId',NULL::text
-          ),
-          jsonb_build_object('mergeSha',${owned.revision}::text),${f.userID},now())`;
-      await sql`INSERT INTO kabiro.staging_promotion(
-        id,change_id,project_id,ordinal,commit_sha,previous_runtime_attempt_id,replacement_runtime_attempt_id,
-        supersedes_id,retry_command_id,state,active_key,idempotency_key,created_by)
-        VALUES(${promotionID},${f.changeID},${f.projectID},1,${owned.revision},${original.id},NULL,
-          NULL,NULL,'pending',${`delivery.promotion:${f.projectID}`},${`delivery.promotion:${f.changeID}:1`},${f.userID})`;
+      await sql`UPDATE kabiro.change
+        SET delivery_approvals = delivery_approvals || ${JSON.stringify([
+          {
+            id: approvalID,
+            verificationId: verificationID,
+            commitSha: owned.revision,
+            approvedBy: f.userID,
+            approvedAt: new Date().toISOString(),
+            candidateReviewId: reviewState === "missing" ? null : reviewID,
+            monitoringIncidentId: null,
+            monitoringPolicyId: null,
+          },
+        ])}::jsonb,
+          meta = meta || jsonb_build_object(
+            'merge',
+            jsonb_build_object(
+              'id', ${uid()}::text,
+              'state', 'succeeded',
+              'approvalId', ${approvalID}::text,
+              'commitSha', ${owned.revision}::text,
+              'baseSha', ${"a".repeat(40)}::text,
+              'pullRequestNumber', 1,
+              'mergeSha', ${owned.revision}::text,
+              'error', NULL::text,
+              'createdBy', ${f.userID}::text,
+              'createdAt', now()::text,
+              'updatedAt', now()::text,
+              'completedAt', now()::text
+            )
+          )
+        WHERE id=${f.changeID}`;
+      const now = new Date().toISOString();
+      await sql`UPDATE kabiro.change
+        SET staging_promotions = staging_promotions || ${JSON.stringify([
+          {
+            id: promotionID,
+            ordinal: 1,
+            commitSha: owned.revision,
+            previousRuntimeAttemptId: original.id,
+            replacementRuntimeAttemptId: null,
+            supersedesId: null,
+            retryCommandId: null,
+            state: "pending",
+            lastError: null,
+            activeKey: `delivery.promotion:${f.projectID}`,
+            idempotencyKey: `delivery.promotion:${f.changeID}:1`,
+            createdBy: f.userID,
+            requestedAt: now,
+            updatedAt: now,
+            completedAt: null,
+          },
+        ])}::jsonb
+        WHERE id=${f.changeID}`;
       const before = owned.creates.get("Actor");
       if (reviewState !== "passed") {
         await expect(runtime.startStagingReplacement(promotionID, f.userID)).rejects.toThrow(
@@ -989,7 +1034,10 @@ test.each(["missing", "pending", "passed", "capacity-refused", "unknown-resume"]
         });
         await promote(change, { owner: "owned", name: "staging" });
         const [promotion] = await sql`
-          SELECT state,last_error,replacement_runtime_attempt_id FROM kabiro.staging_promotion WHERE id=${promotionID}`;
+          SELECT el->>'state' AS state, el->>'lastError' AS last_error,
+            el->>'replacementRuntimeAttemptId' AS replacement_runtime_attempt_id
+          FROM kabiro.change, jsonb_array_elements(staging_promotions) AS el
+          WHERE el->>'id'=${promotionID}`;
         expect(promotion).toEqual({
           state: scenario === "capacity-refused" ? "failed" : "starting",
           last_error:
@@ -1017,7 +1065,7 @@ test.each(["missing", "pending", "passed", "capacity-refused", "unknown-resume"]
         await expect(retry()).rejects.toThrow("cleanup are confirmed");
         if (scenario === "capacity-refused") {
           const merge = await sql`
-            SELECT * FROM kabiro.operation WHERE kind='delivery.merge' AND scope_type='change' AND scope_id=${f.changeID}`;
+            SELECT meta->'merge' AS merge FROM kabiro.change WHERE id=${f.changeID}`;
           expect((await runtime.stop(replacementID))?.state).toBe("stopped");
           owned.allowResume();
           expect(await retry()).toBe(true);
@@ -1030,7 +1078,7 @@ test.each(["missing", "pending", "passed", "capacity-refused", "unknown-resume"]
           expect(await rpcFacts(owned, replacementID)).toEqual(facts);
           expect(await provisions(owned, replacementID)).toEqual(intent);
           expect(
-            await sql`SELECT * FROM kabiro.operation WHERE kind='delivery.merge' AND scope_type='change' AND scope_id=${f.changeID}`,
+            await sql`SELECT meta->'merge' AS merge FROM kabiro.change WHERE id=${f.changeID}`,
           ).toEqual(merge);
         }
         return;
@@ -1050,9 +1098,9 @@ test.each(["missing", "pending", "passed", "capacity-refused", "unknown-resume"]
       await promote(change, { owner: "owned", name: "staging" });
       expect(await previewAttemptID(owned)).toBe(replacement.id);
       expect(
-        (await sql`SELECT state FROM kabiro.staging_promotion WHERE id=${promotionID}`)[0]?.[
-          "state"
-        ],
+        (
+          await sql`SELECT el->>'state' AS state FROM kabiro.change, jsonb_array_elements(staging_promotions) AS el WHERE el->>'id'=${promotionID}`
+        )[0]?.["state"],
       ).toBe("succeeded");
       expect(
         (await sql`SELECT state FROM kabiro.change WHERE id=${f.changeID}`)[0]?.["state"],

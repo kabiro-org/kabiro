@@ -6,7 +6,6 @@ import type { createAgentController } from "../../agents/agent/controller";
 import type { createBroadcastPhraser } from "../../agents/conversations/api";
 import type { createChangeController } from "../../coding/change/controller";
 import type { createDeliveryController } from "../../coding/delivery/controller";
-import type { createChangeWriterController } from "../../coding/writer/writer-controller";
 import {
   createExternalKabiroMCP,
   type ExternalMCPDeployTargetsPort,
@@ -98,11 +97,9 @@ export async function wireMonitoring({
 export function wireIntegrationSurfaces({
   config,
   database,
-  runtimeSecret,
   platform,
   runtime,
   projectService,
-  changeWriters,
   studio,
   topology,
   deployTargets,
@@ -112,11 +109,9 @@ export function wireIntegrationSurfaces({
 }: {
   config: ServerConfig;
   database: Database;
-  runtimeSecret: string;
   platform: PlatformSubsystem;
   runtime: RuntimeSubsystem;
   projectService: ReturnType<typeof createProjectService>;
-  changeWriters: ReturnType<typeof createChangeWriterController>;
   studio?: ExternalMCPStudioPort | undefined;
   topology?: ExternalMCPTopologyPort | undefined;
   deployTargets?: ExternalMCPDeployTargetsPort | undefined;
@@ -157,7 +152,6 @@ export function wireIntegrationSurfaces({
     workspaceSubmission: runtime.workspaceSubmission,
     runtimeHub: runtime.runtimeHub,
     projects: projectService,
-    writers: changeWriters,
     ...(studio ? { studio } : {}),
     ...(topology ? { topology } : {}),
     ...(deployTargets ? { deployTargets } : {}),
@@ -171,7 +165,6 @@ export function wireIntegrationSurfaces({
     apiURL: forgeAPIURL,
     publicURL: forgePublicOrigin,
     owner: forgeOwner,
-    signingKey: runtimeSecret,
     allowedOrigins: config.gitImportOrigins,
     access: platform.accessController,
   });

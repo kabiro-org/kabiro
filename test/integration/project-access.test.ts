@@ -81,7 +81,7 @@ test("project authority retains share locks through concurrent account, director
       let completed = false;
       let revocationError: unknown;
       await database.client.begin(async (tx) => {
-        await projectDevelopmentAuthorityIn(tx, userID, projectID);
+        await projectDevelopmentAuthorityIn(tx, userID, projectID, true);
         const [owner] = await tx<Array<{ pid: number }>>`SELECT pg_backend_pid() AS pid`;
         if (!owner) throw new Error("Missing access transaction backend");
         revocation = database.client
@@ -123,7 +123,7 @@ test("project authority retains share locks through concurrent account, director
           `${revoked} revocation did not wait for the access transaction`,
         );
         expect(completed).toBe(false);
-        await projectDevelopmentAuthorityIn(tx, userID, projectID);
+        await projectDevelopmentAuthorityIn(tx, userID, projectID, true);
       });
       await revocation;
       if (revocationError) throw revocationError;
@@ -156,8 +156,11 @@ test("managed developers sign in, see only member Projects and cannot manage glo
         VALUES (${id}, ${`access-${id}`}, 'Access Project', 'https://example.invalid/repo.git', 'main', '.kabiro/actor-template.json', ${administrator})`;
     const email = `developer-${uid()}@kabiro.local`,
       password = "owned-developer-password-not-a-secret";
-    const fn = (name: Parameters<typeof callKabiroFunction>[1], args: unknown[], h = headers) =>
-      callKabiroFunction(process.base, name, args as never, h);
+    const fn = <N extends Parameters<typeof callKabiroFunction>[1]>(
+      name: N,
+      args: unknown[],
+      h = headers,
+    ) => callKabiroFunction(process.base, name, args as never, h);
     const userBody = await serverCall(
       fn("createAccount", [{ name: "Managed developer", email, password }]),
     );
@@ -167,7 +170,7 @@ test("managed developers sign in, see only member Projects and cannot manage glo
       true,
     );
     const memberHeaders = { ...headers, cookie: await signInEmail(process.base, email, password) };
-    const mfn = (name: Parameters<typeof callKabiroFunction>[1], args: unknown[]) =>
+    const mfn = <N extends Parameters<typeof callKabiroFunction>[1]>(name: N, args: unknown[]) =>
       fn(name, args, memberHeaders);
 
     const session = z
@@ -288,7 +291,7 @@ test("membership scopes planning, entity commands and runtime grants including r
       ),
     ).toMatchObject({ ok: true });
     const cookie = await signInEmail(process.base, email, password);
-    const fn = (name: Parameters<typeof callKabiroFunction>[1], args: unknown[]) =>
+    const fn = <N extends Parameters<typeof callKabiroFunction>[1]>(name: N, args: unknown[]) =>
       callKabiroFunction(process.base, name, args as never, { cookie });
 
     expect(await fn("getProjectMembers", [first.projectID])).toMatchObject({ ok: true });

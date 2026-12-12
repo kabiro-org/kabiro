@@ -54,10 +54,12 @@ export type SystemCanvasWorkspaceProps = {
   onOpenAgents?: ((target?: { kind: "agent" | "workflow"; id: string }) => void) | undefined;
   onOpenTicket?: ((ticketID: string) => void) | undefined;
   onBuildWithOrchestrator: (input: { title: string; prompt: string }) => void;
+  onCloseWindow?: (() => void) | undefined;
 };
 
 type SystemCanvasToolbarProps = {
   headerNav?: JSX.Element | undefined;
+  onCloseWindow?: (() => void) | undefined;
   orchestratorOpen?: boolean | undefined;
   environments: readonly string[];
   envFilter: string;
@@ -307,6 +309,20 @@ function SystemCanvasToolbar(props: SystemCanvasToolbarProps) {
         </Show>
 
         {props.sessionAction}
+
+        <Show when={props.onCloseWindow}>
+          {(close) => (
+            <button
+              type="button"
+              class="inline-grid size-7 flex-none cursor-pointer place-items-center rounded-full border-0 bg-transparent text-ink-muted transition-colors hover:bg-code hover:text-ink [&_svg]:size-3.5"
+              aria-label={t("desktop.closeWindow")}
+              title={t("desktop.closeWindow")}
+              onClick={() => close()()}
+            >
+              <Icon name="close" />
+            </button>
+          )}
+        </Show>
       </div>
     </header>
   );
@@ -338,6 +354,7 @@ export function SystemCanvasWorkspace(props: SystemCanvasWorkspaceProps) {
     <div class="col-span-full flex h-full min-h-0 w-full flex-col bg-transparent text-ink">
       <SystemCanvasToolbar
         headerNav={props.headerNav}
+        onCloseWindow={props.onCloseWindow}
         orchestratorOpen={props.orchestratorOpen}
         environments={s.snapshot()?.environments ?? []}
         envFilter={s.envFilter()}

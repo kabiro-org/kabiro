@@ -29,6 +29,7 @@ export function DeployTargetSettings(props: {
   sharedLoading?: boolean | undefined;
   onAutoOpenConsumed?: (() => void) | undefined;
   onTargetsChanged?: (() => void) | undefined;
+  onCloseWindow?: (() => void) | undefined;
 }) {
   const [scaffoldingId, setScaffoldingId] = createSignal<string | null>(null);
   const [testingId, setTestingId] = createSignal<string | null>(null);
@@ -158,12 +159,27 @@ export function DeployTargetSettings(props: {
             {props.headerNav}
           </Show>
         </div>
-        <Show when={canManage()}>
-          <Button type="button" class="primary-button h-7.5 px-3 text-xs" onClick={openNew}>
-            <Icon name="plus" />
-            <span>{t("desktop.deployTargetsConnect")}</span>
-          </Button>
-        </Show>
+        <div class="flex flex-none items-center gap-1.5">
+          <Show when={canManage()}>
+            <Button type="button" class="primary-button h-7.5 px-3 text-xs" onClick={openNew}>
+              <Icon name="plus" />
+              <span>{t("desktop.deployTargetsConnect")}</span>
+            </Button>
+          </Show>
+          <Show when={props.onCloseWindow}>
+            {(close) => (
+              <button
+                type="button"
+                class="inline-grid size-7 flex-none cursor-pointer place-items-center rounded-full border-0 bg-transparent text-ink-muted transition-colors hover:bg-code hover:text-ink [&_svg]:size-3.5"
+                aria-label={t("desktop.closeWindow")}
+                title={t("desktop.closeWindow")}
+                onClick={() => close()()}
+              >
+                <Icon name="close" />
+              </button>
+            )}
+          </Show>
+        </div>
       </header>
 
       <div class="min-h-0 flex-1 overflow-y-auto">

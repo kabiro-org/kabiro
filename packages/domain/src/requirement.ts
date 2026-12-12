@@ -1,10 +1,20 @@
-import { posInt, sha1Hex, trimmed, trimmedOpt } from "./schema-primitives";
 import { z } from "zod";
+import { posInt, sha1Hex, trimmed, trimmedOpt } from "./schema-primitives";
 
 export const requirementContentInput = z.strictObject({
   summary: trimmed(10_000),
-  acceptanceCriteria: z.array(trimmed(2_000)).min(1).max(100),
-  nonGoals: z.array(trimmed(2_000)).max(100).default([]),
+  acceptanceCriteria: z
+    .array(trimmed(2_000))
+    .min(1)
+    .max(100)
+    .describe(
+      "Typically 3–6 concise, verifiable acceptance criteria proportional to the settled scope (max 8 unless the user explicitly specified more distinct requirements). Never pad with unasked edge cases or micro-criteria.",
+    ),
+  nonGoals: z
+    .array(trimmed(2_000))
+    .max(100)
+    .default([])
+    .describe("0–3 concrete exclusions only when needed to prevent likely scope creep; prefer []."),
 });
 
 export type RequirementContent = z.infer<typeof requirementContentInput>;
@@ -39,6 +49,31 @@ export type TicketFollowUpInput = z.infer<typeof ticketFollowUpInput>;
 function unique(values: readonly string[], field: string) {
   if (new Set(values).size !== values.length)
     throw new Error(`${field} must not contain duplicates`);
+}
+
+function normalizeFormattingText(value: string): string {
+  return value
+    .replace(/\r\n?/g, "\n")
+    .split("\n")
+    .map((line) => line.trimEnd())
+    .join("\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .replace(/[ \t]{2,}/g, " ")
+    .trim();
+}
+
+export function requirementFormattingKey(canonical: string): string {
+  try {
+    const parsed = requirementContentInput.safeParse(JSON.parse(canonical));
+    if (!parsed.success) return normalizeFormattingText(canonical);
+    return JSON.stringify({
+      summary: normalizeFormattingText(parsed.data.summary),
+      acceptanceCriteria: parsed.data.acceptanceCriteria.map(normalizeFormattingText),
+      nonGoals: parsed.data.nonGoals.map(normalizeFormattingText),
+    });
+  } catch {
+    return normalizeFormattingText(canonical);
+  }
 }
 
 export function canonicalRequirementContent(input: RequirementContent) {
@@ -78,16 +113,39 @@ export const architectureDiagramInput = z
   });
 
 export const technicalDesignContentInput = z.strictObject({
-  context: longText,
-  proposedChanges: longText,
-  decisions: z.array(shortItem).max(20),
-  assumptions: z.array(shortItem).max(20),
-  risks: z.array(shortItem).max(20),
+  context: longText.describe("2–4 concise bullets citing exact verified file paths and symbols."),
+  proposedChanges: longText.describe(
+    "Scannable file-by-file change plan scaled to the change's complexity (1–2 sentences per file for localized work).",
+  ),
+  decisions: z
+    .array(shortItem)
+    .max(20)
+    .describe("0–3 real, non-obvious trade-offs only when alternatives exist; prefer []."),
+  assumptions: z
+    .array(shortItem)
+    .max(20)
+    .describe("0–3 non-obvious preconditions; prefer [] over obvious statements."),
+  risks: z
+    .array(shortItem)
+    .max(20)
+    .describe(
+      "0–3 concrete failure-mode, migration, or security risks; prefer [] over platitudes.",
+    ),
   validation: z
-    .array(z.strictObject({ criterion: z.int().min(1).max(100), check: shortItem }))
+    .array(
+      z.strictObject({
+        criterion: z.int().min(1).max(100),
+        check: shortItem.describe("One short line or exact executable check for this criterion."),
+      }),
+    )
     .min(1)
     .max(100),
-  diagrams: z.array(architectureDiagramInput).max(2),
+  diagrams: z
+    .array(architectureDiagramInput)
+    .max(2)
+    .describe(
+      "Default []. Include 1–2 PlantUML diagrams ONLY for genuine multi-service, multi-process, or cross-boundary architecture changes.",
+    ),
 });
 
 export type TechnicalDesignContent = z.infer<typeof technicalDesignContentInput>;

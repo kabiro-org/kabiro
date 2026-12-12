@@ -8,6 +8,7 @@ import {
   type ProjectAgentSkill,
 } from "#domain/project-agents";
 import { createChangeEffect } from "../../app/realtime/reads";
+import { createDuplexAudioEngine, type DuplexAudioEngine } from "../../integrations/voice/client";
 import {
   compareProjectAgentPrompt,
   createProjectAgentEval,
@@ -178,6 +179,8 @@ export function useAgentWorkbenchState(
 
   const activeOptionKey = createMemo(() => props.activeOptionKey);
   createEffect(activeOptionKey, () => {
+    closeLiveVoice();
+    stopVoicePlayback();
     const first = chatThreads()[0];
     if (first) loadThreadTurns(first.id);
     else {
@@ -200,6 +203,97 @@ export function useAgentWorkbenchState(
 
   const voiceActive = () =>
     Boolean(draft.capabilities().voice && draft.capabilities().voice?.mode !== "off");
+  const realtimeVoiceActive = () => draft.capabilities().voice?.mode === "realtime";
+  const [startingLiveVoice, setStartingLiveVoice] = createSignal(false);
+  const [liveVoiceSession, setLiveVoiceSession] = createSignal<{
+    wsUrl: string;
+    audio: DuplexAudioEngine;
+    onAudioEvent: {
+      onMicPcmBase64?: ((base64: string, rms: number) => void) | undefined;
+      onPlaybackIdle?: (() => void) | undefined;
+      onAudioBlocked?: ((blocked: boolean) => void) | undefined;
+      onTrackEnded?: (() => void) | undefined;
+    };
+  } | null>(null);
+  let liveVoiceGeneration = 0;
+  let pendingLiveAudio: DuplexAudioEngine | undefined;
+
+  function closeLiveVoice() {
+    liveVoiceGeneration += 1;
+    setStartingLiveVoice(false);
+    if (pendingLiveAudio) {
+      pendingLiveAudio.destroy();
+      pendingLiveAudio = undefined;
+    }
+    const current = liveVoiceSession();
+    if (!current) return;
+    setLiveVoiceSession(null);
+    current.audio.destroy();
+  }
+
+  onCleanup(closeLiveVoice);
+
+  function setWorkbenchTabSafe(next: "configure" | "chat" | "evals") {
+    if (next !== "chat") closeLiveVoice();
+    setWorkbenchTab(next);
+  }
+
+  async function startLiveVoice() {
+    if (!realtimeVoiceActive() || startingLiveVoice() || liveVoiceSession()) return;
+    stopVoicePlayback();
+    closeLiveVoice();
+    const gen = liveVoiceGeneration;
+    setStartingLiveVoice(true);
+    draft.setError("");
+    // Synchronously construct & unlock Web Audio INSIDE the click gesture before any await!
+    const audioEventBridge: {
+      onMicPcmBase64?: ((base64: string, rms: number) => void) | undefined;
+      onPlaybackIdle?: (() => void) | undefined;
+      onAudioBlocked?: ((blocked: boolean) => void) | undefined;
+      onTrackEnded?: (() => void) | undefined;
+    } = {};
+    const audio = createDuplexAudioEngine({
+      onMicPcmBase64: (b64, rms) => audioEventBridge.onMicPcmBase64?.(b64, rms),
+      onPlaybackIdle: () => audioEventBridge.onPlaybackIdle?.(),
+      onAudioBlocked: (blocked) => audioEventBridge.onAudioBlocked?.(blocked),
+      onTrackEnded: () => audioEventBridge.onTrackEnded?.(),
+    });
+    pendingLiveAudio = audio;
+    try {
+      const target = await ensureAndFlush();
+      if (gen !== liveVoiceGeneration || workbenchTab() !== "chat" || !realtimeVoiceActive()) {
+        if (pendingLiveAudio === audio) pendingLiveAudio = undefined;
+        audio.destroy();
+        return;
+      }
+      pendingLiveAudio = undefined;
+      const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
+      setLiveVoiceSession({
+        wsUrl: `${proto}//${window.location.host}/api/project-agents/${encodeURIComponent(props.projectID)}/agents/${encodeURIComponent(target.id)}/voice/live`,
+        audio,
+        onAudioEvent: audioEventBridge,
+      });
+    } catch (cause) {
+      if (pendingLiveAudio === audio) pendingLiveAudio = undefined;
+      audio.destroy();
+      if (gen === liveVoiceGeneration) draft.setError(errorText(cause));
+    } finally {
+      if (gen === liveVoiceGeneration) setStartingLiveVoice(false);
+    }
+  }
+
+  function commitLiveVoiceTurn(turn: { userText: string; assistantText: string }) {
+    setTurns((prev) => [
+      ...prev,
+      ...(turn.userText
+        ? [{ id: crypto.randomUUID(), role: "user" as const, content: turn.userText }]
+        : []),
+      ...(turn.assistantText
+        ? [{ id: crypto.randomUUID(), role: "assistant" as const, content: turn.assistantText }]
+        : []),
+    ]);
+    scrollChatBottom();
+  }
 
   async function addEval(event: Event) {
     event.preventDefault();
@@ -285,7 +379,7 @@ export function useAgentWorkbenchState(
               steps: [...(item.steps ?? []), step],
             })),
           onDone: (run) => {
-            if (speakReplies() && voiceActive()) {
+            if (speakReplies() && voiceActive() && !realtimeVoiceActive()) {
               void speakTurnText(run.outputText, target.id);
             }
             patchTurn(setTurns, assistantTurnId, (item) => ({
@@ -312,7 +406,7 @@ export function useAgentWorkbenchState(
 
   return {
     workbenchTab,
-    setWorkbenchTab,
+    setWorkbenchTab: setWorkbenchTabSafe,
     threadId,
     setThreadId,
     turns,
@@ -334,6 +428,12 @@ export function useAgentWorkbenchState(
     chatThreads,
     loadThreadTurns,
     voiceActive,
+    realtimeVoiceActive,
+    startingLiveVoice,
+    liveVoiceSession,
+    closeLiveVoice,
+    startLiveVoice,
+    commitLiveVoiceTurn,
     sendChat,
     setChatScrollRef: (el: HTMLDivElement) => {
       chatScrollRef = el;
@@ -477,7 +577,10 @@ export function useAgentDraftState(props: AgentStudioDetailProps) {
       const switchedAgent = props.activeOptionKey !== lastSyncedKey;
       lastSyncedKey = props.activeOptionKey;
       if (switchedAgent) {
-        if (autosaveTimer) clearTimeout(autosaveTimer);
+        if (autosaveTimer) {
+          clearTimeout(autosaveTimer);
+          autosaveTimer = undefined;
+        }
         setSaveState("idle");
         setError("");
         setHistoryOpen(false);
@@ -587,6 +690,13 @@ export function useAgentDraftState(props: AgentStudioDetailProps) {
     syncFromProps,
     persistNow,
     scheduleAutosave,
+    cancelPendingAutosave: () => {
+      if (autosaveTimer) {
+        clearTimeout(autosaveTimer);
+        autosaveTimer = undefined;
+      }
+      setSaveState("idle");
+    },
     flushPendingAutosave: async () => {
       if (autosaveTimer) await persistNow(false);
     },
@@ -657,11 +767,13 @@ export function useAgentRepoActions(props: AgentStudioDetailProps, draft: AgentD
     syncFromRepo: () =>
       props.agent
         ? runGuardedAction(syncingRepo, setSyncingRepo, draft.setError, async () => {
+            draft.cancelPendingAutosave();
             const updated = await serverCall(
               syncProjectAgentFromRepo({ data: [props.projectID, props.agent?.id ?? ""] }),
             );
             if (props.onAgentUpdated) props.onAgentUpdated(updated);
             else await props.onChanged();
+            draft.syncFromProps();
           })
         : Promise.resolve(),
     handleDelete: () =>

@@ -10,7 +10,7 @@ import {
   requiredPackagesForVoice,
   slugifyAgentName,
 } from "./project-agents";
-import { generateMastraAgentFiles } from "./project-agents-files";
+import { generateMastraAgentFiles, validateMastraRoot } from "./project-agents-files";
 import { evaluateWorkflowBranchLabel, parseMastraRepoFiles } from "./project-agents-repo";
 import { expect, test } from "bun:test";
 
@@ -342,4 +342,47 @@ test("agents generation, bootstrap, Mastra repo parsing, integration status, and
     isAgentSyncedWithRepo({ ...loc, capabilities: caps }, rep),
     isAgentSyncedWithRepo({ ...loc, capabilities: { ...caps, tools: ["fuel-prices"] } }, rep),
   ]).toEqual([caps, true, false]);
+});
+
+test.each([
+  [undefined, "src/mastra"],
+  ["", "src/mastra"],
+  ["   ", "src/mastra"],
+  ["src/mastra", "src/mastra"],
+  ["apps/assistant-api/src/mastra", "apps/assistant-api/src/mastra"],
+  ["packages/agent_core/v1.0", "packages/agent_core/v1.0"],
+])("validateMastraRoot accepts valid root %p", (input, expected) => {
+  expect(validateMastraRoot(input)).toBe(expected);
+  const files = generateMastraAgentFiles(mkAgent({ mastraRoot: input }));
+  expect(files[0]?.path).toBe(`${expected}/agents/support-agent/config.ts`);
+});
+
+test.each([
+  ["double-dot bypass ..../", "..../"],
+  ["quad-dot prefix", "..../src/mastra"],
+  ["nested dot bypass ..././", "..././evil"],
+  ["parent traversal", "../evil"],
+  ["mid-path traversal", "src/../etc"],
+  ["current dir segment", "./src/mastra"],
+  ["leading slash", "/src/mastra"],
+  ["trailing slash", "src/mastra/"],
+  ["empty segment", "src//mastra"],
+  ["backslash", "src\\mastra"],
+  ["null byte", "src/mastra\0.ts"],
+  ["spaces in path", "src/my mastra"],
+  ["shell metacharacters", "src/mastra;rm"],
+  ["reserved .git root", ".git"],
+  ["reserved .git nested", ".git/hooks"],
+  ["reserved .GIT uppercase", ".GIT/config"],
+  ["reserved .forgejo root", ".forgejo"],
+  ["reserved .forgejo workflows", ".forgejo/workflows"],
+  ["reserved .kabiro root", ".kabiro"],
+  ["reserved .kabiro nested", ".kabiro/actor-template.json"],
+  ["nested reserved .git", "apps/.git/hooks"],
+  ["nested reserved .forgejo", "apps/.forgejo/workflows"],
+])("validateMastraRoot and generateMastraAgentFiles reject unsafe root (%s)", (_label, unsafe) => {
+  expect(() => validateMastraRoot(unsafe)).toThrow(/Invalid Mastra root path/i);
+  expect(() => generateMastraAgentFiles(mkAgent({ mastraRoot: unsafe }))).toThrow(
+    /Invalid Mastra root path/i,
+  );
 });

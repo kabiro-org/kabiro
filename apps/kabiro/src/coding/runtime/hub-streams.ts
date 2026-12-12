@@ -65,17 +65,17 @@ class BrowserAppStreamManager {
     beforeSend: (send: () => void) => Promise<void>,
   ) {
     const expected = { ...identity };
-    const child = this.#channels.children.get(attemptID);
+    const child = this.#channels.connector(attemptID, "child");
     if (!child) throw new Error("Browser App WebSocket requires its original Child");
-    const authority = this.#channels.tokens.get(attemptID);
+    const authority = this.#channels.authority(attemptID);
     const current = () => {
       request.signal.throwIfAborted();
       this.#channels.requireBrowserAppChannel(attemptID, channel);
-      const live = this.#channels.tokens.get(attemptID);
+      const live = this.#channels.authority(attemptID);
       if (
         !authority ||
         !live ||
-        this.#channels.children.get(attemptID) !== child ||
+        this.#channels.connector(attemptID, "child") !== child ||
         live.actorUID !== authority.actorUID ||
         live.generation !== authority.generation ||
         live.parentHash !== authority.parentHash ||
@@ -84,8 +84,8 @@ class BrowserAppStreamManager {
         authority.generation !== expected.generation ||
         child.data.kind !== "connector" ||
         child.data.generation !== expected.generation ||
-        this.#channels.appTargets.get(attemptID)?.get(channel) !== expected.target ||
-        this.#channels.idleClaims.has(attemptID)
+        this.#channels.appTarget(attemptID, channel) !== expected.target ||
+        this.#channels.isIdleClaimed(attemptID)
       )
         throw new Error("Browser App WebSocket execution changed");
     };
@@ -352,11 +352,11 @@ export class RuntimeStreamManager {
 
   openBrowser(socket: ServerWebSocket<RuntimeSocketData>) {
     if (socket.data.kind !== "browser") return;
-    if (this.#channels.idleClaims.has(socket.data.attemptID)) {
+    if (this.#channels.isIdleClaimed(socket.data.attemptID)) {
       socket.close(1013, "Runtime is stopping");
       return;
     }
-    const child = this.#channels.children.get(socket.data.attemptID);
+    const child = this.#channels.connector(socket.data.attemptID, "child");
     if (!child) {
       socket.close(1013, "Runtime is not ready");
       return;
@@ -389,7 +389,7 @@ export class RuntimeStreamManager {
     )
       this.#channels.touch(socket.data.attemptID);
     const streamID = this.#browserStreams.get(socket);
-    const child = this.#channels.children.get(socket.data.attemptID);
+    const child = this.#channels.connector(socket.data.attemptID, "child");
     const stream = streamID ? this.#browsers.get(streamID) : undefined;
     if (!streamID || !child || !stream) return;
     const frame: BrowserSocketFrame = {
@@ -406,8 +406,8 @@ export class RuntimeStreamManager {
     if (socket.data.kind !== "browser") return;
     const streamID = this.#browserStreams.get(socket);
     if (streamID) {
-      this.#channels.children
-        .get(socket.data.attemptID)
+      this.#channels
+        .connector(socket.data.attemptID, "child")
         ?.send(JSON.stringify({ type: "stream-close", streamId: streamID }));
       this.#browsers.delete(streamID);
     }
@@ -428,13 +428,13 @@ export class RuntimeStreamManager {
     accessToken?: string,
     appCookies?: () => { appPath?: string; originScopedCookies?: boolean },
   ) {
-    if (this.#channels.idleClaims.has(attemptID))
+    if (this.#channels.isIdleClaimed(attemptID))
       return new Response("Runtime is stopping", {
         status: 503,
         headers: { "x-kabiro-runtime-unavailable": "1" },
       });
-    const connections = channel === "source" ? this.#channels.parents : this.#channels.children;
-    const child = connections.get(attemptID);
+    const connectorRole = channel === "source" ? "parent" : "child";
+    const child = this.#channels.connector(attemptID, connectorRole);
     if (!child)
       return new Response("Runtime is not ready", {
         status: 503,
@@ -453,6 +453,10 @@ export class RuntimeStreamManager {
     const keepsAwake =
       request.headers.get("sec-fetch-mode") === "navigate" ||
       !["GET", "HEAD", "OPTIONS"].includes(request.method);
+    const headerTimeoutMS =
+      channel !== "source" && channel !== "agent" && keepsAwake && request.method === "GET"
+        ? 120_000
+        : 60_000;
     const promise = new Promise<Response>((resolve, reject) => {
       const { stream: responseBody, controller } = createControlledStream<Uint8Array>(
         () => {
@@ -482,7 +486,7 @@ export class RuntimeStreamManager {
           reject,
           timer: setTimeout(
             () => this.#failHTTP(streamID, entry, "Runtime request timed out"),
-            60_000,
+            headerTimeoutMS,
           ),
           detach: () => request.signal.removeEventListener("abort", abort),
         },
@@ -490,10 +494,10 @@ export class RuntimeStreamManager {
       this.#httpPending.set(streamID, entry);
     });
     const send = () => {
-      if (this.#channels.idleClaims.has(attemptID)) throw new Error("Runtime is stopping");
+      if (this.#channels.isIdleClaimed(attemptID)) throw new Error("Runtime is stopping");
       if (!this.#httpPending.has(streamID)) throw new Error("Runtime request is no longer pending");
       if (request.signal.aborted) throw new Error("Runtime request was cancelled");
-      if (connections.get(attemptID) !== child)
+      if (this.#channels.connector(attemptID, connectorRole) !== child)
         throw new Error("Runtime connection changed before dispatch");
       if (channel === "source" && !this.#channels.sourceConnected(attemptID))
         throw new Error("Native Source protocol is unavailable");
@@ -567,12 +571,10 @@ export class RuntimeStreamManager {
     const entry = this.#httpPending.get(streamID);
     if (!entry) return false;
     if (socket.data.kind !== "connector") return true;
-    const connections =
-      socket.data.role === "parent" ? this.#channels.parents : this.#channels.children;
     if (
       entry.state.connector !== socket ||
       entry.state.attemptID !== socket.data.attemptID ||
-      connections.get(socket.data.attemptID) !== socket
+      this.#channels.connector(socket.data.attemptID, socket.data.role) !== socket
     )
       return true;
     if (message.type === "http-response") {
@@ -618,7 +620,7 @@ export class RuntimeStreamManager {
       socket.data.role !== "child" ||
       browser.socket.data.attemptID !== socket.data.attemptID ||
       browser.connector !== socket ||
-      this.#channels.children.get(socket.data.attemptID) !== socket
+      this.#channels.connector(socket.data.attemptID, "child") !== socket
     )
       return;
     if (message.type === "websocket-ready") {

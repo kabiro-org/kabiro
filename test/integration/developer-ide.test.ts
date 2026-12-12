@@ -118,26 +118,49 @@ async function seedFailedEditor(
   } = {},
 ) {
   const nowIso = new Date().toISOString();
-  await owned.sql`INSERT INTO kabiro.operation(
-    id,kind,scope_type,scope_id,idempotency_key,active_key,state,error,created_by,payload)
-  VALUES(${uid()},'workspace.developer_ide','user',${owned.developerID},
-    ${`workspace.developer_ide:${owned.developerID}`},${`workspace.developer_ide.resource:${resourceID}`},
-    'failed',${failure},${owned.developerID},
-    ${JSON.stringify({
+  await owned.sql`UPDATE kabiro.account_access
+    SET developer_ide = ${JSON.stringify({
+      id: uid(),
       userId: owned.developerID,
+      resourceId: resourceID,
       serviceEpoch: 1,
+      state: "failed",
       image: defaultImage,
       namespaceUid: "retained-namespace",
       podUid: podUID,
+      error: failure,
       failure,
+      autoRecycled: false,
       createIntendedAt: nowIso,
       createObservedAt: null,
       stopIntendedAt: null,
       stoppedAt: null,
       lastActiveAt: nowIso,
-      resourceId: resourceID,
-    })}::jsonb)`;
+      updatedAt: nowIso,
+      completedAt: null,
+    })}::jsonb
+    WHERE user_id = ${owned.developerID}`;
   return resourceID;
+}
+
+function wrapDatabaseBegin(
+  database: IdeFixture["database"],
+  onBegin: (attempt: number) => void,
+): IdeFixture["database"] {
+  let begins = 0;
+  const client = new Proxy(database.client, {
+    get(target, prop) {
+      if (prop === "begin") {
+        return (...args: Parameters<typeof target.begin>) => {
+          onBegin(++begins);
+          return target.begin(...args);
+        };
+      }
+      const value = Reflect.get(target, prop, target);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
+  return { ...database, client };
 }
 
 test.each(["acquire", "release"] as const)(
@@ -172,29 +195,23 @@ test.each(["acquire", "release"] as const)(
         });
         expect(preparations).toBe(1);
         expect(
-          await owned.sql`SELECT scope_id AS user_id FROM kabiro.operation WHERE kind='workspace.developer_ide'`,
+          await owned.sql`SELECT user_id FROM kabiro.account_access WHERE developer_ide IS NOT NULL`,
         ).toHaveLength(1);
       },
       {
-        database: (owned) => ({
-          ...owned.database,
-          coordination() {
-            if (failure === "acquire" && !interrupted) {
+        database: (owned) =>
+          wrapDatabaseBegin(owned.database, (attempt) => {
+            // ensure() performs 2 begin() calls; reconcile passes start at attempt 3.
+            const targetAttempt = failure === "acquire" ? 3 : 4;
+            if (attempt === targetAttempt && !interrupted) {
               interrupted = true;
-              throw new Error("Observer connection acquisition failed");
+              throw new Error(
+                failure === "acquire"
+                  ? "Observer connection acquisition failed"
+                  : "Observer cleanup acknowledgement failed",
+              );
             }
-            const conn = owned.database.coordination();
-            const end = conn.end.bind(conn);
-            conn.end = async (options) => {
-              await end(options);
-              if (failure === "release" && !interrupted) {
-                interrupted = true;
-                throw new Error("Observer cleanup acknowledgement failed");
-              }
-            };
-            return conn;
-          },
-        }),
+          }),
       },
     );
   },
@@ -224,14 +241,14 @@ test("persistent editor worker acquisition failures retain the unavailable bound
     },
     {
       now: () => performance.now() + elapsed,
-      database: (owned) => ({
-        ...owned.database,
-        coordination() {
-          elapsed += 160_000;
-          acquisitions++;
-          throw new Error("Observer acquisition remains unavailable");
-        },
-      }),
+      database: (owned) =>
+        wrapDatabaseBegin(owned.database, (attempt) => {
+          if (attempt >= 3) {
+            elapsed += 160_000;
+            acquisitions++;
+            throw new Error("Observer acquisition remains unavailable");
+          }
+        }),
     },
   );
 }, 30_000);
@@ -337,8 +354,8 @@ test.each([false, true])(
         expect(attempts[1]?.namespace).toBe(attempts[0]?.namespace);
         expect((await editors.get(owned.developerID)).epoch).toBe(2);
         const [retained] = await owned.sql`SELECT
-          payload->>'resourceId' AS resource_id,payload->>'namespaceUid' AS namespace_uid,payload->>'podUid' AS pod_uid
-          FROM kabiro.operation WHERE kind='workspace.developer_ide' AND scope_type='user' AND scope_id=${owned.developerID}`;
+          developer_ide->>'resourceId' AS resource_id,developer_ide->>'namespaceUid' AS namespace_uid,developer_ide->>'podUid' AS pod_uid
+          FROM kabiro.account_access WHERE user_id=${owned.developerID} AND developer_ide IS NOT NULL`;
         expect(retained).toEqual({
           resource_id: resourceID,
           namespace_uid: "retained-namespace",
@@ -447,8 +464,8 @@ test(
       const adapter = mockClient({
         async prepare(input) {
           const [intent] = await sql<Array<{ epoch: string; image: string }>>`
-          SELECT payload->>'serviceEpoch' AS epoch,payload->>'image' AS image
-          FROM kabiro.operation WHERE kind='workspace.developer_ide' AND scope_type='user' AND scope_id=${input.identity.userID}`;
+          SELECT developer_ide->>'serviceEpoch' AS epoch,developer_ide->>'image' AS image
+          FROM kabiro.account_access WHERE user_id=${input.identity.userID} AND developer_ide IS NOT NULL`;
           expect(intent?.epoch).toBe(String(input.identity.epoch));
           expect(intent?.image).toBe(input.image);
           if (live) return live;
@@ -481,7 +498,7 @@ test(
         );
         await expect(editors.get(contributorID)).rejects.toThrow("Developer access required");
         expect(
-          await sql`SELECT scope_id AS user_id FROM kabiro.operation WHERE kind='workspace.developer_ide' AND scope_type='user' AND scope_id=${contributorID}`,
+          await sql`SELECT user_id FROM kabiro.account_access WHERE user_id=${contributorID} AND developer_ide IS NOT NULL`,
         ).toHaveLength(0);
         for (const relation of ["runtime_attempt", "agent_turn", "change", "development_workspace"])
           expect(await sql.unsafe(`SELECT 1 FROM kabiro.${relation}`)).toHaveLength(0);
@@ -503,7 +520,7 @@ test(
           async () =>
             (
               await sql<Array<{ state: string }>>`
-              SELECT state FROM kabiro.operation WHERE kind='workspace.developer_ide' AND scope_type='user' AND scope_id=${developerID}`
+              SELECT developer_ide->>'state' AS state FROM kabiro.account_access WHERE user_id=${developerID} AND developer_ide IS NOT NULL`
             )[0]?.state,
           (state) => state === "stopped",
           "Last Developer revocation left editor running",
@@ -618,8 +635,8 @@ test("a confirmed missing editor requires explicit restart instead of recreating
       await waitState(editor, owned.developerID, "failed", "Missing editor was not reported");
       expect(preparations).toBe(1);
       const [row] = await owned.sql`
-        SELECT payload->>'podUid' AS pod_uid,(payload->>'serviceEpoch')::bigint AS service_epoch
-        FROM kabiro.operation WHERE kind='workspace.developer_ide' AND scope_type='user' AND scope_id=${owned.developerID}`;
+        SELECT developer_ide->>'podUid' AS pod_uid,(developer_ide->>'serviceEpoch')::bigint AS service_epoch
+        FROM kabiro.account_access WHERE user_id=${owned.developerID} AND developer_ide IS NOT NULL`;
       expect(row?.["pod_uid"]).toBe("pod-1");
       expect(Number(row?.["service_epoch"])).toBe(1);
       // Explicit IDE reopen (ensure) after confirmed Pod eviction boots a fresh epoch automatically.
@@ -632,8 +649,8 @@ test("a confirmed missing editor requires explicit restart instead of recreating
       );
       expect(preparations).toBe(2);
       const [healed] = await owned.sql`
-        SELECT payload->>'podUid' AS pod_uid,(payload->>'serviceEpoch')::bigint AS service_epoch
-        FROM kabiro.operation WHERE kind='workspace.developer_ide' AND scope_type='user' AND scope_id=${owned.developerID}`;
+        SELECT developer_ide->>'podUid' AS pod_uid,(developer_ide->>'serviceEpoch')::bigint AS service_epoch
+        FROM kabiro.account_access WHERE user_id=${owned.developerID} AND developer_ide IS NOT NULL`;
       expect(healed?.["pod_uid"]).toBe("pod-2");
       expect(Number(healed?.["service_epoch"])).toBe(2);
     },
@@ -752,7 +769,7 @@ test("Stop during editor create fences its outcome; failed teardown needs an exp
           async () =>
             (
               await owned.sql<Array<{ state: string; failure: string | null }>>`
-                SELECT state,error AS failure FROM kabiro.operation WHERE kind='workspace.developer_ide' AND scope_type='user' AND scope_id=${owned.developerID}`
+                SELECT developer_ide->>'state' AS state,developer_ide->>'error' AS failure FROM kabiro.account_access WHERE user_id=${owned.developerID} AND developer_ide IS NOT NULL`
             )[0],
           (v) => stops === 1 && v?.state === "stop-intended" && Boolean(v.failure),
           "Stop failure not retained",
@@ -777,10 +794,20 @@ test("Stop during editor create fences its outcome; failed teardown needs an exp
 test("an editor ensure waiting at admission cannot recreate the epoch stopped in the meantime", async () => {
   const prepared: number[] = [];
   const stopped: number[] = [];
+  let holdObserve = false;
+  const reachedObserve = Promise.withResolvers<void>();
+  const releaseObserve = Promise.withResolvers<void>();
   await withEditor(
     {
       async prepare(input) {
         prepared.push(input.identity.epoch);
+        return obs();
+      },
+      async observe() {
+        if (holdObserve) {
+          reachedObserve.resolve();
+          await releaseObserve.promise;
+        }
         return obs();
       },
       async stop(input) {
@@ -788,28 +815,18 @@ test("an editor ensure waiting at admission cannot recreate the epoch stopped in
       },
     },
     async (owned, editor) => {
-      const { sql, developerID, projectID } = owned;
-      const lock = owned.database.coordination();
-      const key = `developer-ide-intent:${developerID}`;
+      const { developerID, projectID } = owned;
       let late: ReturnType<typeof editor.ensure> | undefined;
       try {
         const first = await editor.ensure(projectID, developerID);
         await waitState(editor, developerID, "ready", "The original editor never became ready");
-        await lock`SELECT pg_advisory_lock(hashtextextended(${key}, 0))`;
+        holdObserve = true;
         late = editor.ensure(projectID, developerID);
-        await eventually(
-          () => sql<{ waiting: boolean }[]>`
-            SELECT EXISTS(SELECT 1 FROM pg_locks
-              WHERE locktype='advisory' AND NOT granted
-              AND classid=((hashtextextended(${key}, 0) >> 32) & 4294967295)::oid
-              AND objid=(hashtextextended(${key}, 0) & 4294967295)::oid
-              AND database=(SELECT oid FROM pg_database WHERE datname=current_database())) AS waiting`,
-          (rows) => rows[0]?.waiting === true,
-          "The retained ensure never reached the admission gate",
-        );
+        await reachedObserve.promise;
         await editor.stop(developerID);
         await waitState(editor, developerID, "stopped", "The owner Stop never completed");
-        await lock`SELECT pg_advisory_unlock(hashtextextended(${key}, 0))`;
+        holdObserve = false;
+        releaseObserve.resolve();
         expect(await late).toMatchObject({ epoch: first.epoch, state: "stopped" });
         expect(await editor.get(developerID)).toMatchObject({
           epoch: first.epoch,
@@ -826,9 +843,8 @@ test("an editor ensure waiting at admission cannot recreate the epoch stopped in
         );
         expect(prepared).toEqual([first.epoch, first.epoch + 1]);
       } finally {
-        await lock`SELECT pg_advisory_unlock_all()`;
+        releaseObserve.resolve();
         await late?.catch(() => undefined);
-        await lock.end({ timeout: 1 });
       }
     },
   );
@@ -863,7 +879,7 @@ test("opening the IDE after an upgrade replaces a running editor that has an old
       expect(next.epoch).toBe(first.epoch + 1);
       expect(
         (
-          await owned.sql`SELECT payload->>'image' AS image FROM kabiro.operation WHERE kind='workspace.developer_ide' AND scope_type='user' AND scope_id=${owned.developerID}`
+          await owned.sql`SELECT developer_ide->>'image' AS image FROM kabiro.account_access WHERE user_id=${owned.developerID} AND developer_ide IS NOT NULL`
         )[0]?.["image"],
       ).toBe(upgraded);
     },

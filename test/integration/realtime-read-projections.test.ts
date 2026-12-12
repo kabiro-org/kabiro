@@ -165,10 +165,23 @@ test("read invalidations are atomic, content-free, scoped to current membership 
     await Bun.sleep(100);
     expect(userEvents.filter((event) => event.scope === "inbox")).toEqual([]);
     clear();
-    await database.client`INSERT INTO kabiro.operation
-      (id,kind,scope_type,scope_id,state,payload,created_by)
-      VALUES(${crypto.randomUUID()},'knowledge.generation','project',${project},'running','{}'::jsonb,${user})`;
+    await database.client`UPDATE kabiro.project
+      SET knowledge_state = jsonb_build_object(
+        'generations', jsonb_build_array(
+          jsonb_build_object('id', ${crypto.randomUUID()}::text, 'state', 'running')
+        )
+      )
+      WHERE id = ${project}`;
     expect(await waitForEvent(userEvents, (event) => event.scope === "knowledge")).toBeDefined();
+    clear();
+    await database.client`UPDATE kabiro.project
+      SET setup_state = jsonb_build_object(
+        'inspections', jsonb_build_array(
+          jsonb_build_object('id', ${crypto.randomUUID()}::text, 'state', 'inspecting')
+        )
+      )
+      WHERE id = ${project}`;
+    expect(await waitForEvent(userEvents, (event) => event.scope === "lifecycle")).toBeDefined();
     clear();
 
     // Deleting an unused project succeeds cleanly without trigger failures.

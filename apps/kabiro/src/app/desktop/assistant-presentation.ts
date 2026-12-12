@@ -7,7 +7,7 @@ import {
 } from "#domain/conversation";
 import { assistantContext } from "#domain/interface";
 import type { CodingReasoning } from "#domain/models";
-import type { AgentView, WriterView } from "../../agents/agent/contracts";
+import type { AgentView } from "../../agents/agent/contracts";
 import {
   conversationTimeline,
   groupConversationActivities,
@@ -69,7 +69,6 @@ interface AssistantPresentationDependencies {
   assistantPending: () => boolean;
   agentOpen: SourceAccessor<boolean>;
   agent: Accessor<AgentView>;
-  codingWriter: SourceAccessor<{ changeID: string; view: WriterView | undefined } | undefined>;
   agentCommandScope: (
     kind: string,
     identity?: string | null | undefined,
@@ -223,15 +222,6 @@ export function createAssistantPresentation(dependencies: AssistantPresentationD
     );
   };
 
-  const codingWriterBlocked = () => {
-    const current = dependencies.codingWriter();
-    return (
-      current?.changeID === threadChange()?.id &&
-      (current?.view?.state === "handoff" ||
-        (current?.view?.state === "human" && !current.view.canWrite))
-    );
-  };
-
   const historicalCoding = () =>
     dependencies.conversation()?.mode === "build" && !dependencies.conversation()?.isActiveCoding;
 
@@ -282,7 +272,6 @@ export function createAssistantPresentation(dependencies: AssistantPresentationD
     threadChange,
     latestRevision,
     preparingImplementation,
-    codingWriterBlocked,
     conversationMode,
     historicalCoding,
     canPromptBuild,
@@ -299,5 +288,78 @@ export function createAssistantPresentation(dependencies: AssistantPresentationD
     currentInterviewQuestion,
     retainedCodingDraft,
     conversationPlaceholder,
+  };
+}
+
+export type WorkerBroadcastGate = "needs-reply" | "ready-for-review" | "blocked" | "delivered";
+
+export function resolveWorkerBroadcastState(
+  payload: { readonly ticketId: string; readonly gate: WorkerBroadcastGate },
+  ticketState: string | undefined,
+  needsYouItems: readonly {
+    readonly id: string;
+    readonly ticketId: string | null;
+    readonly target: string;
+  }[],
+  hasLaterMessages: boolean,
+): {
+  resolved: boolean;
+  showCta: boolean;
+  tone: string;
+  dot: string;
+  tagKey:
+    | "desktop.statusDelivered"
+    | "desktop.statusReadyForReview"
+    | "desktop.statusReviewed"
+    | "desktop.statusNeedsAttention"
+    | "desktop.statusResolved"
+    | "desktop.statusNeedsYourReply"
+    | "desktop.statusAnswered";
+  ctaKey?: "desktop.ctaReview" | "desktop.ctaCheckBuild" | "desktop.ctaReply";
+} {
+  const ticketInbox = needsYouItems.filter((item) => item.ticketId === payload.ticketId);
+  if (payload.gate === "delivered" || ticketState === "done") {
+    return {
+      resolved: true,
+      showCta: false,
+      tone: "is-done",
+      dot: "is-ready",
+      tagKey: "desktop.statusDelivered",
+    };
+  }
+  if (payload.gate === "ready-for-review") {
+    const active = ticketInbox.some((item) => item.target === "review");
+    return {
+      resolved: !active,
+      showCta: active && !hasLaterMessages,
+      tone: active ? "is-ready" : "is-done",
+      dot: "is-ready",
+      tagKey: active ? "desktop.statusReadyForReview" : "desktop.statusReviewed",
+      ...(active ? { ctaKey: "desktop.ctaReview" as const } : {}),
+    };
+  }
+  if (payload.gate === "blocked") {
+    const active = ticketInbox.some(
+      (item) => item.id.startsWith("turn:") || item.target === "coding",
+    );
+    return {
+      resolved: !active,
+      showCta: active && !hasLaterMessages,
+      tone: active ? "is-attention" : "is-done",
+      dot: active ? "is-amber" : "is-ready",
+      tagKey: active ? "desktop.statusNeedsAttention" : "desktop.statusResolved",
+      ...(active ? { ctaKey: "desktop.ctaCheckBuild" as const } : {}),
+    };
+  }
+  const stillWaiting = ticketInbox.some(
+    (item) => item.id.startsWith("question:") || item.target === "coding",
+  );
+  return {
+    resolved: !stillWaiting,
+    showCta: stillWaiting && !hasLaterMessages,
+    tone: stillWaiting ? "is-attention" : "is-done",
+    dot: stillWaiting ? "is-amber" : "is-ready",
+    tagKey: stillWaiting ? "desktop.statusNeedsYourReply" : "desktop.statusAnswered",
+    ...(stillWaiting ? { ctaKey: "desktop.ctaReply" as const } : {}),
   };
 }

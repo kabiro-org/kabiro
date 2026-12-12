@@ -13,7 +13,6 @@ import (
 	"golang.org/x/sys/unix"
 
 	"kabiro.dev/services/runtime-connector/internal/protocol"
-	"kabiro.dev/services/runtime-connector/internal/writergate"
 )
 
 // Explicit packaging/component proof: mount the immutable tools image root at
@@ -60,7 +59,6 @@ func TestNativeLanguageMountedTools(t *testing.T) {
 			assignment := validAssignment()
 			assignment.WorkspaceFolder = root
 			assignment.Channels = []protocol.Channel{{Name: "ide", Kind: "ide"}}
-			assignment.SetNativeWriters(&writergate.Gate{})
 			messages := make(chan protocol.Message, 64)
 			manager := NewManager(ctx, assignment, func(message protocol.Message) error {
 				select {

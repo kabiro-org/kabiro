@@ -96,9 +96,27 @@ test("pinned OpenBao encrypts persistent values, limits Kabiro credentials and s
     });
     const modelKey = `models/${crypto.randomUUID()}/${crypto.randomUUID()}`;
     const importKey = `imports/${crypto.randomUUID()}/${crypto.randomUUID()}`;
+    const deployTargetKey = `deploy-targets/${crypto.randomUUID()}/${crypto.randomUUID()}`;
+    const agentRuntimeKey = `agent-runtimes/${crypto.randomUUID()}/${crypto.randomUUID()}`;
     const secret = z.object({ value: z.string() });
     await kv.create(modelKey, { value: "owned-model-sentinel" }, secret);
     expect(await kv.read(modelKey, secret)).toEqual({ value: "owned-model-sentinel" });
+    await kv.create(deployTargetKey, { value: "owned-deploy-target-sentinel" }, secret);
+    expect(await kv.read(deployTargetKey, secret)).toEqual({
+      value: "owned-deploy-target-sentinel",
+    });
+    await kv.create(agentRuntimeKey, { value: "owned-agent-runtime-sentinel" }, secret);
+    expect(await kv.read(agentRuntimeKey, secret)).toEqual({
+      value: "owned-agent-runtime-sentinel",
+    });
+    await kv.put("deploy-oidc/signing-key", { value: "owned-oidc-key-v1" }, secret);
+    expect(await kv.read("deploy-oidc/signing-key", secret)).toEqual({
+      value: "owned-oidc-key-v1",
+    });
+    await kv.put("deploy-oidc/signing-key", { value: "owned-oidc-key-v2" }, secret);
+    expect(await kv.read("deploy-oidc/signing-key", secret)).toEqual({
+      value: "owned-oidc-key-v2",
+    });
     await kv.create(importKey, { value: "owned-import-sentinel" }, secret);
     const mcp = createMCPSecrets({
       address: configuration.KABIRO_OPENBAO_URL,

@@ -1,13 +1,16 @@
 import { describe, expect, spyOn, test } from "bun:test";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import type { DatabaseTransaction } from "#db/client";
+import { createWorkspaceSSHGateway } from "../../coding/workspace/ssh-gateway";
 import { CommandError } from "../../shared/command-error";
 import { readServerConfig } from "./config";
 import { createBackgroundJobs, createStartupDispatchGate, startKabiroLifecycle } from "./lifecycle";
-import { createPageHint } from "./static-assets";
-import { createWiringHooks, type WriterAccess } from "./wiring-hooks";
+import { createPageHint, createStaticAssets } from "./static-assets";
+import { serveKabiro, startKabiroTransport, stopKabiroServers } from "./transport";
+import { createWiringHooks } from "./wiring-hooks";
+import { applyHtmlDocumentSecurityHeaders, HTML_DOCUMENT_CSP } from "./wiring-services";
 
 const preconnect = globalThis.fetch.preconnect;
 const asFetch = (fn: (...args: Parameters<typeof fetch>) => ReturnType<typeof fetch>) =>
@@ -106,7 +109,6 @@ describe("createWiringHooks", () => {
       [() => hooks.onMonitoringTrigger("proj-1"), "onMonitoringTrigger"],
       [() => hooks.onProjectRegistered("proj-1", "user-1", false), "onProjectRegistered"],
       [() => hooks.stopAgent("chg-1"), "stopCoding"],
-      [() => hooks.writerAccess.view("chg-1", "user-1"), "writerAccess"],
       [
         () =>
           hooks.admitTechnical(fakeSql, {
@@ -161,21 +163,6 @@ describe("createWiringHooks", () => {
       "dispatch:chg-1",
       "stop:chg-1",
     ]);
-
-    const seen: string[] = [];
-    const writers: WriterAccess = {
-      view: async (changeID, userID) => {
-        seen.push(`view:${changeID}:${userID}`);
-        return {} as Awaited<ReturnType<WriterAccess["view"]>>;
-      },
-      takeOver: async () => ({}) as Awaited<ReturnType<WriterAccess["takeOver"]>>,
-      activity: async () => {},
-      release: async () => ({}) as Awaited<ReturnType<WriterAccess["release"]>>,
-      takeIdle: async () => ({}) as Awaited<ReturnType<WriterAccess["takeIdle"]>>,
-    };
-    hooks.registerWriterAccess(writers);
-    await hooks.writerAccess.view("chg-42", "usr-7");
-    expect(seen).toEqual(["view:chg-42:usr-7"]);
   });
 });
 
@@ -301,7 +288,6 @@ describe("startKabiroLifecycle", () => {
     "accessRevocation",
     "workspaceCommands",
     "workspaceFiles",
-    "workspaceCollaboration",
     "workspaceSubmission",
   ];
 
@@ -690,6 +676,263 @@ catch(error){console.log(JSON.stringify({message:error.message,network}));}`,
         '</assets/inter-latin-wght-normal-Q1w2E3r4.woff2>; rel=preload; as=font; type="font/woff2"; crossorigin',
       );
       expect(createPageHint(resolve(root, "missing"))).toBeUndefined();
+    });
+  });
+
+  test.each([
+    {
+      origin: "https://kabiro.example.com",
+      expectedHsts: "max-age=31536000; includeSubDomains",
+    },
+    {
+      origin: "http://127.0.0.1:3000",
+      expectedHsts: null,
+    },
+  ])(
+    "HTML shell responses for $origin include required security headers",
+    async ({ origin, expectedHsts }) => {
+      await withTempDir("kabiro-shell-headers-", async (root) => {
+        const assets = createStaticAssets(root, async () =>
+          applyHtmlDocumentSecurityHeaders(
+            new Response("<!doctype html><html><body>Kabiro</body></html>", {
+              headers: { "content-type": "text/html; charset=utf-8" },
+            }),
+            origin,
+          ),
+        );
+        const response = await assets(
+          new Request(`${origin}/`, { headers: { accept: "text/html" } }),
+        );
+        expect(response.status).toBe(200);
+        expect(response.headers.get("cache-control")).toBe("no-store");
+        expect(response.headers.get("x-content-type-options")).toBe("nosniff");
+        expect(response.headers.get("x-frame-options")).toBe("DENY");
+        expect(response.headers.get("referrer-policy")).toBe("strict-origin-when-cross-origin");
+        expect(response.headers.get("content-security-policy")).toBe(HTML_DOCUMENT_CSP);
+        expect(response.headers.get("content-security-policy")).toContain("frame-ancestors 'none'");
+        expect(response.headers.get("content-security-policy")).toContain("base-uri 'self'");
+        expect(response.headers.get("content-security-policy")).toContain("object-src 'none'");
+        expect(response.headers.get("strict-transport-security")).toBe(expectedHsts);
+      });
+    },
+  );
+});
+
+describe("transport startup, shutdown, and WebSocket error handling", () => {
+  test.each([
+    {
+      name: "EADDRNOTAVAIL",
+      error: Object.assign(new Error("listen EADDRNOTAVAIL ::1"), { code: "EADDRNOTAVAIL" }),
+      shouldContinue: true,
+    },
+    {
+      name: "EAFNOSUPPORT",
+      error: Object.assign(new Error("listen EAFNOSUPPORT ::1"), { code: "EAFNOSUPPORT" }),
+      shouldContinue: true,
+    },
+    {
+      name: "EPROTONOSUPPORT",
+      error: Object.assign(new Error("listen EPROTONOSUPPORT ::1"), { code: "EPROTONOSUPPORT" }),
+      shouldContinue: true,
+    },
+    {
+      name: "Failed to start server",
+      error: new Error("Failed to start server"),
+      shouldContinue: true,
+    },
+    {
+      name: "EADDRINUSE",
+      error: Object.assign(new Error("Failed to start server. Is port 3000 in use?"), {
+        code: "EADDRINUSE",
+      }),
+      shouldContinue: false,
+    },
+  ])(
+    "serveKabiro(0.0.0.0) handles companion ::1 bind error ($name)",
+    ({ error, shouldContinue }) => {
+      let stoppedPrimary = false;
+      const fakePrimary = {
+        port: 4321,
+        hostname: "0.0.0.0",
+        stop(closeActive?: boolean) {
+          if (closeActive) stoppedPrimary = true;
+          return Promise.resolve();
+        },
+      } as unknown as ReturnType<typeof Bun.serve>;
+      let calls = 0;
+      const serveSpy = spyOn(Bun, "serve").mockImplementation(() => {
+        calls++;
+        if (calls === 1) return fakePrimary;
+        throw error;
+      });
+      const warnSpy = spyOn(console, "warn").mockImplementation(() => {});
+      try {
+        if (shouldContinue) {
+          const listeners = serveKabiro("0.0.0.0", { port: 0, fetch: () => new Response("ok") });
+          expect(listeners).toEqual([fakePrimary]);
+          expect(stoppedPrimary).toBe(false);
+          expect(warnSpy).toHaveBeenCalledTimes(1);
+        } else {
+          expect(() =>
+            serveKabiro("0.0.0.0", { port: 0, fetch: () => new Response("ok") }),
+          ).toThrow();
+          expect(stoppedPrimary).toBe(true);
+        }
+      } finally {
+        serveSpy.mockRestore();
+        warnSpy.mockRestore();
+      }
+    },
+  );
+
+  test("stopKabiroServers drains gracefully with stop(false) and force-closes after timeout", async () => {
+    const fastCalls: boolean[] = [];
+    await stopKabiroServers(
+      [
+        {
+          async stop(closeActive?: boolean) {
+            fastCalls.push(Boolean(closeActive));
+          },
+        },
+      ],
+      500,
+    );
+    expect(fastCalls).toEqual([false]);
+
+    const hangingCalls: boolean[] = [];
+    const releaseDrain = Promise.withResolvers<void>();
+    await stopKabiroServers(
+      [
+        {
+          stop(closeActive?: boolean) {
+            hangingCalls.push(Boolean(closeActive));
+            if (closeActive) {
+              releaseDrain.resolve();
+              return Promise.resolve();
+            }
+            return releaseDrain.promise;
+          },
+        },
+      ],
+      25,
+    );
+    expect(hangingCalls).toEqual([false, true]);
+  });
+
+  test("WebSocket upgrade CommandError returns clean JSON status instead of 500", async () => {
+    const attemptID = "11111111-1111-4111-8111-111111111111";
+    const servers = startKabiroTransport({
+      kabiroHost: "127.0.0.1",
+      kabiroPort: "0",
+      kabiroOrigin: "http://127.0.0.1:0",
+      database: {} as never,
+      kabiroAuth: {} as never,
+      requireSession: async () => null,
+      accessController: {} as never,
+      developerIDEEdge: {
+        matches: () => false,
+        open: () => {},
+        message: () => {},
+        close: () => {},
+      } as never,
+      runtimeAccess: {
+        authorize: async () => {
+          throw new CommandError("forbidden", "Runtime access denied");
+        },
+      } as never,
+      runtimeController: {} as never,
+      runtimeHub: {} as never,
+      runtimeReady: async () => true,
+      startFetch: async () => new Response("ok"),
+      staticAssets: async () => new Response("ok"),
+      serverFunctionEndpoint: async () => new Response("ok"),
+    } as never);
+    try {
+      const port = servers[0]?.port;
+      if (!port) throw new Error("Missing listener port");
+      const response = await fetch(`http://127.0.0.1:${port}/runtime/${attemptID}/app`, {
+        headers: {
+          upgrade: "websocket",
+          connection: "Upgrade",
+          "sec-websocket-key": "dGhlIHNhbXBsZSBub25jZQ==",
+          "sec-websocket-version": "13",
+        },
+      });
+      expect(response.status).toBe(403);
+      expect(await response.json()).toEqual({ error: "Runtime access denied" });
+    } finally {
+      await stopKabiroServers(servers, 500);
+    }
+  });
+});
+
+describe("workspace SSH gateway subprocess supervision", () => {
+  test("drains stdout and stderr continuously and restarts with backoff on unexpected exit", async () => {
+    await withTempDir("kabiro-ssh-gw-sup-", async (dir) => {
+      const countFile = join(dir, "launches.txt");
+      const scriptPath = join(dir, "fake-connector.sh");
+      await writeFile(
+        scriptPath,
+        `#!/usr/bin/env bash
+set -euo pipefail
+cat >/dev/null
+COUNT_FILE=${JSON.stringify(countFile)}
+COUNT=0
+if [ -f "$COUNT_FILE" ]; then COUNT=$(cat "$COUNT_FILE"); fi
+COUNT=$((COUNT + 1))
+echo "$COUNT" > "$COUNT_FILE"
+printf '{"listenAddr":"127.0.0.1:2222","hostKeyFingerprint":"SHA256:fake-%s"}\\n' "$COUNT"
+# Write > 128 KiB to both stdout and stderr to prove pipes are drained without deadlocking.
+head -c 131072 /dev/zero | tr '\\0' 'o'
+head -c 131072 /dev/zero | tr '\\0' 'e' >&2
+if [ "$COUNT" -eq 1 ]; then
+  echo "simulated crash" >&2
+  exit 1
+fi
+trap 'exit 0' TERM INT
+while true; do sleep 0.05; done
+`,
+      );
+      await chmod(scriptPath, 0o755);
+
+      const errSpy = spyOn(console, "error").mockImplementation(() => {});
+      const infoSpy = spyOn(console, "info").mockImplementation(() => {});
+      const gateway = createWorkspaceSSHGateway({
+        database: {} as never,
+        sshKeys: { resolveUserByFingerprint: async () => null },
+        runtimeHub: { ready: () => false, sourceConnected: () => false },
+        runtimeController: {} as never,
+        runtimeAccess: { issue: async () => "tok" },
+        kabiroOrigin: "http://127.0.0.1:3000",
+      });
+      try {
+        const handle = await gateway.startProcess({
+          httpPort: 3000,
+          listenPort: 2222,
+          binaryPath: scriptPath,
+          restartBackoffBaseMs: 25,
+          restartBackoffMaxMs: 100,
+        });
+        expect(handle.hostKeyFingerprint).toBe("SHA256:fake-1");
+
+        const deadline = Date.now() + 5_000;
+        while (Date.now() < deadline) {
+          const launches = Number((await readFile(countFile, "utf8").catch(() => "0")).trim());
+          if (launches >= 2 && handle.hostKeyFingerprint === "SHA256:fake-2") break;
+          await Bun.sleep(20);
+        }
+        expect(Number((await readFile(countFile, "utf8")).trim())).toBe(2);
+        expect(handle.hostKeyFingerprint).toBe("SHA256:fake-2");
+        expect(errSpy.mock.calls.flat().join(" ")).toContain("exited unexpectedly");
+
+        await handle.stop();
+        await Bun.sleep(80);
+        expect(Number((await readFile(countFile, "utf8")).trim())).toBe(2);
+      } finally {
+        await gateway.close();
+        errSpy.mockRestore();
+        infoSpy.mockRestore();
+      }
     });
   });
 });

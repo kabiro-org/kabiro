@@ -81,12 +81,12 @@ test("archive failure is independent of turn/commit settlement and retries retai
   }
   try {
     const firstID = await complete("First owned checkpoint");
-    const commits = await owned.database
-      .client`SELECT state FROM kabiro.change_commit_operation WHERE id=${firstID}`;
-    expect(commits[0]?.["state"]).toBe("succeeded");
+    const [committed] = await owned.database.client<{ sha: string | null }[]>`
+      SELECT meta->>'committedSha' AS sha FROM kabiro.agent_turn WHERE id=${firstID}`;
+    expect(committed?.sha).toBe("d".repeat(40));
     await owned.database
-      .client`UPDATE kabiro.operation SET payload=jsonb_set(payload,'{retryAfter}',to_jsonb(now()))
-        WHERE kind='coding.session_archive' AND scope_type='agent_turn' AND state<>'saved'`;
+      .client`UPDATE kabiro.agent_turn SET meta=jsonb_set(meta,'{sessionArchive,retryAfter}',to_jsonb(now()))
+        WHERE change_id=${owned.changeID} AND meta ? 'sessionArchive' AND meta->'sessionArchive'->>'state'<>'saved'`;
     await archives.savePending();
     expect(await archives.status(owned.changeID)).toMatchObject({
       latest: { turnID: firstID, state: "failed" },
@@ -97,8 +97,8 @@ test("archive failure is independent of turn/commit settlement and retries retai
         WHERE a.id=${owned.attemptID}`;
     fail = false;
     await owned.database
-      .client`UPDATE kabiro.operation SET payload=jsonb_set(payload,'{retryAfter}',to_jsonb(now()))
-        WHERE kind='coding.session_archive' AND scope_type='agent_turn' AND state<>'saved'`;
+      .client`UPDATE kabiro.agent_turn SET meta=jsonb_set(meta,'{sessionArchive,retryAfter}',to_jsonb(now()))
+        WHERE change_id=${owned.changeID} AND meta ? 'sessionArchive' AND meta->'sessionArchive'->>'state'<>'saved'`;
     await archives.savePending();
     const good = await archives.status(owned.changeID);
     expect(good.latest).toMatchObject({ turnID: firstID, state: "saved" });
@@ -107,8 +107,8 @@ test("archive failure is independent of turn/commit settlement and retries retai
     fail = true;
     const secondID = await complete("Second owned checkpoint");
     await owned.database
-      .client`UPDATE kabiro.operation SET payload=jsonb_set(payload,'{retryAfter}',to_jsonb(now()))
-        WHERE kind='coding.session_archive' AND scope_type='agent_turn' AND state<>'saved'`;
+      .client`UPDATE kabiro.agent_turn SET meta=jsonb_set(meta,'{sessionArchive,retryAfter}',to_jsonb(now()))
+        WHERE change_id=${owned.changeID} AND meta ? 'sessionArchive' AND meta->'sessionArchive'->>'state'<>'saved'`;
     await archives.savePending();
     expect(await archives.status(owned.changeID)).toMatchObject({
       latest: { turnID: secondID, state: "failed" },
@@ -121,8 +121,8 @@ test("archive failure is independent of turn/commit settlement and retries retai
     ).toEqual(original);
     const data = await owned.database.client<
       { bytes: number }[]
-    >`SELECT octet_length((payload->'summary')::text) AS bytes FROM kabiro.operation
-      WHERE kind='coding.session_archive' AND scope_type='agent_turn' AND scope_id=${firstID}`;
+    >`SELECT octet_length((meta->'sessionArchive'->'summary')::text) AS bytes FROM kabiro.agent_turn
+      WHERE id=${firstID}`;
     expect(data[0]?.bytes).toBeLessThan(16384);
     expect(owned.requests()).toBe(2);
     const status = await owned.controller().get(owned.changeID);
@@ -228,16 +228,21 @@ test("native transcript checkpoint retains pinned recovery references without co
         state: string;
         key: string;
         sha256: string;
+        sizeBytes: number;
+        savedAt: string;
         source: Record<string, unknown>;
       }[]
-    >`SELECT state,payload->>'manifestKey' AS key,payload->>'manifestSha256' AS sha256,payload->'sourceRefs' AS source
-      FROM kabiro.operation WHERE kind='coding.session_archive' AND scope_type='agent_turn' AND scope_id=${turn.id}`;
+    >`SELECT meta->'sessionArchive'->>'state' AS state,
+             meta->'sessionArchive'->>'storageKey' AS key,
+             meta->'sessionArchive'->>'digest' AS sha256,
+             (meta->'sessionArchive'->>'sizeBytes')::int AS "sizeBytes",
+             meta->'sessionArchive'->>'savedAt' AS "savedAt",
+             meta->'sessionArchive'->'sourceRefs' AS source
+      FROM kabiro.agent_turn WHERE id=${turn.id}`;
     expect(saved?.state).toBe("saved");
     if (!saved) throw new Error("Owned native archive missing");
-    const [timestamp] = await f.database.client<{ value: string }[]>`
-      SELECT completed_at::text AS value FROM kabiro.operation
-      WHERE kind='coding.session_archive' AND scope_type='agent_turn' AND scope_id=${turn.id}`;
-    expect((await archives.status(f.changeID)).lastSaved?.savedAt).toBe(timestamp?.value);
+    expect(saved.sizeBytes).toBeGreaterThan(0);
+    expect((await archives.status(f.changeID)).lastSaved?.savedAt).toBe(saved.savedAt);
     expect(saved.source["runtimeArtifacts"]).toBe(image);
     expect(saved.source["nativeRuntime"]).toEqual({
       engine: "substrate",

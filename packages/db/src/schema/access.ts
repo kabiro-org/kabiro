@@ -1,7 +1,9 @@
 import { sql } from "drizzle-orm";
 import {
+  check,
   foreignKey,
   index,
+  jsonb,
   type PgTableExtraConfigValue,
   text,
   timestamp,
@@ -11,6 +13,38 @@ import {
 import { authUser } from "./auth";
 import { kabiroSchema } from "./namespaces";
 
+export type AccountAccessRevocationRecord = {
+  state: "pending" | "processed";
+  version: number;
+  processedVersion: number;
+  updatedAt: string;
+  completedAt: string | null;
+};
+
+export type AccountExternalIdentityRecord = {
+  id: string;
+  issuer: string;
+  subject: string;
+  directorySubject: string | null;
+  createdAt: string;
+};
+
+export type ProjectSetupDraftRecord = {
+  id: string;
+  state: "draft" | "creating" | "checking" | "failed" | "created";
+  version: number;
+  name: string;
+  slug: string;
+  kind: "starter" | "import";
+  sourceURL: string;
+  commandID: string | null;
+  projectID: string | null;
+  failure: string | null;
+  createdAt: string;
+  updatedAt: string;
+  completedAt: string | null;
+};
+
 export const accountAccess = kabiroSchema.table(
   "account_access",
   {
@@ -19,12 +53,20 @@ export const accountAccess = kabiroSchema.table(
     directoryDisabledAt: timestamp("directory_disabled_at", { withTimezone: true }),
     disabledBy: uuid("disabled_by"),
     administratorSince: timestamp("administrator_since", { withTimezone: true }),
+    setupDraft: jsonb("setup_draft").$type<ProjectSetupDraftRecord | null>(),
+    developerIde: jsonb("developer_ide").$type<Record<string, unknown> | null>(),
+    revocation: jsonb("revocation").$type<AccountAccessRevocationRecord | null>(),
+    externalIdentities: jsonb("external_identities")
+      .$type<AccountExternalIdentityRecord[]>()
+      .default([])
+      .notNull(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
   },
   (table): PgTableExtraConfigValue[] => [
     index("account_access_administrator_idx")
       .using("btree", table.userId.asc().nullsLast())
       .where(sql`${table.administratorSince} IS NOT NULL`),
+    index("account_access_external_identities_gin_idx").using("gin", table.externalIdentities),
     foreignKey({
       columns: [table.disabledBy],
       foreignColumns: [authUser.id],
@@ -35,6 +77,10 @@ export const accountAccess = kabiroSchema.table(
       foreignColumns: [authUser.id],
       name: "account_access_user_id_fkey",
     }).onDelete("cascade"),
+    check(
+      "account_access_external_identities_array_check",
+      sql`jsonb_typeof(${table.externalIdentities}) = 'array'::text`,
+    ),
   ],
 );
 

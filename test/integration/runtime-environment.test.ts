@@ -79,7 +79,11 @@ test("runtime environment freezes version, authenticates parent generation, isol
     });
     await sql`UPDATE kabiro.change SET runtime_attempt_id=${developmentAttempt} WHERE id=${owned.changeID}`;
     expect((await freezeRuntimeEnvironment(sql, developmentAttempt)).version).toBe(1);
-    const endpoint = createRuntimeEnvironmentEndpoint(database, secrets);
+    const endpoint = createRuntimeEnvironmentEndpoint(
+      database,
+      secrets,
+      "owned-runtime-environment-key",
+    );
     const fetchEnv = (attemptID = developmentAttempt, authorization = token, generation = 2) =>
       endpoint(
         new Request(`https://kabiro.test/internal/runtime-environment/${attemptID}`, {
@@ -170,6 +174,99 @@ test("runtime environment freezes version, authenticates parent generation, isol
   } finally {
     try {
       await native?.close();
+      await sql.end();
+      await proc.dispose();
+    } finally {
+      ownedFixture?.restoreEnvironment();
+    }
+  }
+}, 60_000);
+
+test("retaining masked variables across version 1 -> 2 preserves runtime HMAC verification and idempotent replay", async () => {
+  const proc = await kabiroProcess();
+  const database = proc.connect();
+  const sql = database.client;
+  const token = "owned-masked-environment-token";
+  const signingKey = "owned-masked-environment-key";
+  let ownedFixture: Awaited<ReturnType<typeof fixture>> | undefined;
+  try {
+    const owned = await fixture(undefined, undefined, database, token);
+    ownedFixture = owned;
+    await sql`UPDATE kabiro.project_membership SET manage_project=true WHERE project_id=${owned.projectID} AND user_id=${owned.userID}`;
+    const values = new Map<string, StoredEnvironment>();
+    const secrets = {
+      configured: true,
+      read: async (key: string) => values.get(key),
+      create: async (key: string, value: StoredEnvironment) => void values.set(key, value),
+    };
+    const controller = createEnvironmentController(database, secrets, signingKey);
+    await controller.save(owned.projectID, owned.userID, "development", {
+      commandID: uid(),
+      version: 0,
+      variables: [variable("PRIVATE_DEV", false), variable("TEST_TOKEN", true)],
+    });
+
+    const v2CommandID = uid();
+    const v2Input = {
+      commandID: v2CommandID,
+      version: 1,
+      variables: [
+        { name: "PRIVATE_DEV", runtime: true, verification: false },
+        variable("NEW_VALUE", true),
+      ],
+    };
+    const savedV2 = await controller.save(owned.projectID, owned.userID, "development", v2Input);
+    expect(savedV2.version).toBe(2);
+
+    // Idempotent replay with the retained masked variable succeeds; mutated replay conflicts.
+    const replayedV2 = await controller.save(owned.projectID, owned.userID, "development", v2Input);
+    expect(replayedV2.version).toBe(2);
+    await expect(
+      controller.save(owned.projectID, owned.userID, "development", {
+        ...v2Input,
+        variables: [
+          { name: "PRIVATE_DEV", value: "tampered", runtime: true, verification: false },
+          variable("NEW_VALUE", true),
+        ],
+      }),
+    ).rejects.toMatchObject({ code: "conflict" });
+
+    await sql`UPDATE kabiro.runtime_attempt SET state='stopped' WHERE id=${owned.attemptID}`;
+    const attemptID = await recordUncreatedWorkspaceAttempt(database, {
+      workspaceID: owned.workspaceID,
+      generation: 2,
+      createdBy: owned.userID,
+      parentHash: hashConnectorToken(token),
+      childHash: hashConnectorToken("owned-masked-child"),
+      connectorURL: "wss://owned-build.kabiro.invalid/internal/runtime-connect",
+      state: "create-intended",
+    });
+    await sql`UPDATE kabiro.change SET runtime_attempt_id=${attemptID} WHERE id=${owned.changeID}`;
+    expect((await freezeRuntimeEnvironment(sql, attemptID)).version).toBe(2);
+    await sql`UPDATE kabiro.runtime_attempt SET actor_uid=${uid()},meta=meta || jsonb_build_object('createAttemptedAt',now()::text) WHERE id=${attemptID}`;
+
+    const endpoint = createRuntimeEnvironmentEndpoint(database, secrets, signingKey);
+    const response = await endpoint(
+      new Request(`https://kabiro.test/internal/runtime-environment/${attemptID}`, {
+        headers: {
+          authorization: `Bearer ${token}`,
+          "x-kabiro-runtime-generation": "2",
+        },
+      }),
+      attemptID,
+    );
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      version: 2,
+      bundle: {
+        variables: [
+          { name: "PRIVATE_DEV", value: "owned-PRIVATE_DEV", runtime: true, verification: false },
+          { name: "NEW_VALUE", value: "owned-NEW_VALUE", runtime: true, verification: true },
+        ],
+      },
+    });
+  } finally {
+    try {
       await sql.end();
       await proc.dispose();
     } finally {
@@ -380,8 +477,6 @@ describe("identity policy enforcement for runtime and SSH grants", () => {
       VALUES (${owned.projectID}, ${emergencyAdministratorID}, 'developer', ${owned.userID})
       ON CONFLICT (project_id, user_id) DO NOTHING`;
     await sql`UPDATE kabiro.runtime_attempt SET state='ready', ready_at=now() WHERE id=${owned.attemptID}`;
-    await sql`UPDATE kabiro.change SET writer_state='human', writer_user_id=${owned.userID}, writer_updated_at=now()
-      WHERE id=${owned.changeID}`;
 
     const seedKey = async (userID: string, suffix: string) => {
       const id = uid();
@@ -600,8 +695,6 @@ describe("identity policy enforcement for runtime and SSH grants", () => {
       const userID = actor === "emergency" ? emergencyAdministratorID : owned.userID;
       const key = actor === "emergency" ? emergencyKey : regularKey;
       await seedSession(userID, session);
-      await owned.database
-        .client`UPDATE kabiro.change SET writer_user_id=${userID} WHERE id=${owned.changeID}`;
 
       const currentPolicy: RuntimeIdentityPolicy = policy;
       const revoked: string[] = [];

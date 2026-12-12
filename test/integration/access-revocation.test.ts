@@ -83,20 +83,20 @@ test("native Forge connection confirms independently while failed account reconc
     ).toMatchObject({ state: "ready", source_id: "7" });
     expect(
       (
-        await database.client`SELECT (payload->>'version')::bigint > (payload->>'processedVersion')::bigint AS pending
-        FROM kabiro.operation WHERE kind='access.revocation' AND scope_id=${id}`
+        await database.client`SELECT (revocation->>'version')::bigint > (revocation->>'processedVersion')::bigint AS pending
+        FROM kabiro.account_access WHERE user_id=${id}`
       )[0]?.["pending"],
     ).toBe(true);
     expect((await route(request(8), id))?.status).toBe(409);
     const [before] = await database.client<{ version: string }[]>`
-      SELECT payload->>'version' AS version
-      FROM kabiro.operation WHERE kind='access.revocation' AND scope_id=${id}`;
+      SELECT revocation->>'version' AS version
+      FROM kabiro.account_access WHERE user_id=${id}`;
     if (!before) throw new Error("Owned revocation version missing");
     expect((await route(request(7), id))?.status).toBe(204);
     expect(
       (
-        await database.client`SELECT payload->>'version' AS version
-        FROM kabiro.operation WHERE kind='access.revocation' AND scope_id=${id}`
+        await database.client`SELECT revocation->>'version' AS version
+        FROM kabiro.account_access WHERE user_id=${id}`
       )[0]?.["version"],
     ).toBe(String(BigInt(before.version) + 1n));
   } finally {
@@ -121,8 +121,8 @@ test("failed native reconciliation stays pending without blocking other accounts
     await database.client`UPDATE kabiro.account_access SET disabled_at=now() WHERE user_id=ANY(${ids}::uuid[])`;
     await observer.start();
     const rows = await database.client<{ userID: string; done: boolean }[]>`
-      SELECT scope_id AS "userID",(payload->>'version')::bigint=(payload->>'processedVersion')::bigint AS done
-      FROM kabiro.operation WHERE kind='access.revocation'`;
+      SELECT user_id::text AS "userID",(revocation->>'version')::bigint=(revocation->>'processedVersion')::bigint AS done
+      FROM kabiro.account_access WHERE revocation IS NOT NULL`;
     expect(rows.find((row) => row.userID === failedID)?.done).toBe(false);
     expect(rows.find((row) => row.userID === healthyID)?.done).toBe(true);
     expect(rows.filter((row) => laterIDs.includes(row.userID) && row.done)).toHaveLength(65);
@@ -158,8 +158,8 @@ test("native directory disablement commits recoverable revocation; response loss
     await expect(observer.drain()).rejects.toThrow("lost revocation");
     expect(
       (
-        await database.client`SELECT payload->>'processedVersion' AS processed_version
-        FROM kabiro.operation WHERE kind='access.revocation' AND scope_id=${userID}`
+        await database.client`SELECT revocation->>'processedVersion' AS processed_version
+        FROM kabiro.account_access WHERE user_id=${userID}`
       )[0]?.["processed_version"],
     ).toBe("0");
     await observer.close();
@@ -171,8 +171,8 @@ test("native directory disablement commits recoverable revocation; response loss
     await observer.drain();
     expect(
       (
-        await database.client`SELECT payload->>'version' AS version,payload->>'processedVersion' AS processed_version
-        FROM kabiro.operation WHERE kind='access.revocation' AND scope_id=${userID}`
+        await database.client`SELECT revocation->>'version' AS version,revocation->>'processedVersion' AS processed_version
+        FROM kabiro.account_access WHERE user_id=${userID}`
       )[0],
     ).toMatchObject({ version: "2", processed_version: "0" });
     await observer.drain();
@@ -182,8 +182,8 @@ test("native directory disablement commits recoverable revocation; response loss
     await eventually(
       async () =>
         (
-          await database.client`SELECT (payload->>'version')::bigint=(payload->>'processedVersion')::bigint AS done
-          FROM kabiro.operation WHERE kind='access.revocation' AND scope_id=${userID}`
+          await database.client`SELECT (revocation->>'version')::bigint=(revocation->>'processedVersion')::bigint AS done
+          FROM kabiro.account_access WHERE user_id=${userID}`
         )[0]?.["done"],
       Boolean,
       "Committed access notification was not consumed",
@@ -203,31 +203,40 @@ test("revocation acknowledgement preserves bigint versions above the safe-intege
   let calls = 0;
   const observer = createAccessRevocation(database, async () => {
     if (++calls === 1)
-      await database.client`UPDATE kabiro.operation
-        SET state='pending',
-          payload=jsonb_set(payload,'{version}',to_jsonb(((payload->>'version')::bigint + 1))),
-          completed_at=NULL,
-          updated_at=now()
-        WHERE kind='access.revocation' AND scope_id=${userID}`;
+      await database.client`UPDATE kabiro.account_access
+        SET revocation = jsonb_build_object(
+          'state', 'pending',
+          'version', ((revocation->>'version')::bigint + 1),
+          'processedVersion', COALESCE((revocation->>'processedVersion')::bigint, 0),
+          'updatedAt', now()::text,
+          'completedAt', NULL
+        )
+        WHERE user_id=${userID}`;
   });
   try {
     await database.client`INSERT INTO auth."user"(id,name,email)
       VALUES(${userID},'Owned exact revocation',${`${userID}@company.test`})`;
-    await database.client`INSERT INTO kabiro.operation(id,kind,scope_type,scope_id,idempotency_key,state,payload)
-      VALUES(${crypto.randomUUID()},'access.revocation','user',${userID},${`access.revocation:${userID}`},'pending',
-        jsonb_build_object('userId',${userID}::text,'version',9007199254740993::bigint,'processedVersion',0))`;
+    await database.client`UPDATE kabiro.account_access
+      SET revocation = jsonb_build_object(
+        'state', 'pending',
+        'version', 9007199254740993::bigint,
+        'processedVersion', 0,
+        'updatedAt', now()::text,
+        'completedAt', NULL
+      )
+      WHERE user_id=${userID}`;
     await observer.drain();
     expect(
       (
-        await database.client`SELECT payload->>'version' AS version,payload->>'processedVersion' AS processed_version
-        FROM kabiro.operation WHERE kind='access.revocation' AND scope_id=${userID}`
+        await database.client`SELECT revocation->>'version' AS version,revocation->>'processedVersion' AS processed_version
+        FROM kabiro.account_access WHERE user_id=${userID}`
       )[0],
     ).toEqual({ version: "9007199254740994", processed_version: "0" });
     await observer.drain();
     expect(
       (
-        await database.client`SELECT payload->>'version' AS version,payload->>'processedVersion' AS processed_version
-        FROM kabiro.operation WHERE kind='access.revocation' AND scope_id=${userID}`
+        await database.client`SELECT revocation->>'version' AS version,revocation->>'processedVersion' AS processed_version
+        FROM kabiro.account_access WHERE user_id=${userID}`
       )[0],
     ).toEqual({ version: "9007199254740994", processed_version: "9007199254740994" });
     expect(calls).toBe(2);
@@ -254,8 +263,8 @@ test("new Projects commit access reconciliation for existing System Managers and
     });
     expect(
       (
-        await database.client`SELECT payload->>'version' AS version,payload->>'processedVersion' AS processed_version
-        FROM kabiro.operation WHERE kind='access.revocation' AND scope_id=${managerID}`
+        await database.client`SELECT revocation->>'version' AS version,revocation->>'processedVersion' AS processed_version
+        FROM kabiro.account_access WHERE user_id=${managerID}`
       )[0],
     ).toMatchObject({ version: "2", processed_version: "0" });
     const calls: string[] = [];

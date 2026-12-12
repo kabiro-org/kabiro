@@ -358,9 +358,33 @@ describe("Wiki revisions and human edits", () => {
           const generationID = uid();
           const attemptID = uid();
           const sha = String(index + 1).repeat(40);
-          await database.client`INSERT INTO kabiro.operation(id,kind,scope_type,scope_id,idempotency_key,active_key,state,created_by,payload)
-            VALUES(${generationID},'knowledge.generation','project',${projectID},${`knowledge.generation:${generationID}`},${`knowledge.generation:${projectID}`},'running',${userID},
-              ${JSON.stringify({ id: generationID, projectId: projectID, sourceCommitSha: sha, pageCount: null, conflictCount: null, failure: null, createdBy: userID, modelId: null, attemptId: attemptID, modelConnectionId: null, modelConnectionVersion: null, progress: null })}::jsonb)`;
+          const now = new Date().toISOString();
+          await database.client`UPDATE kabiro.project
+            SET knowledge_state = jsonb_set(
+              knowledge_state,
+              '{generations}',
+              COALESCE(knowledge_state->'generations', '[]'::jsonb) || ${JSON.stringify([
+                {
+                  id: generationID,
+                  projectId: projectID,
+                  state: "running",
+                  sourceCommitSha: sha,
+                  pageCount: null,
+                  conflictCount: null,
+                  failure: null,
+                  createdBy: userID,
+                  modelId: null,
+                  attemptId: attemptID,
+                  modelConnectionId: null,
+                  modelConnectionVersion: null,
+                  progress: null,
+                  createdAt: now,
+                  updatedAt: now,
+                  completedAt: null,
+                },
+              ])}::jsonb
+            )
+            WHERE id=${projectID}`;
           const pages = await database.client<WikiPageSnapshot[]>`
             SELECT id,slug,title,current_body AS body,version::int AS version,
               current_revision_id AS "revisionId",parent_id AS "parentId",state,citations
@@ -466,9 +490,33 @@ describe("Wiki revisions and human edits", () => {
         VALUES(${projectID},${userID},'developer',${userID})`;
       await database.client`INSERT INTO kabiro.knowledge_page(id,project_id,slug,title,current_body,generated_body,source_commit_sha,created_by)
         VALUES(${pageID},${projectID},'guide','Guide','Previous guide.','Previous guide.',${"a".repeat(40)},${userID})`;
-      await database.client`INSERT INTO kabiro.operation(id,kind,scope_type,scope_id,idempotency_key,active_key,state,created_by,payload)
-        VALUES(${generationID},'knowledge.generation','project',${projectID},${`knowledge.generation:${generationID}`},${`knowledge.generation:${projectID}`},'running',${userID},
-          ${JSON.stringify({ id: generationID, projectId: projectID, sourceCommitSha: "b".repeat(40), pageCount: null, conflictCount: null, failure: null, createdBy: userID, modelId: null, attemptId: attemptID, modelConnectionId: null, modelConnectionVersion: null, progress: null })}::jsonb)`;
+      const now = new Date().toISOString();
+      await database.client`UPDATE kabiro.project
+        SET knowledge_state = jsonb_set(
+          knowledge_state,
+          '{generations}',
+          COALESCE(knowledge_state->'generations', '[]'::jsonb) || ${JSON.stringify([
+            {
+              id: generationID,
+              projectId: projectID,
+              state: "running",
+              sourceCommitSha: "b".repeat(40),
+              pageCount: null,
+              conflictCount: null,
+              failure: null,
+              createdBy: userID,
+              modelId: null,
+              attemptId: attemptID,
+              modelConnectionId: null,
+              modelConnectionVersion: null,
+              progress: null,
+              createdAt: now,
+              updatedAt: now,
+              completedAt: null,
+            },
+          ])}::jsonb
+        )
+        WHERE id=${projectID}`;
       const pages = await database.client<WikiPageSnapshot[]>`
         SELECT id,slug,title,current_body AS body,version::integer AS version,
           current_revision_id AS "revisionId",parent_id AS "parentId",state,citations
@@ -530,7 +578,10 @@ describe("Wiki revisions and human edits", () => {
         SELECT kind,body FROM kabiro.knowledge_revision WHERE page_id=${pageID}`;
       expect(revision).toEqual({ kind: "human", body: "Manual product framing." });
       const [generation] = await database.client<{ state: string; count: number | null }[]>`
-        SELECT state,(payload->>'pageCount')::int AS count FROM kabiro.operation WHERE id=${generationID} AND kind='knowledge.generation'`;
+        SELECT gen->>'state' AS state,(gen->>'pageCount')::int AS count
+        FROM kabiro.project p,
+          jsonb_array_elements(COALESCE(p.knowledge_state->'generations','[]'::jsonb)) AS gen
+        WHERE p.id=${projectID} AND gen->>'id'=${generationID}`;
       expect(generation).toEqual({ state: "running", count: null });
       let inferences = 0;
       knowledge = createKnowledgeController(database, envForgejoClient(), async () => {

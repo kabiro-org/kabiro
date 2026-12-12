@@ -3,7 +3,6 @@ import {
   bigint,
   check,
   foreignKey,
-  index,
   jsonb,
   type PgTableExtraConfigValue,
   text,
@@ -48,6 +47,7 @@ export const projectRelease = kabiroSchema.table(
     runUrl: text("run_url"),
     releaseUrl: text("release_url"),
     artifacts: jsonb("artifacts").default([]).notNull(),
+    attempt: jsonb("attempt").$type<Record<string, unknown> | null>(),
     failure: text("failure"),
   },
   (table): PgTableExtraConfigValue[] => [
@@ -76,48 +76,6 @@ export const projectRelease = kabiroSchema.table(
     check(
       "project_release_version_check",
       sql`${table.version} ~ '^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$'::text`,
-    ),
-  ],
-);
-
-export const releaseAccessGrant = kabiroSchema.table(
-  "release_access_grant",
-  {
-    id: uuid("id").primaryKey().defaultRandom().notNull(),
-    projectId: uuid("project_id").notNull(),
-    activeKey: text("active_key"),
-    state: text("state")
-      .$type<"pending" | "active" | "revoking" | "revoked" | "uncertain">()
-      .notNull(),
-    payload: jsonb("payload").$type<Record<string, unknown>>().default({}).notNull(),
-    result: jsonb("result").$type<Record<string, unknown>>(),
-    error: text("error"),
-    createdBy: uuid("created_by"),
-    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
-    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
-    completedAt: timestamp("completed_at", { withTimezone: true }),
-  },
-  (table): PgTableExtraConfigValue[] => [
-    index("release_access_grant_project_idx").using(
-      "btree",
-      table.projectId.asc().nullsLast(),
-      table.createdAt.desc().nullsFirst(),
-    ),
-    index("release_access_grant_created_by_idx").using("btree", table.createdBy.asc().nullsLast()),
-    foreignKey({
-      columns: [table.projectId],
-      foreignColumns: [project.id],
-      name: "release_access_grant_project_id_fkey",
-    }).onDelete("cascade"),
-    foreignKey({
-      columns: [table.createdBy],
-      foreignColumns: [authUser.id],
-      name: "release_access_grant_created_by_fkey",
-    }).onDelete("set null"),
-    unique("release_access_grant_active_key_key").on(table.activeKey),
-    check(
-      "release_access_grant_state_check",
-      sql`${table.state} = ANY (ARRAY['pending'::text, 'active'::text, 'revoking'::text, 'revoked'::text, 'uncertain'::text])`,
     ),
   ],
 );

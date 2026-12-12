@@ -95,8 +95,11 @@ test("authenticated setup persists its own Project identity and recovers exact S
     expect(creates).toBe(1);
     expect(initializes).toBe(1);
     expect(initialized).toEqual(await starterFiles());
-    const [intent] =
-      await database.client`SELECT scope_id AS project_id FROM kabiro.operation WHERE kind='projects.repository_intent' AND payload->>'setupId'=${draft.id}`;
+    const [intent] = await database.client`
+      SELECT i->>'projectID' AS project_id
+      FROM kabiro.installation_setting s,
+        jsonb_array_elements(COALESCE(s.payload->'intents', '[]'::jsonb)) AS i
+      WHERE s.key='project_setup_repository_intents' AND i->>'setupID'=${draft.id}`;
     const projectID = intent?.["project_id"];
     if (typeof projectID !== "string") throw new Error("Missing persisted Project identity");
     await expect(
@@ -175,7 +178,10 @@ test("independent setup drafts allocate different Project identities without ado
       });
     }
     const intents = await database.client<{ projectID: string }[]>`
-      SELECT scope_id AS "projectID" FROM kabiro.operation WHERE kind='projects.repository_intent'`;
+      SELECT i->>'projectID' AS "projectID"
+      FROM kabiro.installation_setting s,
+        jsonb_array_elements(COALESCE(s.payload->'intents', '[]'::jsonb)) AS i
+      WHERE s.key='project_setup_repository_intents'`;
     expect(intents).toHaveLength(2);
     expect(new Set(intents.map((intent) => intent.projectID)).size).toBe(2);
     expect(intents.every((intent) => intent.projectID !== projectID)).toBe(true);

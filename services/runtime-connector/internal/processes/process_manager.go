@@ -15,7 +15,6 @@ import (
 	"kabiro.dev/services/runtime-connector/internal/control"
 	"kabiro.dev/services/runtime-connector/internal/procutil"
 	"kabiro.dev/services/runtime-connector/internal/protocol"
-	"kabiro.dev/services/runtime-connector/internal/writergate"
 )
 
 type managedProcess struct {
@@ -25,6 +24,8 @@ type managedProcess struct {
 	startedAt       time.Time
 	exitCode        *int
 	intentionalStop bool
+	stopRequested   bool
+	startCancel     context.CancelFunc
 	done            chan struct{}
 	generation      uint64
 	restarts        int
@@ -35,6 +36,7 @@ type Manager struct {
 	ctx         context.Context
 	workspace   string
 	output      io.Writer
+	outputMu    sync.Mutex
 	mutex       sync.Mutex
 	control     *control.Connection
 	processes   map[string]*managedProcess
@@ -47,7 +49,6 @@ type Manager struct {
 	supervised  bool
 	supervising bool
 	environment map[string]string
-	writers     *writergate.Gate
 }
 
 type managedProcessWriter struct {
@@ -65,7 +66,6 @@ func NewManager(ctx context.Context, assignment protocol.Assignment, output io.W
 		recent:      make(map[string][]byte, len(assignment.Processes)),
 		fatal:       make(chan error, len(assignment.Processes)),
 		environment: assignment.RuntimeEnvironment,
-		writers:     assignment.NativeWriters(),
 	}
 	manager.supervised = len(assignment.Channels) > 0
 	for _, channel := range assignment.Channels {
@@ -108,7 +108,7 @@ func (manager *Manager) State(name string) (state string, exitCode *int, done <-
 func (writer managedProcessWriter) Write(data []byte) (int, error) {
 	for start := 0; start < len(data); start += 24 << 10 {
 		end := min(start+(24<<10), len(data))
-		if err := writer.manager.write(writer.name, data[start:end]); err != nil {
+		if err := writer.manager.WriteOutput(writer.name, data[start:end]); err != nil {
 			return 0, err
 		}
 	}
@@ -222,23 +222,36 @@ func (manager *Manager) startProcess(name string, kind processStartKind, failedG
 		manager.mutex.Unlock()
 		return nil
 	}
-	if process.command != nil || process.state == "starting" || process.state == "running" {
+	if process.command != nil || process.state == "starting" || process.state == "running" || process.state == "stopping" {
 		manager.mutex.Unlock()
 		return errors.New("process is already active")
 	}
 	process.generation++
 	generation := process.generation
-	process.state = "starting"
-	process.startedAt = time.Time{}
-	process.exitCode = nil
-	process.startError = ""
-	process.intentionalStop = false
+	startCtx, startCancel := context.WithCancel(manager.ctx)
+	process.state, process.startedAt, process.exitCode, process.startError = "starting", time.Time{}, nil, ""
+	process.intentionalStop, process.stopRequested, process.startCancel = false, false, startCancel
 	process.done = make(chan struct{})
 	spec := process.spec
 	manager.mutex.Unlock()
 	manager.emitState(name)
 
-	command := procutil.OwnedCommand(manager.ctx, spec.Command[0], spec.Command[1:]...)
+	manager.mutex.Lock()
+	aborted := process.generation != generation || process.stopRequested
+	if aborted && process.generation == generation {
+		process.state = "stopped"
+		process.stopRequested = false
+		process.startCancel = nil
+		close(process.done)
+	}
+	manager.mutex.Unlock()
+	if aborted {
+		startCancel()
+		manager.emitState(name)
+		return errors.New("process stop requested while starting")
+	}
+
+	command := procutil.OwnedCommand(startCtx, spec.Command[0], spec.Command[1:]...)
 	command.Dir = manager.workspace
 	command.Env = procutil.AssignedEnvironment(os.Environ(), manager.environment)
 	for key, value := range spec.Env {
@@ -248,28 +261,67 @@ func (manager *Manager) startProcess(name string, kind processStartKind, failedG
 	output := managedProcessWriter{name: name, manager: manager}
 	command.Stdout = output
 	command.Stderr = output
-	if err := manager.writers.Start(command.Start); err != nil {
+	manager.mutex.Lock()
+	stopped := process.generation != generation || process.stopRequested
+	manager.mutex.Unlock()
+	var startErr error
+	if stopped {
+		startErr = context.Canceled
+	} else {
+		startErr = command.Start()
+	}
+	if err := startErr; err != nil {
+		startCancel()
 		manager.mutex.Lock()
+		stopRequested := false
 		if process.generation == generation {
-			process.state = "failed"
-			code := -1
-			process.exitCode = &code
-			process.startError = err.Error()
-			if len(process.startError) > 200 {
-				process.startError = process.startError[:200]
+			process.startCancel = nil
+			if process.stopRequested {
+				stopRequested = true
+				process.state = "stopped"
+				process.stopRequested = false
+			} else {
+				process.state = "failed"
+				code := -1
+				process.exitCode = &code
+				process.startError = err.Error()
+				if len(process.startError) > 200 {
+					process.startError = process.startError[:200]
+				}
 			}
 			close(process.done)
 		}
 		manager.mutex.Unlock()
 		manager.emitState(name)
+		if stopRequested {
+			return errors.New("process stop requested while starting")
+		}
 		return fmt.Errorf("start process %q: %w", name, err)
 	}
 
 	manager.mutex.Lock()
-	if process.generation != generation {
+	if process.generation != generation || process.stopRequested {
+		stopRequested := process.generation == generation && process.stopRequested
+		if stopRequested {
+			process.startCancel = nil
+			process.stopRequested = false
+		}
 		manager.mutex.Unlock()
+		startCancel()
 		procutil.StopAssignedProcess(command)
-		return errors.New("process generation changed while starting")
+		_ = command.Wait()
+		if !stopRequested {
+			return errors.New("process generation changed while starting")
+		}
+		manager.mutex.Lock()
+		if process.generation == generation {
+			process.state = "stopped"
+			process.stopRequested = false
+			close(process.done)
+		}
+		manager.mutex.Unlock()
+		manager.emitState(name)
+		return errors.New("process stop requested while starting")
 	}
 	process.command = command
 	process.state = "running"
@@ -291,6 +343,9 @@ func (manager *Manager) wait(name string, generation uint64, command *exec.Cmd) 
 	}
 	intentional := process.intentionalStop
 	ranFor := time.Since(process.startedAt)
+	startCancel := process.startCancel
+	process.startCancel = nil
+	process.stopRequested = false
 	process.command = nil
 	process.exitCode = &exitCode
 	if intentional || manager.ctx.Err() != nil {
@@ -300,6 +355,9 @@ func (manager *Manager) wait(name string, generation uint64, command *exec.Cmd) 
 	}
 	close(process.done)
 	manager.mutex.Unlock()
+	if startCancel != nil {
+		startCancel()
+	}
 	manager.emitState(name)
 	if !intentional && manager.ctx.Err() == nil && manager.shouldRestart(name) {
 		go manager.restartAfterFailure(name, generation, ranFor)
@@ -347,11 +405,11 @@ func (manager *Manager) restartAfterFailure(name string, generation uint64, ranF
 	attempt := process.restarts
 	manager.mutex.Unlock()
 	if attempt > maximumAppRestarts {
-		_ = manager.write(name, []byte("Kabiro stopped restarting this App after repeated failures. Restart it from the IDE.\n"))
+		_ = manager.WriteOutput(name, []byte("Kabiro stopped restarting this App after repeated failures. Restart the runtime to retry.\n"))
 		return
 	}
 	delay := min(time.Duration(1<<attempt)*time.Second, 30*time.Second)
-	_ = manager.write(name, []byte(fmt.Sprintf("The App exited. Kabiro restarts it in %d seconds (attempt %d of %d).\n", int(delay/time.Second), attempt, maximumAppRestarts)))
+	_ = manager.WriteOutput(name, []byte(fmt.Sprintf("The App exited. Kabiro restarts it in %d seconds (attempt %d of %d).\n", int(delay/time.Second), attempt, maximumAppRestarts)))
 	select {
 	case <-manager.ctx.Done():
 		return
@@ -370,6 +428,31 @@ func (manager *Manager) Stop(name string) error {
 	command, done := process.command, process.done
 	state, generation := process.state, process.generation
 	if command == nil {
+		if state == "starting" || state == "stopping" {
+			process.intentionalStop = true
+			process.stopRequested = true
+			startCancel := process.startCancel
+			alreadyStopping := state == "stopping"
+			process.state = "stopping"
+			manager.mutex.Unlock()
+			if startCancel != nil {
+				startCancel()
+			}
+			if !alreadyStopping {
+				manager.emitState(name)
+			}
+			if done == nil {
+				return nil
+			}
+			select {
+			case <-done:
+				return nil
+			case <-manager.ctx.Done():
+				return manager.ctx.Err()
+			case <-time.After(5 * time.Second):
+				return errors.New("process did not stop")
+			}
+		}
 		// No waiter owns a failed generation now. Retire only its pending restart,
 		// without erasing the crash or invalidating an active or starting waiter.
 		if state == "failed" && manager.supervising && isAppProcess(name) {
@@ -408,13 +491,23 @@ func (manager *Manager) Stop(name string) error {
 func (manager *Manager) StopAll() {
 	manager.mutex.Lock()
 	commands := make([]*exec.Cmd, 0, len(manager.processes))
+	cancels := make([]context.CancelFunc, 0, len(manager.processes))
 	for _, process := range manager.processes {
 		if process.command != nil {
 			process.intentionalStop = true
 			commands = append(commands, process.command)
+		} else if process.state == "starting" || process.state == "stopping" {
+			process.intentionalStop = true
+			process.stopRequested = true
+			if process.startCancel != nil {
+				cancels = append(cancels, process.startCancel)
+			}
 		}
 	}
 	manager.mutex.Unlock()
+	for _, cancel := range cancels {
+		cancel()
+	}
 	for _, command := range commands {
 		procutil.StopAssignedProcess(command)
 	}
@@ -435,13 +528,19 @@ func (manager *Manager) Connect(conn *control.Connection) {
 		output := append([]byte(nil), manager.recent[name]...)
 		manager.mutex.Unlock()
 		if len(output) > 0 {
-			_ = conn.Write(protocol.Message{
-				Type:    "process-output",
-				Process: name,
-				Data:    base64.StdEncoding.EncodeToString(output),
-			})
+			_ = conn.Write(protocol.Message{Type: "process-output", Process: name, Data: base64.StdEncoding.EncodeToString(output)})
 		}
 	}
+}
+
+func (manager *Manager) writeOutputLine(format string, args ...any) error {
+	manager.outputMu.Lock()
+	defer manager.outputMu.Unlock()
+	if manager.output == nil {
+		return nil
+	}
+	_, err := fmt.Fprintf(manager.output, format, args...)
+	return err
 }
 
 func (manager *Manager) emitState(name string) {
@@ -452,12 +551,7 @@ func (manager *Manager) emitState(name string) {
 		manager.mutex.Unlock()
 		return
 	}
-	message := protocol.Message{
-		Type:         "process-state",
-		Process:      name,
-		ProcessLabel: process.spec.Label,
-		ProcessState: process.state,
-	}
+	message := protocol.Message{Type: "process-state", Process: name, ProcessLabel: process.spec.Label, ProcessState: process.state}
 	if !process.startedAt.IsZero() {
 		message.StartedAt = process.startedAt.Format(time.RFC3339Nano)
 	}
@@ -466,17 +560,13 @@ func (manager *Manager) emitState(name string) {
 		message.ExitCode = &code
 	}
 	manager.mutex.Unlock()
-	fmt.Fprintf(manager.output, "KABIRO_PROCESS_STATE %s %s\n", name, message.ProcessState)
+	_ = manager.writeOutputLine("KABIRO_PROCESS_STATE %s %s\n", name, message.ProcessState)
 	if conn != nil {
 		_ = conn.Write(message)
 	}
 }
 
 func (manager *Manager) WriteOutput(name string, data []byte) error {
-	return manager.write(name, data)
-}
-
-func (manager *Manager) write(name string, data []byte) error {
 	manager.mutex.Lock()
 	manager.recent[name] = append(manager.recent[name], data...)
 	if len(manager.recent[name]) > 32<<10 {
@@ -485,7 +575,7 @@ func (manager *Manager) write(name string, data []byte) error {
 	conn := manager.control
 	manager.mutex.Unlock()
 	encoded := base64.StdEncoding.EncodeToString(data)
-	if _, err := fmt.Fprintf(manager.output, "KABIRO_PROCESS_OUTPUT %s %s\n", name, encoded); err != nil {
+	if err := manager.writeOutputLine("KABIRO_PROCESS_OUTPUT %s %s\n", name, encoded); err != nil {
 		return err
 	}
 	if conn != nil {

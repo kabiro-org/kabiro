@@ -6,7 +6,6 @@ import { filterDocumentBlocks } from "../editor/document-model";
 import {
   activeTechnicalDesignState,
   appendEmptyDiagram,
-  buildTicketChapters,
   formatTechnicalDesignHTML,
   initialTechnicalDesignEditorState,
   isTechnicalDesignEditing,
@@ -832,14 +831,6 @@ describe("planning state, document notice, markdown, HTML citations, and state h
     const patched = updateDiagramAt(appended, 1, { title: "Second" });
     expect(patched.diagrams[1]?.title).toBe("Second");
     expect(removeDiagramAt(patched, 0).diagrams).toHaveLength(1);
-    expect(
-      buildTicketChapters({
-        review: true,
-        technical: true,
-        architecture: false,
-        validation: true,
-      }).map((c) => c.id),
-    ).toEqual(["ticket-review", "ticket-product", "ticket-technical", "ticket-validation"]);
   });
 
   test("documentChangedSinceImplementation and approvedDocument baseline selection", () => {

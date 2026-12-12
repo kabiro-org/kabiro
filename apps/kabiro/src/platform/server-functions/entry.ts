@@ -26,7 +26,6 @@ import * as systemTopology from "./system-topology";
 import * as tickets from "./tickets";
 import * as usage from "./usage";
 import * as workspaces from "./workspaces";
-import * as writer from "./writer";
 
 // Introspection for deployment identity checks and owned integration fixtures.
 // Start alone resolves and executes functions.
@@ -59,7 +58,6 @@ const authoredFunctions = {
   ...tickets,
   ...usage,
   ...workspaces,
-  ...writer,
 };
 // The Solid compiler also adds module-URL metadata to namespace exports.
 // Only authored callable exports have a compiled function identity.

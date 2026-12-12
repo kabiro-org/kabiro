@@ -109,75 +109,62 @@ export type WorkReviewInput = {
     }): Promise<void>;
     settle(outcome: "completed" | "failed" | "interrupted" | "unknown"): Promise<void>;
   };
-  // A comparison grades the replayed responses only. Its findings and proposals are
-  // never retained, and a finding naturally cites the other arm's response.
   comparison?: boolean;
 };
 
-function evidenceReferences(ids: string[]) {
-  // An empty enum becomes JSON Schema `not`, which structured-output providers
-  // do not support. A zero-length array admits no evidence references either.
-  return ids.length ? z.array(z.enum(ids)).max(16) : z.array(z.string()).max(0);
-}
+const evidenceRefs = (ids: string[]) =>
+  ids.length ? z.array(z.enum(ids)).max(16) : z.array(z.string()).max(0);
 
-function originalIds(ids: string[], originals: Map<string, string>) {
-  return ids.map((id) => {
+const mapAliases = (ids: string[], originals: Map<string, string>) =>
+  ids.map((id) => {
     const original = originals.get(id);
     if (original === undefined) throw new Error("Unknown work review reference");
     return original;
   });
-}
 
-// Kabiro-private wire format. Short aliases bound schema size even when every
-// admitted identity is 400 characters; retained/domain identities never change.
+// Short per-call aliases bound JSON Schema size even with 400-char domain IDs.
 export function createWorkReviewOutput(cases: LearningCase[]) {
-  const caseIds = new Map(cases.map((item, index) => [`c${index}`, item.id]));
+  const caseIds = new Map(cases.map((item, i) => [`c${i}`, item.id]));
   const evidenceAliases = new Map<string, string>();
   for (const item of cases)
     for (const source of item.evidence)
       if (!evidenceAliases.has(source.id))
         evidenceAliases.set(source.id, `e${evidenceAliases.size}`);
   const evidenceIds = new Map([...evidenceAliases].map(([id, alias]) => [alias, id]));
-  const packet = cases.map((item, index) => ({
+
+  const packet = cases.map((item, i) => ({
     ...item,
-    id: `c${index}`,
-    evidence: item.evidence.map((source) => ({
-      ...source,
-      id: evidenceAliases.get(source.id) ?? source.id,
-    })),
-    targets: item.targets.map((source) => ({
-      ...source,
-      evidenceId: evidenceAliases.get(source.evidenceId) ?? source.evidenceId,
+    id: `c${i}`,
+    evidence: item.evidence.map((s) => ({ ...s, id: evidenceAliases.get(s.id) ?? s.id })),
+    targets: item.targets.map((s) => ({
+      ...s,
+      evidenceId: evidenceAliases.get(s.evidenceId) ?? s.evidenceId,
     })),
   }));
+
   const verdict = learningResult.shape.cases.element.omit({ caseId: true });
-  const references = {
+  const refs = {
     caseIds: z
       .array(z.enum([...caseIds.keys()]))
       .min(1)
       .max(8),
-    evidenceIds: evidenceIds.size
-      ? evidenceReferences([...evidenceIds.keys()]).min(1)
-      : evidenceReferences([]),
+    evidenceIds: evidenceIds.size ? evidenceRefs([...evidenceIds.keys()]).min(1) : evidenceRefs([]),
   };
+
   const schema = z.strictObject({
     cases: z.strictObject(
       Object.fromEntries(
         packet.map((item) => [
           item.id,
-          verdict
-            .extend({ evidenceIds: evidenceReferences(item.evidence.map((source) => source.id)) })
-            .strict(),
+          verdict.extend({ evidenceIds: evidenceRefs(item.evidence.map((s) => s.id)) }).strict(),
         ]),
       ),
     ),
     findings: z
-      .array(
-        learningFinding.extend({ ...references, relatedProposalId: z.uuid().nullable() }).strict(),
-      )
+      .array(learningFinding.extend({ ...refs, relatedProposalId: z.uuid().nullable() }).strict())
       .max(evidenceIds.size ? 12 : 0),
     proposals: z
-      .array(learningProposal.extend({ ...references, edit: learningEdit.nullable() }).strict())
+      .array(learningProposal.extend({ ...refs, edit: learningEdit.nullable() }).strict())
       .max(evidenceIds.size ? 4 : 0),
   });
 
@@ -190,61 +177,57 @@ export function createWorkReviewOutput(cases: LearningCase[]) {
         cases: [...caseIds].map(([alias, caseId]) => {
           const item = output.cases[alias];
           if (!item) throw new Error("Missing work review verdict");
-          return { ...item, caseId, evidenceIds: originalIds(item.evidenceIds, evidenceIds) };
+          return { ...item, caseId, evidenceIds: mapAliases(item.evidenceIds, evidenceIds) };
         }),
         findings: output.findings.map((item) => ({
           ...item,
           relatedProposalId: item.relatedProposalId ?? undefined,
-          caseIds: originalIds(item.caseIds, caseIds),
-          evidenceIds: originalIds(item.evidenceIds, evidenceIds),
+          caseIds: mapAliases(item.caseIds, caseIds),
+          evidenceIds: mapAliases(item.evidenceIds, evidenceIds),
         })),
         proposals: output.proposals.map((item) => ({
           ...item,
-          caseIds: originalIds(item.caseIds, caseIds),
-          evidenceIds: originalIds(item.evidenceIds, evidenceIds),
+          caseIds: mapAliases(item.caseIds, caseIds),
+          evidenceIds: mapAliases(item.evidenceIds, evidenceIds),
         })),
       });
     },
   };
 }
 
-function createWorkReviewScorer() {
-  return createScorer<WorkReviewInput, LearningResult>({
+export async function reviewWorkWithModel(input: WorkReviewInput): Promise<LearningResult> {
+  const scorer = createScorer<WorkReviewInput, LearningResult>({
     id: "kabiro-work-review-scorer",
     name: "Kabiro Work Review",
     description:
       "Grades admitted work cases against Kabiro's fulfillment, verification and rework rubric.",
   })
     .analyze(async ({ run }) => {
-      const input = run.input;
-      if (!input) throw new Error("Work review scorer requires input");
-      const output = createWorkReviewOutput(input.cases);
-      const signal = AbortSignal.any([input.signal, AbortSignal.timeout(90_000)]);
-      const usage = createMastraUsage(input.usage, input.connection.provider ?? "openai", signal);
+      if (!run.input) throw new Error("Work review scorer requires input");
+      const { cases, modelId, connection, authorize } = run.input;
+      const output = createWorkReviewOutput(cases);
+      const signal = AbortSignal.any([run.input.signal, AbortSignal.timeout(90_000)]);
+      const usage = createMastraUsage(run.input.usage, connection.provider ?? "openai", signal);
       const agent = new Agent({
         id: "kabiro-work-review",
         name: "Work review",
-        model: await nativeModel(input.connection, input.modelId),
+        model: await nativeModel(connection, modelId),
         durable: false,
         ...nativeAgentPolicy,
         instructions: workReviewInstructions,
       });
       const mastra = getKabiroMastraRuntime().createHost({ agents: { judge: agent } });
-      await input.authorize();
+      await authorize();
       await usage.begin();
       let failed = true;
       try {
-        const providerOptions = modelProviderOptions(input.connection, input.modelId);
+        const providerOptions = modelProviderOptions(connection, modelId);
         const response = await mastra
           .getAgent("judge")
           .generate(JSON.stringify({ cases: output.cases }), {
             abortSignal: signal,
             maxSteps: 1,
-            prepareStep: nativeStepGuard({
-              signal,
-              authorize: input.authorize,
-              maxInputBytes: 192 * 1024,
-            }),
+            prepareStep: nativeStepGuard({ signal, authorize, maxInputBytes: 192 * 1024 }),
             modelSettings: { maxRetries: 0, maxOutputTokens: 6_000 },
             ...(providerOptions ? { providerOptions } : {}),
             structuredOutput: { schema: output.schema, jsonPromptInjection: "auto" },
@@ -253,7 +236,7 @@ function createWorkReviewScorer() {
         signal.throwIfAborted();
         if (response.error) throw response.error;
         const result = output.parse(response.object);
-        await input.authorize();
+        await authorize();
         failed = false;
         return result;
       } finally {
@@ -262,14 +245,10 @@ function createWorkReviewScorer() {
     })
     .generateScore(({ results }) => {
       const graded = results.analyzeStepResult.cases;
-      if (!graded.length) return 1;
-      const supported = graded.filter((item) => item.fulfillment === "supported").length;
-      return supported / graded.length;
+      return graded.length
+        ? graded.filter((item) => item.fulfillment === "supported").length / graded.length
+        : 1;
     });
-}
-
-export async function reviewWorkWithModel(input: WorkReviewInput): Promise<LearningResult> {
-  const scorer = createWorkReviewScorer();
   getKabiroMastraRuntime().createHost({ scorers: { workReview: scorer } });
   const runResult = await scorer.run({ input, output: undefined as unknown as LearningResult });
   if (!runResult.analyzeStepResult)

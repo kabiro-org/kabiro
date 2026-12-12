@@ -13,7 +13,6 @@ import {
   type AgentBrowser,
   type AgentTurnStore,
   type AgentUsageJournal,
-  type AgentWriters,
   awaitConfiguredModel,
   awaitReadyChange,
   confirmNativeSession,
@@ -50,7 +49,6 @@ export type AgentDispatchDeps = {
   hub: RuntimeHub;
   runtime: RuntimeController;
   browser: AgentBrowser | undefined;
-  writers: AgentWriters | undefined;
   turns: AgentTurnStore;
   admission: AgentAdmission;
   usageJournal: AgentUsageJournal;
@@ -68,7 +66,6 @@ export function createAgentDispatcher(deps: AgentDispatchDeps): {
     hub,
     runtime,
     browser,
-    writers,
     turns,
     admission,
     usageJournal,
@@ -141,7 +138,6 @@ export function createAgentDispatcher(deps: AgentDispatchDeps): {
               AND change.session_runtime_attempt_id=${attemptID} AND change.session_active_turn_id=${turnID}
               AND change.opencode_session_id=${intent.sessionID} AND change.session_state='starting'
               AND NOT change.session_stop_pending AND attempt.state='ready' AND attempt.stop_intended_at IS NULL
-              AND change.writer_state='agent' AND (change.meta->>'writerTurnId')::uuid=${turnID}::uuid AND NOT COALESCE((change.meta->>'writerFenceRequired')::boolean, false)
               AND turn.owner_token=${ownerToken} AND turn.owner_expires_at>clock_timestamp()
             FOR SHARE OF attempt,change`;
           if (!matched)
@@ -320,17 +316,6 @@ export function createAgentDispatcher(deps: AgentDispatchDeps): {
     isReview: boolean,
     markStartupRejected: () => void,
   ) {
-    if (!writers)
-      throw new CommandError("unavailable", "Change writer enforcement is not configured");
-    if (!(await writers.prepareAgent(changeID, turnID, ownerToken))) {
-      await turns.failRevokedPendingPreparation(
-        turnID,
-        ownerToken,
-        "Build authority changed before Source preparation",
-      );
-      await turns.releasePending(turnID, ownerToken);
-      return null;
-    }
     if (!(await turns.validateExecution(turnID, ownerToken)))
       throw new CommandError("conflict", "Build authority changed before runtime startup");
     let current = await readCurrentChange(database, changeID);
@@ -405,12 +390,6 @@ export function createAgentDispatcher(deps: AgentDispatchDeps): {
         skillRevisionIDs,
       );
     }
-    // Initial role initialization may have preceded the first Source Parent.
-    // A real current-epoch read-only fence is mandatory here, including when
-    // the runtime was already ready or a previous restore used an old epoch.
-    if (!writers)
-      throw new CommandError("unavailable", "Change writer enforcement is not configured");
-    await writers.confirmSource(changeID, turnID, ownerToken, attemptID, intent.sessionID);
     if (!(await turns.beginDispatch(turnID, ownerToken))) {
       throw new CommandError("conflict", "Build authority changed before dispatch");
     }

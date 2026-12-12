@@ -1,7 +1,7 @@
-import { and, eq, sql } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { z } from "zod";
 import type { createDatabase } from "#db/client";
-import { operation, project as projectTable } from "#db/schema";
+import { project as projectTable } from "#db/schema";
 import { getKabiroMastraRuntime } from "../../agents/mastra/api";
 import { nativeAgentPolicy, nativeStepGuard } from "../../agents/models/execution-policy";
 import { modelProviderOptions, nativeModel } from "../../agents/models/native";
@@ -136,17 +136,14 @@ export async function wireProjectLifecycle({
     },
     hook: async (projectID) => {
       await wikiSourceUpdates.ensure(projectID);
-      const [hook] = await database.db
-        .select({ state: operation.state })
-        .from(operation)
-        .where(
-          and(
-            eq(operation.kind, "knowledge.source_update"),
-            eq(operation.scopeType, "project"),
-            eq(operation.idempotencyKey, `knowledge.source_update:${projectID}`),
-          ),
-        );
-      if (hook?.state !== "ready") throw new Error("Repository hook needs retry");
+      const [row] = await database.db
+        .select({ knowledgeState: projectTable.knowledgeState })
+        .from(projectTable)
+        .where(eq(projectTable.id, projectID));
+      const updates = Array.isArray(row?.knowledgeState?.["sourceUpdates"])
+        ? (row.knowledgeState["sourceUpdates"] as Array<{ state?: string }>)
+        : [];
+      if (updates.at(-1)?.state !== "ready") throw new Error("Repository hook needs retry");
     },
     wiki: async (projectID, userID, automatic) => {
       const generation = await knowledgeController.generate(projectID, userID, automatic);
@@ -237,15 +234,11 @@ export async function wireProjectLifecycle({
       // Configuration confirmation owns runtime readiness. Creation itself keeps
       // planning available without starting arbitrary imported Project code.
       const [intent] = await database.db
-        .select({ kind: sql<string>`${operation.payload}->>'kind'` })
-        .from(operation)
-        .where(
-          and(
-            eq(operation.kind, "projects.repository_intent"),
-            eq(operation.scopeType, "project"),
-            eq(operation.idempotencyKey, `projects.repository_intent:${projectID}`),
-          ),
-        );
+        .select({
+          kind: sql<string | null>`${projectTable.setupState}->'repositoryIntent'->>'kind'`,
+        })
+        .from(projectTable)
+        .where(eq(projectTable.id, projectID));
       void setupReadiness
         .start(projectID, userID, intent?.kind === "starter")
         .catch(reportFailure("Project preparation needs attention"));

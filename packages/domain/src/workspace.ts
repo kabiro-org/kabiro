@@ -1,12 +1,5 @@
 import { z } from "zod";
-import {
-  gitCommitSha,
-  nonEmpty,
-  nonNegInt,
-  posInt,
-  safeNonNegInt,
-  sha256Hex,
-} from "./schema-primitives";
+import { gitCommitSha, nonEmpty, nonNegInt, safeNonNegInt, sha256Hex } from "./schema-primitives";
 
 export type DevelopmentWorkspaceKind = "personal" | "ticket";
 
@@ -108,25 +101,6 @@ export const personalGitStatus = z.strictObject({
     .max(50)
     .optional(),
 });
-
-const workspacePermission = z.enum(["observe", "collaborate"]);
-
-export const workspaceShareInput = z.strictObject({
-  commandID: z.uuid(),
-  workspaceID: z.uuid(),
-  userID: z.uuid(),
-  permission: workspacePermission.nullable(),
-  expectedVersion: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
-});
-
-export const workspaceShareView = z.strictObject({
-  workspaceID: z.uuid(),
-  userID: z.uuid(),
-  permission: workspacePermission.nullable(),
-  version: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
-});
-
-export type WorkspaceShareInput = z.infer<typeof workspaceShareInput>;
 
 export type DeveloperIDEState =
   | "create-intended"
@@ -435,30 +409,3 @@ export function utf8TextPage(bytes: Uint8Array, offset: number, limit: number) {
     nextOffset: cursor < bytes.length ? cursor : null,
   };
 }
-
-const writerPersonSchema = z.object({ id: z.uuid(), name: z.string() });
-
-export const writerViewSchema = z.object({
-  state: z.enum(["unassigned", "human", "agent-preparing", "agent", "handoff"]),
-  epoch: posInt,
-  canWrite: z.boolean(),
-  stopPending: z.boolean().optional(),
-  yours: z.boolean(),
-  commandID: z.uuid().nullable(),
-  actor: z
-    .object({
-      kind: z.enum(["human", "agent"]),
-      user: writerPersonSchema.nullable(),
-      delegated: z.boolean(),
-      workState: z.string().nullable(),
-    })
-    .nullable(),
-  requester: writerPersonSchema.nullable(),
-  presence: z
-    .object({ idle: z.boolean(), secondsSinceEdit: nonNegInt.nullable(), connected: z.boolean() })
-    .nullable()
-    .default(null),
-  handoffKind: z.enum(["takeover", "release"]).default("takeover"),
-});
-
-export type WriterView = z.infer<typeof writerViewSchema>;

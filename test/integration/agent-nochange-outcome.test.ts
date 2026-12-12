@@ -112,7 +112,7 @@ for (const previousSubmission of [false, true]) {
         owned.release();
         await prepareEntered.promise;
         const pending = await controller.get(owned.changeID);
-        expect(pending.commitOperation?.state).toBe("commit-intended");
+        expect(pending.state).toBe("waiting");
         const terminal = await owned.turn(commandID);
 
         const settleBetweenReads = async () => {
@@ -120,9 +120,9 @@ for (const previousSubmission of [false, true]) {
           injected = true;
           prepareResult.resolve();
           await controller.shutdown();
-          const [settled] = await originalClient<{ state: string }[]>`
-            SELECT state FROM kabiro.change_commit_operation WHERE id=${accepted.turn?.id ?? ""}`;
-          expect(settled?.state).toBe("failed");
+          const [settled] = await originalClient<{ summary: string | null }[]>`
+            SELECT meta->>'emptyCommitSummary' AS summary FROM kabiro.agent_turn WHERE id=${accepted.turn?.id ?? ""}`;
+          expect(settled?.summary).toBe(noChangeDiagnostic(previousSubmission));
         };
         originalClient.unsafe = new Proxy(originalUnsafe, {
           apply(target, receiver, args) {
@@ -166,20 +166,17 @@ for (const previousSubmission of [false, true]) {
           state: captured.state,
           summary: captured.turn?.summary,
           lastError: captured.lastError,
-          commitOperation: captured.commitOperation?.state ?? null,
         }).toEqual(
           boundary === "before Session read"
             ? {
                 state: "waiting",
                 summary: diagnostic,
                 lastError: diagnostic,
-                commitOperation: null,
               }
             : {
                 state: "waiting",
                 summary: pending.turn?.summary,
                 lastError: pending.lastError,
-                commitOperation: "commit-intended",
               },
         );
         expect(await owned.turn(commandID)).toEqual(terminal);
@@ -221,11 +218,11 @@ for (const previousSubmission of [false, true]) {
       const earlier = previousSubmission
         ? await runEarlierSubmission(owned, controller)
         : undefined;
-      const retained =
-        await sql`SELECT row_to_json(operation) AS operation FROM kabiro.change_commit_operation operation WHERE operation.change_id=${owned.changeID} ORDER BY operation.sequence`;
+      const [retainedHead] = await sql<{ head: string | null }[]>`
+        SELECT head_sha AS head FROM kabiro.change WHERE id=${owned.changeID}`;
       const retainedTurns =
         await sql`SELECT row_to_json(turn) AS turn FROM kabiro.agent_turn turn WHERE turn.change_id=${owned.changeID} ORDER BY turn.id`;
-      expect(retained).toHaveLength(previousSubmission ? 1 : 0);
+      expect(Boolean(retainedHead?.head)).toBe(previousSubmission);
       const parentOperation = owned.hub.parentOperation.bind(owned.hub);
       owned.hub.parentOperation = async (attempt, op, beforeSend) => {
         if (op.action !== "git-prepare-commit") return parentOperation(attempt, op, beforeSend);
@@ -256,19 +253,17 @@ for (const previousSubmission of [false, true]) {
       await prepareEntered.promise;
       const pending = await controller.get(owned.changeID);
       expect(pending.turn?.state).toBe("completed");
-      expect(pending.commitOperation?.state).toBe("commit-intended");
+      expect(pending.state).toBe("waiting");
       const prematureSummary = pending.turn?.summary;
       const terminal = await owned.turn(commandID);
-      const writer =
-        await sql`SELECT writer_state,writer_epoch,writer_user_id,writer_fence_attempt_id,writer_requested_by,writer_updated_at,meta->>'writerTurnId' AS writer_turn_id,meta->>'writerFenceRequired' AS writer_fence_required,meta->>'writerRequestId' AS writer_request_id,meta->>'writerHandoffKind' AS writer_handoff_kind FROM kabiro.change WHERE id=${owned.changeID}`;
       prepareResult.resolve();
+      const diagnostic = noChangeDiagnostic(previousSubmission);
       const view = await eventually(
         () => controller.get(owned.changeID),
-        (current) => !current.commitOperation,
+        (current) => current.lastError === diagnostic,
         "Read-only turn did not settle its empty commit result",
       );
       await controller.shutdown();
-      const diagnostic = noChangeDiagnostic(previousSubmission);
       expect(view.state).toBe("waiting");
       const stored = await owned.turn(commandID);
       expect({ lastError: view.lastError, summary: view.turn?.summary }).toEqual({
@@ -293,18 +288,19 @@ for (const previousSubmission of [false, true]) {
       expect(prematureSummary).not.toContain("ready for Verification");
       expect(
         (
-          await sql`SELECT state,commit_sha AS sha,meta->>'lastError' AS error FROM kabiro.change_commit_operation WHERE id=${accepted.turn?.id ?? ""}`
+          await sql`SELECT meta->>'committedSha' AS sha, meta->>'emptyCommitSummary' AS error FROM kabiro.agent_turn WHERE id=${accepted.turn?.id ?? ""}`
         )[0],
-      ).toEqual({ state: "failed", sha: null, error: diagnostic });
+      ).toEqual({ sha: null, error: diagnostic });
       expect(
-        await sql`SELECT row_to_json(operation) AS operation FROM kabiro.change_commit_operation operation WHERE operation.change_id=${owned.changeID} AND operation.id<>${accepted.turn?.id ?? ""} ORDER BY operation.sequence`,
-      ).toEqual(retained);
+        (
+          await sql<
+            { head: string | null }[]
+          >`SELECT head_sha AS head FROM kabiro.change WHERE id=${owned.changeID}`
+        )[0]?.head,
+      ).toBe(retainedHead?.head ?? null);
       expect(
         await sql`SELECT row_to_json(turn) AS turn FROM kabiro.agent_turn turn WHERE turn.change_id=${owned.changeID} AND turn.id<>${accepted.turn?.id ?? ""} ORDER BY turn.id`,
       ).toEqual(retainedTurns);
-      expect(
-        await sql`SELECT writer_state,writer_epoch,writer_user_id,writer_fence_attempt_id,writer_requested_by,writer_updated_at,meta->>'writerTurnId' AS writer_turn_id,meta->>'writerFenceRequired' AS writer_fence_required,meta->>'writerRequestId' AS writer_request_id,meta->>'writerHandoffKind' AS writer_handoff_kind FROM kabiro.change WHERE id=${owned.changeID}`,
-      ).toEqual(writer);
       expect(
         await sql`SELECT id FROM kabiro.verification WHERE change_id=${owned.changeID}`,
       ).toHaveLength(0);

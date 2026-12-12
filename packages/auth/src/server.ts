@@ -1,6 +1,6 @@
 import { sso } from "@better-auth/sso";
 import { APIError, betterAuth, type DBAdapter, getCurrentAdapter } from "better-auth";
-import { type AuthDatabase, createOperationBridgedAdapter } from "./adapter-bridge";
+import { type AuthDatabase, createInstallationBridgedAdapter } from "./adapter-bridge";
 import { forgeBackchannelOrigin, kabiroForgeIssuer, requireLocalForgeIssuer } from "./forge-issuer";
 import { createOidcMcpHelpers } from "./oidc-mcp";
 import {
@@ -76,7 +76,9 @@ function createBetterAuthInstance(params: {
   cookiePrefix: string;
 }) {
   const { database, policy, baseURL, secret, cookiePrefix } = params;
-  const { databaseAdapter, recordIdentitySetupTest } = createOperationBridgedAdapter(database.db);
+  const { databaseAdapter, recordIdentitySetupTest } = createInstallationBridgedAdapter(
+    database.db,
+  );
   const identityPolicyPlugin = identityPolicy(policy);
   const {
     externalIdentity: _externalIdentity,

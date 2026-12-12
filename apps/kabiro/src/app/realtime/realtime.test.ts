@@ -1321,3 +1321,363 @@ test("createLiveQuery handles abort-on-scope-change, error formatting, mutate, a
   expect(stderr).toBe("");
   expect(status).toBe(0);
 });
+
+test("KabiroReadProvider skips focus/visibility resync while SSE is OPEN, closes CONNECTING streams when hidden, and reconnects on return", async () => {
+  const readsPath = new URL("./reads.tsx", import.meta.url).pathname;
+  const child = Bun.spawn(
+    [
+      process.execPath,
+      "--conditions=browser",
+      "--no-env-file",
+      "-e",
+      `
+      import assert from "node:assert/strict";
+      import { createRenderEffect, createRoot, flush, untrack } from "solid-js";
+
+      const windowListeners = new Map();
+      const docListeners = new Map();
+      const addListener = (map) => (type, fn) => {
+        const set = map.get(type) ?? new Set();
+        set.add(fn);
+        map.set(type, set);
+      };
+      const removeListener = (map) => (type, fn) => {
+        map.get(type)?.delete(fn);
+      };
+      const dispatch = (map, type) => {
+        const event = { type };
+        for (const fn of map.get(type) ?? []) fn(event);
+      };
+
+      globalThis.window = {
+        addEventListener: addListener(windowListeners),
+        removeEventListener: removeListener(windowListeners),
+      };
+      globalThis.document = {
+        hidden: false,
+        documentElement: { lang: "", dataset: {} },
+        addEventListener: addListener(docListeners),
+        removeEventListener: removeListener(docListeners),
+      };
+      Object.defineProperty(globalThis, "navigator", {
+        value: { onLine: true },
+        configurable: true,
+      });
+
+      const instances = [];
+      class FakeEventSource {
+        static CONNECTING = 0;
+        static OPEN = 1;
+        static CLOSED = 2;
+        readyState = FakeEventSource.CONNECTING;
+        closed = false;
+        onerror = null;
+        listeners = new Map();
+        constructor(url) {
+          this.url = url;
+          instances.push(this);
+        }
+        addEventListener(type, fn) {
+          const set = this.listeners.get(type) ?? new Set();
+          set.add(fn);
+          this.listeners.set(type, set);
+        }
+        emit(type, event = {}) {
+          for (const fn of this.listeners.get(type) ?? []) fn(event);
+        }
+        close() {
+          this.closed = true;
+          this.readyState = FakeEventSource.CLOSED;
+        }
+      }
+      globalThis.EventSource = FakeEventSource;
+
+      const { KabiroReadProvider, observeKabiroRead, useKabiroReadConnection } = await import(
+        ${JSON.stringify(readsPath)}
+      );
+
+      let reads = 0;
+      let connection;
+      const dispose = createRoot((end) => {
+        const provided = KabiroReadProvider({
+          get children() {
+            connection = useKabiroReadConnection();
+            observeKabiroRead(
+              () => ({ projectId: "proj-1", scope: "ticket", resourceId: "ticket-1" }),
+              async () => {
+                reads++;
+              },
+            );
+            return null;
+          },
+        });
+        createRenderEffect(
+          () => (typeof provided === "function" ? provided() : provided),
+          () => {},
+        );
+        return end;
+      });
+      flush();
+      await Bun.sleep(10);
+
+      try {
+        assert.equal(instances.length, 1);
+        assert.equal(reads, 1);
+
+        // Mark SSE stream OPEN and ready.
+        instances[0].readyState = FakeEventSource.OPEN;
+        instances[0].emit("ready");
+        flush();
+        assert.deepEqual(untrack(connection.state), { name: "connected" });
+        assert.equal(reads, 1);
+
+        // Focus and visibilitychange must NOT resync or reconnect while stream is OPEN.
+        dispatch(windowListeners, "focus");
+        dispatch(docListeners, "visibilitychange");
+        await Bun.sleep(10);
+        assert.equal(reads, 1);
+        assert.equal(instances.length, 1);
+
+        // Online still resyncs when visible.
+        dispatch(windowListeners, "online");
+        await Bun.sleep(10);
+        assert.equal(reads, 2);
+        assert.equal(instances.length, 1);
+
+        // Hidden tab stream error while CONNECTING must close the EventSource to stop background retries.
+        globalThis.document.hidden = true;
+        instances[0].readyState = FakeEventSource.CONNECTING;
+        instances[0].onerror?.();
+        flush();
+        assert.equal(instances[0].closed, true);
+        assert.equal(instances[0].readyState, FakeEventSource.CLOSED);
+        assert.deepEqual(untrack(connection.state), { name: "disconnected", reason: "hidden" });
+        assert.equal(untrack(connection.hiddenTabDisconnect), true);
+
+        // Returning to the tab reconnects and resyncs because the stream was closed.
+        globalThis.document.hidden = false;
+        dispatch(docListeners, "visibilitychange");
+        await Bun.sleep(10);
+        assert.equal(instances.length, 2);
+        assert.equal(reads, 3);
+      } finally {
+        dispose();
+      }
+      assert.equal(instances[1].closed, true);
+      `,
+    ],
+    { stdout: "pipe", stderr: "pipe" },
+  );
+  const [status, stderr] = await Promise.all([child.exited, new Response(child.stderr).text()]);
+  expect(stderr).toBe("");
+  expect(status).toBe(0);
+});
+
+test("KabiroReadProvider probes session on CLOSED SSE stream, stops on 401/null session and clears stale cache, and still reconnects on network error", async () => {
+  const readsPath = new URL("./reads.tsx", import.meta.url).pathname;
+  const child = Bun.spawn(
+    [
+      process.execPath,
+      "--conditions=browser",
+      "--no-env-file",
+      "-e",
+      `
+      import assert from "node:assert/strict";
+      import { createRenderEffect, createRoot, createSignal, flush, untrack } from "solid-js";
+
+      globalThis.window = { addEventListener() {}, removeEventListener() {} };
+      globalThis.document = {
+        hidden: false,
+        documentElement: { lang: "", dataset: {} },
+        addEventListener() {},
+        removeEventListener() {},
+      };
+      Object.defineProperty(globalThis, "navigator", {
+        value: { onLine: true },
+        configurable: true,
+      });
+
+      const instances = [];
+      class FakeEventSource {
+        static CONNECTING = 0;
+        static OPEN = 1;
+        static CLOSED = 2;
+        readyState = FakeEventSource.CONNECTING;
+        closed = false;
+        onerror = null;
+        listeners = new Map();
+        constructor(url) {
+          this.url = url;
+          instances.push(this);
+        }
+        addEventListener(type, fn) {
+          const set = this.listeners.get(type) ?? new Set();
+          set.add(fn);
+          this.listeners.set(type, set);
+        }
+        close() {
+          this.closed = true;
+          this.readyState = FakeEventSource.CLOSED;
+        }
+      }
+      globalThis.EventSource = FakeEventSource;
+
+      const scheduledTimers = [];
+      const realSetTimeout = globalThis.setTimeout;
+      const realClearTimeout = globalThis.clearTimeout;
+      globalThis.setTimeout = (fn, delay, ...args) => {
+        const entry = { fn, delay, cleared: false };
+        scheduledTimers.push(entry);
+        return entry;
+      };
+      globalThis.clearTimeout = (handle) => {
+        if (handle && typeof handle === "object" && "cleared" in handle) {
+          handle.cleared = true;
+          return;
+        }
+        return realClearTimeout(handle);
+      };
+
+      const fetchCalls = [];
+      let nextFetch = async () => new Response("null", { status: 200 });
+      globalThis.fetch = (url, init) => {
+        fetchCalls.push({ url, credentials: init?.credentials });
+        return nextFetch(url, init);
+      };
+
+      const { KabiroReadProvider, createLiveQuery, useKabiroReadConnection } = await import(
+        ${JSON.stringify(readsPath)}
+      );
+
+      const readCachedValue = (cacheKey) => {
+        let initialData;
+        const dispose = createRoot((end) => {
+          const query = createLiveQuery({
+            scope: () => "scope-1",
+            readSource: () => null,
+            staleCacheKey: () => cacheKey,
+            fetch: () => new Promise(() => {}),
+            fallbackError: "err",
+          });
+          initialData = untrack(query.data);
+          return end;
+        });
+        dispose();
+        return initialData;
+      };
+
+      const mountWithCachedEntry = async (userId, cacheKey, value) => {
+        let connection;
+        const [uid, setUid] = createSignal(userId);
+        const dispose = createRoot((end) => {
+          const provided = KabiroReadProvider({
+            get userId() {
+              return uid();
+            },
+            get children() {
+              connection = useKabiroReadConnection();
+              createLiveQuery({
+                scope: () => "scope-1",
+                readSource: () => ({ projectId: "p1", scope: "inputs", resourceId: "r1" }),
+                staleCacheKey: () => cacheKey,
+                fetch: async () => value,
+                fallbackError: "err",
+              });
+              return null;
+            },
+          });
+          createRenderEffect(
+            () => (typeof provided === "function" ? provided() : provided),
+            () => {},
+          );
+          return end;
+        });
+        flush();
+        await Promise.resolve();
+        await Promise.resolve();
+        flush();
+        return { connection, setUid, dispose };
+      };
+
+      // 1. CLOSED SSE stream + 401 session probe -> markNeedsAuth(), no reconnect timer, stale cache cleared.
+      {
+        scheduledTimers.length = 0;
+        fetchCalls.length = 0;
+        nextFetch = async () => new Response(JSON.stringify({ error: "Unauthorized" }), { status: 401 });
+        const { connection, dispose } = await mountWithCachedEntry("user-a", "secret:a", "alpha-data");
+        assert.equal(readCachedValue("secret:a"), "alpha-data");
+        const stream = instances.at(-1);
+        stream.readyState = FakeEventSource.CLOSED;
+        stream.onerror?.();
+        await new Promise((resolve) => realSetTimeout(resolve, 15));
+        flush();
+        assert.deepEqual(fetchCalls, [{ url: "/api/auth/get-session", credentials: "same-origin" }]);
+        assert.deepEqual(untrack(connection.state), { name: "needs-auth" });
+        assert.equal(scheduledTimers.filter((t) => !t.cleared).length, 0);
+        assert.equal(readCachedValue("secret:a"), undefined);
+        dispose();
+      }
+
+      // 2. CLOSED SSE stream + 200 null session probe -> markNeedsAuth(), no reconnect timer, stale cache cleared.
+      {
+        scheduledTimers.length = 0;
+        fetchCalls.length = 0;
+        nextFetch = async () =>
+          new Response("null", { status: 200, headers: { "content-type": "application/json" } });
+        const { connection, dispose } = await mountWithCachedEntry("user-b", "secret:b", "beta-data");
+        assert.equal(readCachedValue("secret:b"), "beta-data");
+        const stream = instances.at(-1);
+        stream.readyState = FakeEventSource.CLOSED;
+        stream.onerror?.();
+        await new Promise((resolve) => realSetTimeout(resolve, 15));
+        flush();
+        assert.deepEqual(untrack(connection.state), { name: "needs-auth" });
+        assert.equal(scheduledTimers.filter((t) => !t.cleared).length, 0);
+        assert.equal(readCachedValue("secret:b"), undefined);
+        dispose();
+      }
+
+      // 3. CLOSED SSE stream + transient network failure -> stays in error state and schedules reconnect backoff.
+      {
+        scheduledTimers.length = 0;
+        fetchCalls.length = 0;
+        nextFetch = async () => {
+          throw new TypeError("Failed to fetch");
+        };
+        const beforeCount = instances.length;
+        const { connection, dispose } = await mountWithCachedEntry("user-c", "secret:c", "gamma-data");
+        const stream = instances.at(-1);
+        stream.readyState = FakeEventSource.CLOSED;
+        stream.onerror?.();
+        await new Promise((resolve) => realSetTimeout(resolve, 15));
+        flush();
+        assert.deepEqual(untrack(connection.state), {
+          name: "error",
+          reason: "Stream connection interrupted",
+        });
+        const activeTimers = scheduledTimers.filter((t) => !t.cleared);
+        assert.equal(activeTimers.length, 1);
+        assert.ok(activeTimers[0].delay >= 375 && activeTimers[0].delay <= 625);
+        activeTimers[0].fn();
+        assert.equal(instances.length, beforeCount + 2);
+        assert.equal(readCachedValue("secret:c"), "gamma-data");
+        dispose();
+      }
+
+      // 4. Auth identity change clears stale cache immediately.
+      {
+        const { setUid, dispose } = await mountWithCachedEntry("user-1", "secret:identity", "user-1-data");
+        assert.equal(readCachedValue("secret:identity"), "user-1-data");
+        setUid("user-2");
+        flush();
+        assert.equal(readCachedValue("secret:identity"), undefined);
+        dispose();
+      }
+      `,
+    ],
+    { stdout: "pipe", stderr: "pipe" },
+  );
+  const [status, stderr] = await Promise.all([child.exited, new Response(child.stderr).text()]);
+  expect(stderr).toBe("");
+  expect(status).toBe(0);
+});

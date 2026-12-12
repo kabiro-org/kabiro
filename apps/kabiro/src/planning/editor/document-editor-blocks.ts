@@ -410,7 +410,7 @@ export const SpecBlockNode = TipTapNode.create({
     };
   },
   addNodeView() {
-    return ({ node, editor, getPos }) => {
+    return ({ node }) => {
       let currentNode = node;
       let currentKind = normalizeSpecBlockKind(currentNode.attrs["kind"]);
 
@@ -433,14 +433,6 @@ export const SpecBlockNode = TipTapNode.create({
 
       titleGroup.append(icon, title);
 
-      const remove = document.createElement("button");
-      remove.type = "button";
-      remove.className =
-        "document-spec-block-remove hidden size-5 flex-none cursor-pointer place-items-center rounded-xs border-0 bg-transparent p-0 text-ink-faint opacity-0 transition-opacity duration-[var(--duration-fast)] hover:bg-accent hover:text-ink group-hover/spec:opacity-100 focus-visible:opacity-100 in-[.inline-editor-surface]:inline-grid";
-      remove.contentEditable = "false";
-      remove.innerHTML =
-        '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="size-3.5" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>';
-
       const syncKind = () => {
         currentKind = normalizeSpecBlockKind(currentNode.attrs["kind"]);
         const isAcceptance = currentKind === "acceptance";
@@ -454,24 +446,11 @@ export const SpecBlockNode = TipTapNode.create({
         title.className = isAcceptance
           ? "font-sans text-xs font-semibold tracking-[0.01em] text-ink-soft"
           : "font-sans text-xs font-medium tracking-[0.01em] text-ink-muted";
-        const label = specBlockLabel(currentKind);
-        title.textContent = label;
-        const removeLabel = t("tickets.editorSpecBlockRemoveAria", { label });
-        remove.title = removeLabel;
-        remove.setAttribute("aria-label", removeLabel);
+        title.textContent = specBlockLabel(currentKind);
       };
       syncKind();
 
-      remove.addEventListener("click", (event) => {
-        event.preventDefault();
-        if (!editor.isEditable) return;
-        const pos = typeof getPos === "function" ? getPos() : undefined;
-        if (typeof pos !== "number") return;
-        editor.view.dispatch(editor.state.tr.delete(pos, pos + currentNode.nodeSize));
-        editor.view.focus();
-      });
-
-      header.append(titleGroup, remove);
+      header.append(titleGroup);
 
       const contentDOM = document.createElement("div");
       contentDOM.className =

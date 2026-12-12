@@ -1,11 +1,10 @@
-import { and, desc, eq, isNotNull, notInArray, sql as query } from "drizzle-orm";
+import { and, desc, eq, isNotNull, sql as query } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import {
   agentTurn,
   change,
-  changeCommitOperation,
   conversationContext,
   knowledgePage,
   modelConnectionVersion,
@@ -29,7 +28,7 @@ import { monitoringChangeAuthorityIn } from "../../integrations/monitoring/autho
 import { attachmentContextIn } from "../../planning/attachments/api";
 import { searchExpression } from "../../planning/knowledge/api";
 import { projectAuthorityIn, projectDevelopmentAuthorityIn } from "../../platform/access/authority";
-import { claimAgentWriterIn } from "../../platform/access/change-writer";
+import { lockChangeIn } from "../../platform/access/workspace";
 import { escapeInlineTextBlob, readTextBlob } from "../../platform/storage/objects";
 import { codingBudgetIn, createContractRates } from "../../platform/usage/api";
 import { CommandError } from "../../shared/command-error";
@@ -213,7 +212,7 @@ async function loadLockedChangeContextIn(
       AND (change.state IN ('branch-pending', 'starting', 'active') OR (
         change.state='failed'
         AND (change.session_state IS NULL OR (change.session_state IN ('failed','stopped') AND NOT change.session_stop_pending))
-        AND EXISTS(SELECT 1 FROM kabiro.operation WHERE kind='delivery.branch_create' AND scope_type='change' AND scope_id=change.id::text AND state='succeeded')
+        AND change.meta->'branchCreate'->>'state' = 'succeeded'
         AND EXISTS(SELECT 1 FROM kabiro.runtime_attempt WHERE id=change.runtime_attempt_id AND state IN ('failed','stopped'))
       ))
       AND change.cancel_requested_at IS NULL AND ticket.trashed_at IS NULL
@@ -334,12 +333,7 @@ async function resolveModelConfigIn(
   return { modelID, modelConnection, codingReasoning };
 }
 
-async function assertSessionReadyForAdmissionIn(
-  db: ReturnType<typeof drizzleTransaction>,
-  changeID: string,
-  current: ChangeContext,
-  input: ChangeAgentInput,
-) {
+function assertSessionReadyForAdmission(current: ChangeContext, input: ChangeAgentInput) {
   if (current.stopPending)
     throw new CommandError(
       "conflict",
@@ -351,20 +345,6 @@ async function assertSessionReadyForAdmissionIn(
     throw new CommandError("conflict", "Change Agent has not been started");
   if (input.kind === "change-repair" && current.sessionState !== "committed")
     throw new CommandError("conflict", "Automatic repair is paused. Resume Build manually.");
-  const [pendingCommit] = await db
-    .select({ id: changeCommitOperation.id })
-    .from(changeCommitOperation)
-    .where(
-      and(
-        eq(changeCommitOperation.changeId, changeID),
-        notInArray(changeCommitOperation.state, ["succeeded", "failed"]),
-      ),
-    );
-  if (pendingCommit)
-    throw new CommandError(
-      "conflict",
-      "Wait for the current commit operation before starting Build",
-    );
 }
 
 async function resolveAdmissionPolicyIn(
@@ -461,7 +441,7 @@ async function resolveAdmissionPolicyIn(
         personal: !monitoringIncidentID,
       });
   const admittedSkills = await skills.load(assignedSkills.revisionIds, sql);
-  await assertSessionReadyForAdmissionIn(db, changeID, current, input);
+  assertSessionReadyForAdmission(current, input);
   return {
     budget,
     monitoringIncidentID,
@@ -479,13 +459,12 @@ async function recordAdmissionSideEffectsIn(
   transaction: DatabaseTransaction,
   record: AgentTurnRecord,
   changeID: string,
-  userID: string,
   input: ChangeAgentInput,
   current: ChangeContext,
   admittedSkills: AdmittedSkills,
   requiredSkillRevisionIds: readonly string[],
 ): Promise<void> {
-  await claimAgentWriterIn(transaction, changeID, record.id, userID);
+  await lockChangeIn(transaction, changeID);
   const db = drizzleTransaction(transaction);
   // A new human command owns recovery. The failed attempt and turn remain
   // immutable; runtime startup admits a new generation after safe cleanup.
@@ -612,9 +591,6 @@ async function saveTerminalCheckpoint(
           eq(change.runtimeAttemptId, agentTurn.codingRuntimeAttemptId),
           eq(runtimeAttempt.id, agentTurn.codingRuntimeAttemptId),
           eq(runtimeAttempt.state, "ready"),
-          eq(change.writerState, "agent"),
-          query`(${change.meta}->>'writerTurnId')::uuid = ${agentTurn.id}`,
-          query`NOT COALESCE((${change.meta}->>'writerFenceRequired')::boolean, false)`,
         ),
       )
       .returning({ turnID: agentTurn.id });
@@ -696,10 +672,11 @@ export function createChangeAdmission(
     input: ChangeAgentInput,
   ) {
     parseChangeAgentInput(input);
-    await sql`SELECT pg_advisory_xact_lock(hashtextextended(${`agent-command:${input.commandId}`}, 0))`;
     const replayed = await replayExistingCommandIn(sql, turns, changeID, userID, input);
     if (replayed) return replayed;
     const current = await loadLockedChangeContextIn(sql, changeID, userID);
+    const replayedAfterLock = await replayExistingCommandIn(sql, turns, changeID, userID, input);
+    if (replayedAfterLock) return replayedAfterLock;
     const policy = await resolveAdmissionPolicyIn(
       database,
       sql,
@@ -741,7 +718,6 @@ export function createChangeAdmission(
           transaction,
           record,
           changeID,
-          userID,
           input,
           current,
           policy.admittedSkills,

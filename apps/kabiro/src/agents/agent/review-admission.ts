@@ -3,7 +3,6 @@ import { type createDatabase, type DatabaseTransaction, drizzleTransaction } fro
 import {
   agentTurn,
   candidateReview,
-  changeCommitOperation,
   change as changes,
   reviewFeedback,
   reviewMessage,
@@ -18,7 +17,7 @@ import {
 } from "#domain/review";
 import { freezeFeedbackAttachmentsIn } from "../../planning/attachments/api";
 import { projectAuthorityIn } from "../../platform/access/authority";
-import { claimAgentWriterIn, lockChangeWriterIn } from "../../platform/access/change-writer";
+import { lockChangeIn } from "../../platform/access/workspace";
 import { escapeInlineTextBlob } from "../../platform/storage/objects";
 import { CommandError } from "../../shared/command-error";
 import { createAgentTurnStore, offloadTurnMetaBlobs } from "./turn-store";
@@ -63,14 +62,14 @@ async function resolveReviewAuthorityIn(
     .orderBy(agentTurn.createdAt, agentTurn.id)
     .limit(1);
   const [submittedWorkspace] = await db
-    .select({ id: changeCommitOperation.id })
-    .from(changeCommitOperation)
+    .select({ id: changes.id })
+    .from(changes)
     .where(
       and(
-        eq(changeCommitOperation.changeId, changeID),
-        eq(changeCommitOperation.source, "workspace"),
-        eq(changeCommitOperation.state, "succeeded"),
-        eq(changeCommitOperation.commitSha, change.commitSHA),
+        eq(changes.id, changeID),
+        eq(changes.headSha, change.commitSHA),
+        query`${changes.meta}->'submission'->>'state' = 'succeeded'`,
+        query`${changes.meta}->'submission'->>'commitSha' = ${change.commitSHA}`,
       ),
     );
   if (!first && (!submittedWorkspace || !workspaceReview))
@@ -115,7 +114,7 @@ async function persistAdmittedReviewIntentIn(
   userID: string,
   change: ReviewChangeRow,
 ) {
-  await claimAgentWriterIn(transaction, changeID, recordID, userID);
+  await lockChangeIn(transaction, changeID);
   const db = drizzleTransaction(transaction);
   const evidence = await db
     .select({
@@ -183,8 +182,7 @@ export function createReviewAdmission(
   const turns = createAgentTurnStore(database);
   return async (changeID: string, reviewID: string, userID: string) => {
     const result = await database.client.begin(async (sql) => {
-      await sql`SELECT pg_advisory_xact_lock(hashtextextended(${`agent-command:${reviewID}`}, 0))`;
-      const locked = await lockChangeWriterIn(sql, changeID);
+      const locked = await lockChangeIn(sql, changeID);
       const db = drizzleTransaction(sql);
       await projectAuthorityIn(sql, userID, locked.projectID);
       const old = await turns.getByCommand(reviewID, sql);
@@ -235,10 +233,8 @@ export function createReviewAdmission(
           AND (review.finding_source_id IS NULL OR (source.result IS NOT NULL AND source.finding_source_id IS NULL
             AND EXISTS(SELECT 1 FROM kabiro.agent_turn WHERE id=source.turn_id AND state='completed')))
           AND (review.focus_review_id IS NULL OR focus.id IS NOT NULL)
-          AND review.base_sha=COALESCE((SELECT meta->>'integrationBaseSha' FROM kabiro.change_commit_operation
-            WHERE change_id=change.id AND state='succeeded' ORDER BY sequence DESC LIMIT 1),change.base_sha)
-          AND review.commit_sha=(SELECT commit_sha FROM kabiro.change_commit_operation
-            WHERE change_id=change.id AND state='succeeded' ORDER BY sequence DESC LIMIT 1)
+          AND review.base_sha=COALESCE(change.integration_base_sha, change.base_sha)
+          AND review.commit_sha=change.head_sha
           AND revision.id=(SELECT id FROM kabiro.requirement_revision WHERE ticket_id=ticket.id ORDER BY ordinal DESC LIMIT 1)
           AND (conversation.id IS NULL OR conversation.mode='build')`;
       if (!change)

@@ -12,68 +12,6 @@ export const workspaceEn = {
   ideOpeningEditor: "Opening your editor…",
   ideReconnectingShort: "Reconnecting…",
 
-  // Workspace Sharing
-  sharingBarLabel: "Workspace collaboration",
-  sharingWorkspaceLabel: "Workspace",
-  sharingChooseAria: "Choose shared Workspace",
-  sharingChoosePlaceholder: "Choose Workspace",
-  sharingMyWorkspace: "My workspace",
-  sharingOwnersWorkspace: "{{ name }}'s workspace",
-  sharingShareWorkspace: "Share Workspace",
-  sharingEnableSharedEditing: "Enable shared editing",
-  sharingSubmitSavedCheckout: "Submit saved checkout",
-  sharingActionAvailabilityAria: "Workspace action availability",
-  sharingPersonalWorkspaceEyebrow: "Personal Workspace",
-  sharingCloseDialogAria: "Close Share Workspace",
-  sharingInviteBody:
-    "Invite current Project Developers to observe or collaborate. You share one Workspace, its files, processes and native environment.",
-  sharingRemoveWarning:
-    "Removing access does not stop code they already started. Cancel individual commands or pause shared compute separately.",
-  sharingNoDevelopers: "No other current Project Developers are available.",
-  sharingAccessForMember: "Access for {{ name }}",
-  sharingPermissionNone: "No access",
-  sharingPermissionObserve: "Observe",
-  sharingPermissionCollaborate: "Collaborate",
-  sharingAccessUnavailable: "Workspace access is unavailable",
-  sharingCouldNotOpen: "Sharing could not open",
-  sharingOutcomeUnconfirmed:
-    "Sharing outcome is unconfirmed. Reopen sharing to see its recorded state.",
-  sharingSubmitConfirmTitle: "Submit saved checkout?",
-  sharingSubmitConfirm:
-    "Submit the saved shared checkout with {{ count }} changed files for Verification and independent review? This does not save anyone's unsent editor buffer or approve Delivery.",
-  sharingSubmittedSuccess: "Saved checkout submitted for Verification and independent review.",
-  sharingSubmittedState: "Submission recorded as {{ state }}. No Delivery approval was granted.",
-  sharingSubmissionUnconfirmed:
-    "Submission outcome is unconfirmed. Keep this request identity and observe it.",
-  sharingShareTip: "Share this Workspace",
-  sharingShareShort: "Share",
-  sharingShareEditingShort: "Share editing",
-  sharingSubmitCheckoutShort: "Submit checkout",
-  sharingCheckingAccess: "Checking Workspace access…",
-  sharingEditingStatusUnavailable: "Editing status unavailable",
-  sharingSharedEditingEnabled: "Shared editing enabled",
-  sharingPrivateEditing: "Private editing",
-  sharingReasonChooseWorkspace: "Choose a Workspace to check file access.",
-  sharingReasonAccessUnconfirmed:
-    "Workspace access is not confirmed. Writing authority has not changed.",
-  sharingReasonStopPending: "Agent Stop is unconfirmed. Check Stop in this Ticket.",
-  sharingReasonNeedsHumanWriter:
-    "{{ status }}. Shared editing and submission need a confirmed human writer.",
-  sharingReasonHandoffUnconfirmed:
-    "Editing handoff is not confirmed. Writing authority has not changed.",
-  sharingReasonTakeOverFirst:
-    "Take over editing in this Ticket before enabling shared editing or submitting saved source.",
-  sharingReasonFileAccessUnavailable:
-    "File access is unavailable. Keep your editor buffer and retry the file access check.",
-  sharingReasonPausedCompute:
-    "Source is retained in paused compute. Open current files to resume it before shared editing or submission. Your editor buffers are kept.",
-  sharingReasonComputeStarting:
-    "Compute is starting or resuming. File access is not ready; keep your editor buffer.",
-  sharingReasonFileAccessNotReady:
-    "File access is not ready. The current Source may still be starting or unreachable; keep your editor buffer.",
-  sharingReasonWorkspaceMustRun:
-    "The Ticket Workspace must be running before submitting saved source. Starting compute is a separate action.",
-
   // Local Coding Agent (MCP)
   localAgentMenuAction: "Connect local agent",
   localAgentTitle: "Connect local agent",
@@ -90,8 +28,6 @@ export const workspaceEn = {
   localAgentSshHint:
     "Connect from your terminal or any remote-SSH editor using an SSH public key saved in Profile & Security settings.",
 
-  // Automatic Delivery Settings
-
   // Agent Configuration Blockers
   agentConfigCheckError:
     "Agent configuration could not be checked. Retry, or open settings to check access.",
@@ -102,6 +38,13 @@ export const workspaceEn = {
   agentAssignedSkillUnavailable:
     "An assigned Skill is unavailable. Ask a manager to restore publication or change the assignment.",
   agentOpenSettings: "Open settings",
+  agentTurnStaleTicketNotice:
+    "This ticket changed while the assistant was working. Send a new message to continue with the latest version.",
+  agentTurnStoppedNotice: "Response stopped. Send a new message when you're ready to continue.",
+  agentTurnUncertainNotice:
+    "Could not confirm whether this response finished. Send a new message to try again.",
+  agentTurnFailedNotice:
+    "The assistant couldn't finish this response. Send a new message to try again.",
 
   // Runtime Preview Workspace
   runtimeOpeningPreview: "Opening preview…",
@@ -169,37 +112,6 @@ export const workspaceEn = {
   previewAppHttpNotice:
     "The app{{ portSuffix }} returned HTTP {{ status }}. Check its logs or restart it from the IDE.",
   reviewContextImageFailed: "Context image could not be saved. The preview anchor is kept.",
-
-  // Writer Status (Shared Editing)
-  writerTransferFailed: "Editing could not be transferred. Check its status.",
-  writerStatusUnavailable: "Editing status unavailable. Writing authority has not changed.",
-  writerCheckingStatus: "Checking editing status…",
-  writerSharedEditingAria: "Shared editing",
-  writerReleaseEditing: "Release editing",
-  writerTakeOverEditing: "Take over editing",
-  writerContinueRelease: "Continue release",
-  writerConfirmIdleTakeover:
-    "No recent edits were observed. Taking over stops the previous developer's commands. Their unsaved editor buffers remain theirs.",
-  writerConfirmRelease:
-    "Save your files first. This stops your commands and ends your writing access. Unsaved editor buffers are not transferred.",
-  writerTransferring: "Transferring…",
-  writerChanged: "The writer changed. Check the current status before trying again.",
-  writerStopPending: "Agent Stop unconfirmed. Check Stop in this Ticket.",
-  writerYouAreEditing: "You are editing",
-  writerAnotherDeveloper: "Another developer",
-  writerHoldsEditingIdle: "{{ name }} holds editing · no recent edits",
-  writerIsEditing: "{{ name }} is editing",
-  writerReleasing: "Releasing editing · stopping previous commands",
-  writerTransferringTo: "Transferring editing to {{ name }}",
-  writerHandoffInProgress: "Editing handoff in progress",
-  writerAgentOutcomeUnconfirmed: "Agent outcome unconfirmed",
-  writerAgentWorkFailed: "Agent work failed",
-  writerAgentWorkSettled: "Agent work settled",
-  writerAgentPreparing: "Agent preparing",
-  writerAgentWorking: "Agent working",
-  writerAgentDelegatedBy: "{{ label }} · delegated by {{ name }}",
-  writerAgentRequestedBy: "{{ label }} · requested by {{ name }}",
-  writerEditingAvailable: "Editing is available",
 
   // Change Guide
   guideBadgeCiAndReviewPassed: "CI & review passed",
@@ -397,11 +309,6 @@ export const workspaceEn = {
   runtimeRemoteDesktopTitle:
     "Switch between embedded browser preview and interactive remote desktop (VNC)",
 
-  // Additional workspace sharing & IDE source checks
-  sharingReasonEditingStatusUnavailable:
-    "Editing status unavailable. Editing permissions haven't changed.",
-  sharingListingUnavailable: "Workspace list is unavailable.",
-  sharingAccessChanged: "Workspace access changed. Check the selected workspace again.",
   ideSourceCheckRunning: "File access check {{ check }}: checking workspace files…",
   ideSourceStopped: "Workspace files are stopped. Reopen this workspace to prepare them.",
   ideSourceCheckUnavailable:

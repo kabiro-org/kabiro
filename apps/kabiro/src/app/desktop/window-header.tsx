@@ -1,5 +1,5 @@
 import type { JSX } from "@solidjs/web";
-import { createSignal, For, Show } from "solid-js";
+import { createSignal, Show } from "solid-js";
 import type {
   PersonalCodingSessionSummary,
   PersonalCodingSpace,
@@ -322,22 +322,27 @@ export interface CodingSwitcherSessions {
   readonly onNewSession: (space: PersonalCodingSpace) => void;
 }
 
-interface CodingSpaceTreeRowInput {
-  readonly label: string;
-  readonly subtitle: string;
-  readonly keywords: string;
+export interface FlatCodingThreadEntry {
+  readonly id: string;
+  readonly space: PersonalCodingSpace;
+  readonly sessionId?: string | undefined;
+  readonly title: string;
+  readonly spaceLabel: string;
+  readonly state: "idle" | "working" | "failed";
   readonly active: boolean;
-  readonly sessions: readonly PersonalCodingSessionSummary[];
-  readonly manualExpanded: boolean | undefined;
-  readonly query: string;
+  readonly updatedAt: string;
 }
 
-interface CodingSpaceTreeRowView {
-  readonly visible: boolean;
-  readonly isTree: boolean;
-  readonly expanded: boolean;
-  readonly visibleSessions: readonly PersonalCodingSessionSummary[];
-  readonly totalSessionCount: number;
+export interface FlatCodingThreadsInput {
+  readonly spaces: readonly {
+    readonly space: PersonalCodingSpace;
+    readonly label: string;
+    readonly keywords: string;
+    readonly sessions: readonly PersonalCodingSessionSummary[];
+  }[];
+  readonly activeSpace: PersonalCodingSpace | undefined;
+  readonly activeSessionId: string | null | undefined;
+  readonly query: string;
 }
 
 export function matchesSwitcherText(
@@ -349,40 +354,63 @@ export function matchesSwitcherText(
   return fields.some((field) => field?.toLowerCase().includes(needle));
 }
 
-export function resolveCodingSpaceTreeRow(input: CodingSpaceTreeRowInput): CodingSpaceTreeRowView {
+/**
+ * Option A flat thread list for Personal Coding spaces:
+ * shows only actually used sessions (plus the currently open space if empty, or query-matched spaces),
+ * ordered by active work and recency — no empty studio folders or nested treeview.
+ */
+export function resolveFlatCodingThreads(input: FlatCodingThreadsInput): FlatCodingThreadEntry[] {
   const needle = input.query.trim().toLowerCase();
-  const parentMatches = matchesSwitcherText(needle, input.label, input.subtitle, input.keywords);
-  const matchingSessions = needle
-    ? input.sessions.filter((session) => session.title.toLowerCase().includes(needle))
-    : input.sessions;
-  const isTree = input.sessions.length >= 2;
-  if (!needle) {
-    return {
-      visible: true,
-      isTree,
-      expanded: isTree ? (input.manualExpanded ?? input.active) : false,
-      visibleSessions: isTree ? input.sessions : [],
-      totalSessionCount: input.sessions.length,
-    };
+  const entries: FlatCodingThreadEntry[] = [];
+
+  for (const spaceEntry of input.spaces) {
+    const isSpaceActive = input.activeSpace === spaceEntry.space;
+    if (spaceEntry.sessions.length > 0) {
+      for (let i = 0; i < spaceEntry.sessions.length; i++) {
+        const session = spaceEntry.sessions[i];
+        if (!session) continue;
+        if (!matchesSwitcherText(needle, session.title, spaceEntry.label, spaceEntry.keywords)) {
+          continue;
+        }
+        const active =
+          isSpaceActive && (input.activeSessionId ? session.id === input.activeSessionId : i === 0);
+        entries.push({
+          id: `${spaceEntry.space}:${session.id}`,
+          space: spaceEntry.space,
+          sessionId: session.id,
+          title: session.title,
+          spaceLabel: spaceEntry.label,
+          state: session.state,
+          active,
+          updatedAt: session.updatedAt,
+        });
+      }
+      continue;
+    }
+
+    const includeEmpty =
+      isSpaceActive ||
+      (needle.length > 0 && matchesSwitcherText(needle, spaceEntry.label, spaceEntry.keywords));
+    if (!includeEmpty) continue;
+    entries.push({
+      id: `${spaceEntry.space}:default`,
+      space: spaceEntry.space,
+      title: spaceEntry.label,
+      spaceLabel: spaceEntry.label,
+      state: "idle",
+      active: isSpaceActive,
+      updatedAt: "",
+    });
   }
-  const visible = parentMatches || matchingSessions.length > 0;
-  if (!isTree) {
-    return {
-      visible,
-      isTree: false,
-      expanded: false,
-      visibleSessions: [],
-      totalSessionCount: input.sessions.length,
-    };
-  }
-  const hasSessionMatches = matchingSessions.length > 0;
-  return {
-    visible,
-    isTree: true,
-    expanded: hasSessionMatches ? true : (input.manualExpanded ?? input.active),
-    visibleSessions: hasSessionMatches ? matchingSessions : input.sessions,
-    totalSessionCount: input.sessions.length,
-  };
+
+  entries.sort((a, b) => {
+    const aWorking = a.state === "working" ? 0 : 1;
+    const bWorking = b.state === "working" ? 0 : 1;
+    if (aWorking !== bWorking) return aWorking - bWorking;
+    return b.updatedAt.localeCompare(a.updatedAt);
+  });
+
+  return entries;
 }
 
 export const THREAD_ROW_CLASS =
@@ -398,7 +426,8 @@ export function SpaceRowButton(props: {
   active: boolean;
   showCheck?: boolean | undefined;
   title: string;
-  subtitle: string;
+  subtitle?: string | undefined;
+  trailing?: JSX.Element;
   onClick: () => void;
 }) {
   return (
@@ -417,8 +446,9 @@ export function SpaceRowButton(props: {
       </span>
       <span class={THREAD_META_CLASS}>
         <strong>{props.title}</strong>
-        <small>{props.subtitle}</small>
+        <Show when={props.subtitle}>{(sub) => <small>{sub()}</small>}</Show>
       </span>
+      <Show when={props.trailing}>{props.trailing}</Show>
       <Show when={props.showCheck ?? props.active}>
         <span
           class="chat-thread-check ms-auto text-river-deep [&_svg]:size-[14px]"
@@ -428,141 +458,5 @@ export function SpaceRowButton(props: {
         </span>
       </Show>
     </Button>
-  );
-}
-
-function sessionDotClass(state: PersonalCodingSessionSummary["state"], active: boolean): string {
-  if (state === "working") return "animate-pulse bg-river-deep";
-  if (state === "failed") return "bg-danger";
-  return active ? "bg-river-deep" : "bg-ink-faint";
-}
-
-export function CodingSpaceTreeItem(props: {
-  space: PersonalCodingSpace;
-  icon: IconName;
-  title: string;
-  subtitle: string;
-  active: boolean;
-  tree: CodingSpaceTreeRowView;
-  activeSessionId: string | null | undefined;
-  canCreateSession: boolean;
-  onSelectSpace: () => void;
-  onToggleExpand: () => void;
-  onNewSession: () => void;
-  onSelectSession: (sessionId: string) => void;
-}) {
-  return (
-    <div class="chat-thread-tree-node flex flex-col gap-0.5">
-      <div class="chat-thread-item-wrap group/tree-row flex items-center gap-0.5">
-        <SpaceRowButton
-          icon={props.icon}
-          iconClass={props.active ? "text-river-deep" : "text-ink-muted"}
-          active={props.active && !props.tree.isTree}
-          showCheck={props.active && !props.tree.isTree}
-          title={props.title}
-          subtitle={props.subtitle}
-          onClick={props.onSelectSpace}
-        />
-        <Show when={props.tree.isTree}>
-          <Button
-            variant="ghost"
-            size="xs"
-            class="chat-tree-toggle h-6 min-h-6 flex-none gap-0.5 px-1.5 font-mono text-[10.5px] text-ink-muted"
-            aria-expanded={props.tree.expanded ? "true" : "false"}
-            aria-label={t("desktop.toggleSpaceSessionsAria", {
-              space: props.title,
-              count: props.tree.totalSessionCount,
-            })}
-            data-tip={t("desktop.workspaceSessions")}
-            data-tip-speed="quick"
-            onClick={(event) => {
-              event.stopPropagation();
-              props.onToggleExpand();
-            }}
-          >
-            <span
-              class={`inline-grid place-items-center transition-transform duration-[var(--duration-fast)] [&_svg]:size-3 ${
-                props.tree.expanded ? "rotate-0" : "-rotate-90"
-              }`}
-              aria-hidden="true"
-            >
-              <Icon name="chevron" />
-            </span>
-            <Show when={!props.tree.expanded}>
-              <span>{props.tree.totalSessionCount}</span>
-            </Show>
-          </Button>
-        </Show>
-        <Show when={props.canCreateSession}>
-          <Button
-            variant="icon"
-            size="xs"
-            class={`chat-tree-new-session flex-none text-ink-faint hover:text-ink ${
-              props.tree.isTree
-                ? "opacity-80 group-hover/tree-row:opacity-100 focus-visible:opacity-100"
-                : "opacity-0 group-hover/tree-row:opacity-100 group-focus-within/tree-row:opacity-100 focus-visible:opacity-100"
-            }`}
-            aria-label={`${props.title}: ${t("desktop.workspaceNewSession")}`}
-            data-tip={t("desktop.workspaceNewSession")}
-            data-tip-speed="quick"
-            onClick={(event) => {
-              event.stopPropagation();
-              props.onNewSession();
-            }}
-          >
-            <Icon name="plus" />
-          </Button>
-        </Show>
-      </div>
-
-      <Show
-        when={props.tree.isTree && props.tree.expanded && props.tree.visibleSessions.length > 0}
-      >
-        <fieldset
-          aria-label={`${props.title} ${t("desktop.workspaceSessions")}`}
-          class="chat-thread-children m-0 ms-3 flex min-w-0 flex-col gap-0.5 border-0 border-s border-line-subtle p-0 ps-2"
-        >
-          <For each={props.tree.visibleSessions.slice(0, 10)} keyed={(session) => session.id}>
-            {(session) => {
-              const isActiveSession = () => props.active && props.activeSessionId === session().id;
-              return (
-                <Button
-                  variant="ghost"
-                  size="xs"
-                  class="chat-thread-row chat-thread-session-row w-full gap-2 rounded-popover-item px-2 py-1 text-left font-normal text-ink data-[active=true]:border-line-accent data-[active=true]:bg-river-soft data-[active=true]:font-medium"
-                  data-active={isActiveSession() ? "true" : "false"}
-                  onClick={() => props.onSelectSession(session().id)}
-                >
-                  <span
-                    class={`chat-thread-dot size-1.5 flex-none rounded-full ${sessionDotClass(session().state, isActiveSession())}`}
-                    aria-hidden="true"
-                  />
-                  <span class="min-w-0 flex-1 truncate text-xs text-ink">{session().title}</span>
-                  <Show when={session().state !== "idle"}>
-                    <span
-                      class={`flex-none font-mono text-[10px] ${
-                        session().state === "failed" ? "text-danger" : "text-river-deep"
-                      }`}
-                    >
-                      {session().state === "working"
-                        ? t("desktop.sessionStateWorking")
-                        : t("desktop.sessionStateFailed")}
-                    </span>
-                  </Show>
-                  <Show when={isActiveSession()}>
-                    <span
-                      class="chat-thread-check flex-none text-river-deep [&_svg]:size-3"
-                      aria-hidden="true"
-                    >
-                      <Icon name="check" />
-                    </span>
-                  </Show>
-                </Button>
-              );
-            }}
-          </For>
-        </fieldset>
-      </Show>
-    </div>
   );
 }

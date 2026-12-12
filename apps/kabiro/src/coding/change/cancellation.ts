@@ -1,6 +1,6 @@
 import { and, eq, inArray, sql as query } from "drizzle-orm";
-import { type createDatabase, drizzleTransaction } from "#db/client";
-import { change as changeTable, operation as operationTable, runtimeAttempt } from "#db/schema";
+import type { createDatabase } from "#db/client";
+import { change as changeTable, runtimeAttempt } from "#db/schema";
 import type { RuntimeAttemptView } from "../runtime/types";
 
 type Database = ReturnType<typeof createDatabase>;
@@ -67,49 +67,37 @@ export function createChangeCancellation(database: Database, runtime: RuntimeCon
   }
 
   async function cancel(changeID: string) {
-    const projects = await database.db
-      .select({ projectID: changeTable.projectId })
-      .from(changeTable)
-      .where(eq(changeTable.id, changeID));
-    const projectID = projects[0]?.projectID;
-    if (!projectID) return;
-    const change = await database.client.begin(async (sql) => {
-      await sql`SELECT pg_advisory_xact_lock(hashtextextended(${`runtime:${projectID}`}, 0))`;
-      const [row] = await drizzleTransaction(sql)
-        .update(changeTable)
-        .set({
-          state: "cancelling",
-          cancelRequestedAt: query`now()`,
-          version: query`${changeTable.version} + 1`,
-        })
-        .where(
-          and(
-            eq(changeTable.id, changeID),
-            inArray(changeTable.state, ["branch-pending", "starting", "active", "failed"]),
-          ),
-        )
-        .returning({ attemptID: changeTable.runtimeAttemptId });
-      return row;
-    });
-    if (!change) return;
-    await database.db
-      .update(operationTable)
+    const [change] = await database.db
+      .update(changeTable)
       .set({
-        state: "cancelled",
-        activeKey: null,
-        completedAt: query`now()`,
-        leaseOwner: null,
-        leaseExpiresAt: null,
-        updatedAt: query`now()`,
+        state: "cancelling",
+        cancelRequestedAt: query`now()`,
+        version: query`${changeTable.version} + 1`,
+        meta: query`CASE
+          WHEN (${changeTable.meta}->'branchCreate'->>'state') IN ('pending', 'ambiguous')
+          THEN jsonb_set(
+            ${changeTable.meta},
+            '{branchCreate}',
+            (${changeTable.meta}->'branchCreate') || ${JSON.stringify({
+              state: "cancelled",
+              leaseOwner: null,
+              leaseExpiresAt: null,
+            })}::jsonb || jsonb_build_object(
+              'completedAt', now()::text,
+              'updatedAt', now()::text
+            )
+          )
+          ELSE ${changeTable.meta}
+        END`,
       })
       .where(
         and(
-          eq(operationTable.kind, "delivery.branch_create"),
-          eq(operationTable.scopeType, "change"),
-          eq(operationTable.scopeId, changeID),
-          inArray(operationTable.state, ["pending", "ambiguous"]),
+          eq(changeTable.id, changeID),
+          inArray(changeTable.state, ["branch-pending", "starting", "active", "failed"]),
         ),
-      );
+      )
+      .returning({ attemptID: changeTable.runtimeAttemptId });
+    if (!change) return;
     if (change.attemptID) await runtime.stop(change.attemptID);
     observeCancellation(changeID);
   }

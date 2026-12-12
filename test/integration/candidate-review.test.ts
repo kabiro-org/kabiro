@@ -333,8 +333,7 @@ test("review execution receipts bind the candidate and never grant source or App
       expect.objectContaining({
         id: f.initial.id,
         commit: f.commit,
-        observedRemote: f.commit,
-        state: "succeeded",
+        state: "completed",
       }),
     );
     expect(receipt.limits).toContain("not an exhaustive");
@@ -467,9 +466,6 @@ test.each([true, false])(
 test("independent review freezes the exact candidate and the original Coding configuration", () =>
   withReview(async (f) => {
     const sql = f.database.client;
-    const readWriter = () =>
-      sql`SELECT writer_state AS state,writer_epoch::text AS epoch,meta->>'writerTurnId' AS turn_id,writer_updated_at::text AS updated_at FROM kabiro.change WHERE id=${f.changeID}`;
-    const before = await readWriter();
     const aborting = {
       ...f.database,
       client: new Proxy(sql, {
@@ -499,7 +495,6 @@ test("independent review freezes the exact candidate and the original Coding con
     );
     expect(await f.turns.getByCommand(f.reviewID)).toBeNull();
     expect((await f.review())?.turnID).toBeNull();
-    expect(await readWriter()).toEqual(before);
     expect(f.requests()).toBe(0);
     const admission = createReviewAdmission(f.database);
     const a = await admission(f.changeID, f.reviewID, f.userID);
@@ -823,12 +818,7 @@ test.each([false, true])(
         },
       );
       const sql = f.database.client;
-      await sql`INSERT INTO kabiro.change_commit_operation(
-        id,change_id,runtime_attempt_id,sequence,commit_sha,idempotency_key,state,created_by,completed_at,meta)
-        SELECT ${uid()},id,runtime_attempt_id,2,${newer},
-          ${uid()},'succeeded',created_by,now(),
-          jsonb_build_object('branchName',branch_name,'expectedParentSha',${f.commit}::text,'observedRemoteSha',${newer}::text,'commitMessage','Owned correction')
-        FROM kabiro.change WHERE id=${f.changeID}`;
+      await sql`UPDATE kabiro.change SET head_sha=${newer}, commit_error=NULL, meta=meta || jsonb_build_object('committedAt', now()::text) WHERE id=${f.changeID}`;
       const [verificationID, reviewID] = [uid(), uid()];
       await sql`INSERT INTO kabiro.verification(
         id,change_id,commit_sha,pull_request_number,action_run_id,created_by,state,completed_at)

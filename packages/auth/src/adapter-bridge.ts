@@ -1,17 +1,21 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { APIError, type DBTransactionAdapter } from "better-auth";
 import { drizzleAdapter } from "better-auth/adapters/drizzle";
-import { and, eq, sql as expression } from "drizzle-orm";
+import { eq, sql as expression } from "drizzle-orm";
 import type { createDatabase } from "#db/client";
-import { accountAccess, betterAuthSchema, operation } from "#db/schema";
+import {
+  type AccountExternalIdentityRecord,
+  accountAccess,
+  betterAuthSchema,
+  installationSetting,
+} from "#db/schema";
 
 export type AuthDatabase = ReturnType<typeof createDatabase>;
 
-const EXTERNAL_IDENTITY_KIND = "access.external_identity";
-const IDENTITY_SETUP_KIND = "access.identity_setup";
+const IDENTITY_CANDIDATES_KEY = "identity_configuration_candidates";
 
-const externalIdentityKey = (issuer: string, subject: string) =>
-  `${EXTERNAL_IDENTITY_KIND}:${encodeURIComponent(issuer)}:${encodeURIComponent(subject)}`;
+const externalIdentityLockKey = (issuer: string, subject: string) =>
+  `access.external_identity:${encodeURIComponent(issuer)}:${encodeURIComponent(subject)}`;
 
 export type ExternalIdentityRecord = {
   id: string;
@@ -22,19 +26,17 @@ export type ExternalIdentityRecord = {
   createdAt: Date;
 };
 
-function toExternalIdentity(row: {
-  id: string;
-  payload: Record<string, unknown>;
-  createdAt: Date;
-}): ExternalIdentityRecord {
+function toExternalIdentity(
+  userId: string,
+  entry: AccountExternalIdentityRecord,
+): ExternalIdentityRecord {
   return {
-    id: row.id,
-    issuer: String(row.payload["issuer"] ?? ""),
-    subject: String(row.payload["subject"] ?? ""),
-    userId: String(row.payload["userId"] ?? ""),
-    directorySubject:
-      typeof row.payload["directorySubject"] === "string" ? row.payload["directorySubject"] : null,
-    createdAt: row.createdAt,
+    id: entry.id,
+    issuer: entry.issuer,
+    subject: entry.subject,
+    userId,
+    directorySubject: typeof entry.directorySubject === "string" ? entry.directorySubject : null,
+    createdAt: new Date(entry.createdAt),
   };
 }
 
@@ -42,12 +44,6 @@ function readStringField(record: Record<string, unknown>, key: string): string |
   const value = record[key];
   return typeof value === "string" ? value : undefined;
 }
-
-const externalIdentityColumns = {
-  id: operation.id,
-  payload: operation.payload,
-  createdAt: operation.createdAt,
-};
 
 async function findExternalIdentity(
   activeDB: AuthDatabase["db"],
@@ -58,39 +54,52 @@ async function findExternalIdentity(
   const subject = readStringField(where, "subject");
   if (issuer !== undefined && subject !== undefined) {
     const [row] = await activeDB
-      .select(externalIdentityColumns)
-      .from(operation)
+      .select({
+        userId: accountAccess.userId,
+        externalIdentities: accountAccess.externalIdentities,
+      })
+      .from(accountAccess)
       .where(
-        and(
-          eq(operation.kind, EXTERNAL_IDENTITY_KIND),
-          eq(operation.idempotencyKey, externalIdentityKey(issuer, subject)),
-        ),
+        expression`EXISTS (
+          SELECT 1
+          FROM jsonb_array_elements(${accountAccess.externalIdentities}) AS item
+          WHERE item->>'issuer' = ${issuer} AND item->>'subject' = ${subject}
+        )`,
       )
       .limit(1);
-    return row ? toExternalIdentity(row) : null;
+    const match = row?.externalIdentities.find(
+      (entry) => entry.issuer === issuer && entry.subject === subject,
+    );
+    return row && match ? toExternalIdentity(row.userId, match) : null;
   }
 
   const directorySubject = readStringField(where, "directorySubject");
   if (issuer !== undefined && directorySubject !== undefined) {
     const [row] = await activeDB
-      .select(externalIdentityColumns)
-      .from(operation)
+      .select({
+        userId: accountAccess.userId,
+        externalIdentities: accountAccess.externalIdentities,
+      })
+      .from(accountAccess)
       .where(
-        and(
-          eq(operation.kind, EXTERNAL_IDENTITY_KIND),
-          expression`${operation.payload}->>'issuer' = ${issuer}`,
-          expression`${operation.payload}->>'directorySubject' = ${directorySubject}`,
-        ),
+        expression`EXISTS (
+          SELECT 1
+          FROM jsonb_array_elements(${accountAccess.externalIdentities}) AS item
+          WHERE item->>'issuer' = ${issuer} AND item->>'directorySubject' = ${directorySubject}
+        )`,
       )
       .limit(1);
-    return row ? toExternalIdentity(row) : null;
+    const match = row?.externalIdentities.find(
+      (entry) => entry.issuer === issuer && entry.directorySubject === directorySubject,
+    );
+    return row && match ? toExternalIdentity(row.userId, match) : null;
   }
 
   throw new Error("Unsupported externalIdentity query");
 }
 
-async function createExternalIdentity(
-  activeDB: AuthDatabase["db"],
+async function createExternalIdentityIn(
+  tx: AuthDatabase["db"],
   values: Record<string, unknown>,
 ): Promise<ExternalIdentityRecord> {
   const id = readStringField(values, "id") ?? crypto.randomUUID();
@@ -99,25 +108,56 @@ async function createExternalIdentity(
   const userId = String(values["userId"]);
   const directorySubject = readStringField(values, "directorySubject") ?? null;
   const createdAt = values["createdAt"] instanceof Date ? values["createdAt"] : new Date();
-  const [created] = await activeDB
-    .insert(operation)
-    .values({
-      id,
-      kind: EXTERNAL_IDENTITY_KIND,
-      scopeType: "user",
-      scopeId: userId,
-      idempotencyKey: externalIdentityKey(issuer, subject),
-      activeKey: null,
-      state: "active",
-      payload: { issuer, subject, userId, directorySubject },
-      createdAt,
+  const lockKey = externalIdentityLockKey(issuer, subject);
+  await tx.execute(expression`SELECT pg_advisory_xact_lock(hashtextextended(${lockKey}, 0))`);
+  const [duplicate] = await tx
+    .select({ userId: accountAccess.userId })
+    .from(accountAccess)
+    .where(
+      expression`EXISTS (
+        SELECT 1
+        FROM jsonb_array_elements(${accountAccess.externalIdentities}) AS item
+        WHERE item->>'issuer' = ${issuer} AND item->>'subject' = ${subject}
+      )`,
+    )
+    .limit(1);
+  if (duplicate) {
+    throw new APIError("CONFLICT", { message: "External identity is already bound" });
+  }
+  const [account] = await tx
+    .select({ externalIdentities: accountAccess.externalIdentities })
+    .from(accountAccess)
+    .where(eq(accountAccess.userId, userId))
+    .for("no key update");
+  if (!account) throw new Error("External identity target account_access row is missing");
+  const entry: AccountExternalIdentityRecord = {
+    id,
+    issuer,
+    subject,
+    directorySubject,
+    createdAt: createdAt.toISOString(),
+  };
+  await tx
+    .update(accountAccess)
+    .set({
+      externalIdentities: [...account.externalIdentities, entry],
     })
-    .returning(externalIdentityColumns);
-  if (!created) throw new Error("External identity insert returned no row");
-  return toExternalIdentity(created);
+    .where(eq(accountAccess.userId, userId));
+  return toExternalIdentity(userId, entry);
 }
 
-export function createOperationBridgedAdapter(db: AuthDatabase["db"]) {
+async function createExternalIdentity(
+  db: AuthDatabase["db"],
+  inTransaction: AuthDatabase["db"] | undefined,
+  values: Record<string, unknown>,
+): Promise<ExternalIdentityRecord> {
+  if (inTransaction) return createExternalIdentityIn(inTransaction, values);
+  return db.transaction((tx) =>
+    createExternalIdentityIn(tx as unknown as AuthDatabase["db"], values),
+  );
+}
+
+export function createInstallationBridgedAdapter(db: AuthDatabase["db"]) {
   const currentAuthDB = new AsyncLocalStorage<AuthDatabase["db"]>();
   const trackedDB = new Proxy(db, {
     get(target, property) {
@@ -154,9 +194,9 @@ export function createOperationBridgedAdapter(db: AuthDatabase["db"]) {
     },
     async create(data) {
       if (data.model === "externalIdentity") {
-        const activeDB = currentAuthDB.getStore() ?? db;
         return (await createExternalIdentity(
-          activeDB,
+          db,
+          currentAuthDB.getStore(),
           data.data as Record<string, unknown>,
         )) as never;
       }
@@ -173,27 +213,49 @@ export function createOperationBridgedAdapter(db: AuthDatabase["db"]) {
     };
   };
 
-  async function recordIdentitySetupTest(setupCommandID: string, userId: string): Promise<void> {
-    const activeDB = currentAuthDB.getStore() ?? db;
+  async function recordIdentitySetupTestIn(
+    activeDB: AuthDatabase["db"],
+    setupCommandID: string,
+    userId: string,
+  ): Promise<void> {
+    const [row] = await activeDB
+      .select({ payload: installationSetting.payload })
+      .from(installationSetting)
+      .where(eq(installationSetting.key, IDENTITY_CANDIDATES_KEY))
+      .for("no key update");
+    const candidates = Array.isArray(row?.payload?.["candidates"])
+      ? (row.payload["candidates"] as Array<Record<string, unknown>>)
+      : [];
+    const index = candidates.findIndex(
+      (item) => item["id"] === setupCommandID && item["state"] === "saved",
+    );
+    if (index === -1) throw new APIError("CONFLICT", { message: "Sign-in setup changed" });
     const testedAt = new Date().toISOString();
-    const [recorded] = await activeDB
-      .update(operation)
+    const updatedCandidates = candidates.map((item, i) =>
+      i === index ? { ...item, tested: true, testedAt, testedUserId: userId } : item,
+    );
+    await activeDB
+      .update(installationSetting)
       .set({
-        payload: expression`${operation.payload} || ${JSON.stringify({
-          testedAt,
-          testedUserId: userId,
-        })}::jsonb`,
+        payload: { ...row?.payload, candidates: updatedCandidates },
         updatedAt: expression`now()`,
       })
-      .where(
-        and(
-          eq(operation.id, setupCommandID),
-          eq(operation.kind, IDENTITY_SETUP_KIND),
-          eq(operation.state, "saved"),
-        ),
-      )
-      .returning({ id: operation.id });
-    if (!recorded) throw new APIError("CONFLICT", { message: "Sign-in setup changed" });
+      .where(eq(installationSetting.key, IDENTITY_CANDIDATES_KEY));
+  }
+
+  async function recordIdentitySetupTest(setupCommandID: string, userId: string): Promise<void> {
+    const inTransaction = currentAuthDB.getStore();
+    if (inTransaction) {
+      await recordIdentitySetupTestIn(inTransaction, setupCommandID, userId);
+      return;
+    }
+    await db.transaction((transaction) =>
+      recordIdentitySetupTestIn(
+        transaction as unknown as AuthDatabase["db"],
+        setupCommandID,
+        userId,
+      ),
+    );
   }
 
   return {

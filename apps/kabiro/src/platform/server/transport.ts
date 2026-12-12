@@ -1,5 +1,6 @@
 import type { Server, ServerWebSocket } from "bun";
 import { hashConnectorToken } from "#domain/runtime";
+import type { AgentVoiceLiveSocketData } from "../../agents/studio/agent-voice-live";
 import type { DesktopVncSocketData } from "../../coding/runtime/api";
 import { createRuntimeWriterBoundary } from "../../coding/runtime/browser-writer";
 import {
@@ -15,9 +16,10 @@ import {
 } from "../../integrations/voice/stream";
 import { CommandError } from "../../shared/command-error";
 import { runtimeAppOriginRoute } from "../../shared/runtime-origins";
-import { runtimeWriteAuthorityIn } from "../access/change-writer";
+import { runtimeWriteAuthorityIn } from "../access/api";
 import { installationInMaintenance } from "../installation/maintenance";
 import type { KabiroApplication } from "./application";
+import { logFailure } from "./failure-log";
 import {
   json,
   kabiroRequestURL,
@@ -26,6 +28,30 @@ import {
   sameKabiroOrigin,
 } from "./http";
 import { createKabiroProtocols, type KabiroProtocolServices } from "./protocols";
+
+const IPV6_UNAVAILABLE_CODES = new Set(["EADDRNOTAVAIL", "EAFNOSUPPORT", "EPROTONOSUPPORT"]);
+
+function isIPv6UnavailableError(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  const code = "code" in error && typeof error.code === "string" ? error.code : undefined;
+  if (code) {
+    if (IPV6_UNAVAILABLE_CODES.has(code)) return true;
+    if (code === "EADDRINUSE" || code === "EACCES") return false;
+  }
+  const message =
+    error instanceof Error
+      ? error.message
+      : "message" in error && typeof error.message === "string"
+        ? error.message
+        : "";
+  if (message.includes("in use") || message.includes("EADDRINUSE")) return false;
+  return (
+    message.includes("EADDRNOTAVAIL") ||
+    message.includes("EAFNOSUPPORT") ||
+    message.includes("EPROTONOSUPPORT") ||
+    message.includes("Failed to start server")
+  );
+}
 
 export function serveKabiro<T>(
   hostname: string,
@@ -49,8 +75,44 @@ export function serveKabiro<T>(
       ? [primary, Bun.serve<T>({ ...options, hostname: companionHost, port })]
       : [primary];
   } catch (error) {
+    if (primaryHost === "0.0.0.0" && companionHost === "::1" && isIPv6UnavailableError(error)) {
+      console.warn(
+        `Kabiro could not bind IPv6 loopback companion listener on [::1]:${port}; continuing with IPv4 listener on ${primaryHost}:${port}`,
+        error,
+      );
+      return [primary];
+    }
     primary.stop(true);
     throw error;
+  }
+}
+
+export async function stopKabiroServers(
+  servers: readonly Pick<Server<unknown>, "stop">[],
+  drainTimeoutMs = 15_000,
+): Promise<void> {
+  if (servers.length === 0) return;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let timedOut = false;
+  const drain = Promise.all(servers.map((server) => server.stop(false)));
+  const timeout = new Promise<void>((resolve) => {
+    timer = setTimeout(() => {
+      timedOut = true;
+      resolve();
+    }, drainTimeoutMs);
+    timer.unref();
+  });
+  try {
+    await Promise.race([drain, timeout]);
+  } catch (cause) {
+    await Promise.allSettled(servers.map((server) => server.stop(true)));
+    throw cause;
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+  if (timedOut) {
+    await Promise.all(servers.map((server) => server.stop(true)));
+    await drain.catch(() => {});
   }
 }
 
@@ -58,6 +120,7 @@ type KabiroSocketData =
   | RuntimeSocketData
   | DeveloperEditorSocketData
   | VoiceStreamSocketData
+  | AgentVoiceLiveSocketData
   | DesktopVncSocketData;
 
 type KabiroTransportServices = KabiroProtocolServices &
@@ -68,6 +131,7 @@ type KabiroTransportServices = KabiroProtocolServices &
     kabiroPort?: KabiroApplication["kabiroPort"];
     helmRelease?: KabiroApplication["helmRelease"];
     voiceStreamHandler?: KabiroApplication["voiceStreamHandler"];
+    agentVoiceLiveHandler?: KabiroApplication["agentVoiceLiveHandler"];
     desktopVncHandler?: KabiroApplication["desktopVncHandler"];
     workspaceSSHGateway?: KabiroApplication["workspaceSSHGateway"];
   };
@@ -82,6 +146,8 @@ type WebSocketUpgradeRequest = {
   originApp: ReturnType<typeof runtimeAppOriginRoute>;
 };
 
+const AGENT_VOICE_LIVE_PATTERN =
+  /^\/api\/project-agents\/([0-9a-f-]{36})\/agents\/([0-9a-f-]{36})\/voice\/live$/;
 const BUILD_BROWSER_PATTERN = /^\/internal\/build-browser\/[0-9a-f-]{36}\/[0-9a-f-]{36}$/;
 const PROTOCOL_ROUTE_PATTERN = /^\/(?:api|internal|runtime|editor|health|hooks)(?:\/|$)/;
 const MCP_RESOURCE_METADATA_PATHS = new Set([
@@ -183,6 +249,7 @@ function createWebSocketUpgradeDispatcher(
     runtimeHub,
     runtimeReady,
     voiceStreamHandler,
+    agentVoiceLiveHandler,
     workspaceSSHGateway,
   } = application;
   const authorizeAuthenticatedWebSocket = createWebSocketAuthorizer(application, hasHelmRelease);
@@ -244,6 +311,36 @@ function createWebSocketUpgradeDispatcher(
       },
     });
     return upgraded ? handled() : handled(json({ error: "Voice stream upgrade failed" }, 500));
+  }
+
+  async function upgradeAgentVoiceLive(
+    { request, connectionRequest, server }: WebSocketUpgradeRequest,
+    projectID: string | undefined,
+    agentID: string | undefined,
+  ): Promise<WebSocketUpgradeResult> {
+    const auth = await authorizeAuthenticatedWebSocket({
+      request,
+      originError: "Kabiro command origin is invalid",
+      authFailureMessage: "Live voice authorization failed",
+      checkMaintenance: true,
+      authorize: (userID) => accessController.authorizeAPI(request, userID),
+    });
+    if (auth instanceof Response) return handled(auth);
+    if (!agentVoiceLiveHandler || !projectID || !agentID) {
+      return handled(json({ error: "Agent live voice is unavailable." }, 503));
+    }
+    const allowed = await agentVoiceLiveHandler.authorizeUpgrade(auth.userID, projectID, agentID);
+    if (!allowed.ok) return handled(json({ error: allowed.error }, allowed.status));
+    const upgraded = server.upgrade(connectionRequest, {
+      data: {
+        kind: "agent-voice-live",
+        userID: auth.userID,
+        sessionID: auth.sessionID,
+        projectID,
+        agentID,
+      },
+    });
+    return upgraded ? handled() : handled(json({ error: "Live voice upgrade failed" }, 500));
   }
 
   async function upgradeLiveVnc(
@@ -399,6 +496,24 @@ function createWebSocketUpgradeDispatcher(
     return upgraded ? handled() : handled(new Response("Upgrade failed", { status: 500 }));
   }
 
+  function matchSpecializedUpgrade(
+    context: WebSocketUpgradeRequest,
+  ): Promise<WebSocketUpgradeResult> | null {
+    const { url } = context;
+    if (url.pathname === "/internal/ssh-gateway/stream")
+      return Promise.resolve(upgradeSSHGatewayStream(context));
+    if (url.pathname === "/api/voice/stream") return upgradeVoiceStream(context);
+    const agentVoiceMatch = url.pathname.match(AGENT_VOICE_LIVE_PATTERN);
+    if (agentVoiceMatch)
+      return upgradeAgentVoiceLive(context, agentVoiceMatch[1], agentVoiceMatch[2]);
+    const liveVncMatch = url.pathname.match(LIVE_VNC_PATTERN);
+    if (liveVncMatch) return upgradeLiveVnc(context, liveVncMatch[1]);
+    const previewVncMatch = url.pathname.match(PREVIEW_VNC_PATTERN);
+    if (previewVncMatch) return upgradePreviewVnc(context, previewVncMatch[1]);
+    if (developerIDEEdge.matches(url.pathname)) return upgradeDeveloperIDE(context);
+    return null;
+  }
+
   return async function tryHandleWebSocketUpgrade(
     context: WebSocketUpgradeRequest,
   ): Promise<WebSocketUpgradeResult> {
@@ -406,21 +521,8 @@ function createWebSocketUpgradeDispatcher(
     const upgrading = isWebSocketUpgrade(request);
 
     if (upgrading) {
-      if (url.pathname === "/internal/ssh-gateway/stream") {
-        return upgradeSSHGatewayStream(context);
-      }
-      if (url.pathname === "/api/voice/stream") {
-        return upgradeVoiceStream(context);
-      }
-      const liveVncMatch = url.pathname.match(LIVE_VNC_PATTERN);
-      if (liveVncMatch) return upgradeLiveVnc(context, liveVncMatch[1]);
-
-      const previewVncMatch = url.pathname.match(PREVIEW_VNC_PATTERN);
-      if (previewVncMatch) return upgradePreviewVnc(context, previewVncMatch[1]);
-
-      if (developerIDEEdge.matches(url.pathname)) {
-        return upgradeDeveloperIDE(context);
-      }
+      const specialized = matchSpecializedUpgrade(context);
+      if (specialized) return specialized;
     }
 
     if (url.pathname === "/internal/runtime-connect") {
@@ -443,7 +545,13 @@ function createWebSocketHandlers(options: {
   onClose: () => void;
 }) {
   const { application, runtimeWriter, onOpen, onClose } = options;
-  const { desktopVncHandler, developerIDEEdge, runtimeAccess, voiceStreamHandler } = application;
+  const {
+    desktopVncHandler,
+    developerIDEEdge,
+    runtimeAccess,
+    voiceStreamHandler,
+    agentVoiceLiveHandler,
+  } = application;
 
   function dispatchSpecialized(
     socket: ServerWebSocket<KabiroSocketData>,
@@ -451,6 +559,10 @@ function createWebSocketHandlers(options: {
   ): boolean {
     if (socket.data.kind === "voice-stream") {
       voiceStreamHandler?.[event](socket as ServerWebSocket<VoiceStreamSocketData>);
+      return true;
+    }
+    if (socket.data.kind === "agent-voice-live") {
+      agentVoiceLiveHandler?.[event](socket as ServerWebSocket<AgentVoiceLiveSocketData>);
       return true;
     }
     if (socket.data.kind === "desktop-vnc") {
@@ -482,6 +594,13 @@ function createWebSocketHandlers(options: {
     message(socket: ServerWebSocket<KabiroSocketData>, message: string | Buffer<ArrayBuffer>) {
       if (socket.data.kind === "voice-stream") {
         voiceStreamHandler?.message(socket as ServerWebSocket<VoiceStreamSocketData>, message);
+        return;
+      }
+      if (socket.data.kind === "agent-voice-live") {
+        agentVoiceLiveHandler?.message(
+          socket as ServerWebSocket<AgentVoiceLiveSocketData>,
+          message,
+        );
         return;
       }
       if (socket.data.kind === "desktop-vnc") {
@@ -676,13 +795,26 @@ export function startKabiroTransport(application: KabiroTransportServices) {
       const directResponse = await tryHandleDirectHttpRoute(routedRequest, connectionRequest, url);
       if (directResponse) return directResponse;
 
-      const upgradeResult = await tryHandleWebSocketUpgrade({
-        request: routedRequest,
-        connectionRequest,
-        url,
-        server,
-        originApp,
-      });
+      let upgradeResult: WebSocketUpgradeResult;
+      try {
+        upgradeResult = await tryHandleWebSocketUpgrade({
+          request: routedRequest,
+          connectionRequest,
+          url,
+          server,
+          originApp,
+        });
+      } catch (cause) {
+        if (cause instanceof CommandError) {
+          return json({ error: cause.message }, cause.status);
+        }
+        counters.httpErrorsTotal++;
+        logFailure("WebSocket upgrade failed", cause, {
+          component: "transport",
+          path: url.pathname,
+        });
+        return json({ error: "WebSocket upgrade failed" }, 500);
+      }
       if (upgradeResult.handled) return upgradeResult.response;
 
       return dispatchHttpRequest(routedRequest, url);

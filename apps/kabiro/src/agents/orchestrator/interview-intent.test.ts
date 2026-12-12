@@ -1,7 +1,11 @@
 import { expect, test } from "bun:test";
 import type { AgentTurnCommand } from "#domain/agent-execution";
 import type { ConversationEntry } from "../conversations/store";
-import { canAdvanceInterviewRound, isRequirementsInterview } from "./turn-execution";
+import {
+  canAdvanceInterviewRound,
+  isRequirementsInterview,
+  resolveResponseLocale,
+} from "./turn-execution";
 
 const ids = {
   commandId: crypto.randomUUID(),
@@ -71,4 +75,59 @@ test("interview intent is scoped to explicit requests and round advancement repl
     expect(
       canAdvanceInterviewRound(q, { selectedOptionIds: [...selectedOptionIds], customText }),
     ).toBe(expected);
+});
+
+test.each<
+  [
+    string,
+    Parameters<typeof resolveResponseLocale>[0],
+    Parameters<typeof resolveResponseLocale>[1],
+    Parameters<typeof resolveResponseLocale>[2],
+    ReturnType<typeof resolveResponseLocale>,
+  ]
+>([
+  [
+    "command locale overrides request and history",
+    { ...ids, kind: "project-message", ticketId: null, text: "Hi", locale: "de" },
+    mk(1, "user-message", { locale: "en" }),
+    [mk(1, "user-message", { locale: "en" })],
+    "de",
+  ],
+  [
+    "request locale applies when command has none",
+    {
+      ...ids,
+      kind: "project-answer",
+      ticketId: ids.ticketId,
+      answer: { selectedOptionIds: ["a"], customText: "" },
+    },
+    mk(1, "user-message", { locale: "de" }),
+    [mk(1, "user-message", { locale: "de" })],
+    "de",
+  ],
+  [
+    "latest user history locale carries into auto-admitted technical design",
+    {
+      ...ids,
+      kind: "project-message",
+      ticketId: ids.ticketId,
+      text: "Prepare the technical design for the confirmed product specification.",
+    },
+    undefined,
+    [
+      mk(1, "user-message", { locale: "en" }),
+      mk(2, "user-message", { locale: "de" }),
+      mk(3, "agent-message", { locale: "en" }),
+    ],
+    "de",
+  ],
+  [
+    "invalid or missing locale resolves to undefined",
+    { ...ids, kind: "project-message", ticketId: null, text: "Hi" },
+    mk(1, "user-message", { locale: "fr" }),
+    [mk(1, "user-message", { locale: "fr" })],
+    undefined,
+  ],
+])("resolveResponseLocale: %s", (_name, command, request, history, expected) => {
+  expect(resolveResponseLocale(command, request, history)).toBe(expected);
 });

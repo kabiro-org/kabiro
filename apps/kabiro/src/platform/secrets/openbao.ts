@@ -114,7 +114,7 @@ export function createOpenBaoKV(input: OpenBaoOptions = openBaoEnvironment()) {
   }
   function path(key: string) {
     if (
-      !/^(projects\/[0-9a-f-]{36}\/(development|main-preview)\/[0-9a-f-]{36}|(?:models|mcp|release-access|release-publish|agent-runtimes|deploy-targets)\/[0-9a-f-]{36}\/[0-9a-f-]{36}|imports\/[0-9a-f-]{36}\/[0-9a-f-]{36}|identity\/[0-9a-f-]{36})$/.test(
+      !/^(projects\/[0-9a-f-]{36}\/(development|main-preview)\/[0-9a-f-]{36}|(?:models|mcp|release-access|release-publish|agent-runtimes|deploy-targets)\/[0-9a-f-]{36}\/[0-9a-f-]{36}|imports\/[0-9a-f-]{36}\/[0-9a-f-]{36}|identity\/[0-9a-f-]{36}|deploy-oidc\/signing-key)$/.test(
         key,
       )
     )
@@ -138,6 +138,9 @@ export function createOpenBaoKV(input: OpenBaoOptions = openBaoEnvironment()) {
     async create<T>(key: string, value: T, schema: z.ZodType<T>) {
       await request(path(key), "POST", { options: { cas: 0 }, data: schema.parse(value) });
     },
+    async put<T>(key: string, value: T, schema: z.ZodType<T>) {
+      await request(path(key), "POST", { data: schema.parse(value) });
+    },
     async removeImport(key: string) {
       if (!key.startsWith("imports/"))
         throw new Error("Only temporary import credentials may be removed");
@@ -153,6 +156,7 @@ export type TypedOpenBaoStore<T> = {
   readonly configured: boolean;
   read(key: string): Promise<T | undefined>;
   create(key: string, value: T): Promise<void>;
+  put(key: string, value: T): Promise<void>;
   renew(): Promise<void>;
   removeImport(key: string): Promise<void>;
 };
@@ -169,6 +173,7 @@ export function createTypedOpenBaoStore<T>(
     configured: store.configured,
     read: (key) => store.read(check(key), schema),
     create: (key, value) => store.create(check(key), value, schema),
+    put: (key, value) => store.put(check(key), value, schema),
     renew: store.renew,
     removeImport: store.removeImport,
   };

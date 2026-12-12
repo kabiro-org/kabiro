@@ -9,18 +9,15 @@ import {
   resourceUrlFromServerUrl,
   StreamableHTTPClientTransport,
 } from "@modelcontextprotocol/client";
-import { and, eq, sql as expression, inArray, ne } from "drizzle-orm";
-import { drizzleTransaction } from "#db/client";
-import { operation } from "#db/schema";
 import { type MCPTool, mcpEndpoint, mcpTool, publicMCPAddress } from "#domain/skills-and-mcp";
 import { readBoundedRequestBody } from "../../platform/server/http";
 import { CommandError } from "../../shared/command-error";
 import { mcpDigest } from "./controller-library";
 import {
   assertConnectionActive,
-  completeOperation,
   type MCPConnectionContext,
   markConnectionReconnect,
+  type OAuthFlowState,
   persistMaterial,
   readMaterial,
 } from "./secrets";
@@ -177,80 +174,31 @@ export function createRemoteMCP(
   };
 }
 
-async function startTokenRefresh(ctx: MCPConnectionContext, id: string, epoch: string) {
-  const candidateId = crypto.randomUUID();
-  await ctx.database.client.begin(async (sql) => {
-    const db = drizzleTransaction(sql);
-    const current = await ctx.library.connectionIn(sql, id);
-    assertConnectionActive(current, epoch);
-    const [pending] = await db
-      .select({ id: operation.id })
-      .from(operation)
-      .where(
-        and(
-          eq(operation.kind, "mcp.token_refresh"),
-          eq(operation.scopeType, "connection"),
-          eq(operation.scopeId, id),
-          expression<boolean>`${operation.payload}->>'credentialEpoch' = ${epoch}`,
-          inArray(operation.state, ["intended", "uncertain"]),
-        ),
-      );
-    if (pending)
-      throw new CommandError(
-        "conflict",
-        "MCP token renewal is pending or uncertain. Reconnect in Settings",
-      );
-    await db.insert(operation).values({
-      id: candidateId,
-      kind: "mcp.token_refresh",
-      scopeType: "connection",
-      scopeId: id,
-      activeKey: `mcp.token_refresh:${id}`,
-      state: "intended",
-      payload: { credentialEpoch: epoch },
-      createdBy: current.authorizedBy,
-    });
-  });
-  return candidateId;
-}
-
 async function createOAuthProvider(
   ctx: MCPConnectionContext,
   id: string,
   epoch: string,
   beforeRequest: () => Promise<void>,
   state?: string,
+  flow?: OAuthFlowState,
 ) {
   let data = await readMaterial(ctx, id, epoch);
   let redirect: string | undefined;
-  let refreshId: string | undefined;
+  let refreshing = false;
 
   async function abandonRefresh() {
-    const pending = refreshId;
-    refreshId = undefined;
-    if (!pending) return;
-    await ctx.database.client.begin(async (sql) => {
-      const db = drizzleTransaction(sql);
-      const changed = await completeOperation(
-        db,
-        and(
-          eq(operation.id, pending),
-          eq(operation.kind, "mcp.token_refresh"),
-          ne(operation.state, "committed"),
-        ),
-        "uncertain",
-        { clearActiveKey: true },
-      );
-      if (changed.length) await markConnectionReconnect(db, id, epoch);
-    });
+    if (!refreshing) return;
+    refreshing = false;
+    await markConnectionReconnect(ctx.database.db, id, epoch);
   }
 
+  const redirectUrl = flow?.redirectUri ?? ctx.callback;
   const save = async () => persistMaterial(ctx, id, data, epoch);
   const provider: OAuthClientProvider = {
-    redirectUrl: ctx.callback,
+    redirectUrl,
     clientMetadata: {
       client_name: "Kabiro",
-      redirect_uris: [ctx.callback],
+      redirect_uris: [redirectUrl],
       response_types: ["code"],
       grant_types: ["authorization_code", "refresh_token"],
       token_endpoint_auth_method: "none",
@@ -268,17 +216,11 @@ async function createOAuthProvider(
     tokens: (context) =>
       !context || data.tokens?.issuer === context.issuer ? data.tokens : undefined,
     saveTokens: async (tokens) => {
-      if (refreshId || data.tokens) {
+      if (refreshing || data.tokens) {
         const granted = new Set((data.tokens?.scope ?? "").split(/\s+/).filter(Boolean));
         const incoming = (tokens.scope ?? "").split(/\s+/).filter(Boolean);
         if (granted.size === 0 || incoming.some((scope) => !granted.has(scope))) {
-          if (refreshId)
-            await completeOperation(
-              ctx.database.db,
-              and(eq(operation.id, refreshId), eq(operation.kind, "mcp.token_refresh")),
-              "uncertain",
-              { clearActiveKey: true, error: "OAuth permissions changed" },
-            );
+          refreshing = false;
           await markConnectionReconnect(ctx.database.db, id, epoch);
           throw new CommandError(
             "forbidden",
@@ -292,8 +234,9 @@ async function createOAuthProvider(
           : tokens;
       data = { ...data, tokens: nextTokens };
       delete data.verifier;
-      await persistMaterial(ctx, id, data, epoch, refreshId);
-      refreshId = undefined;
+      const wasRefreshing = refreshing;
+      await persistMaterial(ctx, id, data, epoch, wasRefreshing);
+      refreshing = false;
     },
     redirectToAuthorization: (url) => {
       if (!state) throw new CommandError("conflict", "Reconnect this MCP connection in Settings");
@@ -302,12 +245,14 @@ async function createOAuthProvider(
       redirect = url.href;
     },
     saveCodeVerifier: async (verifier) => {
+      if (flow) flow.verifier = verifier;
       data = { ...data, verifier };
       await save();
     },
     codeVerifier: () => {
-      if (!data.verifier) throw new CommandError("conflict", "OAuth authorization has expired");
-      return data.verifier;
+      const verifier = flow?.verifier ?? data.verifier;
+      if (!verifier) throw new CommandError("conflict", "OAuth authorization has expired");
+      return verifier;
     },
     saveDiscoveryState: async (discovery) => {
       data = { ...data, discovery };
@@ -362,8 +307,16 @@ async function createOAuthProvider(
     }
     if (request.method === "POST") {
       const body = await request.clone().text();
-      if (new URLSearchParams(body).get("grant_type") === "refresh_token")
-        refreshId = await startTokenRefresh(ctx, id, epoch);
+      if (new URLSearchParams(body).get("grant_type") === "refresh_token") {
+        const current = await ctx.database.client.begin((sql) => ctx.library.connectionIn(sql, id));
+        assertConnectionActive(current, epoch);
+        if (current.state === "reconnect")
+          throw new CommandError(
+            "conflict",
+            "MCP token renewal is pending or uncertain. Reconnect in Settings",
+          );
+        refreshing = true;
+      }
     }
     try {
       const response = await ctx.fetcher(request.url, {
@@ -373,7 +326,7 @@ async function createOAuthProvider(
         redirect: "error",
         ...(request.body ? { body: await request.text() } : {}),
       });
-      if (!response.ok && refreshId) await abandonRefresh();
+      if (!response.ok && refreshing) await abandonRefresh();
       return response;
     } catch (cause) {
       await abandonRefresh();
@@ -390,6 +343,7 @@ export async function createRemoteConnection(
   expectedEpoch: string,
   beforeRequest?: () => Promise<void>,
   signal?: AbortSignal,
+  flow?: OAuthFlowState,
 ) {
   const connection = await ctx.database.client.begin((sql) => ctx.library.connectionIn(sql, id));
   assertConnectionActive(connection, expectedEpoch);
@@ -405,7 +359,14 @@ export async function createRemoteConnection(
     ctx.library.revisionIn(sql, connection.revisionId),
   );
   if (revision.content.authentication === "oauth") {
-    const oauth = await createOAuthProvider(ctx, id, connection.credentialEpoch, guard, state);
+    const oauth = await createOAuthProvider(
+      ctx,
+      id,
+      connection.credentialEpoch,
+      guard,
+      state,
+      flow,
+    );
     const client = createRemoteMCP(revision.content.endpoint, oauth.provider, oauth.fetch, signal);
     return {
       ...client,

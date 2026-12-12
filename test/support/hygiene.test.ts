@@ -157,8 +157,8 @@ describe("Kabiro hygiene checks", () => {
       expected: 1,
     },
     {
-      name: "allows pooled withAdvisoryLock helper",
-      source: `await withAdvisoryLock(database, "k", async (sql) => sql\`SELECT 1\`);`,
+      name: "allows pooled database.client.begin transaction",
+      source: `await database.client.begin(async (sql) => sql\`SELECT 1\`);`,
       expected: 0,
     },
   ])("$name", ({ source, expected }) => {

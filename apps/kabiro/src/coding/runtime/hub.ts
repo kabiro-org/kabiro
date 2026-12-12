@@ -73,7 +73,7 @@ class RuntimeOperationManager {
       !pending ||
       pending.attemptID !== attemptID ||
       pending.connector !== socket ||
-      this.#channels.parents.get(pending.attemptID) !== socket ||
+      this.#channels.connector(pending.attemptID, "parent") !== socket ||
       pending.action !== message.action
     )
       return true;
@@ -103,11 +103,10 @@ class RuntimeOperationManager {
   }): Promise<T> {
     const { role, attemptID, payload, pendingMap, fingerprint, timeoutMS, beforeSend } = options;
     const isParent = role === "parent";
-    const connections = isParent ? this.#channels.parents : this.#channels.children;
     const action = String(payload["action"] ?? "");
-    if (this.#channels.idleClaims.has(attemptID))
+    if (this.#channels.isIdleClaimed(attemptID))
       return Promise.reject(new Error("Runtime is stopping"));
-    const connector = connections.get(attemptID);
+    const connector = this.#channels.connector(attemptID, role);
     if (!connector) return Promise.reject(new Error(`Runtime ${role} is not ready`));
     if (isParent && !this.#channels.isParentOperationPermitted(connector))
       return Promise.reject(new Error("Runtime parent is in a terminal state"));
@@ -140,9 +139,10 @@ class RuntimeOperationManager {
     const send = () => {
       if (pendingMap.get(operationID) !== target)
         throw new Error(`Runtime ${role} operation is no longer pending`);
-      if (this.#channels.idleClaims.has(attemptID))
+      if (this.#channels.isIdleClaimed(attemptID))
         throw new Error(isParent ? "Runtime is stopping" : options.connectionChangedError);
-      if (connections.get(attemptID) !== connector) throw new Error(options.connectionChangedError);
+      if (this.#channels.connector(attemptID, role) !== connector)
+        throw new Error(options.connectionChangedError);
       if (isParent && !this.#channels.isParentOperationPermitted(connector))
         throw new Error("Runtime parent is in a terminal state");
       if (connector.send(JSON.stringify({ ...payload, type: "operation-request" })) === 0)
@@ -434,7 +434,7 @@ export class RuntimeHub {
   }
 
   stop(attemptID: string) {
-    this.#channels.tokens.delete(attemptID);
+    this.#channels.revokeAuthority(attemptID);
     this.#streams.browserApps.closeAttempt(attemptID, "Browser App WebSocket authority ended");
     return this.#channels.stop(attemptID);
   }

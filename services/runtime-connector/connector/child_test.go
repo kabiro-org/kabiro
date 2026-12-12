@@ -22,7 +22,6 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
-	"kabiro.dev/services/runtime-connector/internal/writergate"
 )
 
 func readHTTPStream(conn *websocket.Conn, streamID string) (status int, headers map[string]string, body string, err error) {
@@ -52,46 +51,6 @@ func readHTTPStream(conn *websocket.Conn, streamID string) (status int, headers 
 			return 0, nil, "", fmt.Errorf("unexpected message: %#v", msg)
 		}
 	}
-}
-
-func TestChildSourceResumeCannotRefreshOrThawFencedWriter(t *testing.T) {
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-	defer cancel()
-	var refreshes atomic.Int32
-	gate := writergate.NewGate(func(context.Context) error { refreshes.Add(1); return fmt.Errorf("must not refresh") })
-	gate.SetFrozen(true)
-	peers := make(chan *websocket.Conn, 1)
-	srv := startWSServer(t, true, func(peer *websocket.Conn, r *http.Request) {
-		if r.Header.Get("Authorization") != "Bearer owned-fenced-child" || r.Header.Get("X-Kabiro-Connector-Role") != "child" {
-			return
-		}
-		peers <- peer
-		<-ctx.Done()
-	})
-	a := validAssignment()
-	a.WorkspaceFolder, a.Channels, a.ControlURL = t.TempDir(), nil, wsURL(srv)
-	a.SetNativeWriters(gate)
-	done := startChild(t, ctx, a, "owned-fenced-child")
-	t.Cleanup(func() { cancel(); srv.Close(); awaitErr(t, done, 2*time.Second, "owned Child did not join") })
-	var peer *websocket.Conn
-	select {
-	case peer = <-peers:
-	case <-ctx.Done():
-		t.Fatal("fenced Child did not connect")
-	}
-	deadline, _ := ctx.Deadline()
-	peer.SetReadDeadline(deadline)
-	peer.SetWriteDeadline(deadline)
-	var hello Message
-	check(t, peer.ReadJSON(&hello) == nil && hello.Type == "hello" && hello.Role == "child", "fenced Child did not announce connection")
-	for _, action := range []string{"source-resume", "source-resume", "command-start"} {
-		req := Message{Type: "operation-request", Action: action, OperationID: "arbitrary-operation", Data: "{}"}
-		must(t, peer.WriteJSON(req))
-		var reply Message
-		checkf(t, peer.ReadJSON(&reply) == nil && reply.Type == "operation-response" && reply.OperationID == req.OperationID && reply.Action == action && reply.Error == "native Source writers are fenced", "bypassed Child fence: %+v", reply)
-	}
-	started := false
-	check(t, refreshes.Load() == 0 && gate.Frozen() && gate.Start(func() error { started = true; return nil }) != nil && !started, "Source resume refreshed or admitted writer")
 }
 
 func TestManagedAppReceivesGracefulStop(t *testing.T) {
@@ -769,6 +728,17 @@ func TestRunChildReconnectAbortWithNilControlDoesNotPanic(t *testing.T) {
 	time.Sleep(350 * time.Millisecond)
 	cancel()
 	awaitErr(t, done, 5*time.Second, "RunChild did not exit after reconnect abort")
+}
+
+func TestChildCloseResourcesWithNilManagersDoesNotPanic(t *testing.T) {
+	rt := &childRuntime{
+		streams: make(map[string]*wsStream),
+	}
+	// Simulates RunChild exiting early during initDevelopment before terminals/languages/ssh exist.
+	rt.closeResources()
+	rt.disconnectStreams()
+	rt.writeWebSocket(Message{StreamID: "s1", Data: ""})
+	rt.openWebSocket(context.Background(), Message{StreamID: "s1", Channel: "terminal"})
 }
 
 func TestChildHTTPAppAuthorization(t *testing.T) {

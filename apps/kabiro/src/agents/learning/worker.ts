@@ -1,26 +1,7 @@
 import { createHash } from "node:crypto";
-import {
-  and,
-  desc,
-  eq,
-  exists,
-  gt,
-  inArray,
-  isNotNull,
-  isNull,
-  lt,
-  ne,
-  or,
-  sql as typedSQL,
-} from "drizzle-orm";
+import { and, desc, eq, gt, inArray, isNull, lt, sql as typedSQL } from "drizzle-orm";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
-import {
-  accountAccess,
-  learningCase as caseTable,
-  learningProposal,
-  learningReview,
-  projectMembership,
-} from "#db/schema";
+import { learningCase as caseTable, learningProposal, learningReview } from "#db/schema";
 import {
   type LearningCase,
   LearningResultRejected,
@@ -51,122 +32,81 @@ import type { replayPlanning } from "./replay";
 import { collectLearningCases, type LearningSourceCursor } from "./sources";
 import {
   calibrationReviewInputMarker,
+  eligiblePendingCasePredicate,
   learningAuthorityIn,
   learningEnabledIn,
   learningRejectionReason,
+  ownerPredicate,
   pendingReviewRequests,
   type ReviewRequest,
   readLearningCaseSnapshot,
+  serializeLearningGroup,
   storeLearningReviewInput,
 } from "./support";
 
 type Database = ReturnType<typeof createDatabase>;
 type WorkerDrizzle = ReturnType<typeof drizzleTransaction>;
 type Group = { projectId: string; ownerId: string | null; developerOnly: boolean };
+type PreparedInput = { digest: string; stored: unknown };
+
 const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 
-async function loadPendingCasesForGroup(db: WorkerDrizzle, scope: Group, limit: number) {
-  return db
-    .select({ snapshot: caseTable.snapshot, reviewerId: caseTable.reviewerId })
-    .from(caseTable)
-    .where(
-      and(
-        eq(caseTable.projectId, scope.projectId),
-        scope.ownerId === null ? isNull(caseTable.ownerId) : eq(caseTable.ownerId, scope.ownerId),
-        eq(caseTable.developerOnly, scope.developerOnly),
-        eq(caseTable.selected, true),
-        isNull(caseTable.batchId),
-        or(
-          ne(caseTable.activity, "setup"),
-          exists(
-            db
-              .select({ userId: projectMembership.userId })
-              .from(projectMembership)
-              .where(
-                and(
-                  eq(projectMembership.projectId, caseTable.projectId),
-                  eq(projectMembership.userId, caseTable.reviewerId),
-                  eq(projectMembership.manageProject, true),
-                ),
-              ),
-          ),
-          exists(
-            db
-              .select({ userId: accountAccess.userId })
-              .from(accountAccess)
-              .where(
-                and(
-                  eq(accountAccess.userId, caseTable.reviewerId),
-                  isNotNull(accountAccess.administratorSince),
-                ),
-              ),
-          ),
-        ),
-      ),
-    )
-    .orderBy(caseTable.settledAt, caseTable.id)
-    .limit(limit);
-}
-
-async function resolveAdmittedActor(
+async function resolveJudgeModelIn(
   sql: DatabaseTransaction,
-  scope: Group,
-  manager: boolean,
-  candidates: readonly string[],
-): Promise<string | undefined> {
-  // Use an actual commissioner's current authority, never an installation
-  // service identity to evade private or Developer-only evidence boundaries.
-  for (const candidate of candidates) {
-    try {
-      await learningAuthorityIn(sql, candidate, {
-        ...scope,
-        managerOnly: manager,
-      });
-      return candidate;
-    } catch (cause) {
-      if (!(cause instanceof CommandError)) throw cause;
-    }
-  }
-  return undefined;
+  models: ReturnType<typeof createModelSettingsController>,
+  connections: ReturnType<typeof createModelConnections>,
+  projectId: string,
+  actorId: string,
+) {
+  const modelId = await models.resolve("planning", sql, {
+    projectID: projectId,
+    userID: actorId,
+    personal: false,
+  });
+  const reference = await connections.reference("planning", sql);
+  const fallback = reference ? null : installationPlanningConnection();
+  return {
+    modelId,
+    reference: reference ?? null,
+    fallback,
+    judgeKey: hash({
+      modelId,
+      reference,
+      endpoint: fallback?.baseURL ?? null,
+      rubric: learningRubric,
+      instructions: workReviewInstructions,
+      calibration: calibrationCases,
+    }),
+  };
 }
 
 async function resolveReviewKind(
-  sql: DatabaseTransaction,
   db: WorkerDrizzle,
   judgeKey: string,
 ): Promise<"work" | "calibration" | null> {
-  // Expired or unknown calibration never authorizes another paid call.
-  await sql`SELECT pg_advisory_xact_lock(hashtextextended(${`learning-judge:${judgeKey}`}, 0))`;
   const calibrations = await db
     .select({ state: learningReview.state, calibrated: learningReview.calibrated })
     .from(learningReview)
     .where(and(eq(learningReview.judgeKey, judgeKey), eq(learningReview.kind, "calibration")))
     .orderBy(desc(learningReview.createdAt));
-  const calibration = calibrations[0];
-  // A model can grade the fixed cases wrongly once and rightly the next time. Repeat a
-  // completed failing grade a bounded number of times so one unlucky answer does not
-  // disable learning for this exact judge. Unknown or rejected calls never repeat.
-  const wrongGrades = calibrations.filter(
-    (item) => item.state === "completed" && !item.calibrated,
-  ).length;
+  const latest = calibrations[0];
+  const wrongGrades = calibrations.filter((c) => c.state === "completed" && !c.calibrated).length;
   if (
-    calibration &&
-    (calibration.state !== "completed" ||
-      (!calibration.calibrated && wrongGrades >= maxCalibrationGrades))
+    latest &&
+    (latest.state !== "completed" || (!latest.calibrated && wrongGrades >= maxCalibrationGrades))
   )
     return null;
-  return calibration?.calibrated ? "work" : "calibration";
+  return latest?.calibrated ? "work" : "calibration";
 }
 
-async function appendPriorProposals(params: {
-  db: WorkerDrizzle;
-  scope: Group;
-  managerOnly: boolean;
-  judgeKey: string;
-  firstCase: LearningCase;
-}) {
-  const { db, scope, managerOnly, judgeKey, firstCase } = params;
-  if (firstCase.evidence.length >= 24) return;
+async function attachPriorProposals(
+  db: WorkerDrizzle,
+  scope: Group,
+  managerOnly: boolean,
+  judgeKey: string,
+  firstCase: LearningCase | undefined,
+) {
+  if (!firstCase || firstCase.evidence.length >= 24) return;
   const previous: PriorProposal[] = await db
     .select({
       id: learningProposal.id,
@@ -181,9 +121,7 @@ async function appendPriorProposals(params: {
     .where(
       and(
         eq(learningReview.projectId, scope.projectId),
-        scope.ownerId === null
-          ? isNull(learningReview.ownerId)
-          : eq(learningReview.ownerId, scope.ownerId),
+        ownerPredicate(learningReview.ownerId, scope.ownerId),
         eq(learningReview.developerOnly, scope.developerOnly),
         managerOnly
           ? undefined
@@ -195,53 +133,109 @@ async function appendPriorProposals(params: {
   if (previous.length) firstCase.evidence.push(priorProposalEvidence(previous, judgeKey));
 }
 
-async function hasRunningReviewForGroup(db: WorkerDrizzle, scope: Group): Promise<boolean> {
+async function selectPendingCaseBatch(
+  db: WorkerDrizzle,
+  scope: Group,
+  decodedById: ReadonlyMap<string, LearningCase>,
+  request: ReviewRequest | undefined,
+  lock: boolean,
+) {
+  const query = db
+    .select({ id: caseTable.id, snapshot: caseTable.snapshot, reviewerId: caseTable.reviewerId })
+    .from(caseTable)
+    .where(eligiblePendingCasePredicate(db, scope))
+    .orderBy(caseTable.settledAt, caseTable.id)
+    .limit(request?.cases ?? learningBatchSize);
+  const rows = lock ? await query.for("update") : await query;
+  const missing = rows.filter((row) => !decodedById.has(row.id));
+  if (missing.length) return { status: "needs-decode" as const, missing };
+  const cases = rows.flatMap((row) => {
+    const item = decodedById.get(row.id);
+    return item ? [{ ...item, evidence: [...item.evidence] }] : [];
+  });
+  if (request ? !cases.length : !learningBatchDue(cases)) return { status: "empty" as const };
+  while (cases.length > 1 && Buffer.byteLength(JSON.stringify(cases)) > 128 * 1024) cases.pop();
+  const managerOnly = cases.some((item) => item.activity === "setup");
+  const manager = managerOnly || Boolean(request && scope.ownerId === null);
+  const candidates = request ? [request.actorId] : [...new Set(rows.map((row) => row.reviewerId))];
+  return { status: "ready" as const, cases, managerOnly, manager, candidates };
+}
+
+async function findAuthorizedActorIn(
+  sql: DatabaseTransaction,
+  scope: Group,
+  candidates: readonly string[],
+  managerOnly: boolean,
+): Promise<string | undefined> {
+  for (const candidate of candidates) {
+    try {
+      await learningAuthorityIn(sql, candidate, { ...scope, managerOnly });
+      return candidate;
+    } catch (cause) {
+      if (!(cause instanceof CommandError)) throw cause;
+    }
+  }
+  return undefined;
+}
+
+async function admitInTransaction(
+  sql: DatabaseTransaction,
+  scope: Group,
+  models: ReturnType<typeof createModelSettingsController>,
+  connections: ReturnType<typeof createModelConnections>,
+  decodedById: ReadonlyMap<string, LearningCase>,
+  request?: ReviewRequest,
+  preparedInput?: PreparedInput,
+) {
+  const db = drizzleTransaction(sql);
+  // Preview eligible cases unlocked first so we can decode any missing object-storage
+  // snapshots outside the transaction and acquire locks in strict global order:
+  // account_access -> project_membership -> project -> learning_case.
+  const preview = await selectPendingCaseBatch(db, scope, decodedById, request, false);
+  if (preview.status === "needs-decode") return { needsDecode: preview.missing } as const;
+  if (preview.status === "empty") return null;
+
+  const actorId = await findAuthorizedActorIn(sql, scope, preview.candidates, preview.manager);
+  if (!actorId) return null;
+
+  const { modelId, reference, fallback, judgeKey } = await resolveJudgeModelIn(
+    sql,
+    models,
+    connections,
+    scope.projectId,
+    actorId,
+  );
+  if (!(await learningEnabledIn(sql, scope.projectId, scope.ownerId))) return null;
   const [busy] = await db
     .select({ id: learningReview.id })
     .from(learningReview)
     .where(
       and(
         eq(learningReview.projectId, scope.projectId),
-        scope.ownerId === null
-          ? isNull(learningReview.ownerId)
-          : eq(learningReview.ownerId, scope.ownerId),
+        ownerPredicate(learningReview.ownerId, scope.ownerId),
         eq(learningReview.developerOnly, scope.developerOnly),
         eq(learningReview.state, "running"),
       ),
     );
-  return Boolean(busy);
-}
+  if (busy) return null;
 
-function fitCasesToPacketBudget(cases: LearningCase[]) {
-  // Split an unusually escape-heavy packet instead of admitting a call
-  // that the native input guard would reject before inference.
-  while (cases.length > 1 && Buffer.byteLength(JSON.stringify(cases)) > 128 * 1024) cases.pop();
-}
+  const locked = await selectPendingCaseBatch(db, scope, decodedById, request, true);
+  if (locked.status === "needs-decode") return { needsDecode: locked.missing } as const;
+  if (locked.status === "empty") return null;
+  if (locked.manager && !preview.manager) return { needsDecode: [] } as const;
 
-async function persistAdmittedReview(params: {
-  db: WorkerDrizzle;
-  scope: Group;
-  actorId: string;
-  kind: "work" | "calibration";
-  modelId: string;
-  reference: unknown;
-  judgeKey: string;
-  cases: LearningCase[];
-  inputDigest: string;
-  storedInput: unknown;
-}) {
-  const {
-    db,
-    scope,
-    actorId,
-    kind,
-    modelId,
-    reference,
-    judgeKey,
-    cases,
-    inputDigest,
-    storedInput,
-  } = params;
+  const { cases, managerOnly, manager } = locked;
+  const kind = await resolveReviewKind(db, judgeKey);
+  if (!kind) return null;
+
+  const admittedCases: LearningCase[] = kind === "work" ? cases : calibrationCases;
+  if (kind === "work")
+    await attachPriorProposals(db, scope, managerOnly, judgeKey, admittedCases[0]);
+
+  const inputDigest = hash(admittedCases);
+  if (kind === "work" && preparedInput?.digest !== inputDigest)
+    return { needsEncode: { digest: inputDigest, admittedCases } } as const;
+
   const id = crypto.randomUUID();
   const token = crypto.randomUUID();
   await db.insert(learningReview).values({
@@ -253,15 +247,15 @@ async function persistAdmittedReview(params: {
     kind,
     rubric: learningRubric,
     modelId,
-    modelConnection: reference ?? null,
+    modelConnection: reference,
     judgeKey,
     state: "running",
-    input: storedInput,
+    input: kind === "calibration" ? calibrationReviewInputMarker() : preparedInput?.stored,
     inputDigest,
     ownerToken: token,
     ownerExpiresAt: typedSQL`now()+interval '2 minutes'`,
   });
-  if (kind === "work") {
+  if (kind === "work")
     await db
       .update(caseTable)
       .set({ batchId: id })
@@ -269,91 +263,11 @@ async function persistAdmittedReview(params: {
         and(
           inArray(
             caseTable.id,
-            cases.map((item) => item.id),
+            cases.map((i) => i.id),
           ),
           isNull(caseTable.batchId),
         ),
       );
-  }
-  return { id, token };
-}
-
-type PreparedReviewInput = {
-  digest: string;
-  stored: unknown;
-};
-
-async function admitInTransaction(params: {
-  sql: DatabaseTransaction;
-  scope: Group;
-  request?: ReviewRequest | undefined;
-  models: ReturnType<typeof createModelSettingsController>;
-  connections: ReturnType<typeof createModelConnections>;
-  preparedInput?: PreparedReviewInput | undefined;
-}) {
-  const { sql, scope, request, models, connections, preparedInput } = params;
-  const key = `${scope.projectId}:${scope.ownerId ?? "project"}:${scope.developerOnly}`;
-  await sql`SELECT pg_advisory_xact_lock(hashtextextended(${`learning:${key}`}, 0))`;
-  const db = drizzleTransaction(sql);
-  if (!(await learningEnabledIn(sql, scope.projectId, scope.ownerId))) return null;
-  if (await hasRunningReviewForGroup(db, scope)) return null;
-  const rows = await loadPendingCasesForGroup(db, scope, request?.cases ?? learningBatchSize);
-  const cases = await Promise.all(rows.map((row) => readLearningCaseSnapshot(row.snapshot)));
-  if (request ? !cases.length : !learningBatchDue(cases)) return null;
-  fitCasesToPacketBudget(cases);
-  const managerOnly = cases.some((item) => item.activity === "setup");
-  // Spending on shared work needs the same current Project manager as pausing it.
-  const manager = managerOnly || Boolean(request && scope.ownerId === null);
-  const candidates = request ? [request.actorId] : [...new Set(rows.map((row) => row.reviewerId))];
-  const actorId = await resolveAdmittedActor(sql, scope, manager, candidates);
-  if (!actorId) return null;
-  const modelId = await models.resolve("planning", sql, {
-    projectID: scope.projectId,
-    userID: actorId,
-    personal: false,
-  });
-  const reference = await connections.reference("planning", sql);
-  // Missing configuration is not an uncertain paid attempt. Keep the
-  // source pending until an actual model connection is available.
-  const fallback = reference ? null : installationPlanningConnection();
-  const judgeKey = hash({
-    modelId,
-    reference,
-    endpoint: fallback?.baseURL ?? null,
-    rubric: learningRubric,
-    instructions: workReviewInstructions,
-    calibration: calibrationCases,
-  });
-  const kind = await resolveReviewKind(sql, db, judgeKey);
-  if (!kind) return null;
-  const admittedCases = kind === "work" ? cases : calibrationCases;
-  if (kind === "work" && admittedCases[0]) {
-    await appendPriorProposals({
-      db,
-      scope,
-      managerOnly,
-      judgeKey,
-      firstCase: admittedCases[0],
-    });
-  }
-  const inputDigest = hash(admittedCases);
-  if (kind === "work" && preparedInput?.digest !== inputDigest) {
-    return { needsEncode: { digest: inputDigest, admittedCases } } as const;
-  }
-  const storedInput =
-    kind === "calibration" ? calibrationReviewInputMarker() : preparedInput?.stored;
-  const { id, token } = await persistAdmittedReview({
-    db,
-    scope,
-    actorId,
-    kind,
-    modelId,
-    reference,
-    judgeKey,
-    cases,
-    inputDigest,
-    storedInput,
-  });
   return {
     ...scope,
     managerOnly: manager,
@@ -368,7 +282,7 @@ async function admitInTransaction(params: {
   };
 }
 
-async function abandonExpiredReviews(database: Database) {
+async function expireRunningReviews(database: Database) {
   const expired = await database.db
     .update(learningReview)
     .set({
@@ -381,22 +295,6 @@ async function abandonExpiredReviews(database: Database) {
     )
     .returning({ id: learningReview.id });
   for (const row of expired) await createUsageJournal(database).abandon(`learning:${row.id}`);
-}
-
-async function loadPendingGroups(database: Database, cursor: string) {
-  const groupKey = typedSQL<string>`${caseTable.projectId}::text||':'||coalesce(${caseTable.ownerId}::text,'project')||':'||${caseTable.developerOnly}::text`;
-  return database.db
-    .select({
-      projectId: caseTable.projectId,
-      ownerId: caseTable.ownerId,
-      developerOnly: caseTable.developerOnly,
-      key: groupKey,
-    })
-    .from(caseTable)
-    .where(and(eq(caseTable.selected, true), isNull(caseTable.batchId), gt(groupKey, cursor)))
-    .groupBy(caseTable.projectId, caseTable.ownerId, caseTable.developerOnly)
-    .orderBy(groupKey)
-    .limit(32);
 }
 
 export function createLearningWorker(
@@ -422,29 +320,10 @@ export function createLearningWorker(
   let closed = false;
   let groupCursor = "";
   let sourceCursor: LearningSourceCursor | null = null;
+
   const automation = createLearningAutomation(database, {
-    async modelIn(sql, scope, actorId) {
-      const modelId = await models.resolve("planning", sql, {
-        projectID: scope.projectId,
-        userID: actorId,
-        personal: false,
-      });
-      const reference = await connections.reference("planning", sql);
-      const fallback = reference ? null : installationPlanningConnection();
-      return {
-        modelId,
-        reference: reference ?? null,
-        fallback,
-        judgeKey: hash({
-          modelId,
-          reference,
-          endpoint: fallback?.baseURL ?? null,
-          rubric: learningRubric,
-          instructions: workReviewInstructions,
-          calibration: calibrationCases,
-        }),
-      };
-    },
+    modelIn: (sql, scope, actorId) =>
+      resolveJudgeModelIn(sql, models, connections, scope.projectId, actorId),
     connect: async (model) => {
       if (model.reference)
         return connections.resolve(model.reference.connectionID, model.reference.version);
@@ -456,29 +335,59 @@ export function createLearningWorker(
     ...(input.replay ? { replay: input.replay } : {}),
   });
 
-  // An explicit request keeps every rule of the automatic batch: current authority, pause,
-  // calibration, input bound and one running review per group. It only waives the batch trigger,
-  // and it can never admit more cases than the requester was shown.
   async function admit(scope: Group, request?: ReviewRequest) {
-    let preparedInput: PreparedReviewInput | undefined;
-    for (let attempt = 0; attempt < 2; attempt++) {
-      const outcome = await database.client.begin((sql) =>
-        admitInTransaction({ sql, scope, request, models, connections, preparedInput }),
+    return serializeLearningGroup(scope, async () => {
+      // Decode object-storage case snapshots outside any locked transaction.
+      const candidateRows = await database.db
+        .select({ id: caseTable.id, snapshot: caseTable.snapshot })
+        .from(caseTable)
+        .where(eligiblePendingCasePredicate(database.db, scope))
+        .orderBy(caseTable.settledAt, caseTable.id)
+        .limit(request?.cases ?? learningBatchSize);
+      if (!candidateRows.length) return null;
+      const decodedById = new Map<string, LearningCase>();
+      await Promise.all(
+        candidateRows.map(async (row) => {
+          decodedById.set(row.id, await readLearningCaseSnapshot(row.snapshot));
+        }),
       );
-      if (!outcome) return null;
-      if ("needsEncode" in outcome) {
-        const stored = await storeLearningReviewInput("work", outcome.needsEncode.admittedCases);
-        preparedInput = { digest: outcome.needsEncode.digest, stored };
-        continue;
+
+      let prepared: PreparedInput | undefined;
+      for (let attempt = 0; attempt < 4; attempt++) {
+        const outcome = await database.client.begin((sql) =>
+          admitInTransaction(sql, scope, models, connections, decodedById, request, prepared),
+        );
+        if (!outcome) return null;
+        if ("needsDecode" in outcome) {
+          await Promise.all(
+            outcome.needsDecode.map(async (row) => {
+              decodedById.set(row.id, await readLearningCaseSnapshot(row.snapshot));
+            }),
+          );
+          continue;
+        }
+        if ("needsEncode" in outcome) {
+          prepared = {
+            digest: outcome.needsEncode.digest,
+            stored: await storeLearningReviewInput("work", outcome.needsEncode.admittedCases),
+          };
+          continue;
+        }
+        return outcome;
       }
-      return outcome;
-    }
-    return null;
+      return null;
+    });
   }
 
   async function execute(admitted: NonNullable<Awaited<ReturnType<typeof admit>>>) {
     const controller = new AbortController();
     running.add(controller);
+    const ownedWhere = and(
+      eq(learningReview.id, admitted.id),
+      eq(learningReview.ownerToken, admitted.token),
+      eq(learningReview.state, "running"),
+      gt(learningReview.ownerExpiresAt, typedSQL`now()`),
+    );
     const authorize = async () => {
       controller.signal.throwIfAborted();
       await database.client.begin(async (sql) => {
@@ -488,14 +397,7 @@ export function createLearningWorker(
         const [owned] = await drizzleTransaction(sql)
           .update(learningReview)
           .set({ ownerExpiresAt: typedSQL`now()+interval '2 minutes'` })
-          .where(
-            and(
-              eq(learningReview.id, admitted.id),
-              eq(learningReview.ownerToken, admitted.token),
-              eq(learningReview.state, "running"),
-              gt(learningReview.ownerExpiresAt, typedSQL`now()`),
-            ),
-          )
+          .where(ownedWhere)
           .returning({ id: learningReview.id });
         if (!owned) throw new CommandError("conflict", "Work review ownership expired");
       });
@@ -510,6 +412,7 @@ export function createLearningWorker(
         });
     }, 15_000);
     renewalTimer.unref();
+
     try {
       await authorize();
       const connection = admitted.reference
@@ -535,6 +438,8 @@ export function createLearningWorker(
         }),
         admitted.cases,
       );
+      clearInterval(renewalTimer);
+      await renewal;
       await database.client.begin(async (sql) => {
         await learningAuthorityIn(sql, admitted.actorId, admitted);
         if (!(await learningEnabledIn(sql, admitted.projectId, admitted.ownerId)))
@@ -548,14 +453,7 @@ export function createLearningWorker(
             calibrated: admitted.kind === "calibration" ? calibrationPassed(result) : null,
             completedAt: typedSQL`now()`,
           })
-          .where(
-            and(
-              eq(learningReview.id, admitted.id),
-              eq(learningReview.ownerToken, admitted.token),
-              eq(learningReview.state, "running"),
-              gt(learningReview.ownerExpiresAt, typedSQL`now()`),
-            ),
-          )
+          .where(ownedWhere)
           .returning({ id: learningReview.id });
         if (!owned)
           throw new CommandError("conflict", "Work review lost ownership before settlement");
@@ -569,8 +467,6 @@ export function createLearningWorker(
             });
       });
     } catch (cause) {
-      // The lease is not proof no inference happened. Uncertain calls are
-      // retained, never silently returned to the pending work queue.
       const rejected = cause instanceof LearningResultRejected;
       const state = knownModelRejection(cause) || rejected ? "failed" : "uncertain";
       await database.db
@@ -614,29 +510,29 @@ export function createLearningWorker(
     }
   }
 
-  async function runPendingReviewRequests(): Promise<boolean> {
-    for (const request of await pendingReviewRequests(database.client)) {
-      if (closed) return true;
-      const scope = {
-        projectId: request.projectId,
-        ownerId: request.ownerId,
-        developerOnly: request.developerOnly,
-      };
-      if (await tryRunGroup(scope, request)) return true;
-    }
-    return false;
-  }
-
-  async function runPendingCaseGroups() {
-    let groups = await loadPendingGroups(database, groupCursor);
+  async function runPendingGroups() {
+    const groupKey = typedSQL<string>`${caseTable.projectId}::text||':'||coalesce(${caseTable.ownerId}::text,'project')||':'||${caseTable.developerOnly}::text`;
+    const load = (cursor: string) =>
+      database.db
+        .select({
+          projectId: caseTable.projectId,
+          ownerId: caseTable.ownerId,
+          developerOnly: caseTable.developerOnly,
+          key: groupKey,
+        })
+        .from(caseTable)
+        .where(and(eq(caseTable.selected, true), isNull(caseTable.batchId), gt(groupKey, cursor)))
+        .groupBy(caseTable.projectId, caseTable.ownerId, caseTable.developerOnly)
+        .orderBy(groupKey)
+        .limit(32);
+    let groups = await load(groupCursor);
     if (!groups.length && groupCursor) {
       groupCursor = "";
-      groups = await loadPendingGroups(database, groupCursor);
+      groups = await load("");
     }
     for (const group of groups) {
       if (closed) break;
       groupCursor = group.key;
-      // One active model call, not a fan-out after every Turn.
       if (await tryRunGroup(group)) break;
     }
   }
@@ -645,18 +541,25 @@ export function createLearningWorker(
     if (closed || sweeping) return;
     sweeping = true;
     try {
-      await abandonExpiredReviews(database);
-      // Deferred source settlement cannot hide later completed work forever.
-      // The scan position is ephemeral; case identity/deduplication is durable.
+      await expireRunningReviews(database);
       sourceCursor = await collectLearningCases(database, sourceCursor);
-      // One bounded comparison or one review per sweep, never parallel fan-out.
       if (await automation.sweep()) return;
-      if (await runPendingReviewRequests()) return;
-      await runPendingCaseGroups();
+      for (const req of await pendingReviewRequests(database.client)) {
+        if (closed) return;
+        if (
+          await tryRunGroup(
+            { projectId: req.projectId, ownerId: req.ownerId, developerOnly: req.developerOnly },
+            req,
+          )
+        )
+          return;
+      }
+      await runPendingGroups();
     } finally {
       sweeping = false;
     }
   }
+
   return {
     sweep,
     close() {

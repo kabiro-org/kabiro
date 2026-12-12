@@ -1,4 +1,14 @@
-import { createEffect, createMemo, createSignal, For, onSettled, Show, untrack } from "solid-js";
+import {
+  createEffect,
+  createMemo,
+  createSignal,
+  createStore,
+  For,
+  onSettled,
+  Show,
+  snapshot,
+  untrack,
+} from "solid-js";
 import {
   type ExecutionPolicy,
   executionPolicy,
@@ -110,6 +120,22 @@ function UsageSettingsBanners(props: {
   );
 }
 
+type UsageDraftState = {
+  policy: ExecutionPolicy;
+  savedPolicy: ExecutionPolicy;
+  timezone: string;
+  customCapOpen: boolean;
+  customSandboxesOpen: boolean;
+  advancedOpen: boolean;
+  pricesOpen: boolean;
+};
+
+type UsageSaveStatus =
+  | { readonly kind: "idle" }
+  | { readonly kind: "saving"; readonly retry: RetryUsageSave }
+  | { readonly kind: "saved"; readonly notice: string }
+  | { readonly kind: "error"; readonly message: string; readonly retry?: RetryUsageSave };
+
 export function UsageSettings(props: {
   active?: boolean | undefined;
   projectID?: string | undefined;
@@ -130,19 +156,31 @@ export function UsageSettings(props: {
   );
   const activeProjectID = () => (selectedScope() === "project" ? effectiveProjectID() : undefined);
 
-  const [policy, setPolicy] = createSignal<ExecutionPolicy>(executionPolicy.parse({}));
-  const [savedPolicy, setSavedPolicy] = createSignal<ExecutionPolicy>(executionPolicy.parse({}));
-  const [timezone, setTimezone] = createSignal("UTC");
-  const [customCapOpen, setCustomCapOpen] = createSignal(false);
-  const [customSandboxesOpen, setCustomSandboxesOpen] = createSignal(false);
-  const [advancedOpen, setAdvancedOpen] = createSignal(false);
-  const [busy, setBusy] = createSignal(false);
-  const [saveError, setSaveError] = createSignal("");
-  const [notice, setNotice] = createSignal("");
-  const [pricesOpen, setPricesOpen] = createSignal(false);
-  const [hasRetry, setHasRetry] = createSignal(false);
+  const [draft, setDraft] = createStore<UsageDraftState>({
+    policy: executionPolicy.parse({}),
+    savedPolicy: executionPolicy.parse({}),
+    timezone: "UTC",
+    customCapOpen: false,
+    customSandboxesOpen: false,
+    advancedOpen: false,
+    pricesOpen: false,
+  });
+  const [saveStatus, setSaveStatus] = createSignal<UsageSaveStatus>({ kind: "idle" });
   let epoch = 0;
-  let retry: RetryUsageSave | undefined;
+
+  const busy = () => saveStatus().kind === "saving";
+  const hasRetry = () => {
+    const status = saveStatus();
+    return (status.kind === "saving" || status.kind === "error") && Boolean(status.retry);
+  };
+  const saveError = () => {
+    const status = saveStatus();
+    return status.kind === "error" ? status.message : "";
+  };
+  const notice = () => {
+    const status = saveStatus();
+    return status.kind === "saved" ? status.notice : "";
+  };
 
   const scope = () => activeProjectID() ?? null;
   const activeScope = () => (props.active !== false ? scope() : undefined);
@@ -151,11 +189,13 @@ export function UsageSettings(props: {
   function syncDraft(value: UsageSettingsView, target: string | null = scope()) {
     const baseline = initialUsagePolicyFor(value, target ?? undefined);
     syncedScope = target;
-    setSavedPolicy(baseline);
-    setPolicy(baseline);
-    setTimezone(value.timezone);
-    setCustomCapOpen(isPresetValue(baseline.codingUSD, SPENDING_PRESETS));
-    setCustomSandboxesOpen(isPresetValue(baseline.sandboxes, SANDBOX_PRESETS));
+    setDraft((state) => {
+      state.savedPolicy = structuredClone(baseline);
+      state.policy = structuredClone(baseline);
+      state.timezone = value.timezone;
+      state.customCapOpen = isPresetValue(baseline.codingUSD, SPENDING_PRESETS);
+      state.customSandboxesOpen = isPresetValue(baseline.sandboxes, SANDBOX_PRESETS);
+    });
   }
 
   const usage = createLiveQuery<UsageSettingsView, string | null>({
@@ -185,7 +225,14 @@ export function UsageSettings(props: {
   const error = () => saveError() || usage.error();
 
   const isDirty = createMemo(() =>
-    isUsagePolicyDirty(view(), policy(), savedPolicy(), activeProjectID(), timezone(), samePolicy),
+    isUsagePolicyDirty(
+      view(),
+      draft.policy,
+      draft.savedPolicy,
+      activeProjectID(),
+      draft.timezone,
+      samePolicy,
+    ),
   );
 
   const initialUsage = untrack(view);
@@ -202,21 +249,18 @@ export function UsageSettings(props: {
 
   createEffect(scope, () => {
     epoch++;
-    setSaveError("");
-    setNotice("");
-    setAdvancedOpen(false);
-    setPricesOpen(false);
-    retry = undefined;
-    setHasRetry(false);
-    setBusy(false);
+    setDraft((state) => {
+      state.advancedOpen = false;
+      state.pricesOpen = false;
+    });
+    setSaveStatus({ kind: "idle" });
   });
 
   function discardChanges() {
     const current = view();
     if (!current || hasRetry()) return;
     syncDraft(current);
-    setSaveError("");
-    setNotice("");
+    setSaveStatus({ kind: "idle" });
   }
 
   async function save(event?: Event) {
@@ -224,29 +268,37 @@ export function UsageSettings(props: {
     const current = view();
     if (!current?.canEdit || busy()) return;
     const generation = epoch;
-    if (!retry) {
-      retry = createUsageRetry(current, policy(), activeProjectID(), timezone());
-      setHasRetry(true);
-    }
-    setSaveError("");
-    setNotice("");
+    const status = saveStatus();
+    const pendingRetry =
+      (status.kind === "error" ? status.retry : undefined) ??
+      createUsageRetry(current, snapshot(draft.policy), activeProjectID(), draft.timezone);
+    let clientValidationFailed = false;
+    let settled = false;
+    setSaveStatus({ kind: "saving", retry: pendingRetry });
     await submitUsagePolicy({
       target: scope(),
-      retry,
+      retry: pendingRetry,
       isCurrent: () => generation === epoch,
       onSuccess: (value) => {
-        retry = undefined;
-        setHasRetry(false);
+        settled = true;
         usage.mutate(value);
         syncDraft(value);
-        setNotice(t("settingsCore.usageSaved"));
+        setSaveStatus({ kind: "saved", notice: t("settingsCore.usageSaved") });
       },
       onClientError: () => {
-        retry = undefined;
-        setHasRetry(false);
+        clientValidationFailed = true;
       },
-      onError: setSaveError,
-      onBusy: setBusy,
+      onError: (message) => {
+        settled = true;
+        setSaveStatus(
+          clientValidationFailed
+            ? { kind: "error", message }
+            : { kind: "error", message, retry: pendingRetry },
+        );
+      },
+      onBusy: (active) => {
+        if (!active && !settled) setSaveStatus({ kind: "idle" });
+      },
     });
   }
 
@@ -257,7 +309,9 @@ export function UsageSettings(props: {
   const authority = () => resolveUsageAuthority(activeProjectID(), view());
   const disabled = () => !view()?.canEdit || busy() || hasRetry();
   const patchPolicy = (patch: Partial<ExecutionPolicy>) =>
-    setPolicy((prev) => ({ ...prev, ...patch }));
+    setDraft((state) => {
+      state.policy = { ...snapshot(state.policy), ...patch };
+    });
 
   return (
     <section
@@ -277,7 +331,7 @@ export function UsageSettings(props: {
         hasView={Boolean(view())}
         notice={notice()}
         onReload={() => {
-          setSaveError("");
+          if (saveStatus().kind === "error") setSaveStatus({ kind: "idle" });
           void usage.reload();
         }}
       />
@@ -296,54 +350,82 @@ export function UsageSettings(props: {
               value={value()}
               coding={coding()}
               activeProjectID={activeProjectID()}
-              policy={policy()}
-              customCapOpen={customCapOpen()}
+              policy={draft.policy}
+              customCapOpen={draft.customCapOpen}
               disabled={disabled()}
               isDirty={isDirty()}
               hasRetry={hasRetry()}
               busy={busy()}
-              onOpenPrices={() => setPricesOpen(true)}
+              onOpenPrices={() =>
+                setDraft((state) => {
+                  state.pricesOpen = true;
+                })
+              }
               onDiscard={discardChanges}
               onSave={() => void save()}
               onSelectPreset={(preset) => {
-                setCustomCapOpen(false);
-                patchPolicy({ codingUSD: preset });
+                setDraft((state) => {
+                  state.customCapOpen = false;
+                  state.policy = { ...snapshot(state.policy), codingUSD: preset };
+                });
               }}
-              onOpenCustomCap={() => setCustomCapOpen(true)}
+              onOpenCustomCap={() =>
+                setDraft((state) => {
+                  state.customCapOpen = true;
+                })
+              }
               onCodingUsdChange={(codingUSD) => patchPolicy({ codingUSD })}
             />
             <UsageComputeCard
               value={value()}
               compute={compute()}
-              policy={policy()}
-              timezone={timezone()}
+              policy={draft.policy}
+              timezone={draft.timezone}
               activeProjectID={activeProjectID()}
-              customSandboxesOpen={customSandboxesOpen()}
-              advancedOpen={advancedOpen()}
+              customSandboxesOpen={draft.customSandboxesOpen}
+              advancedOpen={draft.advancedOpen}
               disabled={disabled()}
               isDirty={isDirty()}
               hasRetry={hasRetry()}
               busy={busy()}
-              onToggleAdvanced={() => setAdvancedOpen((open) => !open)}
+              onToggleAdvanced={() =>
+                setDraft((state) => {
+                  state.advancedOpen = !state.advancedOpen;
+                })
+              }
               onDiscard={discardChanges}
               onSave={() => void save()}
               onSelectTier={(computeTier) => patchPolicy({ computeTier })}
               onSelectOvercommit={(overcommitPercent) => patchPolicy({ overcommitPercent })}
               onSelectSandboxPreset={(sandboxes) => {
-                setCustomSandboxesOpen(false);
-                patchPolicy({ sandboxes });
+                setDraft((state) => {
+                  state.customSandboxesOpen = false;
+                  state.policy = { ...snapshot(state.policy), sandboxes };
+                });
               }}
-              onOpenCustomSandboxes={() => setCustomSandboxesOpen(true)}
+              onOpenCustomSandboxes={() =>
+                setDraft((state) => {
+                  state.customSandboxesOpen = true;
+                })
+              }
               onPatchPolicy={patchPolicy}
-              onTimezoneChange={setTimezone}
+              onTimezoneChange={(next) =>
+                setDraft((state) => {
+                  state.timezone = next;
+                })
+              }
             />
             <UsageLedgerCard value={value()} />
             <SettingsDialog
-              open={pricesOpen() && !activeProjectID()}
+              open={draft.pricesOpen && !activeProjectID()}
               title={t("settingsCore.usageContractPrices")}
               subtitle={t("settingsCore.usageContractPricesSubtitle")}
               wide
-              onClose={() => setPricesOpen(false)}
+              onClose={() =>
+                setDraft((state) => {
+                  state.pricesOpen = false;
+                })
+              }
             >
               <ContractPrices />
             </SettingsDialog>
@@ -406,66 +488,107 @@ function buildPriceSaveCommand(
   };
 }
 
+type ContractPricesDraft = {
+  rates: ContractPriceRows;
+  provider: string;
+  model: string;
+  tiers: Tier[];
+};
+
+type ContractPriceSaveStatus =
+  | { readonly kind: "idle" }
+  | { readonly kind: "saving"; readonly retry: PriceSaveCommand }
+  | { readonly kind: "saved"; readonly notice: string }
+  | { readonly kind: "error"; readonly message: string; readonly retry?: PriceSaveCommand };
+
 function ContractPrices() {
-  const [rates, setRates] = createSignal<ContractPriceRows>([]);
-  const [provider, setProvider] = createSignal("openai"),
-    [model, setModel] = createSignal("");
-  const [tiers, setTiers] = createSignal<Tier[]>([emptyTier()]);
-  const [busy, setBusy] = createSignal(false),
-    [error, setError] = createSignal(""),
-    [notice, setNotice] = createSignal("");
+  const [draft, setDraft] = createStore<ContractPricesDraft>({
+    rates: [],
+    provider: "openai",
+    model: "",
+    tiers: [emptyTier()],
+  });
+  const [saveStatus, setSaveStatus] = createSignal<ContractPriceSaveStatus>({ kind: "idle" });
   let disposed = false;
-  let retry: PriceSaveCommand | undefined;
+
+  const busy = () => saveStatus().kind === "saving";
+  const pendingRetry = () => {
+    const status = saveStatus();
+    return status.kind === "saving" || status.kind === "error" ? status.retry : undefined;
+  };
+  const error = () => {
+    const status = saveStatus();
+    return status.kind === "error" ? status.message : "";
+  };
+  const notice = () => {
+    const status = saveStatus();
+    return status.kind === "saved" ? status.notice : "";
+  };
+
   onSettled(() => {
     void serverCall(getContractPrices({ data: [] }))
       .then((value) => {
-        if (!disposed) setRates(value.rates);
+        if (!disposed) {
+          setDraft((state) => {
+            state.rates = value.rates;
+          });
+        }
       })
       .catch(() => {
-        if (!disposed) setError(t("settingsCore.usagePricesUnavailable"));
+        if (!disposed) {
+          setSaveStatus({ kind: "error", message: t("settingsCore.usagePricesUnavailable") });
+        }
       });
     return () => {
       disposed = true;
     };
   });
   const current = () =>
-    rates().find((row) => row.provider === provider().trim() && row.model === model().trim());
-  function choose(providerID: string, modelID: string) {
-    if (busy() || retry) return;
-    setProvider(providerID);
-    setModel(modelID);
-    setTiers(
-      rates()
-        .find((row) => row.provider === providerID && row.model === modelID)
-        ?.rate?.tiers.map((tier) => ({ ...tier })) ?? [emptyTier()],
+    draft.rates.find(
+      (row) => row.provider === draft.provider.trim() && row.model === draft.model.trim(),
     );
-    setNotice("");
-    setError("");
+  function choose(providerID: string, modelID: string) {
+    if (busy() || pendingRetry()) return;
+    setDraft((state) => {
+      state.provider = providerID;
+      state.model = modelID;
+      state.tiers = state.rates
+        .find((row) => row.provider === providerID && row.model === modelID)
+        ?.rate?.tiers.map((tier) => ({ ...tier })) ?? [emptyTier()];
+    });
+    setSaveStatus({ kind: "idle" });
   }
   async function save(restore = false) {
-    if (busy() || !model().trim()) return;
-    const identity = { provider: provider().trim(), model: model().trim() };
+    if (busy() || !draft.model.trim()) return;
+    const identity = { provider: draft.provider.trim(), model: draft.model.trim() };
+    let command = pendingRetry();
     try {
-      retry ??= buildPriceSaveCommand(identity, current()?.version ?? 0, tiers(), restore);
-      setBusy(true);
-      setError("");
-      await serverCall(saveContractPrices({ data: [retry] }));
+      command ??= buildPriceSaveCommand(
+        identity,
+        current()?.version ?? 0,
+        snapshot(draft.tiers),
+        restore,
+      );
+      setSaveStatus({ kind: "saving", retry: command });
+      await serverCall(saveContractPrices({ data: [command] }));
       const value = await serverCall(getContractPrices({ data: [] }));
       if (disposed) return;
-      setRates(value.rates);
-      retry = undefined;
-      setNotice(t("settingsCore.usagePricesSaved"));
+      setDraft((state) => {
+        state.rates = value.rates;
+      });
+      setSaveStatus({ kind: "saved", notice: t("settingsCore.usagePricesSaved") });
     } catch (cause) {
       if (!disposed) {
-        if (isClientValidationError(cause)) retry = undefined;
-        setError(
-          cause instanceof Error
-            ? plainErrorMessage(cause.message)
-            : t("settingsCore.usagePricesSaveFailed"),
-        );
+        const keepRetry = command && !isClientValidationError(cause) ? command : undefined;
+        setSaveStatus({
+          kind: "error",
+          message:
+            cause instanceof Error
+              ? plainErrorMessage(cause.message)
+              : t("settingsCore.usagePricesSaveFailed"),
+          ...(keepRetry ? { retry: keepRetry } : {}),
+        });
       }
-    } finally {
-      if (!disposed) setBusy(false);
     }
   }
   return (
@@ -473,14 +596,14 @@ function ContractPrices() {
       <p class="usage-note text-ink-muted text-xs leading-[var(--leading-body)] m-0">
         {t("settingsCore.usagePricesNote")}
       </p>
-      <Show when={rates().length}>
+      <Show when={draft.rates.length}>
         <div class="usage-price-models flex flex-wrap gap-2 my-3">
-          <For each={rates()}>
+          <For each={draft.rates}>
             {(row) => (
               <button
                 type="button"
                 class="quiet-button"
-                disabled={busy() || Boolean(retry)}
+                disabled={busy() || Boolean(pendingRetry())}
                 onClick={() => choose(row.provider, row.model)}
               >
                 {row.provider} / {row.model}
@@ -497,21 +620,21 @@ function ContractPrices() {
           void save();
         }}
       >
-        <fieldset class="m-0 p-0 border-0 min-w-0" disabled={busy() || Boolean(retry)}>
+        <fieldset class="m-0 p-0 border-0 min-w-0" disabled={busy() || Boolean(pendingRetry())}>
           <legend class="text-sm font-medium mb-2">
             {t("settingsCore.usageExactProviderModel")}
           </legend>
           <div class="usage-fields grid grid-cols-[repeat(2,minmax(0,1fr))] gap-3 mt-3 max-[760px]:grid-cols-[minmax(0,1fr)]">
             <label class="grid gap-2 text-sm min-w-0 [overflow-wrap:anywhere]">
               {t("settingsCore.modelsProviderLabel")}
-              <Input value={provider()} onValueChange={(next) => choose(next, model())} />
+              <Input value={draft.provider} onValueChange={(next) => choose(next, draft.model)} />
             </label>
             <label class="grid gap-2 text-sm min-w-0 [overflow-wrap:anywhere]">
               {t("settingsCore.modelsModelLabel")}
-              <Input value={model()} onValueChange={(next) => choose(provider(), next)} />
+              <Input value={draft.model} onValueChange={(next) => choose(draft.provider, next)} />
             </label>
           </div>
-          <For each={tiers()}>
+          <For each={draft.tiers}>
             {(tier, index) => (
               <div class="usage-fields grid grid-cols-[repeat(2,minmax(0,1fr))] gap-3 mt-3 max-[760px]:grid-cols-[minmax(0,1fr)]">
                 <label class="grid gap-2 text-sm min-w-0 [overflow-wrap:anywhere]">
@@ -525,11 +648,10 @@ function ContractPrices() {
                     value={String(tier.above)}
                     disabled={index() === 0}
                     onValueChange={(next) =>
-                      setTiers((previous) =>
-                        previous.map((value, i) =>
-                          i === index() ? { ...value, above: Number(next) } : value,
-                        ),
-                      )
+                      setDraft((state) => {
+                        const item = state.tiers[index()];
+                        if (item) item.above = Number(next);
+                      })
                     }
                   />
                 </label>
@@ -544,13 +666,10 @@ function ContractPrices() {
                         placeholder={t("settingsCore.usageRateUnknownPlaceholder")}
                         value={tier[bucket.key] == null ? "" : String(tier[bucket.key])}
                         onValueChange={(value) => {
-                          setTiers((previous) =>
-                            previous.map((tier, i) =>
-                              i === index()
-                                ? { ...tier, [bucket.key]: value === "" ? null : Number(value) }
-                                : tier,
-                            ),
-                          );
+                          setDraft((state) => {
+                            const item = state.tiers[index()];
+                            if (item) item[bucket.key] = value === "" ? null : Number(value);
+                          });
                         }}
                       />
                     </label>
@@ -560,7 +679,11 @@ function ContractPrices() {
                   <button
                     type="button"
                     class="quiet-button justify-self-start"
-                    onClick={() => setTiers((previous) => previous.filter((_, i) => i !== index()))}
+                    onClick={() =>
+                      setDraft((state) => {
+                        state.tiers = state.tiers.filter((_, i) => i !== index());
+                      })
+                    }
                   >
                     {t("settingsCore.usageRemoveContextTier")}
                   </button>
@@ -571,19 +694,21 @@ function ContractPrices() {
           <button
             type="button"
             class="quiet-button justify-self-start"
-            disabled={tiers().length >= 8}
+            disabled={draft.tiers.length >= 8}
             onClick={() =>
-              setTiers((previous) => [
-                ...previous,
-                { ...emptyTier(), above: (previous.at(-1)?.above ?? 0) + 200000 },
-              ])
+              setDraft((state) => {
+                state.tiers.push({
+                  ...emptyTier(),
+                  above: (state.tiers.at(-1)?.above ?? 0) + 200000,
+                });
+              })
             }
           >
             {t("settingsCore.usageAddContextTier")}
           </button>
         </fieldset>
         <div class="usage-price-actions flex flex-wrap gap-2 my-3">
-          <Show when={current()?.rate && !retry}>
+          <Show when={current()?.rate && !pendingRetry()}>
             <button
               type="button"
               class="quiet-button"
@@ -593,10 +718,10 @@ function ContractPrices() {
               {t("settingsCore.usageUseCataloguePrices")}
             </button>
           </Show>
-          <button type="submit" class="primary-button" disabled={busy() || !model().trim()}>
+          <button type="submit" class="primary-button" disabled={busy() || !draft.model.trim()}>
             {busy()
               ? t("common.saving")
-              : retry
+              : pendingRetry()
                 ? t("settingsCore.usageRetryExactSave")
                 : t("settingsCore.usageSaveContractPrices")}
           </button>

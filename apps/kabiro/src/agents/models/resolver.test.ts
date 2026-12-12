@@ -38,7 +38,7 @@ async function withEnv<T>(env: Record<string, string | undefined>, op: () => T |
 }
 
 test.each([
-  ["../learning/worker.ts", 2],
+  ["../learning/worker.ts", 1],
   ["../../integrations/monitoring/worker-diagnose.ts", 1],
 ] as const)(
   "%s background model resolution explicitly excludes personal configuration",

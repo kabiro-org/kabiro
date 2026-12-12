@@ -110,6 +110,43 @@
   }
 }
 
+@keyframes kabiro-text-shimmer {
+  0% {
+    background-position: 100% 50%;
+  }
+  100% {
+    background-position: 0% 50%;
+  }
+}
+
+.text-shimmer {
+  display: inline-block;
+  background-image: linear-gradient(
+    105deg,
+    var(--color-ink-muted) 0%,
+    var(--color-ink-muted) 34%,
+    var(--color-ink) 50%,
+    var(--color-ink-muted) 66%,
+    var(--color-ink-muted) 100%
+  );
+  background-size: 240% 100%;
+  background-position: 100% 50%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  -webkit-text-fill-color: transparent;
+  animation: kabiro-text-shimmer 1.85s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .text-shimmer {
+    background-image: none;
+    color: var(--color-ink-muted);
+    -webkit-text-fill-color: currentColor;
+    animation: none;
+  }
+}
+
 @keyframes board-enter {
   from {
     opacity: 0;
@@ -467,6 +504,20 @@
 html[data-background],
 main.loading[data-background] {
   background: var(--desktop-art) var(--desktop-art-position) / cover no-repeat fixed;
+}
+
+/* Keep pre-warming IDE/Preview iframes laid out at full viewport dimensions behind the stage
+   so Theia & Preview apps hydrate off-screen and reveal immediately on click. */
+.tiled-split-panes > .tiled-split-pane[data-prewarming="true"] {
+  position: fixed;
+  inset: 4rem 1rem 1rem 1rem;
+  width: auto;
+  height: auto;
+  z-index: -10;
+  pointer-events: none;
+  visibility: hidden;
+  opacity: 0;
+  animation: none;
 }
 
 .kabiro-desktop::before,

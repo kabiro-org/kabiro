@@ -1,4 +1,4 @@
-import { createMemo, createSignal, Show } from "solid-js";
+import { createMemo, createSignal, onCleanup, Show } from "solid-js";
 import { localAgentPrompt, workspaceSSHCommand } from "#domain/workspace";
 import { t } from "../../app/i18n/client";
 import { createChangeEffect, createLiveQuery } from "../../app/realtime/reads";
@@ -21,6 +21,14 @@ export function LocalIDEDialog(props: {
   onClose: () => void;
 }) {
   const [copiedKey, setCopiedKey] = createSignal<"prompt" | "url" | "ssh" | undefined>(undefined);
+  let copyResetTimer: ReturnType<typeof setTimeout> | undefined;
+  const clearCopyResetTimer = () => {
+    if (copyResetTimer !== undefined) {
+      clearTimeout(copyResetTimer);
+      copyResetTimer = undefined;
+    }
+  };
+  onCleanup(clearCopyResetTimer);
 
   const sshInfoQuery = createLiveQuery<{ enabled: boolean; host: string; port: number }, true>({
     scope: () => (props.open ? true : undefined),
@@ -38,7 +46,10 @@ export function LocalIDEDialog(props: {
   createChangeEffect(
     () => props.open,
     (open) => {
-      if (open) setCopiedKey(undefined);
+      if (open) {
+        clearCopyResetTimer();
+        setCopiedKey(undefined);
+      }
     },
   );
 
@@ -75,8 +86,10 @@ export function LocalIDEDialog(props: {
   async function copy(key: "prompt" | "url" | "ssh", value: string) {
     if (!value || typeof navigator === "undefined" || !navigator.clipboard) return;
     await navigator.clipboard.writeText(value);
+    clearCopyResetTimer();
     setCopiedKey(key);
-    setTimeout(() => {
+    copyResetTimer = setTimeout(() => {
+      copyResetTimer = undefined;
       if (copiedKey() === key) setCopiedKey(undefined);
     }, 1800);
   }

@@ -2,22 +2,19 @@ import { expect, test } from "bun:test";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import {
   createDeveloperIDERuntime,
-  createWorkspaceLifecycle,
+  type createWorkspaceLifecycle,
 } from "../../apps/kabiro/src/coding/workspace/developer-ide-runtime";
-import { createWorkspaceSharing } from "../../apps/kabiro/src/coding/workspace/sharing";
 import { createExternalKabiroMCP } from "../../apps/kabiro/src/integrations/mcp/external";
 import { createRuntimeAccess } from "../../apps/kabiro/src/platform/access/runtime";
 import { recordUncreatedWorkspaceAttempt, substrateFixture } from "../fixtures/substrate";
 
 type Runtimes = Parameters<typeof createWorkspaceLifecycle>[1];
-
 const uid = () => crypto.randomUUID();
 
 async function pauseFixture(kind: "personal" | "ticket" = "personal") {
   const f = await substrateFixture("a".repeat(40), kind);
   const sql = f.database.client;
   const pauses: string[] = [];
-  const beforeDispatch: { run?: () => Promise<void> } = {};
   const clients: Client[] = [];
   let server: ReturnType<typeof Bun.serve> | undefined;
   const admission = {
@@ -30,94 +27,78 @@ async function pauseFixture(kind: "personal" | "ticket" = "personal") {
   await recordUncreatedWorkspaceAttempt(f.database, { ...admission, generation: 1 });
   if (kind === "ticket")
     await sql`UPDATE kabiro.change SET runtime_attempt_id=${f.attemptID} WHERE id=${f.changeID}`;
+
   const get: Runtimes["get"] = async (id) => {
-    const [row] = await sql<{ state: "ready" | "paused" }[]>`
-      SELECT state FROM kabiro.runtime_attempt WHERE id=${id}`;
-    if (!row) return null;
-    return {
-      id,
-      projectId: f.projectID,
-      workspaceId: f.workspaceID,
-      changeId: kind === "ticket" ? f.changeID : null,
-      workspaceKind: kind,
-      ownerUserId: kind === "personal" ? f.userID : null,
-      runtimeKind: kind,
-      currentStaging: false,
-      generation: "1",
-      revision: "a".repeat(40),
-      state: row.state,
-      failure: null,
-      createdAt: "2026-11-24T00:00:00Z",
-      updatedAt: "2026-11-24T00:00:00Z",
-      readyAt: null,
-      appReadyAt: {},
-      native: {
-        engine: "substrate",
-        state: row.state === "paused" ? "ACTOR_STATE_SUSPENDED" : "ACTOR_STATE_RUNNING",
-        coldRestart: true,
-        portable: false,
-      },
-    };
+    const [row] = await sql<
+      { state: "ready" | "paused" }[]
+    >`SELECT state FROM kabiro.runtime_attempt WHERE id=${id}`;
+    return row
+      ? {
+          id,
+          projectId: f.projectID,
+          workspaceId: f.workspaceID,
+          changeId: kind === "ticket" ? f.changeID : null,
+          workspaceKind: kind,
+          ownerUserId: kind === "personal" ? f.userID : null,
+          runtimeKind: kind,
+          currentStaging: false,
+          generation: "1",
+          revision: "a".repeat(40),
+          state: row.state,
+          failure: null,
+          createdAt: "2026-11-24T00:00:00Z",
+          updatedAt: "2026-11-24T00:00:00Z",
+          readyAt: null,
+          appReadyAt: {},
+          native: {
+            engine: "substrate",
+            state: row.state === "paused" ? "ACTOR_STATE_SUSPENDED" : "ACTOR_STATE_RUNNING",
+            coldRestart: true,
+            portable: false,
+          },
+        }
+      : null;
+  };
+  const unused = async (): Promise<never> => {
+    throw new Error("Unexpected call");
   };
   const runtimes: Runtimes = {
     get,
-    start: async () => {
-      throw new Error("Pause must never start compute");
-    },
-    startPersisted: async () => {
-      throw new Error("Pause must never start Coding");
-    },
+    start: unused,
+    startPersisted: unused,
     async pause(id) {
       pauses.push(id);
-      const [intent] = await sql`
-        SELECT payload->>'runtimeAttemptId' AS runtime_attempt_id,payload->>'action' AS action,
-          payload->>'dispatchAttemptedAt' AS dispatch_attempted_at,completed_at
-        FROM kabiro.operation WHERE kind='workspace.lifecycle' AND scope_type='workspace' AND scope_id=${f.workspaceID}
-        ORDER BY created_at DESC LIMIT 1`;
-      expect(intent).toMatchObject({ runtime_attempt_id: id, action: "pause", completed_at: null });
-      expect(intent?.["dispatch_attempted_at"]).not.toBeNull();
-      await beforeDispatch.run?.();
       await sql`UPDATE kabiro.runtime_attempt SET state='paused' WHERE id=${id}`;
       return get(id);
     },
   };
-  const unexpected = async (): Promise<never> => {
-    throw new Error("Pause must not control app processes or terminals");
-  };
   const editor = createDeveloperIDERuntime(
     f.database,
-    {
-      ...runtimes,
-      processOutput: unexpected,
-      processAction: unexpected,
-      closeTerminal: unexpected,
-    },
+    { ...runtimes, processOutput: unused, processAction: unused, closeTerminal: unused },
     f.hub,
     createRuntimeAccess(f.database, () => {}),
   );
-  const path = `/__kabiro/workspaces/${f.workspaceID}/runtime/pause`;
-  const route = (requestID: string, userID = f.userID, method = "POST") =>
+  const callRoute = (path: string, method = "POST", body?: unknown, userID = f.userID) =>
     editor.route(
       path,
       new Request(`http://editor.invalid${path}`, {
         method,
-        ...(method === "POST"
-          ? { headers: { "content-type": "application/json" }, body: JSON.stringify({ requestID }) }
+        ...(body !== undefined
+          ? { headers: { "content-type": "application/json" }, body: JSON.stringify(body) }
           : {}),
       }),
       {
-        token: "owned-pause-editor",
+        token: "editor-tok",
         grant: { userID, sessionID: uid(), epoch: 1, expires: Date.now() + 60_000, embedded: true },
       },
     );
+
   return {
     ...f,
     sql,
     pauses,
-    beforeDispatch,
     admission,
-    route,
-    lifecycle: () => createWorkspaceLifecycle(f.database, runtimes),
+    callRoute,
     async mcp() {
       const handler = createExternalKabiroMCP({
         database: f.database,
@@ -129,7 +110,7 @@ async function pauseFixture(kind: "personal" | "ticket" = "personal") {
         runtimeHub: f.hub,
       } as unknown as Parameters<typeof createExternalKabiroMCP>[0]);
       server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: handler });
-      const client = new Client({ name: "owned-workspace-pause", version: "1.0.0" });
+      const client = new Client({ name: "workspace-pause", version: "1.0.0" });
       clients.push(client);
       await client.connect(new StreamableHTTPClientTransport(new URL("/api/mcp", server.url)));
       return client;
@@ -142,108 +123,64 @@ async function pauseFixture(kind: "personal" | "ticket" = "personal") {
   };
 }
 
-test("IDE and MCP Pause share one intent and exact native Attempt, with no public Stop alias", async () => {
-  const f = await pauseFixture();
-  const requestID = uid();
+test("IDE route and MCP workspace tool pause personal workspace and enforce ownership", async () => {
+  const f = await pauseFixture("personal");
+  const pausePath = `/__kabiro/workspaces/${f.workspaceID}/runtime/pause`;
   try {
-    expect((await f.route(requestID, f.userID, "GET"))?.status).toBe(405);
-    await expect(f.route("invalid-request")).rejects.toThrow();
-    expect(
-      await f.sql`SELECT id FROM kabiro.operation WHERE kind='workspace.lifecycle'`,
-    ).toHaveLength(0);
-    const source =
-      await f.sql`SELECT * FROM kabiro.development_workspace WHERE id=${f.workspaceID}`;
-    const response = await f.route(requestID);
-    expect(response?.status).toBe(202);
-    const result = await response?.json();
-    expect(result).toMatchObject({ id: f.attemptID, state: "paused" });
-    const client = await f.mcp();
-    const tools = (await client.listTools()).tools.map((t) => t.name);
-    expect(tools).toContain("workspace");
-    expect(tools).not.toContain("stopWorkspace");
-    const replay = await client.callTool({
-      name: "workspace",
-      arguments: { action: "pause", workspaceID: f.workspaceID, requestID },
-    });
-    expect(replay.isError).not.toBe(true);
-    const text = "content" in replay ? replay.content.find((p) => p.type === "text") : undefined;
-    if (text?.type !== "text") throw new Error("Missing MCP Pause result");
-    expect(JSON.parse(text.text)).toEqual(result);
-    await expect(
-      f.lifecycle().start(f.userID, { workspaceID: f.workspaceID, requestID }),
-    ).rejects.toThrow("another operation");
-    expect(f.pauses).toEqual([f.attemptID]);
-    expect(
-      await f.sql`SELECT * FROM kabiro.development_workspace WHERE id=${f.workspaceID}`,
-    ).toEqual(source);
-    const [intent] = await f.sql`
-      SELECT payload->>'runtimeAttemptId' AS runtime_attempt_id,payload->>'action' AS action,completed_at,result
-      FROM kabiro.operation WHERE id=${requestID} AND kind='workspace.lifecycle'`;
-    expect(intent).toMatchObject({ runtime_attempt_id: f.attemptID, action: "pause", result });
-    expect(intent?.["completed_at"]).not.toBeNull();
-    expect(
-      await f.sql`SELECT id FROM kabiro.runtime_attempt WHERE workspace_id=${f.workspaceID}`,
-    ).toHaveLength(1);
-    expect(
-      await f.sql`SELECT id FROM kabiro.runtime_attempt WHERE id=${f.attemptID} AND atespace IS NOT NULL`,
-    ).toHaveLength(1);
-  } finally {
-    await f.dispose();
-  }
-}, 60_000);
+    expect((await f.callRoute(pausePath, "GET"))?.status).toBe(405);
+    await expect(f.callRoute(pausePath, "POST", { requestID: "not-a-uuid" })).rejects.toThrow();
 
-test("in-flight or lost Pause outcomes are uncertain and never redispatched across command owners", async () => {
-  const f = await pauseFixture();
-  const [entered, release] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
-  const requestID = uid();
-  try {
-    f.beforeDispatch.run = async () => {
-      entered.resolve();
-      await release.promise;
-      throw new Error("Owned lost native Pause reply");
-    };
-    const pending = f.lifecycle().pause(f.userID, { workspaceID: f.workspaceID, requestID });
-    const outcome = pending.then(
-      (result) => ({ result }),
-      (error: unknown) => ({ error }),
+    const guest = uid();
+    await f.sql`INSERT INTO auth."user"(id,name,email) VALUES(${guest},'Pause guest',${`${guest}@kabiro.invalid`})`;
+    await f.sql`INSERT INTO kabiro.project_membership(project_id,user_id,role,updated_by) VALUES(${f.projectID},${guest},'developer',${f.userID})`;
+    await expect(f.callRoute(pausePath, "POST", { requestID: uid() }, guest)).rejects.toThrow(
+      "Workspace not found",
     );
-    await Promise.race([
-      entered.promise,
-      pending.then(
-        (result) => {
-          throw new Error(`Pause ended before dispatch: ${JSON.stringify(result)}`);
-        },
-        (cause) => {
-          throw cause;
-        },
-      ),
-    ]);
-    expect(await (await f.route(requestID))?.json()).toEqual({ requestID, state: "uncertain" });
-    release.resolve();
-    expect(await outcome).toMatchObject({ error: { message: "Owned lost native Pause reply" } });
-    expect(await f.lifecycle().pause(f.userID, { workspaceID: f.workspaceID, requestID })).toEqual({
-      requestID,
-      state: "uncertain",
+
+    const response = await f.callRoute(pausePath, "POST", { requestID: uid() });
+    expect(response?.status).toBe(202);
+    expect(await response?.json()).toMatchObject({ id: f.attemptID, state: "paused" });
+
+    const client = await f.mcp();
+    const mcpRes = await client.callTool({
+      name: "workspace",
+      arguments: { action: "pause", workspaceID: f.workspaceID, requestID: uid() },
     });
-    expect(f.pauses).toEqual([f.attemptID]);
-    const [intent] = await f.sql`
-      SELECT completed_at,result FROM kabiro.operation WHERE id=${requestID} AND kind='workspace.lifecycle'`;
-    expect(intent).toEqual({ completed_at: null, result: null });
+    expect(mcpRes.isError).not.toBe(true);
+    expect(f.pauses).toEqual([f.attemptID, f.attemptID]);
   } finally {
-    release.resolve();
     await f.dispose();
   }
 }, 60_000);
 
-test("Ticket Pause controls compute without acquiring source writing, targeting its selected Attempt", async () => {
+test("ticket pause targets pinned Attempt, enforces role, and writer route reflects active build turn", async () => {
   const f = await pauseFixture("ticket");
+  const pausePath = `/__kabiro/workspaces/${f.workspaceID}/runtime/pause`;
+  const writerPath = `/__kabiro/workspaces/${f.workspaceID}/writer`;
   try {
-    const requestID = uid();
-    const writer =
-      await f.sql`SELECT writer_state,writer_epoch,writer_user_id,writer_fence_attempt_id,writer_requested_by,writer_updated_at,meta FROM kabiro.change WHERE id=${f.changeID}`;
-    await expect(
-      f.lifecycle().start(f.userID, { workspaceID: f.workspaceID, requestID: uid() }),
-    ).rejects.toThrow("observation-only");
+    expect(await (await f.callRoute(writerPath, "GET"))?.json()).toEqual({
+      state: "human",
+      canWrite: true,
+      yours: true,
+    });
+    expect((await f.callRoute(writerPath, "POST"))?.status).toBe(405);
+    expect(await f.callRoute(`${writerPath}/activity`, "POST")).toBeUndefined();
+    expect(await f.callRoute(`${writerPath}/release`, "POST")).toBeUndefined();
+    expect(await f.callRoute(`${writerPath}/idle-takeover`, "POST")).toBeUndefined();
+    const pendingTurnID = uid();
+    await f.sql`
+      INSERT INTO kabiro.agent_turn(id,command_id,project_id,ticket_id,change_id,created_by,input,authority,state)
+      VALUES(${pendingTurnID},${uid()},${f.projectID},(SELECT ticket_id FROM kabiro.change WHERE id=${f.changeID}),${f.changeID},${f.userID},'{"kind":"change-prompt"}'::jsonb,'{"mode":"build"}'::jsonb,'pending')`;
+    expect(await (await f.callRoute(writerPath, "GET"))?.json()).toEqual({
+      state: "agent",
+      canWrite: false,
+      yours: false,
+    });
+    await expect(f.callRoute(pausePath, "POST", { requestID: uid() })).rejects.toThrow(
+      "Coding agent is working",
+    );
+    await f.sql`DELETE FROM kabiro.agent_turn WHERE id=${pendingTurnID}`;
+
     await f.sql`UPDATE kabiro.runtime_attempt SET state='stopped' WHERE id=${f.attemptID}`;
     await recordUncreatedWorkspaceAttempt(f.database, {
       ...f.admission,
@@ -251,44 +188,21 @@ test("Ticket Pause controls compute without acquiring source writing, targeting 
       state: "stopped",
     });
     await f.sql`UPDATE kabiro.runtime_attempt SET state='ready' WHERE id=${f.attemptID}`;
-    await f.route(requestID);
+    await f.callRoute(pausePath, "POST");
     expect(f.pauses).toEqual([f.attemptID]);
-    expect(
-      await f.sql`SELECT writer_state,writer_epoch,writer_user_id,writer_fence_attempt_id,writer_requested_by,writer_updated_at,meta FROM kabiro.change WHERE id=${f.changeID}`,
-    ).toEqual(writer);
-    await f.sql`UPDATE kabiro.project_membership SET role='product-contributor' WHERE project_id=${f.projectID} AND user_id=${f.userID}`;
-    await expect(f.route(requestID)).rejects.toThrow("Developer access required");
-    expect(f.pauses).toEqual([f.attemptID]);
-  } finally {
-    await f.dispose();
-  }
-}, 60_000);
 
-test("a personal Workspace observer cannot pause; a current collaborator can", async () => {
-  const f = await pauseFixture();
-  const guest = uid();
-  try {
-    await f.sql`INSERT INTO auth."user"(id,name,email) VALUES(${guest},'Owned Pause guest',${`${guest}@kabiro.invalid`})`;
-    await f.sql`INSERT INTO kabiro.project_membership(project_id,user_id,role,updated_by) VALUES(${f.projectID},${guest},'developer',${f.userID})`;
-    const sharing = createWorkspaceSharing(f.database, () => {});
-    await sharing.decide(f.userID, {
-      commandID: uid(),
-      workspaceID: f.workspaceID,
-      userID: guest,
-      permission: "observe",
-      expectedVersion: 0,
+    await f.sql`UPDATE kabiro.change SET state='cancelled',cancelled_at=now() WHERE id=${f.changeID}`;
+    expect(await (await f.callRoute(writerPath, "GET"))?.json()).toEqual({
+      state: "unavailable",
+      canWrite: false,
+      yours: false,
     });
-    await expect(f.route(uid(), guest)).rejects.toThrow("observation only");
-    expect(f.pauses).toHaveLength(0);
-    await sharing.decide(f.userID, {
-      commandID: uid(),
-      workspaceID: f.workspaceID,
-      userID: guest,
-      permission: "collaborate",
-      expectedVersion: 1,
-    });
-    await f.route(uid(), guest);
-    expect(f.pauses).toEqual([f.attemptID]);
+    await f.sql`UPDATE kabiro.change SET state='active',cancelled_at=NULL WHERE id=${f.changeID}`;
+
+    await f.sql`UPDATE kabiro.project_membership SET role='product-contributor' WHERE project_id=${f.projectID} AND user_id=${f.userID}`;
+    await expect(f.callRoute(pausePath, "POST", { requestID: uid() })).rejects.toThrow(
+      "Developer access required",
+    );
   } finally {
     await f.dispose();
   }

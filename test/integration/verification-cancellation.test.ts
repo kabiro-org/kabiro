@@ -55,24 +55,31 @@ test.each([
       await sql`UPDATE kabiro.runtime_attempt SET state='ready' WHERE id IN (${coding.id},${personal.id},${staging.id})`;
       await sql`UPDATE kabiro.change SET state='active',session_runtime_attempt_id=${coding.id},opencode_session_id='ses_owned_cancellation',session_state='committed',session_created_by=${owned.userID},session_updated_at=now(),meta=meta || jsonb_build_object('sessionNativeSessionConfirmedAt', now()::text, 'sessionCreatedAt', now()::text) WHERE id=${owned.changeID}`;
       const commitSHA = "d".repeat(40);
-      await sql`INSERT INTO kabiro.change_commit_operation(
-        id,change_id,runtime_attempt_id,sequence,commit_sha,idempotency_key,state,created_by,completed_at,meta)
-        SELECT ${uid()},id,runtime_attempt_id,1,${commitSHA},
-          ${uid()},'succeeded',created_by,now(),
+      await sql`UPDATE kabiro.change SET head_sha=${commitSHA}, commit_error=NULL, meta=meta || jsonb_build_object('committedAt', now()::text, 'commitSource', 'agent') WHERE id=${owned.changeID}`;
+      await sql`UPDATE kabiro.change
+        SET meta = meta || jsonb_build_object(
+          'pullRequest',
           jsonb_build_object(
-            'branchName',branch_name,'expectedParentSha',base_sha,
-            'observedRemoteSha',${commitSHA}::text,'commitMessage','Owned cancellation regression'
+            'id', ${uid()}::text,
+            'state', 'succeeded',
+            'repositoryOwner', 'owned',
+            'repositoryName', 'build',
+            'baseBranch', 'main',
+            'headBranch', branch_name,
+            'commitSha', ${commitSHA}::text,
+            'firstHeadSha', ${commitSHA}::text,
+            'title', 'Owned',
+            'body', '',
+            'number', 1,
+            'url', 'http://forge.invalid/pr/1',
+            'error', NULL::text,
+            'createdBy', created_by::text,
+            'createdAt', now()::text,
+            'updatedAt', now()::text,
+            'completedAt', now()::text
           )
-        FROM kabiro.change WHERE id=${owned.changeID}`;
-      await sql`INSERT INTO kabiro.operation(
-        id,kind,scope_type,scope_id,idempotency_key,active_key,state,payload,result,created_by,completed_at)
-        SELECT ${uid()},'delivery.pull_request','change',id::text,'delivery.pull_request:'||${uid()},NULL,'succeeded',
-          jsonb_build_object(
-            'changeId',id::text,'repositoryOwner','owned','repositoryName','build','baseBranch','main',
-            'headBranch',branch_name,'commitSha',${commitSHA}::text,'firstHeadSha',${commitSHA}::text,'title','Owned','body',''
-          ),
-          jsonb_build_object('number',1,'url','http://forge.invalid/pr/1'),created_by,now()
-        FROM kabiro.change WHERE id=${owned.changeID}`;
+        )
+        WHERE id=${owned.changeID}`;
       await sql`UPDATE kabiro.project SET repository_url='http://forge.invalid/owned/build.git' WHERE id=${owned.projectID}`;
       let rejectedRevocations = 0;
       const forge = {
@@ -224,7 +231,7 @@ test.each(["verification", "change", "trashed", "restored-stop"] as const)(
       await sql`UPDATE kabiro.runtime_attempt SET state='ready' WHERE id=${owned.attemptID}`;
       await sql`UPDATE kabiro.change SET state='active',session_runtime_attempt_id=${owned.attemptID},opencode_session_id='ses_owned_cancelled_admission',session_state='committed',session_created_by=${owned.userID},session_updated_at=now(),meta=meta || jsonb_build_object('sessionNativeSessionConfirmedAt', now()::text, 'sessionCreatedAt', now()::text) WHERE id=${owned.changeID}`;
       const sources = [
-        ...(await sql`SELECT id,source_branch,source_revision,collaboration_enabled FROM kabiro.development_workspace ORDER BY id`),
+        ...(await sql`SELECT id,source_branch,source_revision FROM kabiro.development_workspace ORDER BY id`),
       ];
       owned.calls.splice(0);
       const verificationID = uid();
@@ -250,7 +257,7 @@ test.each(["verification", "change", "trashed", "restored-stop"] as const)(
       ).toHaveLength(0);
       expect(owned.calls).toHaveLength(0);
       expect([
-        ...(await sql`SELECT id,source_branch,source_revision,collaboration_enabled FROM kabiro.development_workspace ORDER BY id`),
+        ...(await sql`SELECT id,source_branch,source_revision FROM kabiro.development_workspace ORDER BY id`),
       ]).toEqual(sources);
       expect(
         (await sql`SELECT state FROM kabiro.runtime_attempt WHERE id=${owned.attemptID}`)[0]?.[

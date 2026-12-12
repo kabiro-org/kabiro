@@ -234,7 +234,7 @@ test("native OIDC binds verified issuer/subject, rejects nonce/signature/replay/
       expect(rejected.response.headers.get("location")).not.toBe(fixture.base);
     }
     expect(
-      await database.client`SELECT * FROM kabiro.operation WHERE kind='access.external_identity'`,
+      await database.client`SELECT item FROM kabiro.account_access, jsonb_array_elements(external_identities) AS item`,
     ).toHaveLength(1);
     const renamed = await login({ sub: "subject-a", email: "renamed@example.test" });
     const renamedSession = await identity.session(

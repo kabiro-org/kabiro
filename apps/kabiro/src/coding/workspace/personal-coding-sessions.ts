@@ -15,7 +15,6 @@ import {
 } from "#db/schema";
 import { type StudioFocus, studioFocusInput } from "#domain/conversation";
 import { projectDevelopmentAuthorityIn } from "../../platform/access/authority";
-import { workspaceAuthorityIn } from "../../platform/access/workspace";
 import type { createOpenCodeClient } from "../../agents/agent/api";
 import { CommandError } from "../../shared/command-error";
 import type { createModelSettingsController } from "../../agents/models/api";
@@ -208,11 +207,11 @@ export async function resolvePersonalWorkspace(
   userID: string,
   write = false,
 ) {
-  await database.client.begin((sql) => workspaceAuthorityIn(sql, workspaceID, userID, write));
   const [row] = await database.db
     .select({
       workspaceID: developmentWorkspace.id,
       projectID: developmentWorkspace.projectId,
+      ownerID: developmentWorkspace.ownerUserId,
       attemptID: runtimeAttempt.id,
       attemptState: runtimeAttempt.state,
     })
@@ -228,8 +227,20 @@ export async function resolvePersonalWorkspace(
     .orderBy(desc(runtimeAttempt.generation))
     .limit(1);
   if (!row) throw new CommandError("not-found", "Personal workspace not found");
-  await database.client.begin((sql) => projectDevelopmentAuthorityIn(sql, userID, row.projectID));
-  return row;
+  if (write) {
+    await database.client.begin((sql) =>
+      projectDevelopmentAuthorityIn(sql, userID, row.projectID, true),
+    );
+  } else {
+    await projectDevelopmentAuthorityIn(database.client, userID, row.projectID, false);
+  }
+  if (row.ownerID !== userID) throw new CommandError("not-found", "Workspace not found");
+  return {
+    workspaceID: row.workspaceID,
+    projectID: row.projectID,
+    attemptID: row.attemptID,
+    attemptState: row.attemptState,
+  };
 }
 
 export function loadPersonalSessions(

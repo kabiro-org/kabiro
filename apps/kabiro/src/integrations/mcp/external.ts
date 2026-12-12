@@ -12,7 +12,6 @@ import {
   type createWorkspaceSourceController,
   type createWorkspaceSubmission,
 } from "../../coding/workspace/api";
-import type { createChangeWriterController } from "../../coding/writer/api";
 import type { createProjectService } from "../../planning/projects/service";
 import type { createIdentityConfiguration } from "../../platform/access/api";
 import { json } from "../../platform/server/http";
@@ -87,8 +86,6 @@ export type ExternalMCPServices = {
   workspaceSources?: ReturnType<typeof createWorkspaceSourceController>;
   workspaceCommands?: ReturnType<typeof createWorkspaceCommands>;
   workspaceSubmission?: ReturnType<typeof createWorkspaceSubmission>;
-  writers?: Pick<ReturnType<typeof createChangeWriterController>, "view" | "takeOver"> &
-    Partial<Pick<ReturnType<typeof createChangeWriterController>, "release">>;
   runtimeController: ReturnType<typeof createRuntimeController>;
   runtimeHub: RuntimeHub;
   projects: ReturnType<typeof createProjectService>;

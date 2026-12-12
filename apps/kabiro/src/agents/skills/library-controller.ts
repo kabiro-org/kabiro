@@ -2,7 +2,12 @@ import { createHash } from "node:crypto";
 import { and, desc, eq, exists, sql as expression, inArray, isNotNull, ne, or } from "drizzle-orm";
 import { parse } from "yaml";
 import { z } from "zod";
-import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
+import {
+  type createDatabase,
+  type DatabaseTransaction,
+  drizzleTransaction,
+  isUniqueViolation,
+} from "#db/client";
 import { accountAccess, agentTurn, libraryChoice, libraryItem, libraryRevision } from "#db/schema";
 import {
   defaultLibraryCover,
@@ -118,10 +123,6 @@ export async function parseSkillRevisionRow(
   return skillRevisionInput.parse({ ...row, content });
 }
 
-export async function lockSkillsIn(sql: DatabaseTransaction) {
-  await sql`SELECT pg_advisory_xact_lock(hashtextextended('kabiro-skills', 0))`;
-}
-
 async function skillCapabilitiesIn(
   sql: DatabaseTransaction,
   userId: string,
@@ -230,20 +231,26 @@ async function writeSkillRevisionIn(
     );
   if (latest?.revision !== expected)
     throw new CommandError("conflict", "This skill changed elsewhere. Reload before saving.");
-  await db.insert(libraryRevision).values({
-    id: revisionId,
-    kind: "skill",
-    skillKey: library.storageKey,
-    revision: expected + 1,
-    content: storedContent,
-    contentDigest: digest,
-    createdBy: userId,
-    libraryId: library.id,
-    copiedFrom: copiedFrom ?? null,
-    published: true,
-    publishedUpdatedBy: userId,
-    publishedUpdatedAt: expression`now()`,
-  });
+  try {
+    await db.insert(libraryRevision).values({
+      id: revisionId,
+      kind: "skill",
+      skillKey: library.storageKey,
+      revision: expected + 1,
+      content: storedContent,
+      contentDigest: digest,
+      createdBy: userId,
+      libraryId: library.id,
+      copiedFrom: copiedFrom ?? null,
+      published: true,
+      publishedUpdatedBy: userId,
+      publishedUpdatedAt: expression`now()`,
+    });
+  } catch (cause) {
+    if (isUniqueViolation(cause))
+      throw new CommandError("conflict", "This skill changed elsewhere. Reload before saving.");
+    throw cause;
+  }
 }
 
 const starterSkillIds = starterSkills.map((starter) => starter.id);
@@ -306,12 +313,17 @@ async function seedStarterSkillsIn(
       ownerId: null,
       projectId: null,
     };
-    await db.insert(libraryItem).values({
-      id: library.id,
-      kind: "skill",
-      storageKey: library.storageKey,
-      scope: "system",
-    });
+    const [inserted] = await db
+      .insert(libraryItem)
+      .values({
+        id: library.id,
+        kind: "skill",
+        storageKey: library.storageKey,
+        scope: "system",
+      })
+      .onConflictDoNothing()
+      .returning({ id: libraryItem.id });
+    if (!inserted) continue;
     const parsedContent = skillContentInput.parse(starter.content);
     await writeSkillRevisionIn(
       sql,
@@ -324,19 +336,22 @@ async function seedStarterSkillsIn(
     );
     if (starter.enabled)
       for (const role of starter.content.roles)
-        await db.insert(libraryChoice).values({
-          id: crypto.randomUUID(),
-          kind: "skill",
-          libraryId: library.id,
-          scope: "system",
-          contextId: NIL_UUID,
-          userId: NIL_UUID,
-          role,
-          state: "enable",
-          revisionId: starter.revisionId,
-          version: 1,
-          createdBy: admin?.id ?? userId,
-        });
+        await db
+          .insert(libraryChoice)
+          .values({
+            id: crypto.randomUUID(),
+            kind: "skill",
+            libraryId: library.id,
+            scope: "system",
+            contextId: NIL_UUID,
+            userId: NIL_UUID,
+            role,
+            state: "enable",
+            revisionId: starter.revisionId,
+            version: 1,
+            createdBy: admin?.id ?? userId,
+          })
+          .onConflictDoNothing();
   }
 }
 
@@ -476,6 +491,27 @@ async function inspectSkillRevisionIn(
   return parseSkillRevisionRow(row);
 }
 
+async function lockSkillLibraryIn(
+  sql: DatabaseTransaction,
+  libraryId: string,
+): Promise<SkillLibraryRecord | undefined> {
+  const [row] = await drizzleTransaction(sql)
+    .select({
+      id: libraryItem.id,
+      storageKey: libraryItem.storageKey,
+      scope: libraryItem.scope,
+      ownerId: libraryItem.ownerId,
+      projectId: libraryItem.projectId,
+    })
+    .from(libraryItem)
+    .where(and(eq(libraryItem.kind, "skill"), eq(libraryItem.id, libraryId)))
+    .for("update");
+  if (!row) return undefined;
+  if (!row.storageKey)
+    throw new CommandError("unavailable", "Skill library entry is missing its storage key");
+  return { ...row, storageKey: row.storageKey, scope: skillScopeInput.parse(row.scope) };
+}
+
 async function saveSkillIn(
   sql: DatabaseTransaction,
   value: unknown,
@@ -483,37 +519,43 @@ async function saveSkillIn(
   storedContent?: Record<string, unknown>,
 ) {
   const input = skillLibrarySaveInput.parse(value);
-  await lockSkillsIn(sql);
   await authorizeSkillScopeIn(sql, userId, input.scope, input.projectId);
-  let library = (await listSkillLibrariesIn(sql)).find((item) => item.id === input.libraryId);
-  if (library) {
-    if (
-      library.scope !== input.scope ||
-      (library.scope === "personal" && library.ownerId !== userId) ||
-      (library.scope === "project" && library.projectId !== input.projectId)
-    )
-      throw new CommandError("not-found", "Skill not found");
-  } else {
+  let library = await lockSkillLibraryIn(sql, input.libraryId);
+  if (!library) {
     if (input.expectedRevision !== 0)
       throw new CommandError("conflict", "The previous skill version is unavailable");
-    library = {
+    const candidate: SkillLibraryRecord = {
       id: input.libraryId,
       storageKey: `library-${input.libraryId}`,
       scope: input.scope,
       ownerId: input.scope === "personal" ? userId : null,
       projectId: input.scope === "project" ? (input.projectId ?? null) : null,
     };
-    await drizzleTransaction(sql)
+    const [inserted] = await drizzleTransaction(sql)
       .insert(libraryItem)
-      .values({ ...library, kind: "skill" });
-    await initializeLibraryCoverIn(
-      sql,
-      "skill",
-      library.id,
-      defaultLibraryCover(library.id),
-      userId,
-    );
+      .values({ ...candidate, kind: "skill" })
+      .onConflictDoNothing()
+      .returning({ id: libraryItem.id });
+    if (inserted) {
+      library = candidate;
+      await initializeLibraryCoverIn(
+        sql,
+        "skill",
+        library.id,
+        defaultLibraryCover(library.id),
+        userId,
+      );
+    } else {
+      library = await lockSkillLibraryIn(sql, input.libraryId);
+    }
   }
+  if (
+    !library ||
+    library.scope !== input.scope ||
+    (library.scope === "personal" && library.ownerId !== userId) ||
+    (library.scope === "project" && library.projectId !== input.projectId)
+  )
+    throw new CommandError("not-found", "Skill not found");
   await writeSkillRevisionIn(
     sql,
     library,
@@ -528,8 +570,7 @@ async function saveSkillIn(
 
 async function saveSkillCoverIn(sql: DatabaseTransaction, value: unknown, userId: string) {
   const input = libraryCoverInput.parse(value);
-  await lockSkillsIn(sql);
-  const library = (await listSkillLibrariesIn(sql)).find((item) => item.id === input.libraryId);
+  const library = await lockSkillLibraryIn(sql, input.libraryId);
   if (!library || (library.scope === "personal" && library.ownerId !== userId))
     throw new CommandError("not-found", "Skill not found");
   await authorizeSkillScopeIn(sql, userId, library.scope, library.projectId ?? undefined);
@@ -538,7 +579,6 @@ async function saveSkillCoverIn(sql: DatabaseTransaction, value: unknown, userId
 
 async function chooseSkillIn(sql: DatabaseTransaction, value: unknown, userId: string) {
   const input = skillChoiceInput.parse(value);
-  await lockSkillsIn(sql);
   await authorizeSkillScopeIn(sql, userId, input.scope, input.projectId);
   if (input.scope !== "system" && !input.projectId)
     throw new CommandError("conflict", "Select a Project for skill choices");
@@ -565,53 +605,56 @@ async function chooseSkillIn(sql: DatabaseTransaction, value: unknown, userId: s
   const context = input.scope === "system" ? NIL_UUID : (input.projectId ?? NIL_UUID);
   const owner = input.scope === "personal" ? userId : NIL_UUID;
   const db = drizzleTransaction(sql);
+  const choiceWhere = and(
+    eq(libraryChoice.kind, "skill"),
+    eq(libraryChoice.libraryId, entry.id),
+    eq(libraryChoice.scope, input.scope),
+    eq(libraryChoice.contextId, context),
+    eq(libraryChoice.userId, owner),
+    eq(libraryChoice.role, input.role),
+  );
   const [current] = await db
     .select({ version: libraryChoice.version })
     .from(libraryChoice)
-    .where(
-      and(
-        eq(libraryChoice.kind, "skill"),
-        eq(libraryChoice.libraryId, entry.id),
-        eq(libraryChoice.scope, input.scope),
-        eq(libraryChoice.contextId, context),
-        eq(libraryChoice.userId, owner),
-        eq(libraryChoice.role, input.role),
-      ),
-    );
+    .where(choiceWhere)
+    .for("update");
   if ((current?.version ?? 0) !== input.expectedVersion)
     throw new CommandError("conflict", "Skill choices changed elsewhere. Reload before saving.");
   const nextVersion = (current?.version ?? 0) + 1;
-  await db
-    .insert(libraryChoice)
-    .values({
-      id: crypto.randomUUID(),
-      kind: "skill",
-      libraryId: entry.id,
-      scope: input.scope,
-      contextId: context,
-      userId: owner,
-      role: input.role,
-      state: input.state,
-      revisionId: revision.id,
-      version: nextVersion,
-      createdBy: userId,
-    })
-    .onConflictDoUpdate({
-      target: [
-        libraryChoice.kind,
-        libraryChoice.libraryId,
-        libraryChoice.scope,
-        libraryChoice.contextId,
-        libraryChoice.userId,
-        libraryChoice.role,
-      ],
-      set: {
+  if (current) {
+    const [updated] = await db
+      .update(libraryChoice)
+      .set({
         state: input.state,
         revisionId: revision.id,
         version: nextVersion,
         updatedAt: expression`now()`,
-      },
-    });
+      })
+      .where(and(choiceWhere, eq(libraryChoice.version, input.expectedVersion)))
+      .returning({ id: libraryChoice.id });
+    if (!updated)
+      throw new CommandError("conflict", "Skill choices changed elsewhere. Reload before saving.");
+  } else {
+    const [inserted] = await db
+      .insert(libraryChoice)
+      .values({
+        id: crypto.randomUUID(),
+        kind: "skill",
+        libraryId: entry.id,
+        scope: input.scope,
+        contextId: context,
+        userId: owner,
+        role: input.role,
+        state: input.state,
+        revisionId: revision.id,
+        version: nextVersion,
+        createdBy: userId,
+      })
+      .onConflictDoNothing()
+      .returning({ id: libraryChoice.id });
+    if (!inserted)
+      throw new CommandError("conflict", "Skill choices changed elsewhere. Reload before saving.");
+  }
   return { saved: true };
 }
 
@@ -641,7 +684,6 @@ export function createSkillLibraryController(database: ReturnType<typeof createD
     ) {
       const access = await skillCapabilitiesIn(sql, userId, projectId);
       if (!(await hasAllStarterSkillsIn(sql))) {
-        await lockSkillsIn(sql);
         await seedStarterSkillsIn(sql, userId, preEncodedStarters);
       }
       return viewSkillLibraryIn(sql, userId, projectId, access);

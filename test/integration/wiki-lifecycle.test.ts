@@ -113,16 +113,42 @@ async function withSourceUpdates<T>(
       userID,
       insertSucceededGen: async (sha) => {
         const genID = uid();
-        await database.client`INSERT INTO kabiro.operation(id,kind,scope_type,scope_id,idempotency_key,active_key,state,created_by,completed_at,payload)
-          VALUES(${genID},'knowledge.generation','project',${projectID},${`knowledge.generation:${genID}`},NULL,'succeeded',${userID},now(),
-            ${JSON.stringify({ id: genID, projectId: projectID, sourceCommitSha: sha, pageCount: null, conflictCount: null, failure: null, createdBy: userID, modelId: null, attemptId: null, modelConnectionId: null, modelConnectionVersion: null, progress: null })}::jsonb)`;
+        const now = new Date().toISOString();
+        await database.client`UPDATE kabiro.project
+          SET knowledge_state = jsonb_set(
+            knowledge_state,
+            '{generations}',
+            COALESCE(knowledge_state->'generations', '[]'::jsonb) || ${JSON.stringify([
+              {
+                id: genID,
+                projectId: projectID,
+                state: "succeeded",
+                sourceCommitSha: sha,
+                pageCount: null,
+                conflictCount: null,
+                failure: null,
+                createdBy: userID,
+                modelId: null,
+                attemptId: null,
+                modelConnectionId: null,
+                modelConnectionVersion: null,
+                progress: null,
+                createdAt: now,
+                updatedAt: now,
+                completedAt: now,
+              },
+            ])}::jsonb
+          )
+          WHERE id=${projectID}`;
       },
       readVersions: async () =>
         (
           await database.client<{ event: string; handled: string }[]>`
-            SELECT payload->>'eventVersion' AS event, payload->>'handledVersion' AS handled
-            FROM kabiro.operation WHERE kind='knowledge.source_update' AND scope_type='project' AND scope_id=${projectID}`
-        )[0],
+            SELECT su->>'eventVersion' AS event, su->>'handledVersion' AS handled
+            FROM kabiro.project p,
+              jsonb_array_elements(COALESCE(p.knowledge_state->'sourceUpdates', '[]'::jsonb)) AS su
+            WHERE p.id=${projectID}`
+        ).at(-1),
     });
   } finally {
     await database.client.end();
@@ -170,13 +196,37 @@ describe("Wiki retry and shutdown lifecycle", () => {
           targetPageID = pageID;
           const initialGenerationID = uid(),
             initialRevisionID = uid();
-          await database.client`INSERT INTO kabiro.operation(id,kind,scope_type,scope_id,idempotency_key,active_key,state,created_by,completed_at,payload)
-            VALUES(${initialGenerationID},'knowledge.generation','project',${projectID},${`knowledge.generation:${initialGenerationID}`},NULL,'succeeded',${userID},now(),
-              ${JSON.stringify({ id: initialGenerationID, projectId: projectID, sourceCommitSha: commit, pageCount: 1, conflictCount: null, failure: null, createdBy: userID, modelId: null, attemptId: null, modelConnectionId: null, modelConnectionVersion: null, progress: null })}::jsonb)`;
+          const now = new Date().toISOString();
+          await database.client`UPDATE kabiro.project
+            SET knowledge_state = jsonb_set(
+              knowledge_state,
+              '{generations}',
+              COALESCE(knowledge_state->'generations', '[]'::jsonb) || ${JSON.stringify([
+                {
+                  id: initialGenerationID,
+                  projectId: projectID,
+                  state: "succeeded",
+                  sourceCommitSha: commit,
+                  pageCount: 1,
+                  conflictCount: null,
+                  failure: null,
+                  createdBy: userID,
+                  modelId: null,
+                  attemptId: null,
+                  modelConnectionId: null,
+                  modelConnectionVersion: null,
+                  progress: null,
+                  createdAt: now,
+                  updatedAt: now,
+                  completedAt: now,
+                },
+              ])}::jsonb
+            )
+            WHERE id=${projectID}`;
           await database.client`INSERT INTO kabiro.knowledge_page(id,project_id,slug,title,current_body,generated_body,source_commit_sha,created_by)
             VALUES(${pageID},${projectID},'guide','Guide','Previous accepted guide.','Previous accepted guide.',${commit},${userID})`;
-          await database.client`INSERT INTO kabiro.knowledge_revision(id,page_id,ordinal,kind,title,body,source_commit_sha,generation_id,created_by)
-            VALUES(${initialRevisionID},${pageID},1,'generated','Guide','Previous accepted guide.',${commit},${initialGenerationID},${userID})`;
+          await database.client`INSERT INTO kabiro.knowledge_revision(id,page_id,ordinal,kind,title,body,source_commit_sha,created_by)
+            VALUES(${initialRevisionID},${pageID},1,'generated','Guide','Previous accepted guide.',${commit},${userID})`;
           await database.client`UPDATE kabiro.knowledge_page SET current_revision_id=${initialRevisionID} WHERE id=${pageID}`;
 
           await wiki.generate(projectID, userID);
@@ -276,7 +326,10 @@ describe("Wiki source-update webhooks", () => {
             listPushHooks: async () => hooks,
             createPushHook: async (_repo, targetURL) => {
               expect(
-                await database.client`SELECT scope_id FROM kabiro.operation WHERE kind='knowledge.source_update' AND scope_type='project' AND scope_id=${projectID}`,
+                await database.client`SELECT su->>'projectId' AS project_id
+                  FROM kabiro.project p,
+                    jsonb_array_elements(COALESCE(p.knowledge_state->'sourceUpdates', '[]'::jsonb)) AS su
+                  WHERE p.id=${projectID}`,
               ).toHaveLength(1);
               creates++;
               hooks = [{ id: 7, targetURL, active: true, events: ["push"], branchFilter: "main" }];
@@ -291,15 +344,25 @@ describe("Wiki source-update webhooks", () => {
           },
         });
         const dueNow = () =>
-          database.client`UPDATE kabiro.operation SET payload=payload || jsonb_build_object('nextAttemptAt', now()-interval '1 second')
-          WHERE kind='knowledge.source_update' AND scope_type='project' AND scope_id=${projectID}`;
+          database.client`UPDATE kabiro.project
+            SET knowledge_state = jsonb_set(
+              knowledge_state,
+              '{sourceUpdates}',
+              (
+                SELECT jsonb_agg(su || jsonb_build_object('nextAttemptAt', (now()-interval '1 second')::text))
+                FROM jsonb_array_elements(COALESCE(knowledge_state->'sourceUpdates', '[]'::jsonb)) AS su
+              )
+            )
+            WHERE id=${projectID}`;
         try {
           await controller.ensure(projectID);
           await controller.ensure(projectID);
           expect(creates).toBe(1);
           const [ready] =
-            await database.client`SELECT state AS hook_state, (payload->>'hookId')::bigint AS hook_id
-          FROM kabiro.operation WHERE kind='knowledge.source_update' AND scope_type='project' AND scope_id=${projectID}`;
+            await database.client`SELECT su->>'state' AS hook_state, (su->>'hookId')::bigint AS hook_id
+              FROM kabiro.project p,
+                jsonb_array_elements(COALESCE(p.knowledge_state->'sourceUpdates', '[]'::jsonb)) AS su
+              WHERE p.id=${projectID}`;
           expect(ready?.["hook_state"]).toBe("ready");
           expect(Number(ready?.["hook_id"])).toBe(7);
 
@@ -377,9 +440,22 @@ describe("Wiki source-update webhooks", () => {
         try {
           await controller.ensure(projectID);
           await insertSucceededGen(commit);
-          await database.client`UPDATE kabiro.operation
-          SET payload=payload || jsonb_build_object('eventVersion', '9007199254740993', 'handledVersion', '9007199254740992', 'nextAttemptAt', now()-interval '1 second')
-          WHERE kind='knowledge.source_update' AND scope_type='project' AND scope_id=${projectID}`;
+          await database.client`UPDATE kabiro.project
+            SET knowledge_state = jsonb_set(
+              knowledge_state,
+              '{sourceUpdates}',
+              (
+                SELECT jsonb_agg(
+                  su || jsonb_build_object(
+                    'eventVersion', '9007199254740993',
+                    'handledVersion', '9007199254740992',
+                    'nextAttemptAt', (now()-interval '1 second')::text
+                  )
+                )
+                FROM jsonb_array_elements(COALESCE(knowledge_state->'sourceUpdates', '[]'::jsonb)) AS su
+              )
+            )
+            WHERE id=${projectID}`;
           const first = controller.drain();
           await Promise.race([
             entered.promise,

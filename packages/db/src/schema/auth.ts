@@ -93,6 +93,7 @@ export const authSession = authSchema.table(
   },
   (table): PgTableExtraConfigValue[] => [
     index("auth_session_user_idx").using("btree", table.userId.asc().nullsLast()),
+    index("session_expires_at_idx").on(table.expiresAt),
     foreignKey({
       columns: [table.userId],
       foreignColumns: [authUser.id],

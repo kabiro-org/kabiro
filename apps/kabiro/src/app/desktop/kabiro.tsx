@@ -152,9 +152,7 @@ function KabiroWorkspace(props: KabiroDesktopProps) {
     state.assistantSpace,
   );
   const assistantContextLoading = () =>
-    Boolean(
-      state.selectedProjectID() && conversationSelection.readyKey() !== conversationSelection.key(),
-    );
+    Boolean(state.selectedProjectID() && !conversationSelection.isReady());
 
   const conversationState = createConversationState({
     projectID: state.selectedProjectID,
@@ -224,7 +222,6 @@ function KabiroWorkspace(props: KabiroDesktopProps) {
     assistantPending,
     agentOpen: windowState.agentOpen,
     agent: agentState.agent,
-    codingWriter: state.codingWriter,
     agentCommandScope: agentState.agentCommandScope,
     messageDrafts: agentState.messageDrafts,
     userID,
@@ -333,7 +330,6 @@ function KabiroWorkspace(props: KabiroDesktopProps) {
     setBoardHistoryOpen: state.setBoardHistoryOpen,
     ideNavigation: state.ideNavigation,
     setIDENavigation: state.setIDENavigation,
-    setCodingWriter: state.setCodingWriter,
   });
 
   bindKabiroDesktopPersistence({

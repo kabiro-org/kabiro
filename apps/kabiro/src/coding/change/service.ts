@@ -326,7 +326,13 @@ export function createTicketService(options: {
             eq(ticketRevision.kind, "technical_design"),
           ),
         );
-      const requirementRevisionId = previous?.requirementRevisionId;
+      const [latestRequirement] = await database.db
+        .select({ id: requirementRevision.id })
+        .from(requirementRevision)
+        .where(eq(requirementRevision.ticketId, ticketID))
+        .orderBy(desc(requirementRevision.ordinal))
+        .limit(1);
+      const requirementRevisionId = latestRequirement?.id ?? previous?.requirementRevisionId;
       if (!previous || !requirementRevisionId)
         throw new CommandError("conflict", "The technical design is unavailable.");
       const [document] = await database.db

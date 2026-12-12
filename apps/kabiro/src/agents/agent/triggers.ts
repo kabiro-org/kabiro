@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { and, desc, eq, isNull, sql as query } from "drizzle-orm";
 import { z } from "zod";
-import { auditEvent, change, operation, ticket } from "#db/schema";
+import { auditEvent, change, ticket } from "#db/schema";
 import { type BroadcastPhraser, broadcastWorkerGateIn } from "../conversations/api";
 import type { Database } from "./controller-types";
 
@@ -133,14 +133,11 @@ export function createOrchestratorTriggerRouter(deps: {
     if (prNumber !== undefined) {
       const [byPR] = await deps.database.db
         .select(subscribedChangeColumns)
-        .from(operation)
-        .innerJoin(change, eq(query<string>`${change.id}::text`, operation.scopeId))
+        .from(change)
         .innerJoin(ticket, eq(ticket.id, change.ticketId))
         .where(
           and(
-            eq(operation.kind, "delivery.pull_request"),
-            eq(operation.scopeType, "change"),
-            eq(query<string>`${operation.result}->>'number'`, String(prNumber)),
+            eq(query<string>`${change.meta}->'pullRequest'->>'number'`, String(prNumber)),
             eq(change.projectId, projectID),
             isNull(ticket.trashedAt),
           ),

@@ -7,7 +7,7 @@ export function previewBridgeResponse(kabiroOrigin: string) {
   return new Response(previewBridge(kabiroOrigin), {
     headers: {
       "content-type": "text/javascript; charset=utf-8",
-      "cache-control": "private, no-store",
+      "cache-control": "private, max-age=300",
       "x-content-type-options": "nosniff",
     },
   });
@@ -17,7 +17,7 @@ export function previewRendererResponse() {
   return new Response(rendererSource, {
     headers: {
       "content-type": "text/javascript; charset=utf-8",
-      "cache-control": "private, no-store",
+      "cache-control": "private, max-age=3600",
       "x-content-type-options": "nosniff",
     },
   });

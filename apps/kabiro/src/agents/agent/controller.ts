@@ -21,7 +21,6 @@ import { createAgentRecovery, createStopReconciler } from "./controller-recovery
 import {
   type AgentActivity,
   type AgentBrowser,
-  type AgentWriters,
   type Database,
   opencode,
   type RenewExecution,
@@ -32,7 +31,7 @@ import { createAgentViews } from "./controller-views";
 import { createOpenCodeEvents } from "./opencode-events";
 import { createReviewAdmission } from "./review-admission";
 import { createSessionArchives } from "./session-archive";
-import { createChangeAgentStop, type PendingWriterHandoff } from "./stop";
+import { createChangeAgentStop } from "./stop";
 import { createAgentTurnStore } from "./turn-store";
 import { createWorkerWatchdog } from "./watchdog";
 
@@ -103,7 +102,6 @@ export function createAgentController(
   hub: RuntimeHub,
   runtime: RuntimeController,
   browser?: AgentBrowser,
-  writers?: AgentWriters,
   models?: {
     settings?: ReturnType<typeof createModelSettingsController>;
     connections?: ReturnType<typeof createModelConnections>;
@@ -171,15 +169,12 @@ export function createAgentController(
   const dispatcher = createAgentDispatcher({
     ...shared,
     runtime,
-    writers,
     monitor: monitoring.monitor,
   });
   const recovery = createAgentRecovery({
     ...shared,
     runtime,
-    writers,
     archives,
-    candidates,
     reconcileStop,
     monitor: monitoring.monitor,
     execute: dispatcher.execute,
@@ -297,8 +292,8 @@ export function createAgentController(
     review: (changeID: string, reviewID: string, userID: string) =>
       admitAndDispatch(changeID, () => admitReview(changeID, reviewID, userID)),
 
-    async stop(changeID: string, handoff?: PendingWriterHandoff) {
-      await stop.persist(changeID, handoff);
+    async stop(changeID: string) {
+      await stop.persist(changeID);
       activity.notifyActivity(changeID);
       await browser?.closeChange(changeID);
       try {

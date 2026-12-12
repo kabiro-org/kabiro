@@ -1,22 +1,18 @@
 import { timingSafeEqual } from "node:crypto";
-import { and, eq, inArray, isNull, sql as query, type SQL } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, isNull, sql as query } from "drizzle-orm";
 import { drizzleTransaction } from "#db/client";
-import {
-  operation as operationTable,
-  projectRelease,
-  releaseAccessGrant,
-  runtimeAttempt,
-} from "#db/schema";
+import { projectRelease, runtimeAttempt } from "#db/schema";
 import { type ReleaseArtifact, releaseArtifact, releasePackageOwner } from "#domain/project";
 import { runtimePublicationToken } from "#domain/runtime";
 import type { ForgeRepository } from "#forge/contracts";
 import { projectDevelopmentAuthorityIn } from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";
-import type {
-  ReleaseAccessGrants,
-  ReleaseControllerOptions,
-  ReleaseRow,
-  ReleaseSQL,
+import {
+  type ReleaseAccessGrants,
+  type ReleaseControllerOptions,
+  type ReleaseRow,
+  type ReleaseSQL,
+  readProjectReleaseGrants,
 } from "./access-grants";
 
 type DrizzleTx = ReturnType<typeof drizzleTransaction>;
@@ -83,22 +79,27 @@ function assertObservedRunMatches(
     throw new Error("Publication run identity differs from its admitted commit and inputs");
 }
 
-async function updateAttemptPayload(
-  db: DrizzleTx,
+async function updateAttempt(
+  sql: ReleaseSQL,
+  releaseID: string,
   attemptID: string,
-  payload: SQL,
-  extraWhere?: SQL,
+  mutate: (attempt: Record<string, unknown>) => Record<string, unknown> | null,
 ) {
-  await db
-    .update(operationTable)
-    .set({ payload, updatedAt: query`now()` })
-    .where(
-      and(
-        eq(operationTable.id, attemptID),
-        eq(operationTable.kind, "releases.attempt"),
-        extraWhere,
-      ),
-    );
+  await sql.begin(async (tx) => {
+    const db = drizzleTransaction(tx);
+    const [locked] = await db
+      .select({ attempt: projectRelease.attempt })
+      .from(projectRelease)
+      .where(eq(projectRelease.id, releaseID))
+      .for("no key update");
+    if (!locked?.attempt || locked.attempt["id"] !== attemptID) return;
+    const next = mutate(locked.attempt);
+    if (!next) return;
+    await db
+      .update(projectRelease)
+      .set({ attempt: { ...next, updatedAt: new Date().toISOString() } })
+      .where(eq(projectRelease.id, releaseID));
+  });
 }
 
 async function resolveDispatchedRun(
@@ -126,7 +127,6 @@ async function resolveDispatchedRun(
 
 async function dispatchPublicationRun(
   sql: ReleaseSQL,
-  db: DrizzleTx,
   publication: ReleaseControllerOptions["publication"],
   repository: ForgeRepository,
   row: ReleaseRow,
@@ -134,11 +134,10 @@ async function dispatchPublicationRun(
 ) {
   await publication.protectReleaseTags(repository);
   await state(row, "dispatching");
-  await updateAttemptPayload(
-    db,
-    row.attemptID,
-    query`jsonb_set(${operationTable.payload}, '{dispatchIntendedAt}', to_jsonb(now()))`,
-    query<boolean>`(${operationTable.payload}->>'dispatchIntendedAt') IS NULL`,
+  await updateAttempt(sql, row.id, row.attemptID, (attempt) =>
+    attempt["dispatchIntendedAt"] == null
+      ? { ...attempt, dispatchIntendedAt: new Date().toISOString() }
+      : null,
   );
   const admitted = await sql.begin(async (tx) => {
     await projectDevelopmentAuthorityIn(tx, row.createdBy, row.projectID);
@@ -156,7 +155,6 @@ async function dispatchPublicationRun(
 
 async function ensurePublicationRun(
   sql: ReleaseSQL,
-  db: DrizzleTx,
   publication: ReleaseControllerOptions["publication"],
   repository: ForgeRepository,
   row: ReleaseRow,
@@ -167,13 +165,9 @@ async function ensurePublicationRun(
     if (!resolved) return false;
   }
   if (!row.runID) {
-    await dispatchPublicationRun(sql, db, publication, repository, row, state);
+    await dispatchPublicationRun(sql, publication, repository, row, state);
   }
-  await updateAttemptPayload(
-    db,
-    row.attemptID,
-    query`jsonb_set(${operationTable.payload}, '{runId}', to_jsonb(${row.runID}::bigint))`,
-  );
+  await updateAttempt(sql, row.id, row.attemptID, (attempt) => ({ ...attempt, runId: row.runID }));
   return true;
 }
 
@@ -187,7 +181,7 @@ async function hasPublicationSandboxEnded(db: DrizzleTx, row: ReleaseRow) {
 }
 
 async function ensurePublicationJob(
-  db: DrizzleTx,
+  sql: ReleaseSQL,
   publication: ReleaseControllerOptions["publication"],
   repository: ForgeRepository,
   row: ReleaseRow,
@@ -203,16 +197,15 @@ async function ensurePublicationJob(
   if (jobs.length !== 1 || !job)
     throw new Error("Publication job identity is missing or ambiguous");
   row.jobHandle = job.handle;
-  await updateAttemptPayload(
-    db,
-    row.attemptID,
-    query`jsonb_set(${operationTable.payload}, '{jobHandle}', to_jsonb(${row.jobHandle}::text))`,
-  );
+  await updateAttempt(sql, row.id, row.attemptID, (attempt) => ({
+    ...attempt,
+    jobHandle: row.jobHandle,
+  }));
   return true;
 }
 
 async function ensureEphemeralRunner(
-  db: DrizzleTx,
+  sql: ReleaseSQL,
   forge: ReleaseControllerOptions["forge"],
   repository: ForgeRepository,
   row: ReleaseRow,
@@ -222,18 +215,16 @@ async function ensureEphemeralRunner(
   row.runnerID = runner.id;
   row.runnerUUID = runner.uuid;
   row.runnerToken = runner.token;
-  await updateAttemptPayload(
-    db,
-    row.attemptID,
-    query`${operationTable.payload} || jsonb_build_object(
-      'runnerId', ${runner.id}::bigint,
-      'runnerUuid', ${runner.uuid}::text,
-      'runnerToken', ${runner.token}::text
-    )`,
-  );
+  await updateAttempt(sql, row.id, row.attemptID, (attempt) => ({
+    ...attempt,
+    runnerId: runner.id,
+    runnerUuid: runner.uuid,
+    runnerToken: runner.token,
+  }));
 }
 
 async function advanceActivePublication(
+  sql: ReleaseSQL,
   db: DrizzleTx,
   options: ReleaseControllerOptions,
   grants: ReleaseAccessGrants,
@@ -249,9 +240,15 @@ async function advanceActivePublication(
     await grants.cleanup(row);
     return;
   }
-  const hasJob = await ensurePublicationJob(db, options.publication, repository, row, grants.state);
+  const hasJob = await ensurePublicationJob(
+    sql,
+    options.publication,
+    repository,
+    row,
+    grants.state,
+  );
   if (!hasJob) return;
-  await ensureEphemeralRunner(db, options.forge, repository, row);
+  await ensureEphemeralRunner(sql, options.forge, repository, row);
   await grants.state(row, "running");
   await options.runtime.startPublication(row.attemptID, row.createdBy);
 }
@@ -261,19 +258,9 @@ async function readPublicationCredential(
   secrets: ReleaseControllerOptions["secrets"],
   row: ReleaseRow,
 ) {
-  const [grant] = await db
-    .select({
-      id: releaseAccessGrant.id,
-      username: query<string>`${releaseAccessGrant.payload}->>'username'`,
-    })
-    .from(releaseAccessGrant)
-    .where(
-      and(
-        query<boolean>`${releaseAccessGrant.payload}->>'releaseId' = ${row.id}`,
-        query<boolean>`${releaseAccessGrant.payload}->>'scope' = 'publish'`,
-        eq(releaseAccessGrant.state, "active"),
-      ),
-    );
+  const grant = (await readProjectReleaseGrants(db, row.projectID)).find(
+    (g) => g.releaseId === row.id && g.scope === "publish" && g.state === "active",
+  );
   if (!grant) throw new Error("Publication credential receipt is missing");
   const credential = await secrets.read(`release-publish/${row.projectID}/${grant.id}`);
   if (!credential?.token) throw new Error("Publication credential receipt is unavailable");
@@ -337,7 +324,6 @@ async function reconcileContractPublication(
 ) {
   const hasRun = await ensurePublicationRun(
     sql,
-    db,
     options.publication,
     repository,
     row,
@@ -360,7 +346,7 @@ async function reconcileContractPublication(
     return false;
   }
   if (observed.status !== "success") {
-    await advanceActivePublication(db, options, grants, repository, row);
+    await advanceActivePublication(sql, db, options, grants, repository, row);
     return false;
   }
   await grants.state(row, "checking");
@@ -394,16 +380,25 @@ async function publishFinalRelease(
   });
   await sql.begin(async (tx) => {
     const txDb = drizzleTransaction(tx);
-    await txDb
-      .update(operationTable)
-      .set({ state: "published", updatedAt: query`now()` })
-      .where(
-        and(eq(operationTable.id, row.attemptID), eq(operationTable.kind, "releases.attempt")),
-      );
+    const [locked] = await txDb
+      .select({ state: projectRelease.state, attempt: projectRelease.attempt })
+      .from(projectRelease)
+      .where(eq(projectRelease.id, row.id))
+      .for("no key update");
+    if (!locked) return;
+    const nextAttempt =
+      locked.attempt && locked.attempt["id"] === row.attemptID
+        ? { ...locked.attempt, state: "published", updatedAt: new Date().toISOString() }
+        : locked.attempt;
     await txDb
       .update(projectRelease)
-      .set({ state: "published", releaseUrl: url, publishedAt: query`now()`, failure: null })
-      .where(and(eq(projectRelease.id, row.id), eq(projectRelease.state, "publishing")));
+      .set({
+        attempt: nextAttempt,
+        ...(locked.state === "publishing"
+          ? { state: "published", releaseUrl: url, publishedAt: query`now()`, failure: null }
+          : {}),
+      })
+      .where(eq(projectRelease.id, row.id));
   });
   row.state = "published";
   await grants.cleanup(row);
@@ -543,13 +538,12 @@ export function createReleaseCredentialsEndpoint(
     )
       return new Response(null, { status: 403 });
     const [link] = await database.db
-      .select({ releaseID: operationTable.scopeId })
-      .from(operationTable)
+      .select({ releaseID: projectRelease.id })
+      .from(projectRelease)
       .where(
         and(
-          eq(operationTable.id, attemptID),
-          eq(operationTable.kind, "releases.attempt"),
-          eq(operationTable.scopeType, "project_release"),
+          isNotNull(projectRelease.attempt),
+          query`${projectRelease.attempt}->>'id' = ${attemptID}`,
         ),
       );
     if (!link) return new Response(null, { status: 403 });
@@ -578,16 +572,13 @@ export function createReleaseCredentialsEndpoint(
         !(await publication.attestTask(context.repository, row.jobHandle, actual))
       )
         return new Response(null, { status: 403 });
-      let [grant] = await db
-        .select({ id: releaseAccessGrant.id })
-        .from(releaseAccessGrant)
-        .where(
-          and(
-            query<boolean>`${releaseAccessGrant.payload}->>'releaseId' = ${row.id}`,
-            query<boolean>`${releaseAccessGrant.payload}->>'scope' = 'publish'`,
-            inArray(releaseAccessGrant.state, ["pending", "active"]),
-          ),
-        );
+      const existingGrant = (await readProjectReleaseGrants(db, row.projectID)).find(
+        (g) =>
+          g.releaseId === row.id &&
+          g.scope === "publish" &&
+          (g.state === "pending" || g.state === "active"),
+      );
+      let grant = existingGrant ? { id: existingGrant.id } : undefined;
       if (!grant) {
         grant = { id: crypto.randomUUID() };
         await grantIntent(
@@ -604,7 +595,7 @@ export function createReleaseCredentialsEndpoint(
       if (!credential?.token) {
         // A retry must not silently replace content already published under this version.
         await assertVersionNotPublished(row.projectID, row.version, row.contract);
-        const account = await provisionGrant(grant.id);
+        const account = await provisionGrant(row.projectID, grant.id);
         const token = await sql.begin(async (tx) => {
           await projectDevelopmentAuthorityIn(tx, row.createdBy, row.projectID);
           return publication.issueToken(
@@ -621,23 +612,19 @@ export function createReleaseCredentialsEndpoint(
           token: token.sha1,
         };
         await secrets.create(`release-publish/${row.projectID}/${grant.id}`, credential);
-        await db
-          .update(releaseAccessGrant)
-          .set({
-            payload: query`jsonb_set(${releaseAccessGrant.payload}, '{tokenId}', to_jsonb(${token.id}::bigint))`,
-            updatedAt: query`now()`,
-          })
-          .where(eq(releaseAccessGrant.id, grant.id));
+        await grants.updateGrant(row.projectID, grant.id, (g) => ({
+          ...g,
+          tokenId: token.id,
+          updatedAt: new Date().toISOString(),
+        }));
       }
       // Recover a lost DB acknowledgement after the immutable secret was sealed.
-      await db
-        .update(releaseAccessGrant)
-        .set({
-          state: "active",
-          activeKey: `releases.access.publish:${row.id}`,
-          updatedAt: query`now()`,
-        })
-        .where(eq(releaseAccessGrant.id, grant.id));
+      await grants.updateGrant(row.projectID, grant.id, (g) => ({
+        ...g,
+        state: "active",
+        activeKey: `releases.access.publish:${row.id}`,
+        updatedAt: new Date().toISOString(),
+      }));
       return Response.json(
         {
           username: credential.username,

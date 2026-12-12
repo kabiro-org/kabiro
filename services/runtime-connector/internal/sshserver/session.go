@@ -248,12 +248,7 @@ func (manager *Manager) runPTYCommand(
 	state *sessionState,
 	request *ssh.Request,
 ) error {
-	var file *os.File
-	err := manager.assignment.StartNativeWriter(func() error {
-		var startErr error
-		file, startErr = pty.StartWithSize(cmd, &size)
-		return startErr
-	})
+	file, err := pty.StartWithSize(cmd, &size)
 	if err != nil {
 		state.reply(request, false)
 		return err
@@ -315,7 +310,7 @@ func (manager *Manager) runPipeCommand(
 		state.reply(request, false)
 		return err
 	}
-	if err = manager.assignment.StartNativeWriter(cmd.Start); err != nil {
+	if err = cmd.Start(); err != nil {
 		_ = stdinPipe.Close()
 		_ = stdoutPipe.Close()
 		_ = stderrPipe.Close()

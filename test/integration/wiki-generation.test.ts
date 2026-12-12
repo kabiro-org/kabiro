@@ -211,9 +211,33 @@ test.each(["version", "revision", "state"] as const)(
           VALUES(${page.revisionId},${page.id},3,'human',${page.title},${page.body},${"a".repeat(40)},${userID})`;
           await db.client`UPDATE kabiro.knowledge_page SET current_revision_id=${page.revisionId} WHERE id=${page.id}`;
         }
-        await db.client`INSERT INTO kabiro.operation(id,kind,scope_type,scope_id,idempotency_key,active_key,state,created_by,payload)
-        VALUES(${generationID},'knowledge.generation','project',${projectID},${`knowledge.generation:${generationID}`},${`knowledge.generation:${projectID}`},'pending',${userID},
-          ${JSON.stringify({ id: generationID, projectId: projectID, sourceCommitSha: commit, pageCount: null, conflictCount: null, failure: null, createdBy: userID, modelId: "controlled-wiki", attemptId: null, modelConnectionId: null, modelConnectionVersion: null, progress: null })}::jsonb)`;
+        const now = new Date().toISOString();
+        await db.client`UPDATE kabiro.project
+          SET knowledge_state = jsonb_set(
+            knowledge_state,
+            '{generations}',
+            COALESCE(knowledge_state->'generations', '[]'::jsonb) || ${JSON.stringify([
+              {
+                id: generationID,
+                projectId: projectID,
+                state: "pending",
+                sourceCommitSha: commit,
+                pageCount: null,
+                conflictCount: null,
+                failure: null,
+                createdBy: userID,
+                modelId: "controlled-wiki",
+                attemptId: null,
+                modelConnectionId: null,
+                modelConnectionVersion: null,
+                progress: null,
+                createdAt: now,
+                updatedAt: now,
+                completedAt: null,
+              },
+            ])}::jsonb
+          )
+          WHERE id=${projectID}`;
         await wiki.recover();
         await wiki.settle();
         expect(calls).toBe(2);
@@ -492,8 +516,10 @@ test.each([false, true])(
               };
               await input.progress?.(recorded as never);
               const [row] = await db.client<Array<{ progress: unknown }>>`
-                SELECT NULLIF(payload->'progress','null'::jsonb) AS progress FROM kabiro.operation
-                WHERE kind='knowledge.generation' AND scope_type='project' AND scope_id=${project} AND state='running'`;
+                SELECT NULLIF(gen->'progress','null'::jsonb) AS progress
+                FROM kabiro.project p,
+                  jsonb_array_elements(COALESCE(p.knowledge_state->'generations','[]'::jsonb)) AS gen
+                WHERE p.id=${project} AND gen->>'state'='running'`;
               expect(row?.progress).toEqual(recorded);
               await wiki.edit(
                 page,
@@ -581,7 +607,22 @@ test.each([false, true])(
           const interrupted = await completed();
           expect(interrupted?.["state"]).toBe("failed");
           expect(await wiki.history(page, user)).toHaveLength(3);
-          await db.client`UPDATE kabiro.operation SET state='running',active_key=${`knowledge.generation:${project}`},payload=jsonb_set(payload,'{attemptId}',to_jsonb(${uid()}::text),true),completed_at=NULL WHERE id=${String(interrupted?.["id"])} AND kind='knowledge.generation'`;
+          await db.client`UPDATE kabiro.project
+            SET knowledge_state = jsonb_set(
+              knowledge_state,
+              '{generations}',
+              (
+                SELECT jsonb_agg(
+                  CASE
+                    WHEN gen->>'id' = ${String(interrupted?.["id"])}
+                    THEN gen || jsonb_build_object('state', 'running', 'attemptId', ${uid()}::text, 'completedAt', NULL)
+                    ELSE gen
+                  END
+                )
+                FROM jsonb_array_elements(COALESCE(knowledge_state->'generations', '[]'::jsonb)) AS gen
+              )
+            )
+            WHERE id=${project}`;
           interruptAfterPackage = false;
           noop = true;
           expectedCompleted = [page];

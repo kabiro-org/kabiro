@@ -1,7 +1,7 @@
-import { and, sql as drizzleSQL, eq, isNotNull } from "drizzle-orm";
+import { and, sql as drizzleSQL, eq } from "drizzle-orm";
 import type { z } from "zod";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
-import { accountAccess, modelConnectionVersion, modelSettings } from "#db/schema";
+import { modelConnectionVersion, modelSettings } from "#db/schema";
 import {
   approvedModelCatalogue,
   codingReasoningInput,
@@ -18,7 +18,7 @@ import {
   projectModelInput,
   resolveRoleModel,
 } from "#domain/models";
-import { projectAuthorityIn } from "../../platform/access/authority";
+import { projectAuthorityIn, requireSystemManagerIn } from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";
 import { providerCatalogue } from "./native";
 
@@ -31,17 +31,7 @@ type DefaultModelSettingsPayload = {
   roleRules?: unknown;
 };
 
-export async function requireSystemManagerIn(sql: DatabaseTransaction, userID: string) {
-  const [row] = await drizzleTransaction(sql)
-    .select({ userID: accountAccess.userId })
-    .from(accountAccess)
-    .where(and(eq(accountAccess.userId, userID), isNotNull(accountAccess.administratorSince)))
-    .for("share");
-  if (!row) throw new CommandError("forbidden", "System Manager access required");
-}
-
 export async function codingReasoningIn(sql: DatabaseTransaction) {
-  await sql`SELECT pg_advisory_xact_lock_shared(hashtextextended('kabiro-model-settings', 0))`;
   const [stored] = await drizzleTransaction(sql)
     .select({
       reasoning: drizzleSQL<
@@ -166,12 +156,6 @@ export function createModelSettingsController(
     planning: { modelId: null, models: null, allowOverride: null },
     build: { modelId: null, models: null, allowOverride: null },
   };
-  async function lock(sql: DatabaseTransaction, write = false) {
-    if (write)
-      await sql`SELECT pg_advisory_xact_lock(hashtextextended('kabiro-model-settings', 0))`;
-    else
-      await sql`SELECT pg_advisory_xact_lock_shared(hashtextextended('kabiro-model-settings', 0))`;
-  }
   async function get(
     client: DatabaseTransaction | typeof database.client = database.client,
   ): Promise<ModelSettingsView> {
@@ -338,17 +322,13 @@ export function createModelSettingsController(
   return {
     get,
     async getInherited(projectID: string, userID: string) {
-      return database.client.begin(async (sql) => {
-        await lock(sql);
-        return inherited(sql, projectID, userID);
-      });
+      return database.client.begin((sql) => inherited(sql, projectID, userID));
     },
     async resolve(
       role: ModelRole,
       sql: DatabaseTransaction,
       context: { projectID: string; userID: string; personal?: boolean },
     ) {
-      await lock(sql);
       const view = await inherited(
         sql,
         context.projectID,
@@ -366,7 +346,6 @@ export function createModelSettingsController(
     async setProject(projectID: string, userID: string, value: ProjectModelSettings) {
       const input = projectModelInput.parse(value);
       return database.client.begin(async (sql) => {
-        await lock(sql, true);
         await projectAuthorityIn(sql, userID, projectID, true);
         const db = drizzleTransaction(sql);
         const system = await get(sql);
@@ -385,7 +364,6 @@ export function createModelSettingsController(
     async setPersonal(projectID: string, userID: string, value: PersonalModelSettings) {
       const input = personalModelInput.parse(value);
       return database.client.begin(async (sql) => {
-        await lock(sql, true);
         const db = drizzleTransaction(sql);
         const current = await inherited(sql, projectID, userID);
         for (const role of modelRoles) {
@@ -415,7 +393,6 @@ export function createModelSettingsController(
     },
     async set(input: z.input<typeof modelDefaultsInput>, userID: string) {
       return database.client.begin(async (sql) => {
-        await lock(sql, true);
         const db = drizzleTransaction(sql);
         await requireSystemManagerIn(sql, userID);
         const current = await get(sql);

@@ -533,7 +533,6 @@ describe("developer IDE edge identity policy enforcement", () => {
         f.hub,
         createRuntimeAccess(f.database, () => {}, { policy: () => currentPolicy }),
       ),
-      undefined,
       { policy: () => currentPolicy },
     );
 

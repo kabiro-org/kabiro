@@ -116,7 +116,7 @@ export function CodeSnippetBlock(props: {
 
       <div
         ref={scrollContainer}
-        class="min-h-0 flex-1 overflow-auto py-2.5 font-mono text-[12px] leading-[1.6]"
+        class="max-h-72 min-h-0 flex-1 overflow-auto py-2.5 font-mono text-[12px] leading-[1.6]"
       >
         <For each={highlightedLines()}>
           {(html, index) => {

@@ -2,8 +2,7 @@ import { desc, eq, sql as query } from "drizzle-orm";
 import type { createDatabase } from "#db/client";
 import { runtimeAttempt } from "#db/schema";
 import { nativeLifecycleWindowMS } from "#domain/runtime";
-import { workspaceWriteAuthorityIn } from "../../platform/access/change-writer";
-import { workspaceAuthorityIn } from "../../platform/access/workspace";
+import { workspaceAuthorityIn, workspaceWriteAuthorityIn } from "../../platform/access/workspace";
 import { CommandError } from "../../shared/command-error";
 import type { createRuntimeController, RuntimeHub } from "../runtime/api";
 
@@ -40,7 +39,7 @@ async function verifyObservedAttemptDuringWait(
   runtime: Pick<ReturnType<typeof createRuntimeController>, "get">,
   attemptID: string,
   signal: AbortSignal | undefined,
-) {
+): Promise<string> {
   const observed = await runtime.get(attemptID);
   signal?.throwIfAborted();
   if (observed?.state === "starting" && observed.native?.state === "ACTOR_STATE_SUSPENDED")
@@ -53,6 +52,32 @@ async function verifyObservedAttemptDuringWait(
       "conflict",
       "Compute is unavailable. Observe its recorded outcome before retrying.",
     );
+  return observed.state;
+}
+
+function sleepWithSignal(ms: number, signal: AbortSignal | undefined): Promise<void> {
+  if (!signal) return Bun.sleep(ms);
+  if (signal.aborted) return Promise.resolve();
+  return new Promise<void>((resolve) => {
+    const done = () => {
+      clearTimeout(timer);
+      signal.removeEventListener("abort", done);
+      resolve();
+    };
+    const timer = setTimeout(done, ms);
+    timer.unref?.();
+    signal.addEventListener("abort", done, { once: true });
+  });
+}
+
+function waitForAttemptUpdate(
+  hub: Partial<Pick<RuntimeHub, "waitForUpdate">>,
+  attemptID: string,
+  waitMS: number,
+  signal: AbortSignal | undefined,
+): Promise<void> {
+  if (hub.waitForUpdate) return hub.waitForUpdate(attemptID, waitMS, signal);
+  return sleepWithSignal(waitMS, signal);
 }
 
 /** Demand resumes the original native Workspace, never inference or failed compute. */
@@ -117,7 +142,8 @@ export function createWorkspaceComputeAccess(
       const now = Date.now();
       if (!WAITABLE_ATTEMPT_STATES.has(current.state) || now - lastObserveAt >= 1_500) {
         lastObserveAt = now;
-        await verifyObservedAttemptDuringWait(runtime, attemptID, signal);
+        const observedState = await verifyObservedAttemptDuringWait(runtime, attemptID, signal);
+        if (isAttemptReadyForAccess(hub, attemptID, observedState, sourceOnly)) return;
       }
       if (Date.now() >= deadline)
         throw new CommandError(
@@ -125,8 +151,7 @@ export function createWorkspaceComputeAccess(
           "Compute preparation is not confirmed. No operation was dispatched.",
         );
       const waitMS = Math.min(pollDelayMS, Math.max(10, deadline - Date.now()));
-      if (hub.waitForUpdate) await hub.waitForUpdate(attemptID, waitMS, signal);
-      else await Bun.sleep(waitMS);
+      await waitForAttemptUpdate(hub, attemptID, waitMS, signal);
       pollDelayMS = Math.min(pollDelayMS * 2, 1_500);
     }
   }

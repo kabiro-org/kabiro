@@ -26,7 +26,6 @@ async function forwarding(databaseConnections?: number) {
     { kind: "change-prompt", commandId: crypto.randomUUID(), text: "Owned forwarding proof" },
   );
   const store = createAgentTurnStore(database);
-  await owned.writers.prepareAgent(owned.changeID, turn.id);
   const claimed = await store.claimPending(turn.id);
   if (!claimed?.ownerToken) throw new Error("Owned forwarding claim required");
   await store.beginDispatch(turn.id, claimed.ownerToken);

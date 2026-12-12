@@ -15,14 +15,12 @@ import { createChangeEffect } from "../../app/realtime/reads";
 import { createClipboardFeedback, setCopyButtonState } from "../../app/ui/client";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../../app/ui/collapsible";
 import { Input, Textarea } from "../../app/ui/input";
-import { ChoiceSelect } from "../../app/ui/select";
 import type { TechnicalDesignRevision } from "../../coding/change/contracts";
 import { plainErrorMessage } from "../../shared/command-error";
 import {
   activeTechnicalDesignState,
   appendEmptyDiagram,
   beginTechnicalDesignEdit,
-  buildTicketChapters,
   clearTechnicalDesignDraft,
   formatTechnicalDesignHTML,
   initialTechnicalDesignEditorState,
@@ -50,14 +48,6 @@ const TEXTAREA_CLASS = "min-h-0 resize-y font-normal leading-[var(--leading-body
 const COLLAPSIBLE_TRIGGER_CLASS =
   "w-fit cursor-pointer py-1.5 text-xs font-medium text-ink-muted pointer-coarse:box-border pointer-coarse:min-h-[44px] pointer-coarse:py-3";
 
-const CHAPTER_LABEL_KEYS: Readonly<Record<string, TranslationKey>> = {
-  "ticket-review": "tickets.chapterReview",
-  "ticket-product": "tickets.chapterProduct",
-  "ticket-technical": "tickets.chapterTechnicalDesign",
-  "ticket-architecture": "tickets.chapterArchitecture",
-  "ticket-validation": "tickets.chapterValidation",
-};
-
 const proseFields = [
   { key: "context", labelKey: "tickets.designCurrentSystem" },
   { key: "proposedChanges", labelKey: "tickets.designProposedChanges" },
@@ -74,11 +64,6 @@ const listFields = [
   key: "decisions" | "assumptions" | "risks";
   labelKey: TranslationKey;
 }>;
-
-function chapterLabel(chapter: { id: string; label: string }) {
-  const key = CHAPTER_LABEL_KEYS[chapter.id];
-  return key ? t(key) : chapter.label;
-}
 
 function TechnicalProse(props: {
   value: string;
@@ -506,112 +491,6 @@ function TechnicalDesignEditorForm(props: {
   );
 }
 
-export function TicketChapterNavigation(props: {
-  root: HTMLElement | undefined;
-  technical: boolean;
-  validation: boolean;
-  architecture: boolean;
-  review: boolean;
-}) {
-  const [active, setActive] = createSignal("ticket-product");
-  const chapters = () =>
-    buildTicketChapters({
-      review: props.review,
-      technical: props.technical,
-      architecture: props.architecture,
-      validation: props.validation,
-    });
-  function go(id: string) {
-    const target = props.root?.querySelector<HTMLElement>(`#${id}`);
-    if (!target) return;
-    target.scrollIntoView({
-      block: "start",
-      behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth",
-    });
-    target.focus({ preventScroll: true });
-    setActive(id);
-  }
-  createChangeEffect(
-    () => ({
-      root: props.root,
-      ids: chapters()
-        .map((chapter) => chapter.id)
-        .join(","),
-    }),
-    ({ root, ids }) => {
-      const scroller = root?.closest(".ticket-workspace");
-      if (!root || !scroller) return;
-      const sections = ids.split(",").flatMap((id) => {
-        const section = root.querySelector<HTMLElement>(`#${id}`);
-        return section ? [section] : [];
-      });
-      const observe = () => {
-        const top = scroller.getBoundingClientRect().top + 80;
-        const atEnd =
-          scroller.scrollTop > 0 &&
-          scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 1;
-        const selected = atEnd
-          ? sections.at(-1)
-          : (sections.findLast((section) => section.getBoundingClientRect().top <= top) ??
-            sections[0]);
-        if (selected) setActive(selected.id);
-      };
-      scroller.addEventListener("scroll", observe, { passive: true });
-      window.addEventListener("resize", observe);
-      observe();
-      return () => {
-        scroller.removeEventListener("scroll", observe);
-        window.removeEventListener("resize", observe);
-      };
-    },
-  );
-  return (
-    <Show when={chapters().length > 1}>
-      <nav
-        class="ticket-chapter-navigation sticky top-4 z-3 py-1 max-[760px]:top-0 max-[760px]:z-2 max-[760px]:mb-3 max-[760px]:rounded-sm max-[760px]:bg-popover max-[760px]:py-2"
-        aria-label={t("tickets.chaptersAria")}
-      >
-        <div class="ticket-chapter-links grid opacity-45 transition-opacity duration-[var(--duration-fast)] ease-standard hover:opacity-100 focus-within:opacity-100 max-[760px]:hidden">
-          <For each={chapters()} keyed={(chapter) => chapter.id}>
-            {(chapter) => (
-              <button
-                type="button"
-                class={`group relative flex min-h-[36px] w-full items-center justify-center rounded-xs border-0 bg-transparent p-1 font-[inherit] text-xs font-normal leading-[var(--leading-label)] transition-colors duration-[var(--duration-fast)] ease-standard hover:text-river-deep focus-visible:text-river-deep focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus pointer-coarse:min-h-[44px] ${active() === chapter().id ? "is-current text-river-deep" : "text-ink-faint"}`}
-                aria-label={chapterLabel(chapter())}
-                aria-current={active() === chapter().id ? "location" : "false"}
-                onClick={() => go(chapter().id)}
-              >
-                <span
-                  class={`ticket-chapter-mark h-[1.5px] rounded-pill bg-current transition-[width] duration-[var(--duration-fast)] ease-standard group-hover:w-3 group-focus-visible:w-3 ${active() === chapter().id ? "w-3" : "w-2"}`}
-                  aria-hidden="true"
-                />
-                <span
-                  class="ticket-chapter-label pointer-events-none invisible absolute top-1/2 left-[calc(100%+var(--space-1))] w-max -translate-y-1/2 rounded-xs border border-line-subtle bg-popover px-3 py-1.5 font-medium text-ink shadow-float group-hover:visible group-focus-visible:visible"
-                  aria-hidden="true"
-                >
-                  {chapterLabel(chapter())}
-                </span>
-              </button>
-            )}
-          </For>
-        </div>
-        <div class="ticket-chapter-select hidden max-[760px]:block">
-          <ChoiceSelect
-            class="w-full"
-            aria-label={t("tickets.chapterSelectAria")}
-            value={active()}
-            options={chapters().map((chapter) => ({
-              value: chapter.id,
-              label: chapterLabel(chapter),
-            }))}
-            onChange={go}
-          />
-        </div>
-      </nav>
-    </Show>
-  );
-}
-
 type TechnicalDesignSectionProps = {
   revision: TechnicalDesignRevision;
   productRevisionID: string | undefined;
@@ -636,11 +515,36 @@ function TechnicalDesignDocument(props: TechnicalDesignSectionProps) {
   const [editorState, setEditorState] = createSignal<TechnicalDesignEditorState>(
     initialTechnicalDesignEditorState(),
   );
+  const [confirmingCurrent, setConfirmingCurrent] = createSignal(false);
+  const [staleError, setStaleError] = createSignal("");
   const editing = () => isTechnicalDesignEditing(editorState());
   const saving = () => isTechnicalDesignSaving(editorState());
   const activeState = () => activeTechnicalDesignState(editorState());
-  const errorMessage = () => technicalDesignError(editorState());
+  const errorMessage = () => technicalDesignError(editorState()) || staleError();
   const stale = () => technicalDesignStale(props.revision, props.productRevisionID);
+
+  createChangeEffect(
+    () => [props.revision.id, props.productRevisionID] as const,
+    () => {
+      setStaleError("");
+    },
+  );
+
+  async function confirmStillFits() {
+    if (confirmingCurrent() || props.busy || !props.onSave) return;
+    setConfirmingCurrent(true);
+    setStaleError("");
+    try {
+      const saved = await props.onSave(props.revision.id, props.revision.content);
+      if (!saved) setStaleError(t("tickets.designSaveError"));
+    } catch (cause) {
+      setStaleError(
+        cause instanceof Error ? plainErrorMessage(cause.message) : t("tickets.designSaveError"),
+      );
+    } finally {
+      setConfirmingCurrent(false);
+    }
+  }
 
   function change(content: TechnicalDesignContent) {
     const current = editorState();
@@ -735,11 +639,11 @@ function TechnicalDesignDocument(props: TechnicalDesignSectionProps) {
                 {t("tickets.designDiscardEdits")}
               </button>
             </Show>
-            <Show when={props.editable && !editing() && !stale()}>
+            <Show when={props.editable && !editing()}>
               <button
                 type="button"
                 class="workspace-action"
-                disabled={props.busy}
+                disabled={props.busy || confirmingCurrent()}
                 onClick={beginEdit}
               >
                 {t("tickets.designEdit")}
@@ -749,7 +653,7 @@ function TechnicalDesignDocument(props: TechnicalDesignSectionProps) {
               <button
                 type="button"
                 class="workspace-action"
-                disabled={props.busy}
+                disabled={props.busy || confirmingCurrent()}
                 onClick={props.onPlan}
               >
                 {stale() ? t("tickets.designUpdate") : t("tickets.designReplan")}
@@ -766,12 +670,39 @@ function TechnicalDesignDocument(props: TechnicalDesignSectionProps) {
           <span>{t("tickets.designDevAccess")}</span>
         </p>
         <Show when={stale()}>
-          <p
-            class="ticket-design-stale mt-0 mb-3 rounded-e-xs border-0 border-s-2 border-s-river-deep bg-accent px-3 py-2 text-sm leading-[var(--leading-body)] text-ink"
+          <div
+            class="ticket-design-stale mt-0 mb-3 flex flex-wrap items-center justify-between gap-2.5 rounded-e-xs border-0 border-s-2 border-s-river-deep bg-accent px-3 py-2 text-sm leading-[var(--leading-body)] text-ink"
             role="status"
           >
-            {t("tickets.designStaleNotice")}
-          </p>
+            <p class="m-0 min-w-0 flex-1">{t("tickets.designStaleNotice")}</p>
+            <Show when={props.editable && !editing()}>
+              <div class="flex flex-none flex-wrap items-center gap-1.5">
+                <Show when={props.onSave}>
+                  <button
+                    type="button"
+                    class="workspace-action"
+                    disabled={props.busy || confirmingCurrent()}
+                    onClick={() => void confirmStillFits()}
+                  >
+                    {confirmingCurrent()
+                      ? t("tickets.designConfirmingCurrent")
+                      : t("tickets.designKeepCurrent")}
+                  </button>
+                </Show>
+                <Show when={props.onPlan}>
+                  <button
+                    type="button"
+                    class="workspace-action"
+                    data-primary="true"
+                    disabled={props.busy || confirmingCurrent()}
+                    onClick={props.onPlan}
+                  >
+                    {t("tickets.designUpdate")}
+                  </button>
+                </Show>
+              </div>
+            </Show>
+          </div>
         </Show>
         <Show when={errorMessage()}>
           {(message) => (

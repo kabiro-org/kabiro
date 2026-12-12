@@ -1,13 +1,10 @@
-import { and, desc, eq, isNull, ne } from "drizzle-orm";
+import { and, desc, eq, isNull, ne, sql as query } from "drizzle-orm";
 import { z } from "zod";
 import { drizzleTransaction } from "#db/client";
 import {
   candidateReview,
   change,
-  changeCommitOperation,
-  deliveryApproval,
   developmentWorkspace,
-  operation,
   reviewFeedback,
   runtimeAttempt,
   ticket,
@@ -91,19 +88,12 @@ export function registerWorkspaceControlTools(
           : null;
     if (!opened) throw new CommandError("invalid", "Provide workspaceID, changeID, or projectID");
     const db = drizzleTransaction(database.client);
-    const [[attempt], [wsRow]] = await Promise.all([
-      db
-        .select({ id: runtimeAttempt.id })
-        .from(runtimeAttempt)
-        .where(eq(runtimeAttempt.workspaceId, opened.workspaceID))
-        .orderBy(desc(runtimeAttempt.generation))
-        .limit(1),
-      db
-        .select({ changeId: developmentWorkspace.changeId })
-        .from(developmentWorkspace)
-        .where(eq(developmentWorkspace.id, opened.workspaceID))
-        .limit(1),
-    ]);
+    const [attempt] = await db
+      .select({ id: runtimeAttempt.id })
+      .from(runtimeAttempt)
+      .where(eq(runtimeAttempt.workspaceId, opened.workspaceID))
+      .orderBy(desc(runtimeAttempt.generation))
+      .limit(1);
     const previews =
       attempt?.id && runtimeHub.ready(attempt.id)
         ? runtimeHub.appChannels(attempt.id).map((channel) => ({
@@ -111,11 +101,7 @@ export function registerWorkspaceControlTools(
             url: appRuntimeOrigin(kabiroOrigin, attempt.id, channel),
           }))
         : [];
-    const writer =
-      wsRow?.changeId && services.writers
-        ? await services.writers.view(wsRow.changeId, call.userID)
-        : null;
-    return { ...opened, previews, writer };
+    return { ...opened, previews };
   };
 
   const getWorkspaceSsh = async (userID: string, workspaceID: string) => {
@@ -143,7 +129,7 @@ export function registerWorkspaceControlTools(
     return {
       workspaceID,
       kind: access.kind,
-      canConnect: access.permission === "collaborate",
+      canConnect: true,
       sshEnabled: ssh.enabled,
       sshHost: ssh.host,
       sshPort: ssh.port,
@@ -173,39 +159,6 @@ export function registerWorkspaceControlTools(
         }),
       },
     };
-  };
-
-  const handleWriterHandoff = async (
-    userID: string,
-    action: "takeOver" | "release",
-    workspaceID: string,
-    requestID: string,
-    epoch?: number,
-  ) => {
-    if (!epoch) throw new CommandError("invalid", "epoch (from writer.epoch) is required");
-    if (!services.writers) {
-      throw new CommandError("unavailable", "Ticket writer control is unavailable");
-    }
-    const access = await database.client.begin((sql) =>
-      workspaceAuthorityIn(sql, workspaceID, userID),
-    );
-    if (access.kind !== "ticket" || !access.changeID) {
-      throw new CommandError("invalid", "Personal Workspaces do not have Ticket writer handoff");
-    }
-    if (action === "takeOver") {
-      return services.writers.takeOver(
-        access.changeID,
-        userID,
-        requestID,
-        undefined,
-        undefined,
-        epoch,
-      );
-    }
-    if (!services.writers.release) {
-      throw new CommandError("unavailable", "Ticket editing release is unavailable");
-    }
-    return services.writers.release(access.changeID, userID, requestID, epoch);
   };
 
   const handleExecAction = async (
@@ -253,19 +206,10 @@ export function registerWorkspaceControlTools(
   const handleMutatingWorkspace = async (
     call: ExternalCallContext,
     input: {
-      action:
-        | "start"
-        | "pause"
-        | "resume"
-        | "takeOver"
-        | "release"
-        | "exec"
-        | "execRead"
-        | "execCancel";
+      action: "start" | "pause" | "resume" | "exec" | "execRead" | "execCancel";
       projectID?: string | undefined;
       workspaceID?: string | undefined;
       requestID?: string | undefined;
-      epoch?: number | undefined;
       commandID?: string | undefined;
       command?: string | undefined;
       cwd?: string | undefined;
@@ -290,22 +234,13 @@ export function registerWorkspaceControlTools(
       );
     }
     if (!input.workspaceID) throw new CommandError("invalid", "workspaceID is required");
-    if (input.action === "pause") {
-      return lifecycle.pause(call.userID, { workspaceID: input.workspaceID, requestID });
-    }
-    return handleWriterHandoff(
-      call.userID,
-      input.action,
-      input.workspaceID,
-      requestID,
-      input.epoch,
-    );
+    return lifecycle.pause(call.userID, { workspaceID: input.workspaceID, requestID });
   };
 
-  // 10. workspace (list | open | start | pause | resume | takeOver | release | ssh | exec | execRead | execCancel)
+  // 10. workspace (list | open | start | pause | resume | ssh | exec | execRead | execCancel)
   tool(
     "workspace",
-    "Manage Substrate Workspaces (list, open, start/resume, pause, takeOver/release Ticket writer, get native OpenSSH coordinates, or run/read/cancel bounded headless commands).",
+    "Manage Substrate Workspaces (list, open, start/resume, pause, get native OpenSSH coordinates, or run/read/cancel bounded headless commands).",
     z.strictObject({
       action: z.enum([
         "list",
@@ -313,8 +248,6 @@ export function registerWorkspaceControlTools(
         "start",
         "pause",
         "resume",
-        "takeOver",
-        "release",
         "ssh",
         "exec",
         "execRead",
@@ -324,7 +257,6 @@ export function registerWorkspaceControlTools(
       changeID: z.uuid().optional(),
       workspaceID: z.uuid().optional(),
       requestID: z.uuid().optional(),
-      epoch: z.number().int().positive().max(Number.MAX_SAFE_INTEGER).optional(),
       commandID: z.uuid().optional(),
       command: z.string().min(1).max(8_000).optional(),
       cwd: z.string().max(1_024).optional(),
@@ -347,10 +279,126 @@ export function registerWorkspaceControlTools(
     },
   );
 
+  const formatPullRequest = (
+    pullRequest: { number?: number | null; url?: string | null } | null,
+  ) =>
+    pullRequest && (pullRequest.number != null || pullRequest.url != null)
+      ? { number: pullRequest.number ?? null, url: pullRequest.url ?? null }
+      : null;
+
   // 11. delivery (status | submit)
+  async function readChangeStatus(changeID: string, userID: string) {
+    const db = drizzleTransaction(database.client);
+    const [row] = await db
+      .select({
+        id: change.id,
+        projectId: change.projectId,
+        ticketId: change.ticketId,
+        state: change.state,
+        branchName: change.branchName,
+        baseSha: change.baseSha,
+        headSha: change.headSha,
+        integrationBaseSha: change.integrationBaseSha,
+        commitError: change.commitError,
+        commitSource: query<string | null>`${change.meta}->>'commitSource'`,
+        createdAt: change.createdAt,
+        deliveryApprovals: change.deliveryApprovals,
+        pullRequest: query<{
+          number?: number | null;
+          url?: string | null;
+        } | null>`${change.meta}->'pullRequest'`,
+      })
+      .from(change)
+      .where(eq(change.id, changeID))
+      .limit(1);
+    if (!row) throw new CommandError("not-found", "Change not found");
+    await database.client.begin((sql) => projectAccessIn(sql, userID, row.projectId));
+
+    const [verifications, reviews, openThreads] = await Promise.all([
+      db
+        .select({
+          verificationID: verification.id,
+          commitSha: verification.commitSha,
+          state: verification.state,
+          summary: verification.summary,
+          completedAt: verification.completedAt,
+        })
+        .from(verification)
+        .where(eq(verification.changeId, row.id))
+        .orderBy(desc(verification.createdAt))
+        .limit(3),
+      db
+        .select({
+          reviewID: candidateReview.id,
+          commitSha: candidateReview.commitSha,
+          state: candidateReview.state,
+          result: candidateReview.result,
+          completedAt: candidateReview.completedAt,
+        })
+        .from(candidateReview)
+        .where(eq(candidateReview.changeId, row.id))
+        .orderBy(desc(candidateReview.createdAt))
+        .limit(3),
+      db
+        .select({
+          id: reviewFeedback.id,
+          annotation: reviewFeedback.annotation,
+          state: reviewFeedback.state,
+          createdAt: reviewFeedback.createdAt,
+        })
+        .from(reviewFeedback)
+        .where(and(eq(reviewFeedback.changeId, row.id), ne(reviewFeedback.state, "resolved")))
+        .orderBy(desc(reviewFeedback.createdAt))
+        .limit(20),
+    ]);
+
+    const {
+      deliveryApprovals,
+      pullRequest,
+      commitSource,
+      headSha,
+      integrationBaseSha,
+      commitError,
+      ...changeRow
+    } = row;
+    const latestCommit = headSha
+      ? {
+          id: row.id,
+          source: commitSource ?? "agent",
+          state: commitError ? "failed" : "succeeded",
+          commitSha: headSha,
+        }
+      : null;
+    const approvals = [...deliveryApprovals]
+      .sort((a, b) => Date.parse(b.approvedAt) - Date.parse(a.approvedAt))
+      .slice(0, 5)
+      .map((a) => ({ id: a.id, commitSha: a.commitSha, approvedAt: iso(a.approvedAt) }));
+    const latestVerification = verifications[0];
+    const latestReview = reviews[0];
+
+    return {
+      change: {
+        ...changeRow,
+        headSha,
+        integrationBaseSha,
+        commitError,
+        createdAt: iso(changeRow.createdAt),
+      },
+      latestCommit,
+      verification: latestVerification
+        ? { ...latestVerification, completedAt: iso(latestVerification.completedAt) }
+        : null,
+      review: latestReview ? { ...latestReview, completedAt: iso(latestReview.completedAt) } : null,
+      openReviewThreads: openThreads.map((t) => ({ ...t, createdAt: iso(t.createdAt) })),
+      deliveryApprovals: approvals,
+      recentCommits: latestCommit ? [latestCommit] : [],
+      pullRequest: formatPullRequest(pullRequest),
+    };
+  }
+
   tool(
     "delivery",
-    "Inspect exact-commit Verification, Review findings, Ticket writer epoch, and Delivery approvals for a Change, or submit a saved Workspace checkout.",
+    "Inspect exact-commit Verification, Review findings, and Delivery approvals for a Change, or submit a saved Workspace checkout.",
     z.strictObject({
       action: z.enum(["status", "submit"]),
       changeID: z.uuid().optional(),
@@ -391,107 +439,7 @@ export function registerWorkspaceControlTools(
       }
 
       if (!input.changeID) throw new CommandError("invalid", "changeID is required for status");
-      const db = drizzleTransaction(database.client);
-      const [row] = await db
-        .select({
-          id: change.id,
-          projectId: change.projectId,
-          ticketId: change.ticketId,
-          state: change.state,
-          branchName: change.branchName,
-          baseSha: change.baseSha,
-          createdAt: change.createdAt,
-        })
-        .from(change)
-        .where(eq(change.id, input.changeID))
-        .limit(1);
-      if (!row) throw new CommandError("not-found", "Change not found");
-      const authority = await database.client.begin((sql) =>
-        projectAccessIn(sql, call.userID, row.projectId),
-      );
-
-      const [verifications, reviews, openThreads, approvals, commits, prOps, writer] =
-        await Promise.all([
-          db
-            .select({
-              verificationID: verification.id,
-              commitSha: verification.commitSha,
-              state: verification.state,
-              summary: verification.summary,
-              completedAt: verification.completedAt,
-            })
-            .from(verification)
-            .where(eq(verification.changeId, row.id))
-            .orderBy(desc(verification.createdAt))
-            .limit(3),
-          db
-            .select({
-              reviewID: candidateReview.id,
-              commitSha: candidateReview.commitSha,
-              state: candidateReview.state,
-              result: candidateReview.result,
-              completedAt: candidateReview.completedAt,
-            })
-            .from(candidateReview)
-            .where(eq(candidateReview.changeId, row.id))
-            .orderBy(desc(candidateReview.createdAt))
-            .limit(3),
-          db
-            .select({
-              id: reviewFeedback.id,
-              annotation: reviewFeedback.annotation,
-              state: reviewFeedback.state,
-              createdAt: reviewFeedback.createdAt,
-            })
-            .from(reviewFeedback)
-            .where(and(eq(reviewFeedback.changeId, row.id), ne(reviewFeedback.state, "resolved")))
-            .orderBy(desc(reviewFeedback.createdAt))
-            .limit(20),
-          db
-            .select({
-              id: deliveryApproval.id,
-              commitSha: deliveryApproval.commitSha,
-              approvedAt: deliveryApproval.approvedAt,
-            })
-            .from(deliveryApproval)
-            .where(eq(deliveryApproval.changeId, row.id))
-            .orderBy(desc(deliveryApproval.approvedAt))
-            .limit(5),
-          db
-            .select({
-              id: changeCommitOperation.id,
-              source: changeCommitOperation.source,
-              state: changeCommitOperation.state,
-              commitSha: changeCommitOperation.commitSha,
-            })
-            .from(changeCommitOperation)
-            .where(eq(changeCommitOperation.changeId, row.id))
-            .orderBy(desc(changeCommitOperation.createdAt))
-            .limit(5),
-          db
-            .select({ result: operation.result })
-            .from(operation)
-            .where(and(eq(operation.kind, "delivery.pull_request"), eq(operation.scopeId, row.id)))
-            .orderBy(desc(operation.updatedAt))
-            .limit(1),
-          authority.develop && services.writers
-            ? services.writers.view(row.id, call.userID)
-            : Promise.resolve(null),
-        ]);
-
-      return {
-        change: { ...row, createdAt: iso(row.createdAt) },
-        writer,
-        latestCommit: commits[0] ?? null,
-        verification: verifications[0]
-          ? { ...verifications[0], completedAt: iso(verifications[0].completedAt) }
-          : null,
-        review: reviews[0] ? { ...reviews[0], completedAt: iso(reviews[0].completedAt) } : null,
-        openReviewThreads: openThreads.map((t) => ({ ...t, createdAt: iso(t.createdAt) })),
-        deliveryApprovals: approvals.map((a) => ({ ...a, approvedAt: iso(a.approvedAt) })),
-        recentCommits: commits,
-        pullRequest: prOps[0]?.result ?? null,
-      };
+      return readChangeStatus(input.changeID, call.userID);
     },
   );
 }

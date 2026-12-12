@@ -1,12 +1,10 @@
-import { createHash } from "node:crypto";
 import { eq, sql } from "drizzle-orm";
 import { z } from "zod";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
-import { auditEvent, installationSetting } from "#db/schema";
+import { installationSetting } from "#db/schema";
 import { type UsageRate, usageRate } from "#domain/usage";
 import { CommandError } from "../../shared/command-error";
 import { requireSystemManagerIn } from "../access/authority";
-import { lockUsageIn } from "./policy";
 
 const cost = z.number().finite().nonnegative().max(1_000_000).optional();
 const prices = z.object({ input: cost, output: cost, cache_read: cost, cache_write: cost });
@@ -188,34 +186,13 @@ export function createContractRates(database: ReturnType<typeof createDatabase>)
           userID,
           "Contract prices require System management",
         );
-        await lockUsageIn(transaction);
         const db = drizzleTransaction(transaction);
-        const scope = `rate:${input.provider}:${input.model}`;
-        const dedupeKey = `usage.policy_command:${input.commandID}`;
-        // A canonical schema-parsed input makes JSONB key ordering irrelevant on replay.
-        const digest = (value: unknown) =>
-          createHash("sha256")
-            .update(JSON.stringify(contractRateCommand.parse(value)))
-            .digest("hex");
-        const [old] = await db
-          .select({
-            scope: auditEvent.scopeId,
-            actorId: auditEvent.actorId,
-            input: sql`${auditEvent.payload}->'input'`,
-            result: sql`${auditEvent.payload}->'result'`,
-          })
-          .from(auditEvent)
-          .where(eq(auditEvent.dedupeKey, dedupeKey));
-        if (old) {
-          if (old.actorId !== userID || old.scope !== scope || digest(old.input) !== digest(input))
-            throw new CommandError("conflict", "Contract price command changed input");
-          return old.result;
-        }
         const key = rateOverrideKey(input.provider, input.model);
         const [current] = await db
           .select({ payload: installationSetting.payload })
           .from(installationSetting)
-          .where(eq(installationSetting.key, key));
+          .where(eq(installationSetting.key, key))
+          .for("update");
         const currentVersion = current ? Number(current.payload["version"] ?? 0) : 0;
         if (currentVersion !== input.version)
           throw new CommandError("conflict", "Contract prices changed; reload before saving");
@@ -251,21 +228,6 @@ export function createContractRates(database: ReturnType<typeof createDatabase>)
               updatedAt: sql`now()`,
             },
           });
-        await db.insert(auditEvent).values({
-          id: input.commandID,
-          kind: "usage.policy_command",
-          scopeType: "execution_policy",
-          scopeId: scope,
-          actorId: userID,
-          dedupeKey,
-          payload: {
-            commandId: input.commandID,
-            scope,
-            actorId: userID,
-            input,
-            result,
-          },
-        });
         return result;
       });
     },

@@ -8,6 +8,7 @@ import type {
   NonTicketConversationSpace,
   PlanningIntent,
   ProjectAgentProgress,
+  ResponseLocale,
   StudioFocus,
 } from "#domain/conversation";
 import type { createMCPConnections } from "../../integrations/mcp/api";
@@ -510,6 +511,7 @@ export function createProjectAgentController(
       contextID?: string,
       space?: NonTicketConversationSpace,
       studioFocus?: StudioFocus,
+      locale?: ResponseLocale,
     ) {
       const sourceCommit = await resolveMessageSourceCommit(
         projectID,
@@ -531,6 +533,7 @@ export function createProjectAgentController(
         ...(intent ? { intent } : {}),
         ...(sourceCommit ? { sourceCommit } : {}),
         ...(contextID ? { contextId: contextID } : {}),
+        ...(locale ? { locale } : {}),
       });
       observer?.admitted(turn.id);
       await respond(turn, observer);
@@ -550,6 +553,7 @@ export function createProjectAgentController(
       commandID: string,
       contextID?: string,
       space?: NonTicketConversationSpace,
+      locale?: ResponseLocale,
     ) {
       const { turn } = await admitProjectTurn(admissionDeps, {
         kind: "project-answer",
@@ -561,6 +565,7 @@ export function createProjectAgentController(
         answer,
         ...(space ? { space } : {}),
         ...(contextID ? { contextId: contextID } : {}),
+        ...(locale ? { locale } : {}),
       });
       await respond(turn);
       if (!turn.command.conversationId) throw new Error("Project conversation required");

@@ -2,7 +2,6 @@ import { expect, test } from "bun:test";
 import { createChangeAdmission } from "../../apps/kabiro/src/agents/agent/change-admission";
 import { createOpenCodeClient } from "../../apps/kabiro/src/agents/agent/opencode-adapter";
 import { createAgentTurnStore } from "../../apps/kabiro/src/agents/agent/turn-store";
-import { createChangeWriterController } from "../../apps/kabiro/src/coding/writer/writer-controller";
 import { createRecordedOpenCodeUsage } from "../../apps/kabiro/src/platform/usage/record-opencode";
 import { disableStarterSkillsIn } from "../fixtures/change-agent-turns";
 import { nativeRuntimeFixture } from "../fixtures/native-runtime";
@@ -23,7 +22,7 @@ test.each([
       const sessionID = `ses_owned_usage_${f.changeID.replaceAll("-", "")}`;
       await database.client.begin(async (sql) => {
         await sql`UPDATE kabiro.runtime_attempt SET state='ready' WHERE id=${f.attemptID}`;
-        await sql`UPDATE kabiro.change SET state='active',writer_state='unassigned',writer_user_id=NULL,writer_epoch=writer_epoch+1,session_runtime_attempt_id=${f.attemptID},opencode_session_id=${sessionID},session_state='committed',session_created_by=${f.userID},session_updated_at=now(),meta=meta || jsonb_build_object('sessionNativeSessionConfirmedAt', now()::text, 'sessionCreatedAt', now()::text) WHERE id=${f.changeID}`;
+        await sql`UPDATE kabiro.change SET state='active',session_runtime_attempt_id=${f.attemptID},opencode_session_id=${sessionID},session_state='committed',session_created_by=${f.userID},session_updated_at=now(),meta=meta || jsonb_build_object('sessionNativeSessionConfirmedAt', now()::text, 'sessionCreatedAt', now()::text) WHERE id=${f.changeID}`;
         await disableStarterSkillsIn(sql, f.userID, f.projectID, database);
       });
       const admitted = await createChangeAdmission(database, "kabiro-coding-model").admit(
@@ -34,14 +33,6 @@ test.each([
       const store = createAgentTurnStore(database);
       const turn = await store.claimPending(admitted.turn.id);
       if (!turn?.ownerToken) throw Error("Owned cleanup turn missing");
-      const writers = createChangeWriterController({
-        database,
-        runtime,
-        agentUsername: "owned-control",
-        stopAgent: async () => {},
-        protect: async () => {},
-      });
-      await writers.prepareAgent(f.changeID, turn.id);
       expect(await store.beginDispatch(turn.id, turn.ownerToken)).not.toBeNull();
       await database.client`UPDATE kabiro.agent_turn SET coding_runtime_attempt_id=${f.attemptID},coding_session_id=${sessionID} WHERE id=${turn.id}`;
 

@@ -17,9 +17,13 @@ afterAll(async () => {
 async function expectNoWrites(database: Db) {
   for (const table of ["project", "project_membership", "runtime_attempt"])
     expect(await database.client.unsafe(`SELECT * FROM kabiro.${table}`)).toHaveLength(0);
-  expect(
-    await database.client`SELECT * FROM kabiro.operation WHERE scope_type NOT IN ('installation', 'user')`,
-  ).toHaveLength(0);
+}
+
+async function createAdminUser(database: Db, name = "Owned registration manager") {
+  const userID = uid();
+  await database.client`INSERT INTO auth."user"(id,name,email) VALUES(${userID},${name},${`${userID}@registration.invalid`})`;
+  await database.client`UPDATE kabiro.account_access SET administrator_since=COALESCE(administrator_since,now()) WHERE user_id=${userID}`;
+  return userID;
 }
 
 async function withRegDb<T>(
@@ -36,15 +40,13 @@ async function withRegDb<T>(
   process.env["DATABASE_URL"] = owned.url;
   let database: Db;
   try {
-    database = createDatabase(4);
+    database = createDatabase(6);
   } finally {
     if (previous === undefined) delete process.env["DATABASE_URL"];
     else process.env["DATABASE_URL"] = previous;
   }
-  const userID = uid();
   try {
-    await database.client`INSERT INTO auth."user"(id,name,email) VALUES(${userID},'Owned registration manager',${`${userID}@registration.invalid`})`;
-    await database.client`UPDATE kabiro.account_access SET administrator_since=COALESCE(administrator_since,now()) WHERE user_id=${userID}`;
+    const userID = await createAdminUser(database);
     return await run({
       database,
       userID,
@@ -180,7 +182,7 @@ test.each(["mismatched", "unavailable"] as const)(
 );
 
 test.each(["manager", "account"] as const)(
-  "registration releases policy locks during Forge lookup and rechecks %s revocation before writes",
+  "registration releases account row locks during Forge lookup and rechecks %s revocation before writes",
   async (revocation) => {
     await withRegDb(async ({ database, userID, makeService }) => {
       const entered = Promise.withResolvers<void>(),
@@ -217,10 +219,10 @@ test.each(["manager", "account"] as const)(
         ).toBe(true);
         await database.client.begin(async (sql) => {
           await sql`SET LOCAL lock_timeout = '2s'`;
-          const [lock] = await sql<
-            { acquired: boolean }[]
-          >`SELECT pg_try_advisory_xact_lock(hashtextextended('kabiro-account-policy',0)) AS acquired`;
-          expect(lock?.acquired).toBe(true);
+          const [locked] = await sql<
+            { user_id: string }[]
+          >`SELECT user_id FROM kabiro.account_access WHERE user_id=${userID} FOR UPDATE NOWAIT`;
+          expect(locked?.user_id).toBe(userID);
           if (revocation === "manager")
             await sql`UPDATE kabiro.account_access SET administrator_since=NULL WHERE user_id=${userID}`;
           else
@@ -247,27 +249,39 @@ test.each(["manager", "account"] as const)(
 );
 
 test.each(["manager", "account", "directory"] as const)(
-  "registration rechecks %s revocation after an observed PostgreSQL policy-lock wait",
+  "registration rechecks %s revocation after an observed PostgreSQL account row-lock wait without blocking unrelated users",
   async (revocation) => {
     await withRegDb(async ({ database, userID, makeService }) => {
-      let registered = 0,
-        reads = 0;
+      const otherUserID = await createAdminUser(database, "Unrelated registration manager");
+      const actorSlug = `owned-${userID}`;
+      const otherSlug = `unrelated-${otherUserID}`;
+      let actorRegistered = 0,
+        actorReads = 0,
+        otherRegistered = 0,
+        otherReads = 0;
       const entered = Promise.withResolvers<void>(),
         finished = Promise.withResolvers<void>();
       let registration: Promise<unknown> | undefined;
       let blocker: Promise<unknown> | undefined;
+      let blockerPid = 0;
       try {
         const service = makeService({
-          readDefaultBranch: async () => {
-            reads++;
+          readDefaultBranch: async (repo) => {
+            if (repo.name === actorSlug) actorReads++;
+            else if (repo.name === otherSlug) otherReads++;
             return "main";
           },
-          onRegistered: async () => {
-            registered++;
+          onRegistered: async (_projectID, actorID) => {
+            if (actorID === userID) actorRegistered++;
+            else if (actorID === otherUserID) otherRegistered++;
           },
         });
         blocker = database.client.begin(async (sql) => {
-          await sql`SELECT pg_advisory_xact_lock(hashtextextended('kabiro-account-policy',0))`;
+          const [locked] = await sql<
+            { pid: number; user_id: string }[]
+          >`SELECT pg_backend_pid() AS pid, user_id FROM kabiro.account_access WHERE user_id=${userID} FOR UPDATE`;
+          blockerPid = locked?.pid ?? 0;
+          expect(locked?.user_id).toBe(userID);
           entered.resolve();
           await finished.promise;
           if (revocation === "manager")
@@ -280,9 +294,9 @@ test.each(["manager", "account", "directory"] as const)(
         await entered.promise;
         registration = service
           .register(userID, {
-            slug: `owned-${userID}`,
+            slug: actorSlug,
             name: "Revoked registration",
-            repositoryUrl: `https://forge.invalid/owned/owned-${userID}.git`,
+            repositoryUrl: `https://forge.invalid/owned/${actorSlug}.git`,
             defaultBranch: "main",
             actorTemplatePath: ".kabiro/actor-template.json",
           })
@@ -293,8 +307,14 @@ test.each(["manager", "account", "directory"] as const)(
         let waiting = false;
         for (let attempt = 0; attempt < 100; attempt++) {
           const [lock] = await database.client<{ waiting: boolean }[]>`
-            SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database()
-              AND wait_event_type='Lock' AND query LIKE '%kabiro-account-policy%') AS waiting`;
+            SELECT EXISTS(
+              SELECT 1 FROM pg_stat_activity
+              WHERE datname=current_database()
+                AND wait_event_type='Lock'
+                AND ${blockerPid}=ANY(pg_blocking_pids(pid))
+                AND query ILIKE '%account_access%'
+                AND query ILIKE '%for share%'
+            ) AS waiting`;
           if (lock?.waiting) {
             waiting = true;
             break;
@@ -302,6 +322,16 @@ test.each(["manager", "account", "directory"] as const)(
           await Bun.sleep(10);
         }
         expect(waiting).toBe(true);
+        const unrelatedProject = await service.register(otherUserID, {
+          slug: otherSlug,
+          name: "Unrelated registration",
+          repositoryUrl: `https://forge.invalid/owned/${otherSlug}.git`,
+          defaultBranch: "main",
+          actorTemplatePath: ".kabiro/actor-template.json",
+        });
+        expect(unrelatedProject.slug).toBe(otherSlug);
+        expect(otherReads).toBe(1);
+        expect(otherRegistered).toBe(1);
         finished.resolve();
         await blocker;
         expect(await registration).toMatchObject({
@@ -311,9 +341,15 @@ test.each(["manager", "account", "directory"] as const)(
               ? "System Manager access required"
               : "Account access is disabled",
         });
-        expect(registered).toBe(0);
-        expect(reads).toBe(0);
-        await expectNoWrites(database);
+        expect(actorRegistered).toBe(0);
+        expect(actorReads).toBe(0);
+        expect(
+          await database.client`SELECT id FROM kabiro.project WHERE created_by=${userID}`,
+        ).toHaveLength(0);
+        expect(
+          await database.client`SELECT project_id FROM kabiro.project_membership WHERE user_id=${userID}`,
+        ).toHaveLength(0);
+        expect(await database.client`SELECT id FROM kabiro.runtime_attempt`).toHaveLength(0);
       } finally {
         finished.resolve();
         await Promise.allSettled([blocker, registration]);

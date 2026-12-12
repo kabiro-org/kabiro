@@ -7,24 +7,27 @@ import { ticketReference } from "../../planning/projects/contracts";
 import { formatPlural, t } from "../i18n/client";
 import { createChangeEffect } from "../realtime/reads";
 import { Button } from "../ui/button";
-import { Icon, type IconName } from "../ui/icon";
+import { Icon } from "../ui/icon";
 import { Input } from "../ui/input";
 import { navigatePopoverList, Popover, PopoverContent, PopoverTrigger } from "../ui/popover";
 import type { ChatTarget } from "./desktop-space-state";
 import { type AssistantPanelModel, isRunningProjectChange } from "./kabiro-view-models";
 import {
-  CodingSpaceTreeItem,
   type CodingSwitcherSessions,
+  type FlatCodingThreadEntry,
   matchesSwitcherText,
-  resolveCodingSpaceTreeRow,
+  resolveFlatCodingThreads,
   SpaceRowButton,
+  spaceIconFor,
   THREAD_META_CLASS,
   THREAD_ROW_CLASS,
 } from "./window-header";
 
 /**
- * Calm in-panel Thread & Needs-You Switcher built on `@ui-sdk/solid` `<Popover>`:
- * 1 Main Orchestrator + 2-level Studio/IDE Coding tree + automatic Ticket/Build Worker Threads.
+ * Linear, flat in-panel Thread Switcher:
+ * 1. Orchestrator anchor
+ * 2. Active & waiting (unified: ready to review, needs you, running builds & working coding sessions)
+ * 3. Threads (flat list of actually used Workspace sessions + recent Ticket threads)
  */
 export function OrchestratorThreadSwitcher(props: {
   model: AssistantPanelModel;
@@ -36,12 +39,8 @@ export function OrchestratorThreadSwitcher(props: {
 }) {
   let filterRef: HTMLInputElement | undefined;
   const [filterQuery, setFilterQuery] = createSignal("");
-  // Linear stable-order principle: snapshot row order when opened so live background
-  // sync never shifts items out from under the user's cursor while selecting.
+  // Stable-order snapshot when opened so background sync never shifts rows under the cursor.
   const [frozenTicketOrder, setFrozenTicketOrder] = createSignal<readonly string[]>([]);
-  const [expandedSpaces, setExpandedSpaces] = createSignal<
-    Partial<Record<PersonalCodingSpace, boolean>>
-  >({});
 
   const runningBuilds = createMemo(() => {
     const projectID = props.model.selectedProjectID();
@@ -75,26 +74,10 @@ export function OrchestratorThreadSwitcher(props: {
           !needsIDs.has(ticket.id),
       );
     const order = frozenTicketOrder();
-    if (order.length === 0) return list.slice(0, 12);
+    if (order.length === 0) return list;
     const rank = new Map(order.map((id, idx) => [id, idx]));
-    return [...list].sort((a, b) => (rank.get(a.id) ?? 999) - (rank.get(b.id) ?? 999)).slice(0, 12);
+    return [...list].sort((a, b) => (rank.get(a.id) ?? 999) - (rank.get(b.id) ?? 999));
   });
-
-  const hasMultiSessionSpace = createMemo(() => {
-    const coding = props.codingSessions;
-    if (!coding) return false;
-    return (
-      coding.sessionsFor("system").length >= 2 ||
-      coding.sessionsFor("agents").length >= 2 ||
-      coding.sessionsFor("ide").length >= 2
-    );
-  });
-
-  const showFilter = createMemo(
-    () =>
-      hasMultiSessionSpace() ||
-      props.model.needsYouItems().length + runningBuilds().length + allTicketThreads().length > 4,
-  );
 
   const normalizedFilter = () => filterQuery().trim().toLowerCase();
 
@@ -104,6 +87,52 @@ export function OrchestratorThreadSwitcher(props: {
       title,
       ticketID ? ticketReference(ticketID) : undefined,
     );
+
+  const flatCodingThreads = createMemo<FlatCodingThreadEntry[]>(() => {
+    if (!props.model.canDevelopProject()) return [];
+    const target = props.model.chatTarget();
+    const activeSpace: PersonalCodingSpace | undefined =
+      target.kind === "coding" ? target.space : undefined;
+    const coding = props.codingSessions;
+    const spaces: Array<{
+      space: PersonalCodingSpace;
+      label: string;
+      keywords: string;
+      sessions: ReturnType<CodingSwitcherSessions["sessionsFor"]>;
+    }> = [
+      {
+        space: "system",
+        label: t("desktop.system"),
+        keywords: `${t("desktop.paletteKeywordsSystem")} coding`,
+        sessions: coding?.sessionsFor("system") ?? [],
+      },
+      {
+        space: "agents",
+        label: t("desktop.agents"),
+        keywords: `${t("desktop.paletteKeywordsAgents")} coding`,
+        sessions: coding?.sessionsFor("agents") ?? [],
+      },
+      {
+        space: "ide",
+        label: t("desktop.ide"),
+        keywords: `${t("desktop.paletteKeywordsIde")} coding`,
+        sessions: coding?.sessionsFor("ide") ?? [],
+      },
+    ];
+    return resolveFlatCodingThreads({
+      spaces,
+      activeSpace,
+      activeSessionId: coding?.activeSessionId(),
+      query: normalizedFilter(),
+    });
+  });
+
+  const activeCodingThreads = createMemo(() =>
+    flatCodingThreads().filter((entry) => entry.state === "working"),
+  );
+  const idleCodingThreads = createMemo(() =>
+    flatCodingThreads().filter((entry) => entry.state !== "working"),
+  );
 
   const filteredReadyToReview = createMemo(() =>
     props.model
@@ -131,10 +160,20 @@ export function OrchestratorThreadSwitcher(props: {
     ),
   );
 
-  const ticketThreads = createMemo<Ticket[]>(() =>
-    allTicketThreads()
+  const ticketThreads = createMemo<Ticket[]>(() => {
+    const limit = normalizedFilter() ? 10 : 6;
+    return allTicketThreads()
       .filter((ticket) => matchesFilter(ticket.title, ticket.id))
-      .slice(0, 8),
+      .slice(0, limit);
+  });
+
+  const showFilter = createMemo(
+    () =>
+      flatCodingThreads().length +
+        props.model.needsYouItems().length +
+        runningBuilds().length +
+        allTicketThreads().length >
+      4,
   );
 
   createChangeEffect(
@@ -143,7 +182,6 @@ export function OrchestratorThreadSwitcher(props: {
       if (!isOpen) {
         setFilterQuery("");
         setFrozenTicketOrder([]);
-        setExpandedSpaces({});
         return;
       }
       setFrozenTicketOrder(allTicketThreads().map((ticket) => ticket.id));
@@ -188,7 +226,7 @@ export function OrchestratorThreadSwitcher(props: {
         align="start"
         sideOffset={4}
         initialFocus={showFilter() ? "input" : ".chat-thread-row"}
-        class="chat-thread-switcher flex w-[min(320px,calc(100vw-24px))] max-h-[min(65vh,420px)] flex-col gap-1 overflow-y-auto p-1.5 shadow-window normal-case tracking-normal [&_.chat-thread-meta>small:empty]:hidden"
+        class="chat-thread-switcher flex w-[min(340px,calc(100vw-24px))] max-h-[min(65vh,420px)] flex-col gap-1 overflow-y-auto p-1.5 shadow-window normal-case tracking-normal [&_.chat-thread-meta>small:empty]:hidden"
         aria-label={t("desktop.threadsAndNotificationsAria")}
         onKeyDown={handleSwitcherKeyDown}
       >
@@ -211,138 +249,17 @@ export function OrchestratorThreadSwitcher(props: {
         <OrchestratorThreadSections
           model={props.model}
           codingSessions={props.codingSessions}
-          expandedSpaces={expandedSpaces()}
-          onToggleSpaceExpanded={(space, next) =>
-            setExpandedSpaces((prev) => ({ ...prev, [space]: next }))
-          }
           normalizedFilter={normalizedFilter()}
           readyToReview={filteredReadyToReview()}
           needsYou={filteredNeedsYou()}
           runningBuilds={filteredRunning()}
+          activeCodingThreads={activeCodingThreads()}
+          idleCodingThreads={idleCodingThreads()}
           ticketThreads={ticketThreads()}
           onClose={() => props.onOpenChange(false)}
         />
       </PopoverContent>
     </Popover>
-  );
-}
-
-/**
- * Compact 1:1 Interactive Action Cards projected inside the Main Orchestrator stream:
- * - Surfaces active Needs-You items and live Running Builds with explicit thread refs (TCK-14).
- * - Automatically collapses resolved/handled items into calm 1-line receipts so the stream stays uncluttered.
- */
-export function OrchestratorActionCards(props: { model: AssistantPanelModel }) {
-  const [localReceipts, setLocalReceipts] = createSignal<CompletedReceipt[]>([]);
-  const knownActive = new Map<string, { ticketID?: string | undefined; title: string }>();
-  let trackedProjectID = props.model.selectedProjectID();
-
-  createChangeEffect(
-    () => [props.model.selectedProjectID(), props.model.needsYouItems()] as const,
-    ([projectID, items]) => {
-      if (projectID !== trackedProjectID) {
-        knownActive.clear();
-        trackedProjectID = projectID;
-      }
-      const currentIDs = new Set(items.map((item) => item.id));
-      for (const [id, previous] of knownActive.entries()) {
-        if (!currentIDs.has(id)) {
-          knownActive.delete(id);
-          const ref = previous.ticketID ? ticketReference(previous.ticketID) : undefined;
-          const label = ref ? `${ref} · ${previous.title}` : previous.title;
-          if (props.model.recordCompletedReceipt) {
-            props.model.recordCompletedReceipt({
-              id,
-              ticketId: previous.ticketID ?? null,
-              ref: ref ?? null,
-              label,
-            });
-          } else {
-            setLocalReceipts((existing) =>
-              [
-                {
-                  id,
-                  ticketID: previous.ticketID,
-                  ref,
-                  label,
-                },
-                ...existing.filter((entry) => entry.id !== id),
-              ].slice(0, 3),
-            );
-          }
-        }
-      }
-      for (const item of items) {
-        knownActive.set(item.id, {
-          ticketID: item.ticketId ?? undefined,
-          title: item.ticketTitle || item.title,
-        });
-      }
-    },
-  );
-
-  const receipts = createMemo<CompletedReceipt[]>(() => {
-    const persisted = props.model.completedReceipts?.();
-    if (persisted) {
-      return persisted.slice(0, 3).map((entry) => ({
-        id: entry.id,
-        ticketID: entry.ticketId ?? undefined,
-        ref: entry.ref ?? undefined,
-        label: entry.label,
-      }));
-    }
-    return localReceipts();
-  });
-
-  // Exclude any waiting Ticket that already has a persisted workerBroadcast message in the stream.
-  const persistedBroadcastTicketIDs = createMemo(() => {
-    const ids = new Set<string>();
-    for (const entry of props.model.conversation()?.entries ?? []) {
-      const broadcast = entry.payload?.["workerBroadcast"] as
-        | { ticketId?: unknown; gate?: unknown }
-        | undefined;
-      if (broadcast && typeof broadcast.ticketId === "string" && broadcast.gate !== "delivered") {
-        ids.add(broadcast.ticketId);
-      }
-    }
-    return ids;
-  });
-
-  const filteredItems = createMemo(() =>
-    props.model
-      .needsYouItems()
-      .filter((item) => !item.ticketId || !persistedBroadcastTicketIDs().has(item.ticketId)),
-  );
-  const visibleItems = createMemo(() => filteredItems().slice(0, 4));
-  const overflowCount = () => Math.max(0, filteredItems().length - 4);
-  const hasAnything = () => visibleItems().length > 0 || receipts().length > 0;
-
-  return (
-    <Show when={!props.model.assistantTicketID() && hasAnything()}>
-      <section
-        class="orchestrator-action-stream orchestrator-broadcast-stream flex flex-col items-start gap-1.5 mt-1.5 mb-1"
-        aria-label={t("desktop.threadUpdatesAria")}
-      >
-        <For each={visibleItems()} keyed={(item) => item.id}>
-          {(item) => <OrchestratorBroadcastCard item={item()} model={props.model} />}
-        </For>
-
-        <Show when={overflowCount() > 0}>
-          <p class="orchestrator-broadcast-overflow m-0 py-0 px-1 text-xs text-ink-faint">
-            {t("desktop.moreInOrchestratorMenu", { count: overflowCount() })}
-          </p>
-        </Show>
-
-        <For each={receipts()} keyed={(entry) => entry.id}>
-          {(receipt) => (
-            <OrchestratorReceiptPill
-              receipt={receipt()}
-              onOpenThread={(id) => props.model.openTicketThread(id)}
-            />
-          )}
-        </For>
-      </section>
-    </Show>
   );
 }
 
@@ -453,7 +370,7 @@ export function RunningTasksFooter(props: {
               class="chat-thread-dot is-running flex-none size-[7px] rounded-full bg-river-deep shadow-[0_0_0_3px_var(--color-river-soft)]"
               aria-hidden="true"
             />
-            <span class="running-tasks-label overflow-hidden text-ellipsis whitespace-nowrap">
+            <span class="running-tasks-label text-shimmer overflow-hidden text-ellipsis whitespace-nowrap">
               {label()}
             </span>
             <Show when={runningTasks().length > 1}>
@@ -494,7 +411,7 @@ export function RunningTasksFooter(props: {
                   <span class="running-tasks-title flex-auto min-w-0 truncate text-xs font-medium text-ink">
                     {task().title}
                   </span>
-                  <span class="running-tasks-status flex-none text-ink-faint text-[11px]">
+                  <span class="running-tasks-status text-shimmer flex-none text-[11px]">
                     {task().summary}
                   </span>
                 </Button>
@@ -507,32 +424,15 @@ export function RunningTasksFooter(props: {
   );
 }
 
-interface CompletedReceipt {
-  readonly id: string;
-  readonly ticketID?: string | undefined;
-  readonly ref?: string | undefined;
-  readonly label: string;
-}
-
-function naturalInboxBroadcastCopy(item: InboxItem, title: string): string {
-  const ref = item.ticketId ? ` (${ticketReference(item.ticketId)})` : "";
-  if (item.target === "review") {
-    return t("desktop.broadcastReview", { title, ref });
-  }
-  if (item.target === "coding") {
-    return t("desktop.broadcastCoding", { title, ref });
-  }
-  if (item.target === "conversation") {
-    return t("desktop.broadcastConversation", { title, ref });
-  }
-  return t("desktop.broadcastDefault", { title, ref });
-}
-
 function inboxKindTag(item: InboxItem): string {
   if (item.target === "review") return t("desktop.statusReadyForReview");
   if (item.target === "coding") return t("desktop.inboxKindBuildNeedsYou");
+  if (item.id.startsWith("question:")) return t("desktop.statusNeedsYourReply");
+  if (item.id.startsWith("requirement:")) return t("tickets.reviewProposalPill");
+  if (item.id.startsWith("design:")) return t("tickets.technicalNotes");
+  if (item.id.startsWith("turn:")) return t("desktop.statusNeedsAttention");
   if (item.target === "conversation") return t("desktop.statusNeedsYourReply");
-  return t("desktop.statusReadyForReview");
+  return t("desktop.statusNeedsAttention");
 }
 
 function buildStatusSummary(change: Change): string {
@@ -540,90 +440,6 @@ function buildStatusSummary(change: Change): string {
   if (change.state === "delivering") return t("desktop.deliveringChanges");
   if (change.buildTurnState === "queued") return t("desktop.queuedForCodingAgent");
   return t("desktop.codingAgentWorking");
-}
-
-function OrchestratorBroadcastCard(props: { item: InboxItem; model: AssistantPanelModel }) {
-  const ticketID = () => props.item.ticketId ?? undefined;
-  const title = () => props.item.ticketTitle || props.item.title;
-  const isReview = () => props.item.target === "review" || props.item.target === "ticket";
-  const ctaLabel = () => (isReview() ? t("desktop.ctaReview") : t("desktop.ctaReply"));
-  const openAction = () => {
-    const id = ticketID();
-    if (id && (props.item.target === "conversation" || props.item.target === "coding")) {
-      props.model.openTicketThread(id);
-      return;
-    }
-    void props.model.openInboxItem(props.item, false);
-  };
-  return (
-    <Button
-      class={`agent-message assistant orchestrator-broadcast-bubble relative min-w-0 shrink-0 grid gap-1 box-border w-fit max-w-[84%] self-start mt-2 first:mt-0 py-2.5 px-3.5 border rounded-[var(--radius-lg)_var(--radius-lg)_var(--radius-lg)_var(--radius-xs)] bg-card [background-image:var(--glass-sheen)] text-ink shadow-control text-left cursor-pointer transition-[border-color,background-color] duration-[var(--duration-fast)] ease-standard hover:border-line-accent hover:bg-chrome-hover animate-[window-in_var(--duration-fast)_var(--ease-enter)] motion-reduce:animate-none ${
-        isReview()
-          ? "is-ready border-[color-mix(in_srgb,var(--color-success)_28%,var(--line-subtle))]"
-          : "is-attention border-[color-mix(in_srgb,var(--color-warning)_28%,var(--line-subtle))]"
-      }`}
-      onClick={openAction}
-    >
-      <span class="orchestrator-broadcast-eyebrow flex items-center gap-1.5 min-w-0">
-        <span
-          class={`chat-thread-dot flex-none size-[7px] rounded-full ${
-            isReview() ? "is-ready bg-success" : "is-amber bg-warning"
-          }`}
-          aria-hidden="true"
-        />
-        <Show when={ticketID()}>
-          {(id) => (
-            <span class="orchestrator-broadcast-ref flex-none text-river-deep font-mono text-[11px] font-semibold leading-none">
-              {ticketReference(id())}
-            </span>
-          )}
-        </Show>
-        <span class="orchestrator-broadcast-state text-ink-faint font-sans text-[11px] font-medium leading-[1.2]">
-          {inboxKindTag(props.item)}
-        </span>
-      </span>
-      <span class="orchestrator-broadcast-body text-ink font-sans text-sm font-medium leading-[1.42] [overflow-wrap:anywhere]">
-        {naturalInboxBroadcastCopy(props.item, title())}
-      </span>
-      <span class="orchestrator-broadcast-cta text-river-deep font-sans text-xs font-semibold leading-[1.2]">
-        {ctaLabel()}
-      </span>
-    </Button>
-  );
-}
-
-function OrchestratorReceiptPill(props: {
-  receipt: CompletedReceipt;
-  onOpenThread: (ticketID: string) => void;
-}) {
-  return (
-    <div
-      class="orchestrator-action-receipt flex items-center gap-1.5 py-1 px-2.5 border border-line-subtle rounded-pill bg-glass-subtle text-xs text-ink-muted"
-      role="status"
-    >
-      <span
-        class="orchestrator-receipt-check inline-grid place-items-center text-success [&_svg]:size-[13px]"
-        aria-hidden="true"
-      >
-        <Icon name="check" />
-      </span>
-      <span class="orchestrator-receipt-label flex-auto overflow-hidden text-ellipsis whitespace-nowrap">
-        {props.receipt.label}
-      </span>
-      <Show when={props.receipt.ticketID}>
-        {(id) => (
-          <Button
-            variant="link"
-            size="xs"
-            class="orchestrator-receipt-link font-mono text-[11px] font-semibold leading-none"
-            onClick={() => props.onOpenThread(id())}
-          >
-            {t("desktop.ctaOpenThread")}
-          </Button>
-        )}
-      </Show>
-    </div>
-  );
 }
 
 interface RunningBuildThread {
@@ -654,6 +470,7 @@ function ThreadRowButton(props: {
   refCode?: string | undefined;
   title: string;
   subtitle?: string | undefined;
+  shimmerSubtitle?: boolean | undefined;
   onClick: () => void;
 }) {
   return (
@@ -673,33 +490,84 @@ function ThreadRowButton(props: {
           <Show when={props.refCode}>{(ref) => <span class={THREAD_REF_CLASS}>{ref()}</span>}</Show>
           <span>{props.title}</span>
         </strong>
-        <Show when={props.subtitle}>{(sub) => <small>{sub()}</small>}</Show>
+        <Show when={props.subtitle}>
+          {(sub) => (
+            <small class={props.shimmerSubtitle ? "text-shimmer!" : undefined}>{sub()}</small>
+          )}
+        </Show>
       </span>
+      <Show when={props.active}>
+        <span
+          class="chat-thread-check ms-auto flex-none text-river-deep [&_svg]:size-[14px]"
+          aria-hidden="true"
+        >
+          <Icon name="check" />
+        </span>
+      </Show>
     </Button>
+  );
+}
+
+function CodingSessionRow(props: { entry: FlatCodingThreadEntry; onSelect: () => void }) {
+  const subtitle = () => {
+    if (props.entry.state === "working") {
+      return `${props.entry.spaceLabel} · ${t("desktop.sessionStateWorking")}`;
+    }
+    if (props.entry.state === "failed") {
+      return `${props.entry.spaceLabel} · ${t("desktop.sessionStateFailed")}`;
+    }
+    return props.entry.title !== props.entry.spaceLabel ? props.entry.spaceLabel : undefined;
+  };
+  return (
+    <SpaceRowButton
+      icon={spaceIconFor(props.entry.space)}
+      iconClass={
+        props.entry.state === "working" || props.entry.active
+          ? "text-river-deep"
+          : props.entry.state === "failed"
+            ? "text-danger"
+            : "text-ink-muted"
+      }
+      active={props.entry.active}
+      title={props.entry.title}
+      subtitle={subtitle()}
+      trailing={
+        props.entry.state === "working" ? (
+          <span class="text-shimmer flex-none font-mono text-[10.5px] font-medium">
+            {t("desktop.sessionStateWorking")}
+          </span>
+        ) : undefined
+      }
+      onClick={props.onSelect}
+    />
   );
 }
 
 function OrchestratorThreadSections(props: {
   model: AssistantPanelModel;
   codingSessions?: CodingSwitcherSessions | undefined;
-  expandedSpaces: Partial<Record<PersonalCodingSpace, boolean>>;
-  onToggleSpaceExpanded: (space: PersonalCodingSpace, expanded: boolean) => void;
   normalizedFilter: string;
   readyToReview: readonly InboxItem[];
   needsYou: readonly InboxItem[];
   runningBuilds: readonly RunningBuildThread[];
+  activeCodingThreads: readonly FlatCodingThreadEntry[];
+  idleCodingThreads: readonly FlatCodingThreadEntry[];
   ticketThreads: readonly Ticket[];
   onClose: () => void;
 }) {
   const target = () => props.model.chatTarget();
-  const isCodingSpace = (space: PersonalCodingSpace) => {
-    const current = target();
-    return current.kind === "coding" && current.space === space;
-  };
-  const showIDEEntry = () => props.model.hasActiveIDE() || isCodingSpace("ide");
   const selectTarget = (next: ChatTarget) => {
     props.model.selectChatTarget(next);
     props.onClose();
+  };
+
+  const selectCodingEntry = (entry: FlatCodingThreadEntry) => {
+    if (entry.sessionId && props.codingSessions) {
+      props.codingSessions.onSelectSession(entry.space, entry.sessionId);
+      props.onClose();
+      return;
+    }
+    selectTarget({ kind: "coding", space: entry.space });
   };
 
   const showOrchestrator = () =>
@@ -710,54 +578,16 @@ function OrchestratorThreadSections(props: {
       t("desktop.paletteKeywordsAssistant"),
     );
 
-  const studioEntries = createMemo(() => {
-    if (!props.model.canDevelopProject()) return [];
-    const specs: Array<{
-      space: PersonalCodingSpace;
-      icon: IconName;
-      title: string;
-      keywords: string;
-    }> = [
-      {
-        space: "system",
-        icon: "system",
-        title: t("desktop.system"),
-        keywords: `${t("desktop.paletteKeywordsSystem")} coding`,
-      },
-      {
-        space: "agents",
-        icon: "agents",
-        title: t("desktop.agents"),
-        keywords: `${t("desktop.paletteKeywordsAgents")} coding`,
-      },
-      ...(showIDEEntry()
-        ? [
-            {
-              space: "ide" as const,
-              icon: "ide" as const,
-              title: t("desktop.ide"),
-              keywords: `${t("desktop.paletteKeywordsIde")} coding`,
-            },
-          ]
-        : []),
-    ];
-    return specs
-      .map((spec) => {
-        const active = isCodingSpace(spec.space);
-        const sessions = props.codingSessions?.sessionsFor(spec.space) ?? [];
-        const tree = resolveCodingSpaceTreeRow({
-          label: spec.title,
-          subtitle: "",
-          keywords: spec.keywords,
-          active,
-          sessions,
-          manualExpanded: props.expandedSpaces[spec.space],
-          query: props.normalizedFilter,
-        });
-        return { ...spec, active, tree };
-      })
-      .filter((entry) => entry.tree.visible);
-  });
+  const activeCount = () =>
+    props.readyToReview.length +
+    props.needsYou.length +
+    props.runningBuilds.length +
+    props.activeCodingThreads.length;
+
+  const hasRecentThreads = () =>
+    props.idleCodingThreads.length > 0 || props.ticketThreads.length > 0;
+
+  const hasAnyRows = () => showOrchestrator() || activeCount() > 0 || hasRecentThreads();
 
   return (
     <>
@@ -768,53 +598,12 @@ function OrchestratorThreadSections(props: {
           rowClass="is-main"
           active={target().kind === "orchestrator"}
           title={t("desktop.orchestrator")}
-          subtitle=""
           onClick={() => selectTarget({ kind: "orchestrator" })}
         />
       </Show>
 
-      <Show when={studioEntries().length > 0}>
-        <ThreadGroup label={t("desktop.groupStudioThreads")}>
-          <For each={studioEntries()} keyed={(entry) => entry.space}>
-            {(entry) => (
-              <CodingSpaceTreeItem
-                space={entry().space}
-                icon={entry().icon}
-                title={entry().title}
-                subtitle=""
-                active={entry().active}
-                tree={entry().tree}
-                activeSessionId={
-                  props.codingSessions?.activeSpace() === entry().space
-                    ? props.codingSessions?.activeSessionId()
-                    : undefined
-                }
-                canCreateSession={
-                  entry().space === "ide" && Boolean(props.codingSessions?.canCreateSession())
-                }
-                onSelectSpace={() => selectTarget({ kind: "coding", space: entry().space })}
-                onToggleExpand={() =>
-                  props.onToggleSpaceExpanded(entry().space, !entry().tree.expanded)
-                }
-                onNewSession={() => {
-                  props.codingSessions?.onNewSession(entry().space);
-                  props.onClose();
-                }}
-                onSelectSession={(sessionId) => {
-                  props.codingSessions?.onSelectSession(entry().space, sessionId);
-                  props.onClose();
-                }}
-              />
-            )}
-          </For>
-        </ThreadGroup>
-      </Show>
-
-      <Show when={props.readyToReview.length > 0}>
-        <ThreadGroup
-          label={t("desktop.groupReadyToReview", { count: props.readyToReview.length })}
-          labelClass="is-ready text-success"
-        >
+      <Show when={activeCount() > 0}>
+        <ThreadGroup label={t("desktop.groupActiveAndAttention", { count: activeCount() })}>
           <For each={props.readyToReview} keyed={(item) => item.id}>
             {(item) => (
               <div class="chat-thread-item-wrap flex items-center gap-1">
@@ -835,14 +624,7 @@ function OrchestratorThreadSections(props: {
               </div>
             )}
           </For>
-        </ThreadGroup>
-      </Show>
 
-      <Show when={props.needsYou.length > 0}>
-        <ThreadGroup
-          label={t("desktop.groupNeedsYou", { count: props.needsYou.length })}
-          labelClass="is-attention text-warning"
-        >
           <For each={props.needsYou} keyed={(item) => item.id}>
             {(item) => {
               const title = () => item().ticketTitle || item().title;
@@ -889,11 +671,7 @@ function OrchestratorThreadSections(props: {
               );
             }}
           </For>
-        </ThreadGroup>
-      </Show>
 
-      <Show when={props.runningBuilds.length > 0}>
-        <ThreadGroup label={t("desktop.groupWorking", { count: props.runningBuilds.length })}>
           <For each={props.runningBuilds} keyed={(entry) => entry.change.id}>
             {(entry) => (
               <ThreadRowButton
@@ -902,6 +680,7 @@ function OrchestratorThreadSections(props: {
                 refCode={ticketReference(entry().change.ticketId)}
                 title={entry().ticket?.title ?? t("desktop.activeBuild")}
                 subtitle={buildStatusSummary(entry().change)}
+                shimmerSubtitle
                 onClick={() => {
                   props.model.openTicketThread(entry().change.ticketId);
                   props.onClose();
@@ -909,11 +688,23 @@ function OrchestratorThreadSections(props: {
               />
             )}
           </For>
+
+          <For each={props.activeCodingThreads} keyed={(entry) => entry.id}>
+            {(entry) => (
+              <CodingSessionRow entry={entry()} onSelect={() => selectCodingEntry(entry())} />
+            )}
+          </For>
         </ThreadGroup>
       </Show>
 
-      <Show when={props.ticketThreads.length > 0}>
-        <ThreadGroup label={t("desktop.ticketThreads")}>
+      <Show when={hasRecentThreads()}>
+        <ThreadGroup label={t("desktop.groupRecentThreads")}>
+          <For each={props.idleCodingThreads} keyed={(entry) => entry.id}>
+            {(entry) => (
+              <CodingSessionRow entry={entry()} onSelect={() => selectCodingEntry(entry())} />
+            )}
+          </For>
+
           <For each={props.ticketThreads} keyed={(ticket) => ticket.id}>
             {(ticket) => (
               <ThreadRowButton
@@ -929,6 +720,12 @@ function OrchestratorThreadSections(props: {
             )}
           </For>
         </ThreadGroup>
+      </Show>
+
+      <Show when={!hasAnyRows() && props.normalizedFilter}>
+        <p class="m-0 px-2.5 py-3 text-center text-xs text-ink-muted">
+          {t("desktop.noThreadsMatching", { query: props.normalizedFilter })}
+        </p>
       </Show>
     </>
   );

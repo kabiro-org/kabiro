@@ -441,10 +441,7 @@ test("Pause shows pending immediately, keeps the original Attempt and resumes on
   expect(runtimePreparationCopy(context.value)).toContain("Pausing");
   await context.pause();
   expect(calls.filter((call) => call.path.endsWith("/pause"))).toHaveLength(1);
-  expect(calls.at(-1)).toMatchObject({
-    method: "POST",
-    body: { requestID: expect.any(String) },
-  });
+  expect(calls.at(-1)).toMatchObject({ method: "POST" });
   state = "paused";
   pending.resolve(Response.json({ id: runtime.attemptID, state }));
   await paused;
@@ -456,21 +453,21 @@ test("Pause shows pending immediately, keeps the original Attempt and resumes on
   expect(calls.filter((call) => call.path.endsWith("/ensure"))).toHaveLength(1);
 });
 
-test("a lost Pause reply retains its exact requestID and never becomes a new Start or Pause", async () => {
-  const requests: string[] = [];
+test("a failed Pause surfaces clear retry copy and allows observe/retry to recover", async () => {
+  let pauseCalls = 0;
   let lost = true;
-  let observationLost = false;
+  let state = "ready";
   const context = new KabiroRuntimeContext(
     () => base,
     async (input, init) => {
       if (String(input).endsWith("/pause")) {
-        requests.push(JSON.parse(String(init?.body)).requestID);
+        pauseCalls++;
         if (lost) throw new Error("Owned lost Pause response");
-        return Response.json({ state: "uncertain" });
+        state = "paused";
+        return Response.json({ id: runtime.attemptID, state });
       }
       expect(init?.method).not.toBe("POST");
-      if (observationLost) throw new Error("Owned lost compute observation");
-      return Response.json({ ...runtime, state: "ready", failure: null });
+      return Response.json({ ...runtime, state, failure: null });
     },
   );
   context.select(runtime.workspaceID);
@@ -478,28 +475,11 @@ test("a lost Pause reply retains its exact requestID and never becomes a new Sta
   await Bun.sleep(0);
   await context.pause();
   expect(context.value).toMatchObject({ ...runtime, state: "pause-uncertain" });
-  expect(context.value?.failure).toContain(requests[0]);
-  await context.prepare();
-  await context.observe();
-  await context.use();
-  observationLost = true;
-  await context.observe();
-  await context.prepare();
-  expect(requests).toHaveLength(1);
-  expect(context.value?.state).toBe("pause-uncertain");
-  expect(context.value?.attemptID).toBe(runtime.attemptID);
-  observationLost = false;
-  context.select(runtime.workspaceID);
-  context.setWritable(runtime.workspaceID, true);
-  await Bun.sleep(0);
-  await context.prepare();
-  expect(requests).toHaveLength(1);
-  expect(context.value?.state).toBe("pause-uncertain");
+  expect(context.value?.failure).toContain("Pause status could not be confirmed");
   lost = false;
   await context.pause();
-  expect(requests).toHaveLength(2);
-  expect(new Set(requests).size).toBe(1);
-  expect(context.value?.state).toBe("pause-uncertain");
+  expect(pauseCalls).toBe(2);
+  expect(context.value?.state).toBe("paused");
 });
 
 test("observers cannot pause and a delayed Pause cannot replace another selected Workspace", async () => {

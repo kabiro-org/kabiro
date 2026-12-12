@@ -97,6 +97,12 @@ export function runtimePreparationCopy(value: KabiroRuntimeState | undefined) {
   return "Environment stopped. Start it when you need a terminal or preview.";
 }
 
+const POLL_INITIAL_MS = 500;
+const POLL_MAX_MS = 5_000;
+const POLL_DEADLINE_MS = 300_000;
+const PAUSE_UNCONFIRMED_MESSAGE =
+  "Pause status could not be confirmed. Click Refresh or Retry Pause.";
+
 export class KabiroRuntimeContext {
   readonly #listeners = new Set<(state: KabiroRuntimeState | undefined) => void>();
   #value: KabiroRuntimeState | undefined;
@@ -106,8 +112,6 @@ export class KabiroRuntimeContext {
   #writable = false;
   #lastActivity = -Infinity;
   #preparationFailure: string | undefined;
-  #pauseRequestID: string | undefined;
-  #pauseFailure: string | undefined;
   constructor(
     private readonly href: () => string = () => window.location.href,
     private readonly fetcher: (
@@ -135,10 +139,6 @@ export class KabiroRuntimeContext {
     this.#writable = false;
     this.#lastActivity = -Infinity;
     this.#preparationFailure = undefined;
-    if (!sameWorkspace) {
-      this.#pauseRequestID = undefined;
-      this.#pauseFailure = undefined;
-    }
     if (!sameWorkspace || !this.#value || this.#value.state === "loading") {
       this.#set({ workspaceID, attemptID: null, state: "loading", failure: null });
     }
@@ -193,7 +193,6 @@ export class KabiroRuntimeContext {
     const current = this.#value;
     if (
       !current ||
-      this.#pauseRequestID ||
       preparingStates.has(current.state) ||
       ["ready", "unavailable", "cleanup-failed", "pause-uncertain"].includes(current.state)
     )
@@ -226,13 +225,10 @@ export class KabiroRuntimeContext {
       !["ready", "pause-uncertain"].includes(current.state)
     )
       return;
-    this.#pauseRequestID ??= crypto.randomUUID();
-    const requestID = this.#pauseRequestID;
     const selection = this.#selection;
     this.#cancel?.abort();
     this.#cancel = new AbortController();
     const signal = this.#cancel.signal;
-    this.#pauseFailure = undefined;
     this.#preparationFailure = undefined;
     this.#set({ ...current, state: "pausing", failure: null });
     try {
@@ -241,12 +237,10 @@ export class KabiroRuntimeContext {
         {
           method: "POST",
           credentials: "same-origin",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({ requestID }),
           signal,
         },
       );
-      const result: unknown = await response.json();
+      const result: unknown = await response.json().catch(() => null);
       if (
         !response.ok ||
         typeof result !== "object" ||
@@ -255,24 +249,24 @@ export class KabiroRuntimeContext {
         typeof result.state !== "string" ||
         result.state === "uncertain"
       )
-        throw new Error("Pause outcome is unconfirmed. Check Pause before taking another action.");
+        throw new Error(PAUSE_UNCONFIRMED_MESSAGE);
       if (signal.aborted || selection !== this.#selection) return;
-      this.#pauseRequestID = undefined;
       await this.#read(current.workspaceID, selection, signal);
     } catch {
       if (!signal.aborted && selection === this.#selection) {
-        this.#pauseFailure = `Pause outcome is unconfirmed. Check Pause to observe request ${requestID}; do not start a replacement.`;
         this.#set({
           ...current,
           state: "pause-uncertain",
-          failure: this.#pauseFailure,
+          failure: PAUSE_UNCONFIRMED_MESSAGE,
         });
       }
     }
   }
   async #read(workspaceID: string, selection: number, signal: AbortSignal) {
     try {
-      const deadline = Date.now() + 300_000;
+      const deadline = Date.now() + POLL_DEADLINE_MS;
+      let delayMS = POLL_INITIAL_MS;
+      let lastState = this.#value?.state;
       while (!signal.aborted && selection === this.#selection) {
         await this.#request(workspaceID, selection, signal);
         if (runtimeSettled(this.#value)) return;
@@ -280,22 +274,34 @@ export class KabiroRuntimeContext {
           throw new Error(
             "Compute status is not yet confirmed. Reopen this Workspace to check its progress.",
           );
-        await new Promise<void>((resolve, reject) => {
-          const abort = () => {
-            clearTimeout(timer);
-            reject(signal.reason);
-          };
-          const timer = setTimeout(() => {
-            signal.removeEventListener("abort", abort);
-            resolve();
-          }, 500);
-          signal.addEventListener("abort", abort, { once: true });
-          if (signal.aborted) abort();
-        });
+        const currentState = this.#value?.state;
+        if (currentState !== lastState) {
+          lastState = currentState;
+          delayMS = POLL_INITIAL_MS;
+        }
+        await this.#wait(delayMS, signal);
+        delayMS = Math.min(delayMS * 2, POLL_MAX_MS);
       }
     } catch (cause) {
       this.#fail(workspaceID, selection, signal, cause);
     }
+  }
+  #wait(ms: number, signal: AbortSignal) {
+    return new Promise<void>((resolve, reject) => {
+      if (signal.aborted) {
+        reject(signal.reason);
+        return;
+      }
+      const abort = () => {
+        clearTimeout(timer);
+        reject(signal.reason);
+      };
+      const timer = setTimeout(() => {
+        signal.removeEventListener("abort", abort);
+        resolve();
+      }, ms);
+      signal.addEventListener("abort", abort, { once: true });
+    });
   }
   async #request(workspaceID: string, selection: number, signal: AbortSignal, prepare = false) {
     const response = await this.fetcher(
@@ -333,10 +339,6 @@ export class KabiroRuntimeContext {
       throw new Error("Workspace compute context is invalid");
     if (!signal.aborted && selection === this.#selection) {
       const observed = value as KabiroRuntimeState;
-      if (observed.state === "paused") {
-        this.#pauseRequestID = undefined;
-        this.#pauseFailure = undefined;
-      }
       // A capacity-wait or unconfirmed /ensure rejection can leave the persisted
       // attempt in "starting" with failure=null. Keep surfacing the rejection
       // until the attempt reaches ready, reports its own failure, or moves on.
@@ -346,23 +348,20 @@ export class KabiroRuntimeContext {
         ["stopped", "paused", "create-intended", "starting", "resuming"].includes(observed.state);
       if (!keepPreparationFailure) this.#preparationFailure = undefined;
       this.#set(
-        this.#pauseFailure && observed.state === "ready"
-          ? { ...observed, state: "pause-uncertain", failure: this.#pauseFailure }
-          : keepPreparationFailure && this.#preparationFailure
-            ? { ...observed, state: "failed", failure: this.#preparationFailure }
-            : observed,
+        keepPreparationFailure && this.#preparationFailure
+          ? { ...observed, state: "failed", failure: this.#preparationFailure }
+          : observed,
       );
     }
   }
   #fail(workspaceID: string, selection: number, signal: AbortSignal, cause: unknown) {
     if (signal.aborted || selection !== this.#selection) return;
-    if (this.#pauseRequestID) {
-      this.#pauseFailure ??= `Pause outcome is unconfirmed. Check Pause to observe request ${this.#pauseRequestID}; do not start a replacement.`;
+    if (this.#value?.state === "pause-uncertain") {
       this.#set({
         workspaceID,
-        attemptID: this.#value?.attemptID ?? null,
+        attemptID: this.#value.attemptID,
         state: "pause-uncertain",
-        failure: this.#pauseFailure,
+        failure: PAUSE_UNCONFIRMED_MESSAGE,
       });
     } else
       this.#set({

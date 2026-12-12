@@ -1,7 +1,7 @@
-import { and, eq, sql as expression } from "drizzle-orm";
+import { eq, sql as expression } from "drizzle-orm";
 import type { z } from "zod";
 import type { createDatabase } from "#db/client";
-import { operation } from "#db/schema";
+import { project } from "#db/schema";
 import {
   type ProjectSetupView,
   type projectSetupCreate,
@@ -87,15 +87,11 @@ export function createSetupService(options: {
     async retryTask(userID: string, projectID: string, task: SetupTask) {
       await access.requireProject(userID, projectID);
       const [intent] = await options.database.db
-        .select({ kind: expression<string>`${operation.payload}->>'kind'` })
-        .from(operation)
-        .where(
-          and(
-            eq(operation.kind, "projects.repository_intent"),
-            eq(operation.scopeType, "project"),
-            eq(operation.idempotencyKey, `projects.repository_intent:${projectID}`),
-          ),
-        )
+        .select({
+          kind: expression<string | null>`${project.setupState}->'repositoryIntent'->>'kind'`,
+        })
+        .from(project)
+        .where(eq(project.id, projectID))
         .limit(1);
       await options.readiness.retry(projectID, userID, task, intent?.kind === "starter");
       return setupReadiness.parse(await options.readiness.status(projectID, userID));

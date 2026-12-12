@@ -1,12 +1,22 @@
 import { describe, expect, test } from "bun:test";
 import { createPublicKey, createVerify } from "node:crypto";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { z } from "zod";
 import type { DeployTargetView } from "#domain/deploy-targets";
-import { createKabiroDeployOidcIssuer } from "./oidc";
+import { createOpenBaoKV } from "../../platform/secrets/openbao";
+import {
+  createKabiroDeployOidcIssuer,
+  createOpenBaoDeployOidcKeyStore,
+  createOpenBaoDeployTargetSecrets,
+} from "./oidc";
 import { buildRunnerShellScript, shellQuote } from "./pulumi-output";
 import {
   buildLocalRunnerProcessEnv,
   buildRunnerEnvironment,
   createPulumiDeployRunner,
+  parseDeployRunnerNodeSelector,
   parsePulumiExecutionOutput,
   renderDeployRunnerPodResources,
   resolvePulumiStateBackend,
@@ -433,8 +443,60 @@ describe("Pulumi deploy runner", () => {
       secretConfigEntries: [{ key: "database_url", envVar: "KABIRO_TARGET_SECRET_DATABASE_URL" }],
       needsOidcProjection: false,
     });
-    const pod = manifest.manifests.find((m) => m["kind"] === "Pod") as {
+    const nsManifest = manifest.manifests.find((m) => m["kind"] === "Namespace") as {
+      metadata: { labels: Record<string, string> };
+    };
+    expect(nsManifest.metadata.labels["app.kubernetes.io/managed-by"]).toBeUndefined();
+    expect(nsManifest.metadata.labels["kabiro.dev/ephemeral-runner"]).toBe("pulumi");
+
+    const netpolIndex = manifest.manifests.findIndex((m) => m["kind"] === "NetworkPolicy");
+    const podIndex = manifest.manifests.findIndex((m) => m["kind"] === "Pod");
+    expect(netpolIndex).toBeGreaterThan(0);
+    expect(netpolIndex).toBeLessThan(podIndex);
+    const netpol = manifest.manifests[netpolIndex] as {
+      apiVersion: string;
       spec: {
+        policyTypes: string[];
+        ingress: unknown[];
+        egress: Array<{
+          ports?: Array<{ protocol: string; port: number }>;
+          to?: Array<{ ipBlock?: { cidr: string; except?: string[] } }>;
+        }>;
+      };
+    };
+    expect(netpol.apiVersion).toBe("networking.k8s.io/v1");
+    expect(netpol.spec.policyTypes).toEqual(["Ingress", "Egress"]);
+    expect(netpol.spec.ingress).toEqual([]);
+    expect(netpol.spec.egress[0]?.ports).toEqual([
+      { protocol: "UDP", port: 53 },
+      { protocol: "TCP", port: 53 },
+    ]);
+    expect(netpol.spec.egress[1]?.ports).toEqual([{ protocol: "TCP", port: 443 }]);
+    expect(netpol.spec.egress[1]?.to).toEqual([
+      {
+        ipBlock: {
+          cidr: "0.0.0.0/0",
+          except: [
+            "10.0.0.0/8",
+            "172.16.0.0/12",
+            "192.168.0.0/16",
+            "169.254.0.0/16",
+            "100.64.0.0/10",
+            "127.0.0.0/8",
+          ],
+        },
+      },
+      {
+        ipBlock: {
+          cidr: "::/0",
+          except: ["fc00::/7", "fe80::/10", "::1/128"],
+        },
+      },
+    ]);
+
+    const pod = manifest.manifests[podIndex] as {
+      spec: {
+        nodeSelector?: Record<string, string>;
         automountServiceAccountToken: boolean;
         securityContext: { runAsNonRoot: boolean };
         containers: Array<{
@@ -444,6 +506,7 @@ describe("Pulumi deploy runner", () => {
         }>;
       };
     };
+    expect(pod.spec.nodeSelector).toBeUndefined();
     expect(pod.spec.automountServiceAccountToken).toBe(false);
     expect(pod.spec.securityContext.runAsNonRoot).toBe(true);
     expect(pod.spec.containers[0]?.securityContext).toMatchObject({
@@ -553,6 +616,51 @@ describe("Pulumi deploy runner", () => {
         (c) => c.method === "DELETE" && c.path.startsWith("/api/v1/namespaces/kabiro-deploy-"),
       ),
     ).toBe(true);
+    const postPaths = calls.filter((c) => c.method === "POST").map((c) => c.path);
+    const netpolPostIdx = postPaths.findIndex(
+      (p) =>
+        p.startsWith("/apis/networking.k8s.io/v1/namespaces/kabiro-deploy-") &&
+        p.endsWith("/networkpolicies"),
+    );
+    const podPostIdx = postPaths.findIndex((p) => p.endsWith("/pods"));
+    expect(netpolPostIdx).toBeGreaterThan(0);
+    expect(netpolPostIdx).toBeLessThan(podPostIdx);
+
+    // Optional nodeSelector parsing & propagation
+    expect(parseDeployRunnerNodeSelector({})).toBeUndefined();
+    expect(
+      parseDeployRunnerNodeSelector({
+        KABIRO_DEPLOY_RUNNER_NODE_SELECTOR: "kabiro.dev/pool=runner,kubernetes.io/os=linux",
+      }),
+    ).toEqual({ "kabiro.dev/pool": "runner", "kubernetes.io/os": "linux" });
+    expect(
+      parseDeployRunnerNodeSelector({
+        KABIRO_DEPLOY_RUNNER_NODE_SELECTOR: '{"kabiro.dev/pool":"isolated-workers"}',
+      }),
+    ).toEqual({ "kabiro.dev/pool": "isolated-workers" });
+    const postedBodies: Array<{ path: string; body: unknown }> = [];
+    const selectorRunner = createPulumiDeployRunner({
+      runtimeSecret: "test-secret",
+      env: {
+        KABIRO_PULUMI_RUNNER_IMAGE: "pulumi/pulumi-nodejs:3",
+        KABIRO_DEPLOY_RUNNER_NODE_SELECTOR: "kabiro.dev/pool=deploy-workers",
+      },
+      k8sRequest: async (method, path, body) => {
+        if (method === "POST") postedBodies.push({ path, body });
+        return { status: 201, body: "{}" };
+      },
+    });
+    await selectorRunner.start?.(
+      makeDeployRequest({
+        mode: "plan",
+        promotionId: "77777777-7777-4777-8777-777777777777",
+        target,
+      }),
+    );
+    const postedPod = postedBodies.find((b) => b.path.endsWith("/pods"))?.body as
+      | { spec?: { nodeSelector?: Record<string, string> } }
+      | undefined;
+    expect(postedPod?.spec?.nodeSelector).toEqual({ "kabiro.dev/pool": "deploy-workers" });
 
     const vanished = createPulumiDeployRunner({
       runtimeSecret: "test-secret",
@@ -612,16 +720,28 @@ describe("Pulumi deploy runner", () => {
     });
 
     const storeMap = new Map<string, unknown>();
+    let putCount = 0;
+    let createCount = 0;
     const keyStore = {
       configured: true,
       read: async (k: string) => storeMap.get(k) as never,
-      create: async (k: string, v: unknown) => void storeMap.set(k, v),
+      put: async (k: string, v: unknown) => {
+        putCount += 1;
+        storeMap.set(k, v);
+      },
+      create: async (k: string, v: unknown) => {
+        createCount += 1;
+        storeMap.set(k, v);
+      },
     };
     const first = createKabiroDeployOidcIssuer({
       kabiroOrigin: "https://kabiro.example.com",
       keyStore,
     });
+    expect(() => first.jwksDocument()).toThrow(/not been initialized/i);
     await first.ensureInitialized();
+    expect(putCount).toBe(1);
+    expect(createCount).toBe(0);
     const firstKid = first.jwksDocument().keys[0]?.["kid"];
     expect(typeof firstKid).toBe("string");
     const restarted = createKabiroDeployOidcIssuer({
@@ -631,8 +751,146 @@ describe("Pulumi deploy runner", () => {
     await restarted.ensureInitialized();
     expect(restarted.jwksDocument().keys[0]?.["kid"]).toBe(firstKid);
     const rotated = await restarted.rotateKeys();
+    expect(putCount).toBe(2);
+    expect(createCount).toBe(0);
     expect(rotated.kid).not.toBe(firstKid);
     expect(restarted.jwksDocument().keys.map((k) => k["kid"])).toEqual([rotated.kid, firstKid]);
+
+    // When configured, OpenBao persistence failures must propagate (never silent ephemeral fallback)
+    const failingIssuer = createKabiroDeployOidcIssuer({
+      kabiroOrigin: "https://kabiro.example.com",
+      keyStore: {
+        configured: true,
+        read: async () => {
+          throw new Error("OpenBao connection refused");
+        },
+        put: async () => {
+          throw new Error("OpenBao write failed");
+        },
+      },
+    });
+    await expect(failingIssuer.ensureInitialized()).rejects.toThrow("OpenBao connection refused");
+    expect(() => failingIssuer.jwksDocument()).toThrow(/not been initialized/i);
+
+    const writeFailingIssuer = createKabiroDeployOidcIssuer({
+      kabiroOrigin: "https://kabiro.example.com",
+      keyStore: {
+        configured: true,
+        read: async () => undefined,
+        put: async () => {
+          throw new Error("OpenBao write denied");
+        },
+      },
+    });
+    await expect(writeFailingIssuer.ensureInitialized()).rejects.toThrow("OpenBao write denied");
+    expect(() => writeFailingIssuer.jwksDocument()).toThrow(/not been initialized/i);
+  });
+
+  test("OpenBao KV allowlists deploy-targets, deploy-oidc/signing-key, and agent-runtimes and supports put upsert without cas:0", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "kabiro-openbao-unit-"));
+    const tokenFile = join(dir, "token");
+    await writeFile(tokenFile, "scoped-test-token", { mode: 0o600 });
+    try {
+      const store = new Map<string, { version: number; data: unknown }>();
+      const seenBodies: Array<{ path: string; body: unknown }> = [];
+      const mockFetch = async (request: string | URL | Request, init?: RequestInit) => {
+        const url = new URL(request instanceof Request ? request.url : String(request));
+        const method = init?.method ?? "GET";
+        if (method === "GET") {
+          const entry = store.get(url.pathname);
+          return entry
+            ? Response.json({ data: { data: entry.data } })
+            : new Response(null, { status: 404 });
+        }
+        if (method === "POST") {
+          const parsed = JSON.parse(String(init?.body ?? "{}")) as {
+            options?: { cas?: number };
+            data: unknown;
+          };
+          seenBodies.push({ path: url.pathname, body: parsed });
+          const existing = store.get(url.pathname);
+          if (parsed.options?.cas === 0 && existing) {
+            return new Response(
+              JSON.stringify({ errors: ["check-and-set parameter did not match"] }),
+              {
+                status: 400,
+              },
+            );
+          }
+          store.set(url.pathname, { version: (existing?.version ?? 0) + 1, data: parsed.data });
+          return Response.json({ data: { version: (existing?.version ?? 0) + 1 } });
+        }
+        return new Response(null, { status: 405 });
+      };
+
+      const opts = {
+        address: "https://openbao.local:8200",
+        tokenFile,
+        fetch: mockFetch,
+      };
+      const kv = createOpenBaoKV(opts);
+      const schema = z.object({ v: z.string() });
+      const u1 = "11111111-1111-4111-8111-111111111111";
+      const u2 = "22222222-2222-4222-8222-222222222222";
+
+      for (const validKey of [
+        `deploy-targets/${u1}/${u2}`,
+        `agent-runtimes/${u1}/${u2}`,
+        "deploy-oidc/signing-key",
+      ]) {
+        await kv.put(validKey, { v: "v1" }, schema);
+        expect(await kv.read(validKey, schema)).toEqual({ v: "v1" });
+        // Overwriting via put succeeds without HTTP 400 cas:0 failure
+        await kv.put(validKey, { v: "v2" }, schema);
+        expect(await kv.read(validKey, schema)).toEqual({ v: "v2" });
+      }
+      expect(seenBodies.every((b) => !(b.body as { options?: unknown }).options)).toBe(true);
+
+      // create still enforces cas:0
+      await expect(kv.create("deploy-oidc/signing-key", { v: "v3" }, schema)).rejects.toThrow(
+        /unavailable/i,
+      );
+
+      // Invalid keys are rejected before any HTTP call
+      await expect(kv.read("deploy-oidc/other", schema)).rejects.toThrow(
+        "Invalid Kabiro secret identity",
+      );
+      await expect(kv.read("deploy-targets/not-a-uuid/foo", schema)).rejects.toThrow(
+        "Invalid Kabiro secret identity",
+      );
+
+      // Typed OIDC key store + issuer end-to-end persistence and rotation via OpenBao put
+      store.clear();
+      const oidcStore = createOpenBaoDeployOidcKeyStore(opts);
+      const issuer1 = createKabiroDeployOidcIssuer({
+        kabiroOrigin: "https://kabiro.example.com",
+        keyStore: oidcStore,
+      });
+      await issuer1.ensureInitialized();
+      const kid1 = issuer1.jwksDocument().keys[0]?.["kid"];
+      const rotated = await issuer1.rotateKeys();
+      expect(rotated.kid).not.toBe(kid1);
+      const issuer2 = createKabiroDeployOidcIssuer({
+        kabiroOrigin: "https://kabiro.example.com",
+        keyStore: createOpenBaoDeployOidcKeyStore(opts),
+      });
+      await issuer2.ensureInitialized();
+      expect(issuer2.jwksDocument().keys.map((k) => k["kid"])).toEqual([rotated.kid, kid1]);
+
+      // Typed deploy-target secrets store works via OpenBao
+      const targetSecrets = createOpenBaoDeployTargetSecrets(opts);
+      const targetKey = `deploy-targets/${u1}/${u2}`;
+      await targetSecrets.create(targetKey, {
+        providerToken: "tok-123",
+        runtimeSecrets: [{ name: "DB_PASS", value: "sec-456" }],
+      });
+      expect(await targetSecrets.read(targetKey)).toEqual({
+        providerToken: "tok-123",
+        runtimeSecrets: [{ name: "DB_PASS", value: "sec-456" }],
+      });
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 
   test("shellQuote, buildRunnerShellScript POSIX-quoting, and buildLocalRunnerProcessEnv secret stripping", () => {

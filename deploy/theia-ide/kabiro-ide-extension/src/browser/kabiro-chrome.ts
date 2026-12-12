@@ -126,6 +126,12 @@ export class KabiroChromeContribution implements FrontendApplicationContribution
     private readonly consoleContribution: KabiroRuntimeContribution,
   ) {}
 
+  onStart(): void {
+    // Bind parent theme/logs message listener early so messages posted right after kabiro:ide-ready
+    // are never dropped while layout initialization finishes.
+    this.#bindParentMessages(window.parent !== window);
+  }
+
   onDidInitializeLayout(): void {
     const editorSubscription = this.editors.onCurrentEditorChanged(() => {
       if (this.editors.currentEditor?.editor.uri.scheme === workspaceScheme)
@@ -163,15 +169,29 @@ export class KabiroChromeContribution implements FrontendApplicationContribution
     const initialSync = parseKabiroThemeQuery(window.location.search);
     this.#desiredThemeMode = initialSync.mode;
     applyKabiroThemeSurface(document, initialSync, embedded);
-    this.themes.setCurrentTheme(kabiroThemeIDForMode(initialSync.mode), false);
+    const applyDesiredTheme = () => {
+      const expectedID = kabiroThemeIDForMode(this.#desiredThemeMode);
+      try {
+        window.localStorage.setItem(ThemeService.STORAGE_KEY, expectedID);
+      } catch {
+        /* Storage may be unavailable in restricted iframe contexts. */
+      }
+      if (this.themes.getCurrentTheme()?.id !== expectedID) {
+        this.themes.setCurrentTheme(expectedID, false);
+      }
+    };
+    applyDesiredTheme();
+    void this.themes.initialized.then(applyDesiredTheme);
     this.#themeSubscription = this.themes.onDidColorThemeChange((event) => {
       const expectedID = kabiroThemeIDForMode(this.#desiredThemeMode);
       if (event.newTheme.id !== expectedID) {
-        this.themes.setCurrentTheme(expectedID, false);
+        // Defer re-assertion out of the synchronous themeChange emitter so all
+        // listeners (including MonacoThemingService.updateBodyUiTheme) receive
+        // Kabiro's desired theme as the final state instead of the reverted theme.
+        queueMicrotask(applyDesiredTheme);
       }
     });
 
-    this.#bindParentMessages(embedded);
     this.#bindKeyboardShortcuts();
 
     this.shell.rightPanelHandler.container.hide();
@@ -268,7 +288,13 @@ export class KabiroChromeContribution implements FrontendApplicationContribution
   #applyThemeSync(sync: KabiroThemeSync, embedded: boolean): void {
     this.#desiredThemeMode = sync.mode;
     applyKabiroThemeSurface(document, sync, embedded);
-    this.themes.setCurrentTheme(kabiroThemeIDForMode(sync.mode), false);
+    const expectedID = kabiroThemeIDForMode(sync.mode);
+    try {
+      window.localStorage.setItem(ThemeService.STORAGE_KEY, expectedID);
+    } catch {
+      /* Storage may be unavailable in restricted iframe contexts. */
+    }
+    this.themes.setCurrentTheme(expectedID, false);
   }
 
   #bindKeyboardShortcuts(): void {

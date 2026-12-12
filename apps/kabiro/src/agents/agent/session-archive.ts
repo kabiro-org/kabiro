@@ -18,12 +18,11 @@ import {
 } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
-import { type createDatabase, drizzleTransaction, withTryAdvisoryLock } from "#db/client";
+import type { createDatabase } from "#db/client";
 import {
   agentTurn,
   change,
   conversationContext,
-  operation,
   runtimeAttempt,
   substrateProvision,
   ticket,
@@ -250,11 +249,8 @@ function summarizeNativeSession(messages: SessionTransferData["messages"]) {
   return { messages: messages.length, tools: [...tools.values()], retries, cost, tokens };
 }
 
-const SESSION_ARCHIVE_KIND = "coding.session_archive";
-const sessionArchiveKey = (turnID: string) => `${SESSION_ARCHIVE_KIND}:${turnID}`;
-
 type Database = ReturnType<typeof createDatabase>;
-type ArchiveDb = Database["db"] | ReturnType<typeof drizzleTransaction>;
+type ArchiveDb = Database["db"];
 type Column = Parameters<typeof eq>[0];
 type ArchiveState = "pending" | "failed" | "saved";
 type Pending = {
@@ -280,25 +276,32 @@ const jsonCast = <T>(column: Column, key: string, pgType: "uuid" | "integer" | "
   sql<T>`(${column}->>${key})::${sql.raw(pgType)}`;
 const notDistinct = (left: Column | SQL, right: Column | SQL | string | null) =>
   sql<boolean>`${left} IS NOT DISTINCT FROM ${right}`;
-const archiveKeyOf = (turnId: Column) => sql<string>`'coding.session_archive:' || ${turnId}::text`;
 const turnContextId = (input: Column) => jsonText<string | null>(input, "contextId");
-const mergePayload = (patch: SQL) => sql`${operation.payload} || ${patch}`;
 
-const payload = {
-  attemptIdText: jsonText(operation.payload, "runtimeAttemptId"),
-  attemptId: jsonCast<string>(operation.payload, "runtimeAttemptId", "uuid"),
-  sessionId: jsonText(operation.payload, "sessionId"),
-  promptId: jsonText(operation.payload, "promptId"),
-  sourceRefs: sql<Record<string, unknown>>`${operation.payload}->'sourceRefs'`,
-  manifestKey: jsonText(operation.payload, "manifestKey"),
-  manifestSha256: jsonText(operation.payload, "manifestSha256"),
-  throughMessageId: jsonText(operation.payload, "throughMessageId"),
-  attempts: jsonCast<number>(operation.payload, "attempts", "integer"),
-  retryAfter: jsonCast<Date>(operation.payload, "retryAfter", "timestamptz"),
+const archiveRoot = sql`${agentTurn.meta}->'sessionArchive'`;
+const archiveText = <T extends string | null = string>(key: string) =>
+  sql<T>`${archiveRoot}->>${key}`;
+const archiveCast = <T>(key: string, pgType: "uuid" | "integer" | "timestamptz") =>
+  sql<T>`(${archiveRoot}->>${key})::${sql.raw(pgType)}`;
+const hasArchive = () => sql<boolean>`${agentTurn.meta} ? 'sessionArchive'`;
+const mergeArchive = (patch: SQL) =>
+  sql`${agentTurn.meta} || jsonb_build_object('sessionArchive', COALESCE(${archiveRoot}, '{}'::jsonb) || ${patch})`;
+
+const archive = {
+  state: archiveText<ArchiveState>("state"),
+  attemptIdText: archiveText("runtimeAttemptID"),
+  attemptId: archiveCast<string>("runtimeAttemptID", "uuid"),
+  sessionId: archiveText("sessionID"),
+  promptId: archiveText("promptID"),
+  sourceRefs: sql<Record<string, unknown>>`${archiveRoot}->'sourceRefs'`,
+  storageKey: archiveText("storageKey"),
+  digest: archiveText("digest"),
+  throughMessageId: archiveText("throughMessageID"),
+  attempts: archiveCast<number>("attempts", "integer"),
+  retryAfter: archiveCast<Date>("retryAfter", "timestamptz"),
+  savedAt: archiveText("savedAt"),
+  error: archiveText<string | null>("error"),
 };
-
-const isArchiveOperation = () =>
-  and(eq(operation.kind, SESSION_ARCHIVE_KIND), eq(operation.scopeType, "agent_turn"));
 
 const asRecord = (value: unknown) =>
   value && typeof value === "object" && !Array.isArray(value)
@@ -324,11 +327,11 @@ export function createSessionArchives(
   objects: PrivateObjects = createPrivateObjects(),
 ) {
   let saving: Promise<void> | undefined;
+  let savingInFlight = false;
 
   async function enqueue(db: ArchiveDb) {
     // Derive identity and approved Source references from authoritative storage,
     // not caller supplied values. This is read-only with respect to execution.
-    const archive = alias(operation, "archive");
     const candidates = await db
       .select({
         turnID: agentTurn.id,
@@ -372,108 +375,102 @@ export function createSessionArchives(
           eq(agentTurn.state, "completed"),
           isNotNull(agentTurn.codingPromptId),
           isNotNull(runtimeAttempt.atespace),
-          notExists(
-            db
-              .select({ id: archive.id })
-              .from(archive)
-              .where(eq(archive.idempotencyKey, archiveKeyOf(agentTurn.id))),
-          ),
+          sql<boolean>`NOT (${agentTurn.meta} ? 'sessionArchive')`,
         ),
       )
       .orderBy(asc(agentTurn.createdAt), asc(agentTurn.id))
       .limit(16);
     if (candidates.length === 0) return;
-    await db
-      .insert(operation)
-      .values(
-        candidates.map((row) => {
-          const envIntent = asRecord(row.runtimeMeta?.environmentIntent);
-          const binding = asRecord(row.runtimeMeta?.bindingIntent);
-          const config = asRecord(asRecord(row.provisionIntent)?.["configuration"]);
-          return {
-            id: crypto.randomUUID(),
-            kind: SESSION_ARCHIVE_KIND,
-            scopeType: "agent_turn",
-            scopeId: row.turnID,
-            idempotencyKey: sessionArchiveKey(row.turnID),
-            state: "pending",
-            payload: {
-              turnId: row.turnID,
-              runtimeAttemptId: row.runtimeAttemptID,
-              sessionId: row.sessionID,
-              promptId: row.promptID,
-              sourceRefs: {
-                projectID: row.projectID,
-                workspaceID: row.workspaceID,
-                revision: row.revision,
-                requirementApprovalID: row.requirementApprovalID,
-                branch: row.branchName,
-                runtimeArtifacts: jsonScalarText(config?.["workloadImage"]),
-                environment: jsonScalarText(envIntent?.["environment"]),
-                environmentVersion: envIntent?.["version"] ?? null,
-                requirementRevisionID: row.requirementRevisionID,
-                nativeRuntime: {
-                  engine: "substrate",
-                  profile: binding?.["profile"] ?? null,
-                  runtime: binding?.["runtime"] ?? null,
-                  actorUID: row.actorUID,
-                  templateUID: binding?.["templateUID"] ?? null,
-                  templateSHA256: binding?.["templateSHA256"] ?? null,
-                },
-              },
-              attempts: 0,
-              manifestKey: null,
-              manifestSha256: null,
-              throughMessageId: null,
-              producerVersion: null,
-              summary: null,
-              retryAfter: row.dbNow,
-            },
-          };
-        }),
-      )
-      .onConflictDoNothing({ target: operation.idempotencyKey });
+    for (const row of candidates) {
+      const envIntent = asRecord(row.runtimeMeta?.environmentIntent);
+      const binding = asRecord(row.runtimeMeta?.bindingIntent);
+      const config = asRecord(asRecord(row.provisionIntent)?.["configuration"]);
+      const record = {
+        state: "pending",
+        turnID: row.turnID,
+        runtimeAttemptID: row.runtimeAttemptID,
+        sessionID: row.sessionID,
+        promptID: row.promptID,
+        sourceRefs: {
+          projectID: row.projectID,
+          workspaceID: row.workspaceID,
+          revision: row.revision,
+          requirementApprovalID: row.requirementApprovalID,
+          branch: row.branchName,
+          runtimeArtifacts: jsonScalarText(config?.["workloadImage"]),
+          environment: jsonScalarText(envIntent?.["environment"]),
+          environmentVersion: envIntent?.["version"] ?? null,
+          requirementRevisionID: row.requirementRevisionID,
+          nativeRuntime: {
+            engine: "substrate",
+            profile: binding?.["profile"] ?? null,
+            runtime: binding?.["runtime"] ?? null,
+            actorUID: row.actorUID,
+            templateUID: binding?.["templateUID"] ?? null,
+            templateSHA256: binding?.["templateSHA256"] ?? null,
+          },
+        },
+        attempts: 0,
+        storageKey: null,
+        digest: null,
+        sizeBytes: null,
+        throughMessageID: null,
+        producerVersion: null,
+        summary: null,
+        retryAfter: row.dbNow,
+        savedAt: null,
+        error: null,
+      };
+      await db
+        .update(agentTurn)
+        .set({
+          meta: sql`${agentTurn.meta} || jsonb_build_object('sessionArchive', ${JSON.stringify(record)}::jsonb)`,
+        })
+        .where(
+          and(
+            eq(agentTurn.id, row.turnID),
+            sql<boolean>`NOT (${agentTurn.meta} ? 'sessionArchive')`,
+          ),
+        );
+    }
   }
 
   async function save() {
-    await withTryAdvisoryLock(database, "kabiro-session-archive-save", async (connection) => {
-      const db = drizzleTransaction(connection);
+    if (savingInFlight) return;
+    savingInFlight = true;
+    try {
+      const db = database.db;
       await enqueue(db);
       const pending: Pending[] = await db
         .select({
-          turnID: operation.scopeId,
-          runtimeAttemptID: payload.attemptIdText,
-          sessionID: payload.sessionId,
-          promptID: payload.promptId,
-          source: payload.sourceRefs,
+          turnID: agentTurn.id,
+          runtimeAttemptID: archive.attemptIdText,
+          sessionID: archive.sessionId,
+          promptID: archive.promptId,
+          source: archive.sourceRefs,
         })
-        .from(operation)
-        .innerJoin(runtimeAttempt, eq(runtimeAttempt.id, payload.attemptId))
+        .from(agentTurn)
+        .innerJoin(runtimeAttempt, eq(runtimeAttempt.id, archive.attemptId))
         .where(
           and(
-            isArchiveOperation(),
-            ne(operation.state, "saved"),
-            lte(payload.retryAfter, nowSql),
+            hasArchive(),
+            ne(archive.state, "saved"),
+            lte(archive.retryAfter, nowSql),
             eq(runtimeAttempt.state, "ready"),
           ),
         )
-        .orderBy(asc(operation.createdAt), asc(operation.scopeId))
+        .orderBy(asc(agentTurn.createdAt), asc(agentTurn.id))
         .limit(4);
-      const updateArchive = (
-        key: string,
-        values: Parameters<ReturnType<typeof db.update<typeof operation>>["set"]>[0],
-      ) =>
+      const updateArchive = (turnID: string, patch: SQL) =>
         db
-          .update(operation)
-          .set({ ...values, updatedAt: nowSql })
-          .where(and(eq(operation.idempotencyKey, key), ne(operation.state, "saved")));
+          .update(agentTurn)
+          .set({ meta: mergeArchive(patch) })
+          .where(and(eq(agentTurn.id, turnID), hasArchive(), ne(archive.state, "saved")));
       for (const checkpoint of pending) {
-        const key = sessionArchiveKey(checkpoint.turnID);
-        await updateArchive(key, {
-          payload: mergePayload(
-            sql`jsonb_build_object('attempts', COALESCE(${payload.attempts}, 0) + 1, 'retryAfter', now() + interval '1 minute')`,
-          ),
-        });
+        await updateArchive(
+          checkpoint.turnID,
+          sql`jsonb_build_object('attempts', COALESCE(${archive.attempts}, 0) + 1, 'retryAfter', now() + interval '1 minute')`,
+        );
         try {
           const saved = await saveNativeSessionArchive(
             client(checkpoint.runtimeAttemptID),
@@ -481,63 +478,52 @@ export function createSessionArchives(
             checkpoint,
             checkpoint.source,
           );
-          await updateArchive(key, {
-            state: "saved",
-            error: null,
-            completedAt: nowSql,
-            payload: mergePayload(
-              sql`${JSON.stringify({
-                manifestKey: saved.key,
-                manifestSha256: saved.manifestSHA256,
-                throughMessageId: saved.manifest.checkpoint.throughMessageID,
-                producerVersion: saved.manifest.producer.version,
-                summary: saved.summary,
-              })}::jsonb`,
-            ),
-          });
+          await updateArchive(
+            checkpoint.turnID,
+            sql`${JSON.stringify({
+              state: "saved",
+              error: null,
+              storageKey: saved.key,
+              digest: saved.manifestSHA256,
+              sizeBytes: saved.manifest.bytes,
+              throughMessageID: saved.manifest.checkpoint.throughMessageID,
+              producerVersion: saved.manifest.producer.version,
+              summary: saved.summary,
+            })}::jsonb || jsonb_build_object('savedAt', now()::text)`,
+          );
         } catch {
           // Neither native errors nor object-store errors may leak transcript
           // bytes, credentials or signed URLs into product diagnostics.
-          await updateArchive(key, {
-            state: "failed",
-            error:
-              "Transcript archive save could not be confirmed; retry pending. Recovery uses the last successfully saved checkpoint.",
-            payload: mergePayload(
-              sql`jsonb_build_object('retryAfter', now() + interval '1 minute')`,
-            ),
-          });
+          await updateArchive(
+            checkpoint.turnID,
+            sql`jsonb_build_object('state', 'failed', 'error', ${"Transcript archive save could not be confirmed; retry pending. Recovery uses the last successfully saved checkpoint."}::text, 'retryAfter', now() + interval '1 minute')`,
+          );
           console.warn("[kabiro] native transcript archive save failed", {
             turnID: checkpoint.turnID,
           });
         }
       }
-    });
+    } finally {
+      savingInFlight = false;
+    }
   }
 
   async function findSavedCheckpoint(target: string | CurrentTranscript) {
     const query = database.db
       .select({
-        turnID: operation.scopeId,
-        runtimeAttemptID: payload.attemptIdText,
-        sessionID: payload.sessionId,
-        promptID: payload.promptId,
-        source: payload.sourceRefs,
+        turnID: agentTurn.id,
+        runtimeAttemptID: archive.attemptIdText,
+        sessionID: archive.sessionId,
+        promptID: archive.promptId,
+        source: archive.sourceRefs,
         // Saved archive/context invariants require these checkpoint fields.
-        key: payload.manifestKey,
-        sha256: payload.manifestSha256,
-        throughMessageID: payload.throughMessageId,
+        key: archive.storageKey,
+        sha256: archive.digest,
+        throughMessageID: archive.throughMessageId,
         changeID: agentTurn.changeId,
         contextID: turnContextId(agentTurn.input),
       })
-      .from(operation)
-      .innerJoin(
-        agentTurn,
-        and(
-          isArchiveOperation(),
-          eq(textOf(agentTurn.id), operation.scopeId),
-          eq(agentTurn.state, "completed"),
-        ),
-      );
+      .from(agentTurn);
     if (typeof target === "string") {
       const archived = conversationContext.archivedSession;
       const [row] = await query
@@ -550,15 +536,16 @@ export function createSessionArchives(
               turnContextId(agentTurn.input),
               sql`CASE WHEN ${conversationContext.original} THEN NULL ELSE ${textOf(conversationContext.id)} END`,
             ),
-            eq(payload.sessionId, conversationContext.nativeSessionId),
-            eq(payload.sessionId, jsonText(archived, "opencode_session_id")),
-            eq(payload.attemptId, jsonCast<string>(archived, "runtime_attempt_id", "uuid")),
+            eq(archive.sessionId, conversationContext.nativeSessionId),
+            eq(archive.sessionId, jsonText(archived, "opencode_session_id")),
+            eq(archive.attemptId, jsonCast<string>(archived, "runtime_attempt_id", "uuid")),
           ),
         )
         .where(
           and(
-            isArchiveOperation(),
-            eq(operation.state, "saved"),
+            eq(agentTurn.state, "completed"),
+            hasArchive(),
+            eq(archive.state, "saved"),
             eq(conversationContext.id, target),
             eq(conversationContext.kind, "coding"),
             isNotNull(archived),
@@ -582,21 +569,21 @@ export function createSessionArchives(
       )
       .where(
         and(
+          eq(agentTurn.state, "completed"),
           eq(change.id, target.changeID),
           eq(agentTurn.projectId, change.projectId),
           eq(agentTurn.id, target.turnID),
           eq(change.sessionActiveTurnId, agentTurn.id),
           inArray(change.sessionState, ["waiting", "committed", "stopped", "failed"]),
           isNotNull(jsonText(change.meta, "sessionNativeSessionConfirmedAt")),
-          isArchiveOperation(),
-          eq(operation.idempotencyKey, sessionArchiveKey(target.turnID)),
-          eq(operation.state, "saved"),
-          eq(payload.attemptId, uuidParam(target.runtimeAttemptID)),
-          eq(payload.attemptId, change.sessionRuntimeAttemptId),
-          eq(payload.sessionId, target.sessionID),
-          eq(payload.sessionId, change.opencodeSessionId),
+          hasArchive(),
+          eq(archive.state, "saved"),
+          eq(archive.attemptId, uuidParam(target.runtimeAttemptID)),
+          eq(archive.attemptId, change.sessionRuntimeAttemptId),
+          eq(archive.sessionId, target.sessionID),
+          eq(archive.sessionId, change.opencodeSessionId),
           eq(
-            payload.sessionId,
+            archive.sessionId,
             sql`COALESCE(${jsonText(change.meta, "sessionImplementationSessionId")}, ${change.opencodeSessionId})`,
           ),
           notDistinct(
@@ -609,7 +596,7 @@ export function createSessionArchives(
               eq(conversationContext.kind, "coding"),
               eq(conversationContext.changeId, change.id),
               eq(conversationContext.conversationId, ticketConversation.id),
-              eq(conversationContext.nativeSessionId, payload.sessionId),
+              eq(conversationContext.nativeSessionId, archive.sessionId),
               isNull(conversationContext.archivedSession),
             ),
           ),
@@ -693,33 +680,31 @@ export function createSessionArchives(
     async status(changeID: string) {
       const latestArchiveWhere = (savedOnly = false) =>
         and(
-          isArchiveOperation(),
           eq(agentTurn.changeId, changeID),
-          ...(savedOnly ? [eq(operation.state, "saved")] : []),
+          hasArchive(),
+          ...(savedOnly ? [eq(archive.state, "saved")] : []),
         );
       const [[latest], [checkpoint]] = await Promise.all([
         database.db
           .select({
-            turnID: operation.scopeId,
-            state: operation.state,
-            attempts: payload.attempts,
-            lastError: operation.error,
+            turnID: agentTurn.id,
+            state: archive.state,
+            attempts: archive.attempts,
+            lastError: archive.error,
           })
-          .from(operation)
-          .innerJoin(agentTurn, eq(textOf(agentTurn.id), operation.scopeId))
+          .from(agentTurn)
           .where(latestArchiveWhere())
           .orderBy(desc(agentTurn.createdAt), desc(agentTurn.id))
           .limit(1),
         database.db
           .select({
-            turnID: operation.scopeId,
-            sessionID: payload.sessionId,
-            runtimeAttemptID: payload.attemptIdText,
-            savedAt: textOf(operation.completedAt),
-            throughMessageID: payload.throughMessageId,
+            turnID: agentTurn.id,
+            sessionID: archive.sessionId,
+            runtimeAttemptID: archive.attemptIdText,
+            savedAt: archive.savedAt,
+            throughMessageID: archive.throughMessageId,
           })
-          .from(operation)
-          .innerJoin(agentTurn, eq(textOf(agentTurn.id), operation.scopeId))
+          .from(agentTurn)
           .where(latestArchiveWhere(true))
           .orderBy(desc(agentTurn.createdAt), desc(agentTurn.id))
           .limit(1),

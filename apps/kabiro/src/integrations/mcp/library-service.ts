@@ -1,13 +1,7 @@
-import { and, eq, sql as expression, inArray, isNotNull } from "drizzle-orm";
+import { and, eq, sql as expression, isNotNull } from "drizzle-orm";
 import { z } from "zod";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
-import {
-  agentTurn,
-  auditEvent,
-  libraryItem,
-  type MCPProjectGrantRecord,
-  operation,
-} from "#db/schema";
+import { agentTurn, auditEvent, libraryItem, type MCPProjectGrantRecord } from "#db/schema";
 import {
   type MCPAssignment,
   type MCPRole,
@@ -24,7 +18,6 @@ import {
   chooseMCPDefault,
   connectionIn,
   lockMCPKeyIn,
-  MCP_OAUTH_FLOW_KIND,
   type MCPDatabase,
   recordAccessDecisionIn,
   revisionIn,
@@ -182,21 +175,6 @@ async function disconnectMCPConnection(database: MCPDatabase, id: string, userId
           eq(libraryItem.kind, "mcp"),
           eq(libraryItem.id, id),
           isNotNull(libraryItem.connectionState),
-        ),
-      );
-    await db
-      .update(operation)
-      .set({
-        state: "failed",
-        updatedAt: expression<Date>`now()`,
-        completedAt: expression<Date>`now()`,
-      })
-      .where(
-        and(
-          eq(operation.kind, MCP_OAUTH_FLOW_KIND),
-          eq(operation.scopeType, "connection"),
-          eq(operation.scopeId, id),
-          inArray(operation.state, ["pending", "exchanging"]),
         ),
       );
     const [connection] = await db

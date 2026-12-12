@@ -1,11 +1,7 @@
 import {
   Select as PrimitiveSelect,
   SelectContent as PrimitiveSelectContent,
-  SelectGroup as PrimitiveSelectGroup,
-  SelectGroupLabel as PrimitiveSelectGroupLabel,
   SelectItem as PrimitiveSelectItem,
-  SelectItemIndicator as PrimitiveSelectItemIndicator,
-  SelectSeparator as PrimitiveSelectSeparator,
   SelectTrigger as PrimitiveSelectTrigger,
 } from "@ui-sdk/solid/select";
 import type { ComponentProps } from "solid-js";
@@ -13,12 +9,7 @@ import { For, omit, Show } from "solid-js";
 import { joinClass, mergePartClass } from "./client";
 import { Icon } from "./icon";
 
-export const Select = PrimitiveSelect;
-export const SelectTrigger = PrimitiveSelectTrigger;
-export const SelectGroup = PrimitiveSelectGroup;
-export const SelectItemIndicator = PrimitiveSelectItemIndicator;
-
-export function SelectContent(props: ComponentProps<typeof PrimitiveSelectContent>) {
+function SelectContent(props: ComponentProps<typeof PrimitiveSelectContent>) {
   return (
     <PrimitiveSelectContent
       sideOffset={props.sideOffset ?? 4}
@@ -32,28 +23,7 @@ export function SelectContent(props: ComponentProps<typeof PrimitiveSelectConten
   );
 }
 
-export function SelectGroupLabel(props: ComponentProps<typeof PrimitiveSelectGroupLabel>) {
-  return (
-    <PrimitiveSelectGroupLabel
-      {...omit(props, "class")}
-      class={mergePartClass(
-        "block w-full px-2 py-1 font-mono text-[10px] font-semibold leading-[1.2] tracking-[0.08em] text-ink-faint uppercase",
-        props.class,
-      )}
-    />
-  );
-}
-
-export function SelectSeparator(props: ComponentProps<typeof PrimitiveSelectSeparator>) {
-  return (
-    <PrimitiveSelectSeparator
-      {...omit(props, "class")}
-      class={mergePartClass("mx-1.5 my-1 h-px border-0 bg-line-subtle", props.class)}
-    />
-  );
-}
-
-export function SelectItem<T = string>(props: ComponentProps<typeof PrimitiveSelectItem<T>>) {
+function SelectItem<T = string>(props: ComponentProps<typeof PrimitiveSelectItem<T>>) {
   return (
     <PrimitiveSelectItem
       {...omit(props, "class")}

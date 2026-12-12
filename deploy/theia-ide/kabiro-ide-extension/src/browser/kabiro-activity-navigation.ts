@@ -18,12 +18,20 @@ import { workspaceResource, workspaceScheme } from "./kabiro-workspace-files";
 import type { KabiroWorkspaceSelection } from "./kabiro-workspace-selection";
 import { kabiroWriteContext } from "./kabiro-write-context";
 
+const FOLLOW_QUIET_MS = 4_000;
+const FOLLOW_COALESCE_MS = 500;
+
 @injectable()
 export class KabiroActivityNavigation implements FrontendApplicationContribution, ResourceResolver {
   #origin: string | undefined;
   readonly #snapshots = new Map<string, string>();
-  readonly #gate = new AgentFollowGate<ActivityNavigationMessage>(() => performance.now(), 4_000);
-  #followTimer: ReturnType<typeof setInterval> | undefined;
+  readonly #gate = new AgentFollowGate<ActivityNavigationMessage>(
+    () => performance.now(),
+    FOLLOW_QUIET_MS,
+  );
+  #followTimer: ReturnType<typeof setTimeout> | undefined;
+  #lastInteractionAt = Number.NEGATIVE_INFINITY;
+  #disposed = false;
   #workspaceSubscription: Disposable | undefined;
   #writeSubscription: { dispose(): void } | undefined;
   #followActiveWorkspace: string | undefined;
@@ -36,13 +44,20 @@ export class KabiroActivityNavigation implements FrontendApplicationContribution
     @inject(WorkspaceService) private readonly workspaces: KabiroWorkspaceSelection,
     @inject(StatusBar) private readonly statusBar: StatusBar,
   ) {}
-  async onDidInitializeLayout() {
-    this.#origin = await authorizedKabiroOrigin(window.location.href, document.referrer);
+  onStart() {
+    this.#disposed = false;
     window.addEventListener("message", this.#receive);
+    void authorizedKabiroOrigin(window.location.href, document.referrer)
+      .then((origin) => {
+        this.#origin = origin;
+      })
+      .catch(() => {});
+  }
+  onDidInitializeLayout() {
+    this.#disposed = false;
     this.#gate.setFollowing(this.#storedFollowing());
     for (const type of ["keydown", "wheel", "pointerdown", "touchmove"])
       document.addEventListener(type, this.#interaction, { capture: true, passive: true });
-    this.#followTimer = setInterval(() => void this.#catchUp(), 500);
     this.#workspaceSubscription = this.workspaces.onWorkspaceChanged(() => {
       const workspaceID = this.#currentWorkspaceID();
       if (this.#followActiveWorkspace && this.#followActiveWorkspace !== workspaceID) {
@@ -66,7 +81,30 @@ export class KabiroActivityNavigation implements FrontendApplicationContribution
     });
     this.#followStatus();
   }
-  readonly #interaction = () => this.#gate.interact();
+  readonly #interaction = () => {
+    this.#lastInteractionAt = performance.now();
+    this.#gate.interact();
+    if (this.#gate.waiting) this.#scheduleCatchUp(true);
+  };
+  #clearFollowTimer() {
+    if (this.#followTimer === undefined) return;
+    clearTimeout(this.#followTimer);
+    this.#followTimer = undefined;
+  }
+  #scheduleCatchUp(reschedule = false) {
+    if (this.#disposed || !this.#gate.waiting || !this.#gate.following) {
+      this.#clearFollowTimer();
+      return;
+    }
+    if (this.#followTimer !== undefined && !reschedule) return;
+    this.#clearFollowTimer();
+    const quietRemaining = FOLLOW_QUIET_MS - (performance.now() - this.#lastInteractionAt);
+    const delayMS = quietRemaining > 0 ? Math.ceil(quietRemaining) + 50 : FOLLOW_COALESCE_MS;
+    this.#followTimer = setTimeout(() => {
+      this.#followTimer = undefined;
+      void this.#catchUp();
+    }, delayMS);
+  }
   #currentWorkspaceID(): string | undefined {
     const resource = this.workspaces.workspace?.resource;
     return resource?.scheme === workspaceScheme ? resource.authority : undefined;
@@ -105,6 +143,7 @@ export class KabiroActivityNavigation implements FrontendApplicationContribution
       },
       onclick: () => {
         this.#gate.setFollowing(!this.#gate.following);
+        if (!this.#gate.following) this.#clearFollowTimer();
         try {
           window.localStorage.setItem(
             "kabiro.ide.followAgent",
@@ -118,8 +157,12 @@ export class KabiroActivityNavigation implements FrontendApplicationContribution
     });
   }
   async #catchUp() {
+    if (this.#disposed) return;
     const target = this.#gate.take();
-    if (target) await this.#follow(target);
+    if (target) {
+      await this.#follow(target);
+    }
+    if (this.#gate.waiting) this.#scheduleCatchUp(true);
   }
   async #follow(target: ActivityNavigationMessage) {
     try {
@@ -181,6 +224,7 @@ export class KabiroActivityNavigation implements FrontendApplicationContribution
       ) {
         this.#followActiveWorkspace = target.workspaceID;
         this.#gate.offer(target);
+        this.#scheduleCatchUp();
         this.#followStatus();
       }
       // Kabiro only needs to know the target arrived. It never waits on the editor to follow.
@@ -256,10 +300,11 @@ export class KabiroActivityNavigation implements FrontendApplicationContribution
     };
   }
   onStop() {
+    this.#disposed = true;
     window.removeEventListener("message", this.#receive);
     for (const type of ["keydown", "wheel", "pointerdown", "touchmove"])
       document.removeEventListener(type, this.#interaction, { capture: true });
-    clearInterval(this.#followTimer);
+    this.#clearFollowTimer();
     this.#workspaceSubscription?.dispose();
     this.#writeSubscription?.dispose();
     this.#followActiveWorkspace = undefined;

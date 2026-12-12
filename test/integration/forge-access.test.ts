@@ -237,17 +237,11 @@ test("pinned Forgejo recovers passwordless identity creation and confirms privat
     // Both clone URL spellings identify the same exact Kabiro-owned repository.
     await database.client`UPDATE kabiro.project SET repository_url=${`${origin}/${repository.owner}/${repository.name}.git`} WHERE id=${id}`;
     await reconcile.reconcile(id);
-    expect(
-      (
-        await database.client`SELECT state FROM kabiro.operation WHERE kind='forge.account' AND scope_id=${id}`
-      )[0]?.["state"],
-    ).toBe("ready");
-    expect(
-      (
-        await database.client`SELECT (result->>'confirmed')::boolean AS confirmed FROM kabiro.operation
-          WHERE kind='forge.grant' AND payload->>'userId'=${id}`
-      )[0]?.["confirmed"],
-    ).toBe(true);
+    expect(await access.readAccount(forgeUsername(id))).toMatchObject({
+      active: true,
+      prohibit_login: false,
+      is_admin: false,
+    });
     await access.repositoryGrant(repository.owner, repository.name, id, true);
     await access.protectBranch({
       ...repository,
@@ -286,17 +280,11 @@ test("pinned Forgejo recovers passwordless identity creation and confirms privat
     });
     await database.client`UPDATE kabiro.project_membership SET role='product-contributor' WHERE user_id=${id}`;
     await reconcile.reconcile(id);
-    expect(
-      (
-        await database.client`SELECT state FROM kabiro.operation WHERE kind='forge.account' AND scope_id=${id}`
-      )[0]?.["state"],
-    ).toBe("disabled");
-    expect(
-      (
-        await database.client`SELECT (result->>'confirmed')::boolean AS confirmed FROM kabiro.operation
-          WHERE kind='forge.grant' AND payload->>'userId'=${id}`
-      )[0]?.["confirmed"],
-    ).toBe(false);
+    expect(await access.readAccount(forgeUsername(id))).toMatchObject({
+      active: false,
+      prohibit_login: true,
+      is_admin: false,
+    });
     wiredKabiro = await kabiroProcess(undefined, {
       KABIRO_FORGEJO_API_URL: apiURL,
       KABIRO_FORGEJO_PUBLIC_URL: origin,
@@ -505,10 +493,7 @@ test("pinned Forgejo recovers passwordless identity creation and confirms privat
         await wiredDatabase.client`SELECT key FROM kabiro.installation_setting WHERE key='forge_connection' AND state='ready'`,
       ).toHaveLength(1);
       expect(await wiredDatabase.client`SELECT "clientId" FROM auth."oauthClient"`).toHaveLength(1);
-      expect(
-        await wiredDatabase.client`SELECT payload->>'username' AS username FROM kabiro.operation
-          WHERE kind='forge.account' AND state='ready'`,
-      ).toHaveLength(1);
+      expect(await access.readAccount(nativeUsername)).toBeDefined();
     } finally {
       await wiredDatabase.client.end();
     }

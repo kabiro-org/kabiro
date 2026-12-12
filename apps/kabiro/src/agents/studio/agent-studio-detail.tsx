@@ -20,7 +20,7 @@ import { Icon } from "../../app/ui/icon";
 import { Popover, PopoverContent, PopoverTrigger } from "../../app/ui/popover";
 import { ChoiceSelect } from "../../app/ui/select";
 import { AgentCapabilitiesSection, AgentCoreSection } from "./agent-detail-capabilities";
-import { AgentIntegrateDialog, StepCodeCallout } from "./agent-detail-dialogs";
+import { AgentIntegrateDialog } from "./agent-detail-dialogs";
 import {
   buildIntegratePrompt,
   buildUnifiedAgentFlow,
@@ -72,15 +72,14 @@ export interface AgentStudioDetailProps {
   orchestratorOpen?: boolean | undefined;
   personalWorkspaceID?: string | undefined;
   onOpenTicket?: ((ticketID: string) => void) | undefined;
+  onCloseWindow?: (() => void) | undefined;
   onBack: () => void;
   onChanged: () => Promise<void>;
   onAgentUpdated?: ((agent: ProjectAgentView) => void) | undefined;
   onDeleted: () => Promise<void>;
   onIntegrateWithAI: (input: { title: string; prompt: string }) => void;
-  onBuildStepInBackground?: ((input: { title: string; prompt: string }) => void) | undefined;
   onViewOrchestrator?: (() => void) | undefined;
   onBuildCodeTool: () => void;
-  onOpenSection: (section: "tools" | "workflows") => void;
   onOpenSystem?: (() => void) | undefined;
   onOpenPreview?: (() => void) | undefined;
   onOpenSettings?: ((category?: "environment") => void) | undefined;
@@ -158,8 +157,6 @@ function AgentDetailHeader(props: {
     { id: "chat", label: () => t("desktop.agentsTabChat") },
     { id: "evals", label: () => t("desktop.agentsTabEvals"), count: () => props.evalCount },
   ];
-
-  const hasLinksGroup = () => Boolean(draft().lastPrUrl() || dp().onOpenSystem);
 
   return (
     <>
@@ -256,6 +253,20 @@ function AgentDetailHeader(props: {
         </nav>
 
         <div class="flex flex-none items-center justify-end gap-1.5">
+          <Show when={props.hasRepoDrift && Boolean(dp().agent)}>
+            <Button
+              type="button"
+              variant="ghost"
+              size="xs"
+              class="h-7.5 px-2.5 text-xs text-ink-muted hover:text-ink"
+              title={t("desktop.agentsRevertDraftTitle")}
+              disabled={props.repoActions.syncingRepo()}
+              onClick={() => void props.repoActions.syncFromRepo()}
+            >
+              <Icon name="history" />
+              <span>{t("desktop.agentsRevertDraft")}</span>
+            </Button>
+          </Show>
           <AgentSessionAction
             projectID={dp().projectID}
             personalWorkspaceID={dp().personalWorkspaceID}
@@ -269,6 +280,7 @@ function AgentDetailHeader(props: {
             }
             hasMastraInRepo={hasMastraInRepo()}
             canPublishToRepo={dp().canPublishToRepo}
+            hasDraftChanges={!props.isPublished || props.hasRepoDrift}
             publishing={props.repoActions.publishing()}
             capabilities={draft().capabilities()}
             installedMastraPackages={dp().installedMastraPackages}
@@ -280,8 +292,6 @@ function AgentDetailHeader(props: {
             }
             onPublishFastPath={props.repoActions.publishFastPath}
             onOpenIntegrate={props.onOpenIntegrate}
-            onBuildInSession={dp().onBuildStepInBackground}
-            onRequestDevSync={dp().onRequestCapability}
             onViewOrchestrator={dp().onViewOrchestrator}
             onOpenTicket={dp().onOpenTicket}
           />
@@ -334,35 +344,61 @@ function AgentDetailHeader(props: {
                   </span>
                 </button>
               </Show>
-              <Show when={hasLinksGroup()}>
-                <hr class="my-1 border-0 border-t border-line-subtle" />
-                <Show when={draft().lastPrUrl()}>
-                  {(url) => (
-                    <a
-                      href={url()}
-                      target="_blank"
-                      rel="noreferrer"
-                      class={`${HEADER_MENU_ITEM} text-river-deep no-underline`}
-                      onClick={() => setMenuOpen(false)}
-                    >
-                      <Icon name="external" />
-                      <span>{t("desktop.agentsOpenPr")}</span>
-                    </a>
-                  )}
-                </Show>
-                <Show when={dp().onOpenSystem}>
-                  <button
-                    type="button"
-                    class={HEADER_MENU_ITEM}
-                    onClick={() => {
-                      setMenuOpen(false);
-                      dp().onOpenSystem?.();
-                    }}
+              <hr class="my-1 border-0 border-t border-line-subtle" />
+              <Show when={draft().lastPrUrl()}>
+                {(url) => (
+                  <a
+                    href={url()}
+                    target="_blank"
+                    rel="noreferrer"
+                    class={`${HEADER_MENU_ITEM} text-river-deep no-underline`}
+                    onClick={() => setMenuOpen(false)}
                   >
-                    <Icon name="system" />
-                    <span>{t("desktop.agentsOpenInSystem")}</span>
-                  </button>
-                </Show>
+                    <Icon name="external" />
+                    <span>{t("desktop.agentsOpenPr")}</span>
+                  </a>
+                )}
+              </Show>
+              <Show when={dp().onOpenIDE && dp().repoAgent?.path}>
+                <button
+                  type="button"
+                  class={HEADER_MENU_ITEM}
+                  onClick={() => {
+                    setMenuOpen(false);
+                    const filePath = dp().repoAgent?.path;
+                    if (filePath) dp().onOpenIDE?.({ path: filePath });
+                  }}
+                >
+                  <Icon name="ide" />
+                  <span>{t("desktop.agentsOpenAgentInIde")}</span>
+                </button>
+              </Show>
+              <button
+                type="button"
+                class={HEADER_MENU_ITEM}
+                onClick={() => {
+                  setMenuOpen(false);
+                  dp().onIntegrateWithAI({
+                    title: `${draft().name() || "Agent"}`,
+                    prompt: `Help me evolve agent "${draft().name()}" (slug: \`${dp().agent?.slug ?? slugifyAgentName(draft().name())}\`) in \`${dp().repoAgent?.mastraRoot || dp().mastraRoots[0] || "src/mastra"}\`. Ask what code, tools, or workflow behavior I want to add.`,
+                  });
+                }}
+              >
+                <Icon name="agent" />
+                <span>{t("desktop.agentsContinueWithOrchestrator")}</span>
+              </button>
+              <Show when={dp().onOpenSystem}>
+                <button
+                  type="button"
+                  class={HEADER_MENU_ITEM}
+                  onClick={() => {
+                    setMenuOpen(false);
+                    dp().onOpenSystem?.();
+                  }}
+                >
+                  <Icon name="system" />
+                  <span>{t("desktop.agentsOpenInSystem")}</span>
+                </button>
               </Show>
               <Show when={Boolean(dp().agent)}>
                 <hr class="my-1 border-0 border-t border-line-subtle" />
@@ -381,6 +417,19 @@ function AgentDetailHeader(props: {
               </Show>
             </PopoverContent>
           </Popover>
+          <Show when={dp().onCloseWindow}>
+            {(close) => (
+              <button
+                type="button"
+                class="inline-grid size-7 flex-none cursor-pointer place-items-center rounded-full border-0 bg-transparent text-ink-muted transition-colors hover:bg-code hover:text-ink [&_svg]:size-3.5"
+                aria-label={t("desktop.closeWindow")}
+                title={t("desktop.closeWindow")}
+                onClick={() => close()()}
+              >
+                <Icon name="close" />
+              </button>
+            )}
+          </Show>
         </div>
       </header>
 
@@ -393,21 +442,6 @@ function AgentDetailHeader(props: {
             {msg()}
           </div>
         )}
-      </Show>
-      <Show when={props.hasRepoDrift}>
-        <div class="flex items-center justify-between gap-3 border-b border-line-subtle bg-accent/50 px-5 py-2 text-xs text-ink">
-          <span>
-            {t("desktop.agentsRepoDriftNotice")} ({dp().repoAgent?.path})
-          </span>
-          <Button
-            variant="quiet"
-            size="xs"
-            disabled={props.repoActions.syncingRepo()}
-            onClick={() => void props.repoActions.syncFromRepo()}
-          >
-            {t("desktop.agentsRepoDriftSync")}
-          </Button>
-        </div>
       </Show>
       <Show when={draft().lastBranch() && !draft().error()}>
         <div class="flex items-center justify-between gap-2 border-b border-line-subtle bg-[color-mix(in_srgb,var(--color-success)_10%,transparent)] px-5 py-1.5 text-xs text-ink">
@@ -461,7 +495,7 @@ function PlaygroundSandboxBar(props: {
       </div>
 
       <div class="flex flex-wrap items-center gap-1.5">
-        <Show when={wb().voiceActive()}>
+        <Show when={wb().voiceActive() && !wb().realtimeVoiceActive()}>
           <button
             type="button"
             data-active={wb().voiceAutoSend() ? "true" : "false"}
@@ -569,9 +603,7 @@ export function AgentStudioDetail(props: AgentStudioDetailProps) {
       repo,
     );
   });
-  const hasRepoDrift = createMemo(() =>
-    Boolean(props.agent && props.repoAgent && !isPublished() && props.agent.publishedAt),
-  );
+  const hasRepoDrift = createMemo(() => Boolean(props.agent && props.repoAgent && !isPublished()));
 
   const repoActions = useAgentRepoActions(props, draft);
   const wb = useAgentWorkbenchState(props, draft, isPublished);
@@ -579,7 +611,6 @@ export function AgentStudioDetail(props: AgentStudioDetailProps) {
   const [integrateMode, setIntegrateMode] = createSignal<"auto" | "folder">("auto");
   const [integrateFolder, setIntegrateFolder] = createSignal(props.repoTargetFolders[0] ?? "");
   const [selectedNodeId, setSelectedNodeId] = createSignal<string | undefined>(undefined);
-  const [stepCodeNodeId, setStepCodeNodeId] = createSignal<string | undefined>(undefined);
   const [configurePaneView, setConfigurePaneView] = createSignal<"details" | "flow">("details");
   let inspectorScrollRef: HTMLDivElement | undefined;
 
@@ -587,7 +618,6 @@ export function AgentStudioDetail(props: AgentStudioDetailProps) {
   createEffect(activeOptionKey, () => {
     setConfigurePaneView("details");
     setSelectedNodeId(undefined);
-    setStepCodeNodeId(undefined);
   });
 
   const agentSlug = createMemo(() => props.agent?.slug ?? slugifyAgentName(draft.name()));
@@ -611,30 +641,26 @@ export function AgentStudioDetail(props: AgentStudioDetailProps) {
     }),
   );
 
-  const selectedStepNode = createMemo(() => {
-    const id = stepCodeNodeId();
-    if (!id || !unifiedFlow().isRealWorkflow) return undefined;
-    return unifiedFlow().nodes.find((n) => n.id === id);
+  const modelMismatch = createMemo(() => {
+    const selected = (draft.modelId() || "").trim();
+    if (!selected || props.availableModels.length === 0) return undefined;
+    const normalized = selected.includes("/")
+      ? selected.slice(selected.indexOf("/") + 1)
+      : selected;
+    const matched = props.availableModels.some((candidate) => {
+      const c = candidate.trim();
+      const cBare = c.includes("/") ? c.slice(c.indexOf("/") + 1) : c;
+      return c === selected || c === normalized || cBare === normalized;
+    });
+    return matched ? undefined : selected;
   });
 
   function handleSelectCanvasNode(node: RepoWorkflowNode) {
     setSelectedNodeId(node.id);
     wb.setWorkbenchTab("configure");
-    if (props.orchestratorOpen || (typeof window !== "undefined" && window.innerWidth < 1024)) {
-      setConfigurePaneView("details");
-    }
-    const isWorkflowStep =
-      unifiedFlow().isRealWorkflow &&
-      node.kind !== "start" &&
-      node.kind !== "agent" &&
-      node.kind !== "end";
-    setStepCodeNodeId(isWorkflowStep ? node.id : undefined);
+    setConfigurePaneView("details");
     queueMicrotask(() => {
-      if (isWorkflowStep) {
-        inspectorScrollRef?.scrollTo({ top: 0, behavior: "smooth" });
-      } else {
-        scrollInspectorTo(inspectorScrollRef, resolveSectionForNode(node));
-      }
+      scrollInspectorTo(inspectorScrollRef, resolveSectionForNode(node));
     });
   }
 
@@ -656,11 +682,7 @@ export function AgentStudioDetail(props: AgentStudioDetailProps) {
       <section class="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
         <Switch>
           <Match when={wb.workbenchTab() === "configure"}>
-            <div
-              class={`flex flex-none items-center justify-between gap-2 border-b border-line-subtle bg-window/40 px-4 py-1.5 ${
-                props.orchestratorOpen ? "" : "lg:hidden"
-              }`}
-            >
+            <div class="flex flex-none items-center justify-between gap-2 border-b border-line-subtle bg-window/40 px-5 py-1.5">
               <div
                 class="inline-flex items-center gap-0.5 rounded-pill border border-line-subtle bg-card/80 p-0.5"
                 role="tablist"
@@ -684,103 +706,79 @@ export function AgentStudioDetail(props: AgentStudioDetailProps) {
                   class="inline-flex cursor-pointer items-center gap-1.5 rounded-pill border-0 bg-transparent px-2.5 py-1 text-[11px] font-medium text-ink-muted transition-colors hover:text-ink data-[active=true]:bg-accent data-[active=true]:text-river-deep"
                   onClick={() => setConfigurePaneView("flow")}
                 >
-                  <Show when={unifiedFlow().isRealWorkflow}>
-                    <span class="size-1.5 rounded-full bg-river-deep" />
-                  </Show>
                   <span>{t("desktop.agentsFlowToggle")}</span>
                 </button>
               </div>
-              <Show when={unifiedFlow().workflow}>
-                {(wf) => (
-                  <span class="truncate font-mono text-[11px] text-ink-faint">{wf().name}</span>
-                )}
+              <Show when={props.onOpenIDE && props.repoAgent?.path}>
+                <button
+                  type="button"
+                  class="inline-flex cursor-pointer items-center gap-1.5 rounded-sm border border-line-subtle bg-window px-2 py-0.5 font-mono text-[11px] text-ink-muted transition-colors hover:text-ink [&_svg]:size-3"
+                  onClick={() => {
+                    const p = props.repoAgent?.path;
+                    if (p) props.onOpenIDE?.({ path: p });
+                  }}
+                >
+                  <Icon name="ide" />
+                  <span class="truncate max-w-[240px]">{props.repoAgent?.path}</span>
+                </button>
               </Show>
             </div>
 
-            <div
-              class={`grid min-h-0 flex-1 grid-cols-1 ${
-                props.orchestratorOpen
-                  ? ""
-                  : "lg:grid-cols-[minmax(0,1fr)_480px] xl:grid-cols-[minmax(0,1fr)_520px]"
-              }`}
+            <Show
+              when={configurePaneView() === "flow"}
+              fallback={
+                <div
+                  ref={(el) => {
+                    inspectorScrollRef = el;
+                  }}
+                  class="min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto bg-[color-mix(in_srgb,var(--material-panel)_35%,transparent)] px-5 py-6"
+                >
+                  <div class="mx-auto grid w-full max-w-[780px] min-w-0 grid-cols-1 gap-6 [&>*]:min-w-0">
+                    <Show when={Boolean(modelMismatch())}>
+                      <div class="flex items-center justify-between gap-3 rounded-lg border border-line-accent/60 bg-accent/55 px-3.5 py-2.5 text-xs text-ink">
+                        <span>
+                          {t("desktop.agentsModelMismatchBanner", {
+                            model: modelMismatch() ?? "",
+                          })}
+                        </span>
+                        <Show when={props.onOpenSettings}>
+                          <button
+                            type="button"
+                            class="flex-none cursor-pointer border-0 bg-transparent font-medium text-river-deep underline"
+                            onClick={() => props.onOpenSettings?.()}
+                          >
+                            {t("desktop.agentsOpenSettings")}
+                          </button>
+                        </Show>
+                      </div>
+                    </Show>
+                    <AgentCoreSection
+                      detail={props}
+                      draft={draft}
+                      isBrandNew={!props.agent && !props.repoAgent}
+                      revisions={props.agent?.revisions ?? []}
+                    />
+                    <AgentCapabilitiesSection
+                      detail={props}
+                      draft={draft}
+                      otherAgents={otherAgents()}
+                      knowledgeDocs={knowledgeDocs()}
+                      repoActions={repoActions}
+                    />
+                  </div>
+                </div>
+              }
             >
-              <div
-                class={`min-h-0 min-w-0 flex-col ${
-                  props.orchestratorOpen
-                    ? configurePaneView() === "flow"
-                      ? "flex"
-                      : "hidden"
-                    : configurePaneView() === "flow"
-                      ? "flex lg:border-r lg:border-line-subtle"
-                      : "hidden lg:flex lg:border-r lg:border-line-subtle"
-                }`}
-              >
+              <div class="flex min-h-0 min-w-0 flex-1 flex-col">
                 <AgentFlowCanvas
                   flow={unifiedFlow()}
                   agentSlug={agentSlug()}
                   selectedNodeId={selectedNodeId()}
                   runStepByNodeId={EMPTY_STEP_STATES}
                   onSelectNode={handleSelectCanvasNode}
-                  onInsertStepWithAI={(input) => {
-                    setConfigurePaneView("flow");
-                    props.onIntegrateWithAI(input);
-                  }}
-                  onBuildStepInBackground={props.onBuildStepInBackground}
-                  onRequestCapability={props.onRequestCapability}
-                  onViewOrchestrator={props.onViewOrchestrator}
-                  onOpenWorkflowRun={
-                    unifiedFlow().isRealWorkflow
-                      ? () => props.onOpenSection("workflows")
-                      : undefined
-                  }
                 />
               </div>
-
-              <div
-                ref={(el) => {
-                  inspectorScrollRef = el;
-                }}
-                class={`min-h-0 min-w-0 overflow-x-hidden overflow-y-auto bg-[color-mix(in_srgb,var(--material-panel)_35%,transparent)] px-5 py-5 ${
-                  props.orchestratorOpen
-                    ? configurePaneView() === "details"
-                      ? "block"
-                      : "hidden"
-                    : configurePaneView() === "details"
-                      ? "block"
-                      : "hidden lg:block"
-                }`}
-              >
-                <div
-                  class={`grid min-w-0 grid-cols-1 gap-6 [&>*]:min-w-0 ${
-                    props.orchestratorOpen ? "mx-auto w-full max-w-[740px]" : ""
-                  }`}
-                >
-                  <Show when={selectedStepNode() && unifiedFlow().workflow}>
-                    <StepCodeCallout
-                      node={selectedStepNode() as RepoWorkflowNode}
-                      workflow={unifiedFlow().workflow as RepoWorkflowSummary}
-                      repoTools={props.repoTools}
-                      onDismiss={() => setStepCodeNodeId(undefined)}
-                      onEditWithAI={props.onIntegrateWithAI}
-                      onOpenIDE={props.onOpenIDE}
-                    />
-                  </Show>
-                  <AgentCoreSection
-                    detail={props}
-                    draft={draft}
-                    isBrandNew={!props.agent && !props.repoAgent}
-                    revisions={props.agent?.revisions ?? []}
-                  />
-                  <AgentCapabilitiesSection
-                    detail={props}
-                    draft={draft}
-                    otherAgents={otherAgents()}
-                    knowledgeDocs={knowledgeDocs()}
-                    repoActions={repoActions}
-                  />
-                </div>
-              </div>
-            </div>
+            </Show>
           </Match>
 
           <Match when={wb.workbenchTab() === "chat"}>
@@ -795,6 +793,7 @@ export function AgentStudioDetail(props: AgentStudioDetailProps) {
               <AgentStudioChatPane
                 agentName={draft.name() || t("desktop.agentsUntitled")}
                 hasModel={Boolean(props.defaultModelId || draft.modelId())}
+                modelMismatch={modelMismatch()}
                 starterEvals={agentEvals()}
                 wb={wb}
                 onOpenSettings={props.onOpenSettings}

@@ -9,6 +9,7 @@ import {
   type DraftBlock,
   normalizedRequirement,
   parseRequirement,
+  type RequirementRevisionView,
   sameRequirement,
   type TicketWorkspaceProps,
 } from "./ticket-workspace-types";
@@ -634,6 +635,25 @@ export function createTicketDraft(options: { props: TicketWorkspaceProps }) {
     }
   }
 
+  async function restoreRevision(revision: RequirementRevisionView) {
+    if (!ownsEditor() || !canEditSpecification()) return;
+    clearTimeout(autosaveTimer);
+    const description = revision.description ?? options.props.current.ticket.description;
+    const raw = parseRequirement(revision) ?? {
+      summary: description,
+      acceptanceCriteria: [],
+      nonGoals: [],
+    };
+    beginEditing();
+    applyDraftFields({
+      title: revision.title ?? options.props.current.ticket.title,
+      description,
+      requirement: migrateLegacyRequirement(raw, description),
+    });
+    await new Promise<void>((resolve) => onSettled(resolve));
+    if (ownsEditor()) await saveChanges();
+  }
+
   return {
     ownsEditor,
     saveState,
@@ -663,6 +683,7 @@ export function createTicketDraft(options: { props: TicketWorkspaceProps }) {
     beginEditing,
     saveChanges,
     confirmProposal,
+    restoreRevision,
   };
 }
 

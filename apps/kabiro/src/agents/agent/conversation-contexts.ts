@@ -3,7 +3,7 @@ import { alias } from "drizzle-orm/pg-core";
 import { type createDatabase, drizzleTransaction } from "#db/client";
 import { change, ticketConversation } from "#db/schema";
 import { projectDevelopmentAuthorityIn } from "../../platform/access/authority";
-import { lockChangeWriterIn } from "../../platform/access/change-writer";
+import { lockChangeIn } from "../../platform/access/workspace";
 import { CommandError } from "../../shared/command-error";
 import {
   activateCodingContextIn,
@@ -25,15 +25,15 @@ export function createCodingContexts(database: ReturnType<typeof createDatabase>
   ) => {
     const storedTranscript = await prepareContextTranscript(transcript);
     return database.client.begin(async (sql) => {
-      const writer = await lockChangeWriterIn(sql, changeID);
+      const locked = await lockChangeIn(sql, changeID);
       const db = drizzleTransaction(sql);
-      await projectDevelopmentAuthorityIn(sql, userID, writer.projectID);
+      await projectDevelopmentAuthorityIn(sql, userID, locked.projectID);
       const [currentChange] = await db
         .select({ ticketID: change.ticketId })
         .from(change)
         .where(eq(change.id, changeID));
       if (!currentChange) throw new CommandError("not-found", "Change not found");
-      await ensureConversationIn(sql, writer.projectID, currentChange.ticketID, userID);
+      await ensureConversationIn(sql, locked.projectID, currentChange.ticketID, userID);
       const selectedConversation = alias(ticketConversation, "conversation");
       const [conversation] = await db
         .select({
@@ -55,15 +55,10 @@ export function createCodingContexts(database: ReturnType<typeof createDatabase>
         previousContextID: expectedContextID,
       });
       if (previous) return previous;
-      if (
-        !writer.available ||
-        conversation.contextID !== expectedContextID ||
-        writer.state === "handoff" ||
-        (writer.state === "human" && writer.userID !== userID)
-      )
+      if (!locked.available || conversation.contextID !== expectedContextID)
         throw new CommandError(
           "conflict",
-          "The shared Coding or editing context changed. Keep your draft and check its current owner.",
+          "The shared Coding context changed. Keep your draft and reload.",
         );
       const [settled] = await sql<{ session: unknown; nativeID: string | null }[]>`
       SELECT jsonb_build_object(
@@ -89,7 +84,6 @@ export function createCodingContexts(database: ReturnType<typeof createDatabase>
       FROM kabiro.change session
       WHERE session.id=${changeID} AND session.session_state IN ('committed','stopped') AND NOT session.session_stop_pending
         AND NOT EXISTS(SELECT 1 FROM kabiro.agent_turn WHERE change_id=${changeID} AND state IN ('pending','dispatching','running','uncertain'))
-        AND NOT EXISTS(SELECT 1 FROM kabiro.change_commit_operation WHERE change_id=${changeID} AND state NOT IN ('succeeded','failed'))
         AND NOT EXISTS(SELECT 1 FROM kabiro.candidate_review WHERE change_id=${changeID} AND state IN ('pending','running'))
         AND (SELECT turn.id::text FROM kabiro.agent_turn turn WHERE turn.change_id=${changeID}
           AND turn.input->>'contextId' IS NOT DISTINCT FROM ${expectedContextID}

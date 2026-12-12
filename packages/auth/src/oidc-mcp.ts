@@ -3,7 +3,7 @@ import { APIError } from "better-auth";
 import { and, eq, sql as expression, isNotNull } from "drizzle-orm";
 import { z } from "zod";
 import { drizzleTransaction } from "#db/client";
-import { accountAccess, oauthClient, operation } from "#db/schema";
+import { accountAccess, installationSetting, oauthClient } from "#db/schema";
 import type { AuthDatabase } from "./adapter-bridge";
 import { forgeBackchannelMetadata, forgeClientID, forgeClientSecret } from "./forge-issuer";
 import { kabiroMCPClientPrefix, kabiroMCPResource, kabiroMCPScopes } from "./mcp-registration";
@@ -176,27 +176,28 @@ export function createOidcMcpHelpers(deps: {
           ),
         );
       if (!manager) throw new APIError("FORBIDDEN");
-      const identityKey = `forge.identity:${forgeClientID}`;
+      const settingKey = "oidc_forgejo_client";
       await client.begin(async (sql) => {
-        await sql`SELECT pg_advisory_xact_lock(hashtextextended('kabiro-forgejo-client',0))`;
         const transaction = drizzleTransaction(sql);
         await transaction
-          .insert(operation)
+          .insert(installationSetting)
           .values({
-            id: crypto.randomUUID(),
-            kind: "forge.identity",
-            scopeType: "installation",
-            scopeId: forgeClientID,
-            idempotencyKey: identityKey,
+            key: settingKey,
             state: "create-intended",
-            payload: { redirectUri: redirectURI },
-            createdBy: session.user.id,
+            payload: {
+              clientId: forgeClientID,
+              redirectUri: redirectURI,
+              createdBy: session.user.id,
+              createdAt: new Date().toISOString(),
+              completedAt: null,
+            },
+            updatedBy: session.user.id,
           })
-          .onConflictDoNothing({ target: operation.idempotencyKey });
+          .onConflictDoNothing({ target: installationSetting.key });
         const [intent] = await transaction
-          .select({ payload: operation.payload })
-          .from(operation)
-          .where(eq(operation.idempotencyKey, identityKey));
+          .select({ payload: installationSetting.payload })
+          .from(installationSetting)
+          .where(eq(installationSetting.key, settingKey));
         if (intent?.payload["redirectUri"] !== redirectURI)
           throw new Error("Forgejo callback differs from its intended identity");
       });
@@ -252,13 +253,13 @@ export function createOidcMcpHelpers(deps: {
       }
       if (!(await recordedClient())) throw new Error("Forgejo client creation is not confirmed");
       await db
-        .update(operation)
+        .update(installationSetting)
         .set({
           state: "ready",
-          completedAt: expression`COALESCE(${operation.completedAt},now())`,
+          payload: expression`jsonb_set(${installationSetting.payload}, '{completedAt}', coalesce(NULLIF(${installationSetting.payload}->'completedAt', 'null'::jsonb), to_jsonb(now())), true)`,
           updatedAt: expression`now()`,
         })
-        .where(eq(operation.idempotencyKey, identityKey));
+        .where(eq(installationSetting.key, settingKey));
       return forgeClientID;
     },
   };

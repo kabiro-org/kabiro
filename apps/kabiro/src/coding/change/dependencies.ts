@@ -1,14 +1,6 @@
 import { and, asc, eq, exists, sql as query } from "drizzle-orm";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
-import {
-  change,
-  deliveryApproval,
-  operation,
-  stagingPromotion,
-  ticket,
-  ticketDependency,
-  verification,
-} from "#db/schema";
+import { change, ticket, ticketDependency, verification } from "#db/schema";
 import { CommandError } from "../../shared/command-error";
 
 // Call after acquiring the dependent Ticket lock and checking Project access.
@@ -22,45 +14,17 @@ export async function requireDeliveredPrerequisites(
     .select({ id: change.id })
     .from(change)
     .innerJoin(
-      operation,
-      and(
-        eq(operation.kind, "delivery.merge"),
-        eq(operation.scopeType, "change"),
-        eq(operation.scopeId, query<string>`${change.id}::text`),
-        eq(operation.state, "succeeded"),
-        eq(
-          query<string>`${operation.result}->>'mergeSha'`,
-          query<string>`${operation.payload}->>'commitSha'`,
-        ),
-      ),
-    )
-    .innerJoin(
-      deliveryApproval,
-      and(
-        eq(
-          query<string>`${deliveryApproval.id}::text`,
-          query<string>`${operation.payload}->>'approvalId'`,
-        ),
-        eq(deliveryApproval.changeId, change.id),
-        eq(deliveryApproval.commitSha, query<string>`${operation.payload}->>'commitSha'`),
-      ),
-    )
-    .innerJoin(
       verification,
       and(
-        eq(verification.id, deliveryApproval.verificationId),
         eq(verification.changeId, change.id),
-        eq(verification.commitSha, query<string>`${operation.payload}->>'commitSha'`),
+        eq(verification.commitSha, query<string>`${change.meta}->'merge'->>'commitSha'`),
         eq(verification.state, "succeeded"),
-      ),
-    )
-    .innerJoin(
-      stagingPromotion,
-      and(
-        eq(stagingPromotion.changeId, change.id),
-        eq(stagingPromotion.projectId, ticketDependency.projectId),
-        eq(stagingPromotion.commitSha, query<string>`${operation.payload}->>'commitSha'`),
-        eq(stagingPromotion.state, "succeeded"),
+        query<boolean>`EXISTS (
+          SELECT 1 FROM jsonb_array_elements(${change.deliveryApprovals}) AS approval
+          WHERE approval->>'id' = ${change.meta}->'merge'->>'approvalId'
+            AND approval->>'commitSha' = ${change.meta}->'merge'->>'commitSha'
+            AND approval->>'verificationId' = ${verification.id}::text
+        )`,
       ),
     )
     .where(
@@ -68,6 +32,13 @@ export async function requireDeliveredPrerequisites(
         eq(change.ticketId, ticket.id),
         eq(change.projectId, ticketDependency.projectId),
         eq(change.state, "delivered"),
+        query`${change.meta}->'merge'->>'state' = 'succeeded'`,
+        query`${change.meta}->'merge'->>'mergeSha' = ${change.meta}->'merge'->>'commitSha'`,
+        query<boolean>`EXISTS (
+          SELECT 1 FROM jsonb_array_elements(${change.stagingPromotions}) AS promotion
+          WHERE promotion->>'commitSha' = ${change.meta}->'merge'->>'commitSha'
+            AND promotion->>'state' = 'succeeded'
+        )`,
       ),
     );
   const prerequisites = await db

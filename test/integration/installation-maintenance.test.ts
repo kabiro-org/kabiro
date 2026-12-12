@@ -32,9 +32,13 @@ test("upgrade admission serializes against real inference intent and never disca
     writing = database.client.begin(async (sql) => {
       await assertInstallationAdmittingIn(drizzleTransaction(sql));
       await sql`
-        INSERT INTO kabiro.operation(id,kind,scope_type,scope_id,idempotency_key,active_key,state,created_by,payload)
-        VALUES(${generationID},'knowledge.generation','project',${projectID},${`knowledge.generation:${generationID}`},${`knowledge.generation:${projectID}`},'pending',${userID},
-          ${JSON.stringify({ id: generationID, projectId: projectID, sourceCommitSha: "a".repeat(40), pageCount: null, conflictCount: null, failure: null, createdBy: userID, modelId: null, attemptId: null, modelConnectionId: null, modelConnectionVersion: null, progress: null })}::jsonb)`;
+        UPDATE kabiro.project
+        SET knowledge_state = jsonb_build_object(
+          'generations', jsonb_build_array(
+            ${JSON.stringify({ id: generationID, projectId: projectID, state: "pending", sourceCommitSha: "a".repeat(40), pageCount: null, conflictCount: null, failure: null, createdBy: userID, modelId: null, attemptId: null, modelConnectionId: null, modelConnectionVersion: null, progress: null, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), completedAt: null })}::jsonb
+          )
+        )
+        WHERE id = ${projectID}`;
       const [owner] = await sql<{ pid: number }[]>`SELECT pg_backend_pid() AS pid`;
       if (!owner) throw new Error("Owned inference transaction is missing");
       entered.resolve(owner.pid);
@@ -63,12 +67,19 @@ test("upgrade admission serializes against real inference intent and never disca
     expect(result.message).toContain("Finish or explicitly stop");
     expect(await installationInMaintenance(database)).toBe(false);
     const [retained] = await database.client<{ state: string }[]>`
-      SELECT state FROM kabiro.operation WHERE id=${generationID} AND kind='knowledge.generation'`;
+      SELECT gen->>'state' AS state
+      FROM kabiro.project p, jsonb_array_elements(COALESCE(p.knowledge_state->'generations', '[]'::jsonb)) AS gen
+      WHERE p.id = ${projectID} AND gen->>'id' = ${generationID}`;
     expect(retained?.state).toBe("pending");
 
     await database.client`
-      UPDATE kabiro.operation SET state='failed',active_key=NULL,completed_at=now()
-      WHERE id=${generationID} AND kind='knowledge.generation'`;
+      UPDATE kabiro.project
+      SET knowledge_state = jsonb_build_object(
+        'generations', jsonb_build_array(
+          ${JSON.stringify({ id: generationID, projectId: projectID, state: "failed", sourceCommitSha: "a".repeat(40), pageCount: null, conflictCount: null, failure: null, createdBy: userID, modelId: null, attemptId: null, modelConnectionId: null, modelConnectionVersion: null, progress: null, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), completedAt: new Date().toISOString() })}::jsonb
+        )
+      )
+      WHERE id = ${projectID}`;
     await beginInstallationMaintenance(database);
     expect(await installationInMaintenance(database)).toBe(true);
     const admitWhilePaused = () =>
@@ -76,9 +87,13 @@ test("upgrade admission serializes against real inference intent and never disca
         await assertInstallationAdmittingIn(drizzleTransaction(sql));
         const nextID = crypto.randomUUID();
         await sql`
-          INSERT INTO kabiro.operation(id,kind,scope_type,scope_id,idempotency_key,active_key,state,created_by,payload)
-          VALUES(${nextID},'knowledge.generation','project',${projectID},${`knowledge.generation:${nextID}`},${`knowledge.generation:${projectID}`},'pending',${userID},
-            ${JSON.stringify({ id: nextID, projectId: projectID, sourceCommitSha: "a".repeat(40), pageCount: null, conflictCount: null, failure: null, createdBy: userID, modelId: null, attemptId: null, modelConnectionId: null, modelConnectionVersion: null, progress: null })}::jsonb)`;
+          UPDATE kabiro.project
+          SET knowledge_state = jsonb_build_object(
+            'generations', jsonb_build_array(
+              ${JSON.stringify({ id: nextID, projectId: projectID, state: "pending", sourceCommitSha: "a".repeat(40), pageCount: null, conflictCount: null, failure: null, createdBy: userID, modelId: null, attemptId: null, modelConnectionId: null, modelConnectionVersion: null, progress: null, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), completedAt: null })}::jsonb
+            )
+          )
+          WHERE id = ${projectID}`;
       });
     await expect(admitWhilePaused()).rejects.toThrow("maintenance");
     await finishInstallationMaintenance(database);
@@ -87,9 +102,13 @@ test("upgrade admission serializes against real inference intent and never disca
       await assertInstallationAdmittingIn(drizzleTransaction(sql));
       const resumedID = crypto.randomUUID();
       await sql`
-        INSERT INTO kabiro.operation(id,kind,scope_type,scope_id,idempotency_key,active_key,state,created_by,payload)
-        VALUES(${resumedID},'knowledge.generation','project',${projectID},${`knowledge.generation:${resumedID}`},${`knowledge.generation:${projectID}`},'pending',${userID},
-          ${JSON.stringify({ id: resumedID, projectId: projectID, sourceCommitSha: "a".repeat(40), pageCount: null, conflictCount: null, failure: null, createdBy: userID, modelId: null, attemptId: null, modelConnectionId: null, modelConnectionVersion: null, progress: null })}::jsonb)`;
+        UPDATE kabiro.project
+        SET knowledge_state = jsonb_build_object(
+          'generations', jsonb_build_array(
+            ${JSON.stringify({ id: resumedID, projectId: projectID, state: "pending", sourceCommitSha: "a".repeat(40), pageCount: null, conflictCount: null, failure: null, createdBy: userID, modelId: null, attemptId: null, modelConnectionId: null, modelConnectionVersion: null, progress: null, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), completedAt: null })}::jsonb
+          )
+        )
+        WHERE id = ${projectID}`;
     });
     const trashedTicketID = crypto.randomUUID();
     await database.client`

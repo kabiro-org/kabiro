@@ -13,31 +13,41 @@ import {
 
 export type RuntimeConnectivityEvent = "connected" | "ready" | "source-ready" | "disconnected";
 
+type ConnectorRole = "parent" | "child";
+
+type AttemptChannelRecord = {
+  parent?: ServerWebSocket<RuntimeSocketData>;
+  child?: ServerWebSocket<RuntimeSocketData>;
+  childReady: boolean;
+  sourceParent: boolean;
+  sourceEpoch?: number;
+  authority?: ConnectorAuthority;
+  commandCount?: number;
+  disconnectTimers: Partial<Record<ConnectorRole, Timer>>;
+  statusObservations: Partial<Record<ConnectorRole, StatusObservation>>;
+  processes: ProcessMap;
+  appChannels: Set<string>;
+  appTargets: Map<string, string>;
+  activity?: AttemptActivity;
+  idleClaimed: boolean;
+  updateWaiters: Set<() => void>;
+};
+
+const MAX_STATUS_RETRIES = 10;
+const INITIAL_STATUS_RETRY_MS = 1_000;
+const MAX_STATUS_RETRY_MS = 30_000;
+
 export class RuntimeChannelState {
   readonly terminalSockets = new WeakSet<ServerWebSocket<RuntimeSocketData>>();
   readonly failedSourceParents = new WeakSet<ServerWebSocket<RuntimeSocketData>>();
-  readonly parents = new Map<string, ServerWebSocket<RuntimeSocketData>>();
-  readonly children = new Map<string, ServerWebSocket<RuntimeSocketData>>();
-  readonly readyChildren = new WeakSet<ServerWebSocket<RuntimeSocketData>>();
-  readonly sourceParents = new WeakSet<ServerWebSocket<RuntimeSocketData>>();
-  readonly sourceEpochs = new WeakMap<ServerWebSocket<RuntimeSocketData>, number>();
-  readonly tokens = new Map<string, ConnectorAuthority>();
-  readonly commandCounts = new Map<string, number>();
   readonly commandListeners = new Set<(attemptID: string, data: string) => void>();
-  readonly disconnectTimers = new Map<string, Timer>();
-  readonly statusObservations = new Map<string, StatusObservation>();
-  readonly #processes = new Map<string, ProcessMap>();
   readonly processEvents = new RuntimeProcessEvents((attemptID) => this.processes(attemptID));
-  readonly #appChannels = new Map<string, Set<string>>();
-  readonly appTargets = new Map<string, Map<string, string>>();
+  readonly #attempts = new Map<string, AttemptChannelRecord>();
   readonly #onStatus: (attemptID: string, phase: string, error?: string) => Promise<void>;
-  readonly #activity = new Map<string, AttemptActivity>();
-  readonly idleClaims = new Set<string>();
   readonly #appRunning: Array<(attemptID: string, app: string) => void> = [];
   readonly #connectivityListeners = new Set<
     (attemptID: string, event: RuntimeConnectivityEvent) => void
   >();
-  readonly #updateWaiters = new Map<string, Set<() => void>>();
   readonly #now: () => number;
 
   constructor(
@@ -48,39 +58,99 @@ export class RuntimeChannelState {
     this.#now = now;
   }
 
+  #attempt(attemptID: string): AttemptChannelRecord {
+    let record = this.#attempts.get(attemptID);
+    if (!record) {
+      record = {
+        childReady: false,
+        sourceParent: false,
+        disconnectTimers: {},
+        statusObservations: {},
+        processes: new Map(),
+        appChannels: new Set(),
+        appTargets: new Map(),
+        idleClaimed: false,
+        updateWaiters: new Set(),
+      };
+      this.#attempts.set(attemptID, record);
+    }
+    return record;
+  }
+
+  #pruneIfEmpty(attemptID: string) {
+    const record = this.#attempts.get(attemptID);
+    if (!record) return;
+    if (
+      !record.parent &&
+      !record.child &&
+      !record.authority &&
+      !record.disconnectTimers.parent &&
+      !record.disconnectTimers.child &&
+      !record.statusObservations.parent &&
+      !record.statusObservations.child &&
+      record.updateWaiters.size === 0 &&
+      !record.idleClaimed
+    ) {
+      this.#attempts.delete(attemptID);
+    }
+  }
+
+  connector(
+    attemptID: string,
+    role: ConnectorRole,
+  ): ServerWebSocket<RuntimeSocketData> | undefined {
+    return this.#attempts.get(attemptID)?.[role];
+  }
+
+  authority(attemptID: string): ConnectorAuthority | undefined {
+    return this.#attempts.get(attemptID)?.authority;
+  }
+
+  revokeAuthority(attemptID: string): void {
+    const record = this.#attempts.get(attemptID);
+    if (!record) return;
+    delete record.authority;
+    this.#pruneIfEmpty(attemptID);
+  }
+
+  appTarget(attemptID: string, channel: string): string | undefined {
+    return this.#attempts.get(attemptID)?.appTargets.get(channel);
+  }
+
+  isIdleClaimed(attemptID: string): boolean {
+    return this.#attempts.get(attemptID)?.idleClaimed === true;
+  }
+
   #notifyWaiters(attemptID: string) {
-    const waiters = this.#updateWaiters.get(attemptID);
-    if (!waiters) return;
-    this.#updateWaiters.delete(attemptID);
+    const record = this.#attempts.get(attemptID);
+    if (!record || record.updateWaiters.size === 0) return;
+    const waiters = [...record.updateWaiters];
+    record.updateWaiters.clear();
     for (const wake of waiters) wake();
   }
 
   /** Resolves on the next lifecycle/readiness update for this Attempt, timeout, or abort. */
   waitForUpdate(attemptID: string, timeoutMS: number, signal?: AbortSignal): Promise<void> {
     if (signal?.aborted) return Promise.resolve();
+    const record = this.#attempt(attemptID);
     return new Promise<void>((resolve) => {
       let settled = false;
       const done = () => {
         if (settled) return;
         settled = true;
-        clearTimeout(timer);
-        signal?.removeEventListener("abort", done);
-        const set = this.#updateWaiters.get(attemptID);
-        if (set) {
-          set.delete(done);
-          if (set.size === 0) this.#updateWaiters.delete(attemptID);
+        try {
+          clearTimeout(timer);
+          signal?.removeEventListener("abort", done);
+          record.updateWaiters.delete(done);
+        } finally {
+          this.#pruneIfEmpty(attemptID);
+          resolve();
         }
-        resolve();
       };
       const timer = setTimeout(done, timeoutMS);
       timer.unref?.();
       signal?.addEventListener("abort", done, { once: true });
-      let set = this.#updateWaiters.get(attemptID);
-      if (!set) {
-        set = new Set();
-        this.#updateWaiters.set(attemptID, set);
-      }
-      set.add(done);
+      record.updateWaiters.add(done);
     });
   }
 
@@ -113,32 +183,35 @@ export class RuntimeChannelState {
   observeStatus(producer: ServerWebSocket<RuntimeSocketData>, phase: string, error?: string) {
     if (producer.data.kind !== "connector") return;
     const { attemptID, role } = producer.data;
-    const authority = this.tokens.get(attemptID);
-    const key = `${attemptID}:${role}`;
+    const record = this.#attempts.get(attemptID);
+    if (!record) return;
+    const authority = record.authority;
     const terminal = ["stopped", "failed", "cleanup-failed"].includes(phase);
-    const previous = this.statusObservations.get(key);
+    const previous = record.statusObservations[role];
     if (previous && previous.authority === authority && previous.terminal && !terminal) return;
     if (previous?.timer) clearTimeout(previous.timer);
     const observation: StatusObservation = { authority, terminal };
-    this.statusObservations.set(key, observation);
+    record.statusObservations[role] = observation;
+    let retries = 0;
     const forget = () => {
-      if (this.statusObservations.get(key) !== observation) return;
+      if (record.statusObservations[role] !== observation) return;
       if (observation.timer) clearTimeout(observation.timer);
-      this.statusObservations.delete(key);
+      delete record.statusObservations[role];
       this.#notifyWaiters(attemptID);
+      this.#pruneIfEmpty(attemptID);
     };
     const relevant = () => {
       if (
         !authority ||
-        this.tokens.get(attemptID) !== authority ||
-        this.statusObservations.get(key) !== observation
+        this.#attempts.get(attemptID) !== record ||
+        record.authority !== authority ||
+        record.statusObservations[role] !== observation
       )
         return false;
       if (terminal) return true;
-      const current = role === "parent" ? this.parents : this.children;
       return phase === "reconnecting" || phase === "disconnected"
-        ? !current.has(attemptID)
-        : current.get(attemptID) === producer;
+        ? !record[role]
+        : record[role] === producer;
     };
     const unavailable = () => {
       // Status is observation, not authority to replay a create or inference.
@@ -147,7 +220,14 @@ export class RuntimeChannelState {
         forget();
         return;
       }
+      if (retries >= MAX_STATUS_RETRIES) {
+        console.error("Runtime status observation exhausted retries; recorded intent was retained");
+        forget();
+        return;
+      }
       console.error("Runtime status observation is unavailable; recorded intent was retained");
+      const delayMS = Math.min(INITIAL_STATUS_RETRY_MS * 2 ** retries, MAX_STATUS_RETRY_MS);
+      retries++;
       // Keep healthy compute connected. A fresh observation supersedes this
       // retry, and revocation cancels it. Terminal facts survive producer close.
       observation.timer = setTimeout(() => {
@@ -157,7 +237,7 @@ export class RuntimeChannelState {
           return;
         }
         deliver();
-      }, 1_000);
+      }, delayMS);
       observation.timer.unref();
     };
     const deliver = () => {
@@ -177,12 +257,12 @@ export class RuntimeChannelState {
     childHash: string,
     actorUID?: string,
   ) {
-    this.tokens.set(attemptID, {
+    this.#attempt(attemptID).authority = {
       parentHash,
       childHash,
       generation,
       ...(actorUID ? { actorUID } : {}),
-    });
+    };
   }
 
   authorize(request: Request, hashToken: (token: string) => string): RuntimeSocketData | null {
@@ -197,7 +277,7 @@ export class RuntimeChannelState {
       !Number.isSafeInteger(generation)
     )
       return null;
-    const expected = this.tokens.get(attemptID);
+    const expected = this.#attempts.get(attemptID)?.authority;
     if (
       !expected ||
       expected.generation !== generation ||
@@ -220,18 +300,19 @@ export class RuntimeChannelState {
   ) {
     if (socket.data.kind !== "connector") return;
     const { attemptID, role } = socket.data;
+    const record = this.#attempt(attemptID);
     const wasConnected = this.connected(attemptID);
-    const connections = role === "parent" ? this.parents : this.children;
-    const existing = connections.get(attemptID);
-    this.readyChildren.delete(socket);
-    this.sourceParents.delete(socket);
-    this.failedSourceParents.delete(socket);
-    connections.set(attemptID, socket);
+    const existing = record[role];
+    if (role === "parent") {
+      record.sourceParent = false;
+      delete record.sourceEpoch;
+      this.failedSourceParents.delete(socket);
+    } else {
+      record.childReady = false;
+    }
+    record[role] = socket;
     if (existing && existing !== socket) {
-      this.readyChildren.delete(existing);
-      this.sourceParents.delete(existing);
-      this.failedSourceParents.delete(existing);
-      this.sourceEpochs.delete(existing);
+      if (role === "parent") this.failedSourceParents.delete(existing);
       failAttemptStreams?.(attemptID, "Runtime channel superseded", existing);
       try {
         existing.close(1000, "Connector superseded");
@@ -248,8 +329,7 @@ export class RuntimeChannelState {
 
   isCurrentConnector(socket: ServerWebSocket<RuntimeSocketData>): boolean {
     if (socket.data.kind !== "connector") return false;
-    const current = socket.data.role === "parent" ? this.parents : this.children;
-    return current.get(socket.data.attemptID) === socket;
+    return this.#attempts.get(socket.data.attemptID)?.[socket.data.role] === socket;
   }
 
   #recordTerminalStatus(
@@ -263,12 +343,14 @@ export class RuntimeChannelState {
       !["stopped", "failed", "cleanup-failed"].includes(message.phase ?? "")
     )
       return;
+    const record = this.#attempts.get(socket.data.attemptID);
     this.terminalSockets.add(socket);
     checkBrowserApps(socket.data.attemptID);
     if (
       socket.data.role === "parent" &&
       message.phase === "failed" &&
-      this.sourceParents.has(socket)
+      record?.parent === socket &&
+      record.sourceParent
     )
       this.failedSourceParents.add(socket);
     else this.failedSourceParents.delete(socket);
@@ -276,14 +358,14 @@ export class RuntimeChannelState {
 
   #recordValidCommandCount(attemptID: string, count: unknown) {
     if (typeof count === "number" && Number.isSafeInteger(count) && count >= 0 && count <= 8)
-      this.commandCounts.set(attemptID, count);
+      this.#attempt(attemptID).commandCount = count;
   }
 
-  #clearDisconnectTimer(attemptID: string, role: "parent" | "child") {
-    const key = `${attemptID}:${role}`;
-    const timer = this.disconnectTimers.get(key);
+  #clearDisconnectTimer(attemptID: string, role: ConnectorRole) {
+    const record = this.#attempts.get(attemptID);
+    const timer = record?.disconnectTimers[role];
     if (timer) clearTimeout(timer);
-    this.disconnectTimers.delete(key);
+    if (record) delete record.disconnectTimers[role];
   }
 
   #handleChildHello(
@@ -292,30 +374,28 @@ export class RuntimeChannelState {
     message: ConnectorMessage,
     checkBrowserApps: (attemptID: string) => void,
   ) {
-    this.readyChildren.add(socket);
-    const activity = this.#activity.get(attemptID);
-    if (activity) {
-      activity.terminals = null;
-      activity.busyTerminals = null;
-      activity.revision = -1;
+    const record = this.#attempt(attemptID);
+    record.childReady = true;
+    if (record.activity) {
+      record.activity.terminals = null;
+      record.activity.busyTerminals = null;
+      record.activity.revision = -1;
     }
     this.observeTerminals(attemptID, message);
-    this.commandCounts.set(attemptID, message.commandCount ?? 0);
+    record.commandCount = message.commandCount ?? 0;
     this.#clearDisconnectTimer(attemptID, "child");
-    const setup = this.#processes.get(attemptID)?.get("setup");
-    this.#processes.delete(attemptID);
-    if (setup) this.#processes.set(attemptID, new Map([["setup", setup]]));
+    const setup = record.processes.get("setup");
+    record.processes.clear();
+    if (setup) record.processes.set("setup", setup);
     this.processEvents.changed(attemptID);
-    const channels = new Set<string>();
-    const targets = new Map<string, string>();
+    record.appChannels.clear();
+    record.appTargets.clear();
     for (const channel of message.channels ?? []) {
       if (channel.kind === "app" && isAppProcessName(channel.name)) {
-        channels.add(channel.name);
-        if (typeof channel.target === "string") targets.set(channel.name, channel.target);
+        record.appChannels.add(channel.name);
+        if (typeof channel.target === "string") record.appTargets.set(channel.name, channel.target);
       }
     }
-    this.#appChannels.set(attemptID, channels);
-    this.appTargets.set(attemptID, targets);
     checkBrowserApps(attemptID);
     if (this.ready(attemptID)) {
       this.#notifyWaiters(attemptID);
@@ -354,7 +434,7 @@ export class RuntimeChannelState {
 
   #handleProcessState(
     attemptID: string,
-    role: "parent" | "child",
+    role: ConnectorRole,
     processName: string,
     message: ConnectorMessage,
   ): boolean {
@@ -408,24 +488,25 @@ export class RuntimeChannelState {
     attemptID: string,
     message: ConnectorMessage,
   ) {
+    const record = this.#attempt(attemptID);
     if (
       message.channels?.some((channel) => channel.name === "source" && channel.kind === "source")
     ) {
-      this.sourceParents.add(socket);
+      record.sourceParent = true;
       const epoch = message["sourceEpoch"];
       if (typeof epoch === "number" && Number.isSafeInteger(epoch) && epoch > 0)
-        this.sourceEpochs.set(socket, epoch);
-      else this.sourceEpochs.delete(socket);
+        record.sourceEpoch = epoch;
+      else delete record.sourceEpoch;
     } else {
-      this.sourceParents.delete(socket);
-      this.sourceEpochs.delete(socket);
+      record.sourceParent = false;
+      delete record.sourceEpoch;
     }
     this.#clearDisconnectTimer(attemptID, "parent");
     if (this.ready(attemptID)) {
       this.#notifyWaiters(attemptID);
       this.observeStatus(socket, "ready");
       this.#emitConnectivity(attemptID, "ready");
-    } else if (this.sourceParents.has(socket)) {
+    } else if (record.sourceParent) {
       this.observeStatus(socket, "source-ready");
       this.#emitConnectivity(attemptID, "source-ready");
     }
@@ -484,105 +565,118 @@ export class RuntimeChannelState {
     ) => void,
   ) {
     if (socket.data.kind !== "connector") return;
-    const connections = socket.data.role === "parent" ? this.parents : this.children;
-    if (connections.get(socket.data.attemptID) === socket) {
-      const role = socket.data.role;
-      const attemptID = socket.data.attemptID;
-      const wasConnected = this.connected(attemptID);
-      connections.delete(socket.data.attemptID);
-      if (role === "parent" && this.#processes.get(attemptID)?.delete("setup"))
-        this.processEvents.changed(attemptID);
-      failAttemptStreams(attemptID, "Runtime channel disconnected", socket);
-      if (wasConnected && !this.connected(attemptID)) {
-        this.#emitConnectivity(attemptID, "disconnected");
-      }
-      if (this.terminalSockets.has(socket)) return;
-      this.observeStatus(socket, "reconnecting", `${role} connector reconnecting`);
-      const timerKey = `${attemptID}:${role}`;
-      const previous = this.disconnectTimers.get(timerKey);
-      if (previous) clearTimeout(previous);
-      const timer = setTimeout(() => {
-        this.disconnectTimers.delete(timerKey);
-        const reconnected =
-          role === "child" ? this.children.has(attemptID) : this.parents.has(attemptID);
-        if (!reconnected) {
-          this.observeStatus(socket, "disconnected", `${role} connector did not reconnect`);
-        }
-      }, 15_000);
-      this.disconnectTimers.set(timerKey, timer);
+    const { attemptID, role } = socket.data;
+    const record = this.#attempts.get(attemptID);
+    if (!record || record[role] !== socket) return;
+    const wasConnected = this.connected(attemptID);
+    delete record[role];
+    if (role === "parent") {
+      record.sourceParent = false;
+      delete record.sourceEpoch;
+      if (record.processes.delete("setup")) this.processEvents.changed(attemptID);
+    } else {
+      record.childReady = false;
     }
+    failAttemptStreams(attemptID, "Runtime channel disconnected", socket);
+    if (wasConnected && !this.connected(attemptID)) {
+      this.#emitConnectivity(attemptID, "disconnected");
+    }
+    if (this.terminalSockets.has(socket)) {
+      this.#pruneIfEmpty(attemptID);
+      return;
+    }
+    this.observeStatus(socket, "reconnecting", `${role} connector reconnecting`);
+    const previous = record.disconnectTimers[role];
+    if (previous) clearTimeout(previous);
+    const timer = setTimeout(() => {
+      if (this.#attempts.get(attemptID) !== record) return;
+      delete record.disconnectTimers[role];
+      if (!record[role]) {
+        this.observeStatus(socket, "disconnected", `${role} connector did not reconnect`);
+      }
+      this.#pruneIfEmpty(attemptID);
+    }, 15_000);
+    timer.unref?.();
+    record.disconnectTimers[role] = timer;
   }
 
   stop(attemptID: string) {
-    this.tokens.delete(attemptID);
-    const parent = this.parents.get(attemptID);
-    if (!parent) return false;
+    const record = this.#attempts.get(attemptID);
+    if (!record) return false;
+    delete record.authority;
+    const parent = record.parent;
+    if (!parent) {
+      this.#pruneIfEmpty(attemptID);
+      return false;
+    }
     const sent = parent.send(JSON.stringify({ type: "stop" }));
     if (sent === 0) return false;
     return true;
   }
 
-  revoke(attemptID: string) {
-    this.#activity.delete(attemptID);
-    this.idleClaims.delete(attemptID);
-    this.tokens.delete(attemptID);
-    for (const role of ["parent", "child"]) {
-      const key = `${attemptID}:${role}`;
-      const observation = this.statusObservations.get(key);
+  disposeAttempt(attemptID: string) {
+    const record = this.#attempts.get(attemptID);
+    if (!record) return;
+    this.#attempts.delete(attemptID);
+    for (const role of ["parent", "child"] as const) {
+      const observation = record.statusObservations[role];
       if (observation?.timer) clearTimeout(observation.timer);
-      this.statusObservations.delete(key);
-      const disconnected = this.disconnectTimers.get(key);
+      const disconnected = record.disconnectTimers[role];
       if (disconnected) clearTimeout(disconnected);
-      this.disconnectTimers.delete(key);
     }
-    const wasConnected = this.connected(attemptID);
-    const parent = this.parents.get(attemptID);
-    const child = this.children.get(attemptID);
-    this.parents.delete(attemptID);
-    this.children.delete(attemptID);
-    this.#processes.delete(attemptID);
-    this.commandCounts.delete(attemptID);
-    this.#appChannels.delete(attemptID);
-    this.appTargets.delete(attemptID);
+    const wasConnected = Boolean(record.parent && record.child);
+    const { parent, child, updateWaiters } = record;
+    delete record.parent;
+    delete record.child;
+    record.childReady = false;
+    record.sourceParent = false;
+    delete record.sourceEpoch;
+    delete record.authority;
+    record.idleClaimed = false;
+    for (const wake of [...updateWaiters]) wake();
+    updateWaiters.clear();
     parent?.close(1000, "Runtime stopped");
     child?.close(1000, "Runtime stopped");
     if (wasConnected) this.#emitConnectivity(attemptID, "disconnected");
   }
 
+  revoke(attemptID: string) {
+    this.disposeAttempt(attemptID);
+  }
+
   connected(attemptID: string) {
-    return this.parents.has(attemptID) && this.children.has(attemptID);
+    const record = this.#attempts.get(attemptID);
+    return Boolean(record?.parent && record.child);
   }
 
   ready(attemptID: string) {
-    const parent = this.parents.get(attemptID);
-    const child = this.children.get(attemptID);
+    const record = this.#attempts.get(attemptID);
     // The child opens its transport before starting processes and checking
     // App health. Only its later hello confirms those checks have finished.
-    return !!(
-      parent &&
-      child &&
-      this.readyChildren.has(child) &&
-      !this.terminalSockets.has(parent) &&
-      !this.terminalSockets.has(child)
+    return Boolean(
+      record?.parent &&
+        record.child &&
+        record.childReady &&
+        !this.terminalSockets.has(record.parent) &&
+        !this.terminalSockets.has(record.child),
     );
   }
 
   parentConnected(attemptID: string) {
-    return this.parents.has(attemptID);
+    return Boolean(this.#attempts.get(attemptID)?.parent);
   }
 
   sourceConnected(attemptID: string) {
-    const parent = this.parents.get(attemptID);
+    const record = this.#attempts.get(attemptID);
     return Boolean(
-      parent &&
-        this.sourceParents.has(parent) &&
-        (!this.terminalSockets.has(parent) || this.failedSourceParents.has(parent)),
+      record?.parent &&
+        record.sourceParent &&
+        (!this.terminalSockets.has(record.parent) || this.failedSourceParents.has(record.parent)),
     );
   }
 
   sourceEpoch(attemptID: string) {
-    const parent = this.parents.get(attemptID);
-    return parent && this.sourceConnected(attemptID) ? this.sourceEpochs.get(parent) : undefined;
+    return this.sourceConnected(attemptID) ? this.#attempts.get(attemptID)?.sourceEpoch : undefined;
   }
 
   isParentOperationPermitted(parent: ServerWebSocket<RuntimeSocketData>) {
@@ -590,7 +684,7 @@ export class RuntimeChannelState {
   }
 
   use(attemptID: string) {
-    if (!this.connected(attemptID) || this.idleClaims.has(attemptID)) return false;
+    if (!this.connected(attemptID) || this.isIdleClaimed(attemptID)) return false;
     this.touch(attemptID);
     return true;
   }
@@ -602,46 +696,52 @@ export class RuntimeChannelState {
     attended: boolean,
     hasActiveWork: boolean,
   ) {
-    const activity = this.#activity.get(attemptID);
+    const record = this.#attempts.get(attemptID);
+    const activity = record?.activity;
     const graceMS = attended ? idleMS : Math.min(quietMS, idleMS);
     if (
       // Native PTY Resume currently fails to reopen /dev/tty. Do not admit
       // automatic Pause of an open terminal, including a detached idle shell.
+      !record ||
       activity?.terminals !== 0 ||
-      this.commandCounts.get(attemptID) !== 0 ||
+      record.commandCount !== 0 ||
       activity?.busyTerminals !== 0 ||
       this.#now() - activity.terminalObservedAt > 15_000 ||
       this.#now() - activity.lastUse < graceMS ||
       !this.connected(attemptID) ||
-      this.idleClaims.has(attemptID) ||
+      record.idleClaimed ||
       hasActiveWork
     )
       return false;
-    this.idleClaims.add(attemptID);
+    record.idleClaimed = true;
     return true;
   }
 
   releaseIdle(attemptID: string) {
-    this.idleClaims.delete(attemptID);
+    const record = this.#attempts.get(attemptID);
+    if (!record) return;
+    record.idleClaimed = false;
     this.touch(attemptID);
+    this.#pruneIfEmpty(attemptID);
   }
 
   touch(attemptID: string) {
-    const activity = this.#activity.get(attemptID);
-    if (activity) activity.lastUse = this.#now();
+    const record = this.#attempts.get(attemptID);
+    if (!record) return;
+    if (record.activity) record.activity.lastUse = this.#now();
     else
-      this.#activity.set(attemptID, {
+      record.activity = {
         lastUse: this.#now(),
         terminals: null,
         busyTerminals: null,
         terminalObservedAt: this.#now(),
         revision: -1,
-      });
+      };
   }
 
   observeTerminals(attemptID: string, message: ConnectorMessage) {
     const { terminalCount, terminalBusy, terminalRevision } = message;
-    const activity = this.#activity.get(attemptID);
+    const activity = this.#attempts.get(attemptID)?.activity;
     if (!activity) return;
     if (
       terminalCount === undefined ||
@@ -677,36 +777,33 @@ export class RuntimeChannelState {
   }
 
   processes(attemptID: string): RuntimeProcessSnapshot[] {
-    return [...(this.#processes.get(attemptID)?.values() ?? [])].map((process) => ({
+    return [...(this.#attempts.get(attemptID)?.processes.values() ?? [])].map((process) => ({
       ...process,
     }));
   }
 
   hasAppChannel(attemptID: string, channel: string) {
-    return this.#appChannels.get(attemptID)?.has(channel) === true;
+    return this.#attempts.get(attemptID)?.appChannels.has(channel) === true;
   }
 
   appChannels(attemptID: string) {
-    return [...(this.#appChannels.get(attemptID) ?? [])];
+    return [...(this.#attempts.get(attemptID)?.appChannels ?? [])];
   }
 
   requireBrowserAppChannel(attemptID: string, channel: string) {
-    const child = this.children.get(attemptID);
+    const record = this.#attempts.get(attemptID);
+    const child = record?.child;
     if (
       !child ||
-      !this.readyChildren.has(child) ||
+      !record.childReady ||
       this.terminalSockets.has(child) ||
-      !this.hasAppChannel(attemptID, channel)
+      !record.appChannels.has(channel)
     )
       throw new Error("Browser request requires a current declared App channel");
   }
 
   #process(attemptID: string, name: string) {
-    let processes = this.#processes.get(attemptID);
-    if (!processes) {
-      processes = new Map();
-      this.#processes.set(attemptID, processes);
-    }
+    const processes = this.#attempt(attemptID).processes;
     let process = processes.get(name);
     if (!process) {
       // SSE snapshots hold at most 16 entries. Reserve one for Parent setup;

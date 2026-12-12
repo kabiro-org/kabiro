@@ -19,20 +19,6 @@ export const changeAgentState = kabiroSchema.enum("change_agent_state", [
   "committed",
 ]);
 
-export const changeCommitSource = kabiroSchema.enum("change_commit_source", [
-  "agent",
-  "integration",
-  "workspace",
-]);
-
-export const changeCommitState = kabiroSchema.enum("change_commit_state", [
-  "commit-intended",
-  "committed",
-  "push-intended",
-  "succeeded",
-  "failed",
-]);
-
 export const changeState = kabiroSchema.enum("change_state", [
   "branch-pending",
   "starting",

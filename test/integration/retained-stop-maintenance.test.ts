@@ -145,9 +145,13 @@ test.each([
       }
       if (scenario === "active-knowledge") {
         const generationID = uid();
-        await db`INSERT INTO kabiro.operation(id,kind,scope_type,scope_id,idempotency_key,active_key,state,created_by,payload)
-          VALUES(${generationID},'knowledge.generation','project',${f.projectID},${`knowledge.generation:${generationID}`},${`knowledge.generation:${f.projectID}`},'pending',${f.userID},
-            ${JSON.stringify({ id: generationID, projectId: f.projectID, sourceCommitSha: "a".repeat(40), pageCount: null, conflictCount: null, failure: null, createdBy: f.userID, modelId: null, attemptId: null, modelConnectionId: null, modelConnectionVersion: null, progress: null })}::jsonb)`;
+        await db`UPDATE kabiro.project
+          SET knowledge_state = jsonb_build_object(
+            'generations', jsonb_build_array(
+              ${JSON.stringify({ id: generationID, projectId: f.projectID, state: "pending", sourceCommitSha: "a".repeat(40), pageCount: null, conflictCount: null, failure: null, createdBy: f.userID, modelId: null, attemptId: null, modelConnectionId: null, modelConnectionVersion: null, progress: null, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), completedAt: null })}::jsonb
+            )
+          )
+          WHERE id = ${f.projectID}`;
       }
       if (scenario === "busy-workspace") {
         lock = f.database.coordination();
@@ -173,7 +177,7 @@ test.each([
         undefined,
       );
       const rpcBefore =
-        await db`SELECT * FROM kabiro.operation WHERE kind='runtime.actor_rpc' AND scope_type='runtime_attempt' AND scope_id=${f.attemptID}`;
+        await db`SELECT COALESCE(meta->'actorRpcs', '{}'::jsonb) AS actor_rpcs FROM kabiro.runtime_attempt WHERE id=${f.attemptID}`;
       const maintenance = beginInstallationMaintenance(f.database, async (sql, target) => {
         const execution = await owner.forAttempt(target.attemptID, sql);
         const retained = (await execution?.stoppedWorkRetainedIn(sql, target.stopID)) ?? false;
@@ -215,7 +219,7 @@ test.each([
         ),
       ).toEqual([stop]);
       expect(
-        await db`SELECT * FROM kabiro.operation WHERE kind='runtime.actor_rpc' AND scope_type='runtime_attempt' AND scope_id=${f.attemptID}`,
+        await db`SELECT COALESCE(meta->'actorRpcs', '{}'::jsonb) AS actor_rpcs FROM kabiro.runtime_attempt WHERE id=${f.attemptID}`,
       ).toEqual(rpcBefore);
       if (scenario === "running-pending-rpc") expect(calls).toEqual([]);
       expect(calls.every((m) => ["GetAtespace", "GetActorTemplate", "GetActor"].includes(m))).toBe(

@@ -151,7 +151,7 @@ test("SSE read invalidations cover agents, system, releases, inputs, sources and
     expect(await waitForScope(memberEvents, projectId, "system")).toBeDefined();
     clearAll();
 
-    // 4. Releases, release_access_grant and releases.attempt operations emit releases.
+    // 4. Releases, project.release_grants and project_release.attempt updates emit releases.
     const releaseId = crypto.randomUUID();
     await database.client`INSERT INTO kabiro.project_release(id,project_id,command_id,version,commit_sha,notes,created_by)
       VALUES(${releaseId},${projectId},${crypto.randomUUID()},'1.0.0',${"a".repeat(40)},'Owned release read',${fixture.userId})`;
@@ -159,13 +159,33 @@ test("SSE read invalidations cover agents, system, releases, inputs, sources and
     expect(await waitForScope(memberEvents, projectId, "system")).toBeDefined();
     clearAll();
 
-    await database.client`INSERT INTO kabiro.release_access_grant(id,project_id,state,created_by)
-      VALUES(${crypto.randomUUID()},${projectId},'active',${fixture.userId})`;
+    await database.client`UPDATE kabiro.project
+      SET release_grants = ${JSON.stringify([
+        {
+          id: crypto.randomUUID(),
+          activeKey: null,
+          state: "active",
+          name: "Owned grant",
+          scope: "packages",
+          username: "fr-owned",
+          secretKey: `release-access/${projectId}/owned`,
+          createdBy: fixture.userId,
+          releaseId: null,
+          replacesId: null,
+          tokenId: null,
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+          completedAt: null,
+          revokedAt: null,
+        },
+      ])}::jsonb
+      WHERE id = ${projectId}`;
     expect(await waitForScope(memberEvents, projectId, "releases")).toBeDefined();
     clearAll();
 
-    await database.client`INSERT INTO kabiro.operation(id,kind,scope_type,scope_id,state,payload)
-      VALUES(${crypto.randomUUID()},'releases.attempt','project_release',${releaseId},'running','{}'::jsonb)`;
+    await database.client`UPDATE kabiro.project_release
+      SET attempt = ${JSON.stringify({ id: releaseId, releaseId, state: "running" })}::jsonb
+      WHERE id = ${releaseId}`;
     expect(await waitForScope(memberEvents, projectId, "releases")).toBeDefined();
     clearAll();
 

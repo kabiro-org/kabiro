@@ -18,6 +18,48 @@ export const SYSTEM_SCOPE_PROJECT_ID = "00000000-0000-0000-0000-000000000000";
 const SSE_RECONNECT_BASE_MS = 500;
 const SSE_RECONNECT_MAX_MS = 15_000;
 
+type AuthProbeResult =
+  | { readonly status: "authenticated"; readonly userId?: string | undefined }
+  | { readonly status: "unauthenticated" }
+  | { readonly status: "unknown" };
+
+async function probeSessionAuth(signal: AbortSignal): Promise<AuthProbeResult> {
+  if (typeof fetch !== "function") return { status: "unknown" };
+  try {
+    const response = await fetch("/api/auth/get-session", {
+      credentials: "same-origin",
+      signal,
+    });
+    if (response.status === 401 || response.status === 403) {
+      return { status: "unauthenticated" };
+    }
+    if (!response.ok) return { status: "unknown" };
+    let body: unknown;
+    try {
+      body = await response.json();
+    } catch {
+      // Non-JSON 2xx (e.g. proxy maintenance page) is not proof of session expiry.
+      return { status: "unknown" };
+    }
+    if (
+      body === null ||
+      typeof body !== "object" ||
+      !("user" in body) ||
+      !(body as { user?: unknown }).user
+    ) {
+      return { status: "unauthenticated" };
+    }
+    const user = (body as { user: { id?: unknown } }).user;
+    return {
+      status: "authenticated",
+      userId: typeof user.id === "string" ? user.id : undefined,
+    };
+  } catch {
+    // Offline/network/abort exceptions are transient — keep reconnecting with backoff.
+    return { status: "unknown" };
+  }
+}
+
 export function nextReconnectDelayMs(
   currentDelayMs: number,
   random: () => number = Math.random,
@@ -117,9 +159,12 @@ function attachInvalidationStream(options: {
   resyncAll(reason?: unknown): void;
   onConnectionChange(state: ReadConnectionState): void;
   isNeedsAuth(): boolean;
+  onNeedsAuth(): void;
+  onAuthIdentity?(userId: string): void;
 }): StreamControls {
   let eventSource: EventSource | undefined;
   let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
+  let authProbeController: AbortController | undefined;
   let reconnectDelayMs = SSE_RECONNECT_BASE_MS;
   let closed = false;
   let everConnected = false;
@@ -136,9 +181,22 @@ function attachInvalidationStream(options: {
     }
   };
 
+  const clearAuthProbe = () => {
+    authProbeController?.abort();
+    authProbeController = undefined;
+  };
+
   const closeStream = () => {
     eventSource?.close();
     eventSource = undefined;
+  };
+
+  const scheduleReconnect = () => {
+    if (closed || options.isNeedsAuth() || document.hidden || isOffline()) return;
+    const { delayMs, nextBaseMs } = nextReconnectDelayMs(reconnectDelayMs);
+    reconnectDelayMs = nextBaseMs;
+    clearReconnect();
+    reconnectTimer = setTimeout(connect, delayMs);
   };
 
   const handleInvalidate = (event: Event) => {
@@ -166,25 +224,44 @@ function attachInvalidationStream(options: {
     if (closed || options.isNeedsAuth() || eventSource !== stream) return;
     if (document.hidden || isOffline()) {
       const reason = isOffline() ? "offline" : "hidden";
-      if (stream.readyState !== EventSource.CONNECTING) {
+      if (document.hidden || stream.readyState !== EventSource.CONNECTING) {
         closeStream();
         clearReconnect();
+        clearAuthProbe();
       }
       options.onConnectionChange({ name: "disconnected", reason });
       return;
     }
     options.onConnectionChange({ name: "error", reason: "Stream connection interrupted" });
     if (stream.readyState === EventSource.CONNECTING) return;
+    const wasClosed = stream.readyState === EventSource.CLOSED;
     closeStream();
-    const { delayMs, nextBaseMs } = nextReconnectDelayMs(reconnectDelayMs);
-    reconnectDelayMs = nextBaseMs;
     clearReconnect();
-    reconnectTimer = setTimeout(connect, delayMs);
+    if (!wasClosed) {
+      scheduleReconnect();
+      return;
+    }
+    clearAuthProbe();
+    const probeController = new AbortController();
+    authProbeController = probeController;
+    void probeSessionAuth(probeController.signal).then((result) => {
+      if (authProbeController === probeController) authProbeController = undefined;
+      if (closed || options.isNeedsAuth() || probeController.signal.aborted) return;
+      if (result.status === "unauthenticated") {
+        options.onNeedsAuth();
+        return;
+      }
+      if (result.status === "authenticated" && result.userId) {
+        options.onAuthIdentity?.(result.userId);
+      }
+      scheduleReconnect();
+    });
   };
 
   const connect = () => {
     if (closed || options.isNeedsAuth() || typeof EventSource === "undefined") return;
     clearReconnect();
+    clearAuthProbe();
     closeStream();
     options.onConnectionChange({ name: "connecting" });
     const stream = new EventSource("/api/events/invalidation", { withCredentials: true });
@@ -215,6 +292,7 @@ function attachInvalidationStream(options: {
   const onOffline = () => {
     if (closed || options.isNeedsAuth()) return;
     clearReconnect();
+    clearAuthProbe();
     options.onConnectionChange({ name: "disconnected", reason: "offline" });
   };
 
@@ -229,11 +307,12 @@ function attachInvalidationStream(options: {
 
   const wake = (event: Event) => {
     if (closed || options.isNeedsAuth() || document.hidden) return;
+    if (isStreamOpen()) return;
     // Focus and visibilitychange often fire back-to-back on tab return; coalesce within 2s.
     const now = Date.now();
     if (now - lastWakeAt < 2_000) return;
     lastWakeAt = now;
-    if (!isStreamOpen() && typeof EventSource !== "undefined") {
+    if (typeof EventSource !== "undefined") {
       reconnectDelayMs = SSE_RECONNECT_BASE_MS;
       connect();
     }
@@ -243,6 +322,7 @@ function attachInvalidationStream(options: {
   const onVisibilityChange = (event: Event) => {
     if (document.hidden) {
       clearReconnect();
+      clearAuthProbe();
       return;
     }
     wake(event);
@@ -262,11 +342,13 @@ function attachInvalidationStream(options: {
     },
     stopForNeedsAuth() {
       clearReconnect();
+      clearAuthProbe();
       closeStream();
     },
     dispose() {
       closed = true;
       clearReconnect();
+      clearAuthProbe();
       window.removeEventListener("online", onOnline);
       window.removeEventListener("offline", onOffline);
       window.removeEventListener("focus", wake);
@@ -276,13 +358,30 @@ function attachInvalidationStream(options: {
   };
 }
 
-export function KabiroReadProvider(props: ParentProps) {
+let activeAuthIdentity: string | undefined;
+
+function syncAuthIdentity(userId: string | undefined): void {
+  if (!userId) return;
+  if (activeAuthIdentity !== undefined && activeAuthIdentity !== userId) {
+    LIVE_QUERY_STALE_CACHE.clear();
+  }
+  activeAuthIdentity = userId;
+}
+
+export function KabiroReadProvider(props: ParentProps & { userId?: string }) {
   const [errors, setErrors] = createSignal<Record<string, string>>({});
   const [connection, setConnection] = createSignal<ReadConnectionState>({ name: "connecting" });
   const retries = new Set<() => void>();
   const observers = new Set<ObserverRegistration>();
   let needsAuth = false;
   let streamControls: StreamControls | undefined;
+
+  createChangeEffect(
+    () => props.userId,
+    (userId) => {
+      syncAuthIdentity(userId);
+    },
+  );
 
   const resyncAll = (reason?: unknown) => {
     if (needsAuth) return;
@@ -292,6 +391,8 @@ export function KabiroReadProvider(props: ParentProps) {
 
   const markNeedsAuth = () => {
     needsAuth = true;
+    activeAuthIdentity = undefined;
+    LIVE_QUERY_STALE_CACHE.clear();
     streamControls?.stopForNeedsAuth();
     setConnection({ name: "needs-auth" });
   };
@@ -313,6 +414,8 @@ export function KabiroReadProvider(props: ParentProps) {
         resyncAll,
         onConnectionChange: setConnection,
         isNeedsAuth: () => needsAuth,
+        onNeedsAuth: markNeedsAuth,
+        onAuthIdentity: syncAuthIdentity,
       });
       streamControls = controls;
       return () => {

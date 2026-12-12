@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
+import { createHash } from "node:crypto";
+import { canonicalRequirementContent } from "#domain/requirement";
 import type { SystemContract } from "#domain/system-contract";
-import { createWorkspaceSharing } from "../../apps/kabiro/src/coding/workspace/sharing";
 import { createProjectAppPreviews } from "../../apps/kabiro/src/platform/access/runtime";
 import { kabiroProcess } from "../fixtures/kabiro-process";
 import { nativeJobsFixture } from "../fixtures/native-jobs";
@@ -95,30 +96,6 @@ test.each(["ready", "paused", "unavailable"] as const)(
       }
       const attempt = await declaredAttempt(workspace, owner, state === "paused");
       const attempts: string[] = [attempt];
-      if (state === "unavailable") {
-        // More than one read batch must still share the same failed lookup.
-        for (let index = 0; index < 5; index++) {
-          const other = crypto.randomUUID();
-          const otherWorkspace = crypto.randomUUID();
-          await database.client`INSERT INTO auth."user"(id,name,email)
-            VALUES(${other},'Mara',${`${other}@kabiro.local`})`;
-          await database.client`INSERT INTO kabiro.project_membership(project_id,user_id,role,updated_by)
-            VALUES(${project},${other},'developer',${owner})`;
-          await database.client`INSERT INTO kabiro.development_workspace(
-            id,project_id,kind,owner_user_id,source_branch,source_revision,created_by)
-            VALUES(${otherWorkspace},${project},'personal',${other},'main',${revision},${other})`;
-          const otherAttempt = await declaredAttempt(otherWorkspace, other);
-          attempts.push(otherAttempt);
-          // Personal Previews are private. This batch deliberately includes only invited readers.
-          await createWorkspaceSharing(database, () => {}).decide(other, {
-            commandID: crypto.randomUUID(),
-            workspaceID: otherWorkspace,
-            userID: owner,
-            permission: "observe",
-            expectedVersion: 0,
-          });
-        }
-      }
       const previews = createProjectAppPreviews(database, () => {
         throw new Error("Declared App names must not start or require a Connector");
       });
@@ -129,6 +106,45 @@ test.each(["ready", "paused", "unavailable"] as const)(
       await database.client`UPDATE kabiro.account_access SET administrator_since=COALESCE(administrator_since,now()) WHERE user_id=${stranger}`;
       expect(await previews(project, stranger)).toEqual([]);
       expect(calls).toEqual([]);
+      if (state === "unavailable") {
+        // More than one read batch must still share the same failed lookup.
+        const requirementContent = canonicalRequirementContent({
+          summary: "Batch preview label discovery",
+          acceptanceCriteria: ["Failed revision lookups are coalesced across batches"],
+          nonGoals: [],
+        });
+        const requirementDigest = createHash("sha256").update(requirementContent).digest("hex");
+        for (let index = 0; index < 5; index++) {
+          const ticketID = crypto.randomUUID();
+          const requirementRevisionID = crypto.randomUUID();
+          const approvalID = crypto.randomUUID();
+          const changeID = crypto.randomUUID();
+          const ticketWorkspace = crypto.randomUUID();
+          const branch = `kabiro/change-${changeID.replaceAll("-", "").slice(0, 12)}`;
+          await database.client`INSERT INTO kabiro.ticket(id,project_id,title,created_by)
+            VALUES(${ticketID},${project},'Mara',${owner})`;
+          await database.client`INSERT INTO kabiro.requirement_revision(
+            id,ticket_id,ordinal,canonical_content,content_digest,created_by)
+            VALUES(${requirementRevisionID},${ticketID},1,${requirementContent},${requirementDigest},${owner})`;
+          await database.client`UPDATE kabiro.ticket
+            SET requirement_approval_id=${approvalID},
+              approved_requirement_revision_id=${requirementRevisionID},
+              requirement_approved_by=${owner},
+              requirement_approved_at=now()
+            WHERE id=${ticketID}`;
+          await database.client`INSERT INTO kabiro.change(
+            id,project_id,ticket_id,requirement_approval_id,branch_name,base_sha,state,created_by)
+            VALUES(${changeID},${project},${ticketID},${approvalID},${branch},${revision},'active',${owner})`;
+          await database.client`INSERT INTO kabiro.development_workspace(
+            id,project_id,kind,ticket_id,change_id,source_branch,source_revision,created_by)
+            VALUES(${ticketWorkspace},${project},'ticket',${ticketID},${changeID},${branch},${revision},${owner})`;
+          const ticketAttempt = await declaredAttempt(ticketWorkspace, owner);
+          await database.client`UPDATE kabiro.change
+            SET runtime_attempt_id=${ticketAttempt}
+            WHERE id=${changeID}`;
+          attempts.push(ticketAttempt);
+        }
+      }
       const first = await previews(project, owner);
       expect(first.map((app) => [app.channel, app.label])).toEqual(
         state === "unavailable"
@@ -160,24 +176,6 @@ test.each(["ready", "paused", "unavailable"] as const)(
         expect(calls).toHaveLength(2);
       }
       if (state !== "unavailable") {
-        const sharing = createWorkspaceSharing(database, () => {});
-        const decide = (permission: "observe" | null, expectedVersion: number) =>
-          sharing.decide(owner, {
-            commandID: crypto.randomUUID(),
-            workspaceID: workspace,
-            userID: stranger,
-            permission,
-            expectedVersion,
-          });
-        await decide("observe", 0);
-        expect(await previews(project, stranger)).toEqual(first);
-        await database.client`UPDATE kabiro.account_access SET administrator_since=NULL WHERE user_id=${stranger}`;
-        await database.client`UPDATE kabiro.project_membership SET role='product-contributor'
-          WHERE project_id=${project} AND user_id=${stranger}`;
-        expect(await previews(project, stranger)).toEqual([]);
-        await database.client`UPDATE kabiro.project_membership SET role='developer'
-          WHERE project_id=${project} AND user_id=${stranger}`;
-        await decide(null, 1);
         expect(await previews(project, stranger)).toEqual([]);
         expect(calls).toHaveLength(1);
       }

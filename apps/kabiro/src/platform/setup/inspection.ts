@@ -1,11 +1,6 @@
-import { and, desc, eq, sql as expression, inArray, type SQL } from "drizzle-orm";
-import {
-  type createDatabase,
-  type DatabaseTransaction,
-  drizzleTransaction,
-  withTryAdvisoryLock,
-} from "#db/client";
-import { auditEvent, operation, project as projectTable } from "#db/schema";
+import { eq, sql as expression } from "drizzle-orm";
+import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
+import { auditEvent, project as projectTable } from "#db/schema";
 import {
   type SetupInspectionOutput,
   setupFeedbackKey,
@@ -77,6 +72,8 @@ async function loadInspectionQuestionContext(
   value: InspectionRow,
   signal: AbortSignal,
 ) {
+  const inspections = await readProjectInspections(db, value.projectID);
+  const byID = new Map(inspections.map((entry) => [entry.id, toInspectionRow(entry)]));
   const rounds: { question: string; answer: string }[][] = [];
   const seen = new Set([value.id]);
   let configurationFeedback: string | undefined;
@@ -87,7 +84,7 @@ async function loadInspectionQuestionContext(
     signal.throwIfAborted();
     if (seen.has(child.parentID)) throw new Error("Question context is unavailable");
     seen.add(child.parentID);
-    const parent = await loadInspectionRow(db, child.parentID);
+    const parent = byID.get(child.parentID);
     if (!parent || parent.projectID !== value.projectID)
       throw new Error("Question context is unavailable");
     if (child === value && parent.state === "failed")
@@ -123,13 +120,29 @@ async function loadInspectionQuestionContext(
   return { confirmedAnswers: rounds.flat(), configurationFeedback, previousProposal };
 }
 
-async function validateAndSupersedeParentIn(
-  tx: InspectionDb,
+function assertMatchingInspectionReplay(
+  existing: SetupInspectionRecord,
+  userID: string,
+  command: { parentID?: string | undefined; answers: Record<string, string> },
+) {
+  const existingAnswers = existing.answers ?? {};
+  const mismatched =
+    existing.createdBy !== userID ||
+    (existing.parentId ?? null) !== (command.parentID ?? null) ||
+    Object.keys(existingAnswers).length !== Object.keys(command.answers).length ||
+    Object.entries(command.answers).some(([key, value]) => existingAnswers[key] !== value);
+  if (mismatched)
+    throw new CommandError("conflict", "Inspection command belongs to different work");
+}
+
+function validateAndSupersedeParent(
+  inspections: readonly SetupInspectionRecord[],
   projectID: string,
   headSha: string,
   command: { parentID: string; answers: Record<string, string> },
-): Promise<void> {
-  const parent = await loadInspectionRow(tx, command.parentID, true);
+): SetupInspectionRecord[] {
+  const parentRecord = inspections.find((entry) => entry.id === command.parentID);
+  const parent = parentRecord ? toInspectionRow(parentRecord) : undefined;
   if (!parent || parent.projectID !== projectID || !["proposal", "failed"].includes(parent.state))
     throw new CommandError("conflict", "The setup question changed");
   // A failed inspection retained no proposal. A changed default branch is the usual
@@ -139,7 +152,7 @@ async function validateAndSupersedeParentIn(
   if (parent.state === "failed") {
     if (Object.keys(command.answers).length)
       throw new CommandError("conflict", "Retry keeps the confirmed answers unchanged");
-    return;
+    return [...inspections];
   }
   const output = setupInspectionOutput.parse(parent.output);
   const refining = output.files.length > 0 && !output.questions.length;
@@ -159,7 +172,12 @@ async function validateAndSupersedeParentIn(
         : "Answer the current setup questions before continuing",
     );
   }
-  await transitionInspectionToSuperseded(tx, parent.id, ["proposal"], false);
+  const now = new Date().toISOString();
+  return inspections.map((entry) =>
+    entry.id === parent.id && entry.state === "proposal"
+      ? { ...entry, state: "superseded" as const, updatedAt: now, completedAt: now }
+      : entry,
+  );
 }
 
 async function mergeSetupPullRequest(
@@ -199,6 +217,9 @@ async function mergeSetupPullRequest(
     params.current.branch,
   );
 }
+
+const activeSetupConfirmations = new Set<string>();
+const activeSetupInspections = new Set<string>();
 
 export function createSetupInspection(input: {
   database: Database;
@@ -257,140 +278,136 @@ export function createSetupInspection(input: {
 
   async function confirm(projectID: string, userID: string, id: string) {
     const current = await loadProject(projectID, userID);
-    const connection = await sql.reserve();
+    if (activeSetupConfirmations.has(id)) {
+      throw new CommandError("conflict", "Confirmation is already running");
+    }
+    activeSetupConfirmations.add(id);
     try {
-      const [lock] = await connection<
-        { held: boolean }[]
-      >`SELECT pg_try_advisory_lock(hashtextextended(${`setup-confirm:${id}`}, 0)) AS held`;
-      if (!lock?.held) throw new CommandError("conflict", "Confirmation is already running");
-      try {
-        const value = await loadInspectionRow(db, id);
-        if (
-          !value ||
-          value.projectID !== projectID ||
-          !["proposal", "confirming", "confirmed"].includes(value.state)
-        )
-          throw new CommandError("conflict", "Setup proposal is unavailable");
-        if (value.state === "confirmed") return view(projectID, userID);
-        const output = setupInspectionOutput.parse(value.output);
-        if (output.questions.length || !output.files.length)
-          throw new CommandError("conflict", "Answer the remaining setup questions first");
-        const head = await input.forge.getDefaultBranch(current.repository);
-        await input.forge.ensureDefaultBranchProtection(current.repository, current.branch, false);
-        const branchName = `kabiro/setup-${id}`;
-        if (value.state === "proposal" && head.headSha !== value.sourceCommit) {
-          throw new CommandError(
-            "conflict",
-            "Source changed. Inspect its current configuration again before confirming",
-          );
-        }
-        await sql.begin(async (transaction) => {
-          await transitionInspectionToConfirmingIn(
-            drizzleTransaction(transaction),
-            id,
-            projectID,
-            userID,
-          );
-        });
-        const commit = await input.forge.applySetupFiles({
-          repository: current.repository,
-          branch: branchName,
-          baseCommit: value.sourceCommit,
-          files: output.files,
-          proposalID: id,
-        });
-        await access.requireProject(userID, projectID, true);
-        const observed = await input.forge.getDefaultBranch(current.repository);
-        if (observed.headSha !== value.sourceCommit && observed.headSha !== commit) {
-          throw new CommandError(
-            "conflict",
-            "Main branch changed; confirmed files were not merged",
-          );
-        }
-        if (observed.headSha !== commit) {
-          await mergeSetupPullRequest(input.forge, {
-            current,
-            branchName,
-            sourceCommit: value.sourceCommit,
-            commit,
-            hasVerificationWorkflow: output.files.some(
-              (file) => file.path === ".forgejo/workflows/kabiro-verification.yml",
-            ),
-          });
-        }
-        await input.forge.protectSetupWorkflow(current.repository, current.branch);
-        await transitionInspectionToConfirmed(db, id);
-        await input.ready(projectID, userID);
-        return view(projectID, userID);
-      } finally {
-        await connection`SELECT pg_advisory_unlock(hashtextextended(${`setup-confirm:${id}`}, 0))`;
+      const value = await loadInspectionRow(db, projectID, id);
+      if (
+        !value ||
+        value.projectID !== projectID ||
+        !["proposal", "confirming", "confirmed"].includes(value.state)
+      )
+        throw new CommandError("conflict", "Setup proposal is unavailable");
+      if (value.state === "confirmed") return view(projectID, userID);
+      const output = setupInspectionOutput.parse(value.output);
+      if (output.questions.length || !output.files.length)
+        throw new CommandError("conflict", "Answer the remaining setup questions first");
+      const head = await input.forge.getDefaultBranch(current.repository);
+      await input.forge.ensureDefaultBranchProtection(current.repository, current.branch, false);
+      const branchName = `kabiro/setup-${id}`;
+      if (value.state === "proposal" && head.headSha !== value.sourceCommit) {
+        throw new CommandError(
+          "conflict",
+          "Source changed. Inspect its current configuration again before confirming",
+        );
       }
+      await sql.begin(async (transaction) => {
+        await transitionInspectionToConfirmingIn(
+          drizzleTransaction(transaction),
+          id,
+          projectID,
+          userID,
+        );
+      });
+      const commit = await input.forge.applySetupFiles({
+        repository: current.repository,
+        branch: branchName,
+        baseCommit: value.sourceCommit,
+        files: output.files,
+        proposalID: id,
+      });
+      await access.requireProject(userID, projectID, true);
+      const observed = await input.forge.getDefaultBranch(current.repository);
+      if (observed.headSha !== value.sourceCommit && observed.headSha !== commit) {
+        throw new CommandError("conflict", "Main branch changed; confirmed files were not merged");
+      }
+      if (observed.headSha !== commit) {
+        await mergeSetupPullRequest(input.forge, {
+          current,
+          branchName,
+          sourceCommit: value.sourceCommit,
+          commit,
+          hasVerificationWorkflow: output.files.some(
+            (file) => file.path === ".forgejo/workflows/kabiro-verification.yml",
+          ),
+        });
+      }
+      await input.forge.protectSetupWorkflow(current.repository, current.branch);
+      await transitionInspectionToConfirmed(input.database, projectID, id);
+      await input.ready(projectID, userID);
+      return view(projectID, userID);
     } finally {
-      connection.release();
+      activeSetupConfirmations.delete(id);
     }
   }
 
   async function inspect(value: InspectionRow): Promise<void> {
-    await withTryAdvisoryLock(input.database, `setup-inspect:${value.id}`, async () => {
-      let signal: AbortSignal | undefined;
-      try {
-        const current = await loadProject(value.projectID, value.userID);
-        const admitted = await loadInspectionRow(db, value.id);
-        if (admitted?.state !== "inspecting") return;
-        const abort = new AbortController();
-        aborts.set(value.id, abort);
-        const files = await input.forge.listFiles(current.repository, value.sourceCommit);
-        const existing = files.map((file) => file.path);
-        const availablePaths = files
-          .filter(
-            (file) =>
-              file.size <= 64000 && readableSetupSource(file.path, input.isReadableCodePath),
-          )
-          .map((file) => file.path);
-        const available = new Set(availablePaths);
-        if (!value.modelID) throw new Error("Inspection model was not admitted");
-        const connection = await input.connection(value);
-        signal = AbortSignal.any([abort.signal, AbortSignal.timeout(setupInspectionTimeoutMS)]);
-        const history = await loadInspectionQuestionContext(db, value, signal);
-        const output = await input.generate({
-          modelID: value.modelID,
-          connection,
-          usageSink: recordedMastraUsage(input.database, {
-            id: `setup:${value.id}`,
-            projectID: value.projectID,
-            userID: value.userID,
-            purpose: "setup",
-            provider: connection.provider ?? "openai",
-            model: value.modelID,
-          }),
-          signal,
-          answers: value.answers,
-          context: history.confirmedAnswers,
-          ...(history.configurationFeedback
-            ? { configurationFeedback: history.configurationFeedback }
-            : {}),
-          ...(history.previousProposal ? { previousProposal: history.previousProposal } : {}),
-          existingConfiguration: existing.filter(configurationPath),
-          paths: availablePaths.slice(0, 2000),
-          availablePaths,
-          read: async (path) => {
-            if (!available.has(path))
-              throw new Error("Source is not available for setup inspection");
-            await access.requireProject(value.userID, value.projectID, true);
-            const admittedRow = await loadInspectionRow(db, value.id);
-            if (admittedRow?.state !== "inspecting") throw new Error("Inspection was stopped");
-            return input.forge.getFile(current.repository, path, value.sourceCommit);
-          },
-        });
-        validateSetupProposal(output, existing);
-        await access.requireProject(value.userID, value.projectID, true);
-        await transitionInspectionToProposal(db, value.id, value.projectID, output);
-      } catch (cause) {
-        await transitionInspectionToFailed(db, value.id, formatInspectionFailure(cause, signal));
-      } finally {
-        aborts.delete(value.id);
-      }
-    });
+    if (activeSetupInspections.has(value.id)) return;
+    activeSetupInspections.add(value.id);
+    let signal: AbortSignal | undefined;
+    try {
+      const current = await loadProject(value.projectID, value.userID);
+      const admitted = await loadInspectionRow(db, value.projectID, value.id);
+      if (admitted?.state !== "inspecting") return;
+      const abort = new AbortController();
+      aborts.set(value.id, abort);
+      const files = await input.forge.listFiles(current.repository, value.sourceCommit);
+      const existing = files.map((file) => file.path);
+      const availablePaths = files
+        .filter(
+          (file) => file.size <= 64000 && readableSetupSource(file.path, input.isReadableCodePath),
+        )
+        .map((file) => file.path);
+      const available = new Set(availablePaths);
+      if (!value.modelID) throw new Error("Inspection model was not admitted");
+      const connection = await input.connection(value);
+      signal = AbortSignal.any([abort.signal, AbortSignal.timeout(setupInspectionTimeoutMS)]);
+      const history = await loadInspectionQuestionContext(db, value, signal);
+      const output = await input.generate({
+        modelID: value.modelID,
+        connection,
+        usageSink: recordedMastraUsage(input.database, {
+          id: `setup:${value.id}`,
+          projectID: value.projectID,
+          userID: value.userID,
+          purpose: "setup",
+          provider: connection.provider ?? "openai",
+          model: value.modelID,
+        }),
+        signal,
+        answers: value.answers,
+        context: history.confirmedAnswers,
+        ...(history.configurationFeedback
+          ? { configurationFeedback: history.configurationFeedback }
+          : {}),
+        ...(history.previousProposal ? { previousProposal: history.previousProposal } : {}),
+        existingConfiguration: existing.filter(configurationPath),
+        paths: availablePaths.slice(0, 2000),
+        availablePaths,
+        read: async (path) => {
+          if (!available.has(path)) throw new Error("Source is not available for setup inspection");
+          await access.requireProject(value.userID, value.projectID, true);
+          const admittedRow = await loadInspectionRow(db, value.projectID, value.id);
+          if (admittedRow?.state !== "inspecting") throw new Error("Inspection was stopped");
+          return input.forge.getFile(current.repository, path, value.sourceCommit);
+        },
+      });
+      validateSetupProposal(output, existing);
+      await access.requireProject(value.userID, value.projectID, true);
+      await transitionInspectionToProposal(input.database, value.projectID, value.id, output);
+    } catch (cause) {
+      await transitionInspectionToFailed(
+        input.database,
+        value.projectID,
+        value.id,
+        formatInspectionFailure(cause, signal),
+      );
+    } finally {
+      aborts.delete(value.id);
+      activeSetupInspections.delete(value.id);
+    }
   }
 
   async function start(
@@ -401,7 +418,7 @@ export function createSetupInspection(input: {
   ) {
     const command = setupInspectionCommand.parse({ id: commandID, ...continuation });
     const current = await loadProject(projectID, userID);
-    const previous = await loadInspectionRow(db, commandID);
+    const previous = await findInspectionByID(db, commandID);
     if (previous) {
       if (
         previous.projectID !== projectID ||
@@ -429,53 +446,71 @@ export function createSetupInspection(input: {
         files.map((file) => file.path),
       );
     }
+    let replayed = false;
     await sql.begin(async (transaction) => {
       const tx = drizzleTransaction(transaction);
-      await tx
-        .select({ id: projectTable.id })
+      const [projectRow] = await tx
+        .select({ id: projectTable.id, setupState: projectTable.setupState })
         .from(projectTable)
         .where(eq(projectTable.id, projectID))
-        .for("update");
+        .for("no key update");
+      if (!projectRow) throw new CommandError("not-found", "Project not found");
       await projectAuthorityIn(transaction, userID, projectID, true);
+      const parsedState = parseSetupState(projectRow.setupState);
+      let inspections = parsedState.inspections;
+      const existing = inspections.find((entry) => entry.id === commandID);
+      if (existing) {
+        assertMatchingInspectionReplay(existing, userID, command);
+        replayed = true;
+        return;
+      }
       if (command.parentID) {
-        await validateAndSupersedeParentIn(tx, projectID, head.headSha, {
+        inspections = validateAndSupersedeParent(inspections, projectID, head.headSha, {
           parentID: command.parentID,
           answers: command.answers,
         });
       }
-      await projectAuthorityIn(transaction, userID, projectID, true);
-      if (await hasActiveInspection(tx, projectID))
+      if (
+        inspections.some((entry) =>
+          (ACTIVE_INSPECTION_STATES as readonly string[]).includes(entry.state),
+        )
+      )
         throw new CommandError("conflict", "Continue the retained setup inspection");
       const model = complete ? undefined : await input.model(projectID, userID, transaction);
       const nextState: InspectionState = complete ? "complete" : "inspecting";
       await assertInstallationAdmittingIn(tx);
-      await tx.insert(operation).values({
+      const now = new Date().toISOString();
+      const record: SetupInspectionRecord = {
         id: commandID,
-        kind: SETUP_INSPECTION_KIND,
-        scopeType: "project",
-        scopeId: projectID,
-        idempotencyKey: setupInspectionKey(commandID),
-        activeKey: setupInspectionActiveKey(projectID, nextState),
+        projectId: projectID,
+        sourceCommit: head.headSha,
         state: nextState,
-        payload: {
-          projectId: projectID,
-          sourceCommit: head.headSha,
-          output: null,
-          failure: null,
-          modelId: model?.modelID ?? null,
-          connectionId: model?.connectionID ?? null,
-          connectionVersion: model?.connectionVersion ?? null,
-          parentId: command.parentID ?? null,
-          answers: command.answers,
-          createdBy: userID,
-        },
+        output: null,
+        failure: null,
+        modelId: model?.modelID ?? null,
+        connectionId: model?.connectionID ?? null,
+        connectionVersion: model?.connectionVersion ?? null,
+        parentId: command.parentID ?? null,
+        answers: command.answers,
         createdBy: userID,
-        completedAt: complete ? expression`now()` : null,
-      });
+        createdAt: now,
+        updatedAt: now,
+        completedAt: complete ? now : null,
+      };
+      await tx
+        .update(projectTable)
+        .set({
+          setupState: {
+            ...parsedState.raw,
+            inspections: pruneInspections([...inspections, record]),
+          },
+        })
+        .where(eq(projectTable.id, projectID));
     });
+    if (replayed) return view(projectID, userID);
     if (complete) await input.ready(projectID, userID);
     else {
-      const saved = await loadInspectionRow(db, commandID);
+      const saved = await loadInspectionRow(db, projectID, commandID);
       if (saved) {
         const work = inspect(saved).finally(() => executions.delete(commandID));
         executions.set(commandID, work);
@@ -486,11 +521,17 @@ export function createSetupInspection(input: {
 
   async function stop(projectID: string, userID: string, id: string) {
     await loadProject(projectID, userID);
-    const value = await loadInspectionRow(db, id);
+    const value = await loadInspectionRow(db, projectID, id);
     if (!value || value.projectID !== projectID)
       throw new CommandError("not-found", "Inspection not found");
     if (["inspecting", "proposal"].includes(value.state)) {
-      await transitionInspectionToSuperseded(db, id, ["inspecting", "proposal"], true);
+      await transitionInspectionToSuperseded(
+        input.database,
+        projectID,
+        id,
+        ["inspecting", "proposal"],
+        true,
+      );
       aborts.get(id)?.abort(new DOMException("Inspection stopped", "AbortError"));
     } else if (value.state === "confirming") {
       throw new CommandError(
@@ -514,14 +555,19 @@ export function createSetupInspection(input: {
         await input.ready(mapped.projectID, mapped.userID);
       }
       for (const value of await listPendingInspections(db)) {
-        await withTryAdvisoryLock(input.database, `setup-inspect:${value.id}`, async () => {
+        if (activeSetupInspections.has(value.id)) continue;
+        activeSetupInspections.add(value.id);
+        try {
           await createUsageJournal(input.database).abandon(`setup:${value.id}`);
           await transitionInspectionToFailed(
-            db,
+            input.database,
+            value.projectID,
             value.id,
             "Inspection was interrupted. Retry explicitly; source is unchanged.",
           );
-        });
+        } finally {
+          activeSetupInspections.delete(value.id);
+        }
       }
     },
   };
@@ -530,8 +576,8 @@ export function createSetupInspection(input: {
 type Database = ReturnType<typeof createDatabase>;
 type InspectionDb = Database["db"] | ReturnType<typeof drizzleTransaction>;
 
-const SETUP_INSPECTION_KIND = "project.setup_inspection";
 const ACTIVE_INSPECTION_STATES = ["inspecting", "proposal", "confirming"] as const;
+const MAX_RETAINED_INSPECTIONS = 50;
 
 type InspectionState =
   | "inspecting"
@@ -542,67 +588,95 @@ type InspectionState =
   | "confirmed"
   | "superseded";
 
-function setupInspectionKey(id: string) {
-  return `${SETUP_INSPECTION_KIND}:${id}`;
-}
-
-function setupInspectionActiveKey(projectID: string, state: InspectionState) {
-  return (ACTIVE_INSPECTION_STATES as readonly string[]).includes(state)
-    ? `${SETUP_INSPECTION_KIND}:${projectID}`
-    : null;
-}
-
-const inspectionOperationFields = {
-  id: operation.id,
-  scopeId: operation.scopeId,
-  state: operation.state,
-  createdBy: operation.createdBy,
-  payload: operation.payload,
+export type SetupInspectionRecord = {
+  id: string;
+  projectId: string;
+  sourceCommit: string;
+  state: InspectionState;
+  output: unknown;
+  failure: string | null;
+  modelId: string | null;
+  connectionId: string | null;
+  connectionVersion: number | null;
+  parentId: string | null;
+  answers: Record<string, string>;
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+  completedAt: string | null;
 };
+
+function parseSetupState(raw: unknown): {
+  raw: Record<string, unknown>;
+  inspections: SetupInspectionRecord[];
+} {
+  const value =
+    raw && typeof raw === "object" && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
+  const inspections = Array.isArray(value["inspections"])
+    ? [...(value["inspections"] as SetupInspectionRecord[])]
+    : [];
+  return { raw: value, inspections };
+}
+
+function pruneInspections(list: readonly SetupInspectionRecord[]): SetupInspectionRecord[] {
+  if (list.length <= MAX_RETAINED_INSPECTIONS) return [...list];
+  const byID = new Map(list.map((entry) => [entry.id, entry]));
+  const keepIds = new Set<string>();
+  const indexed = list.map((entry, index) => ({
+    entry,
+    index,
+    time: Date.parse(entry.createdAt) || 0,
+  }));
+  for (const { entry } of indexed) {
+    if ((ACTIVE_INSPECTION_STATES as readonly string[]).includes(entry.state))
+      keepIds.add(entry.id);
+  }
+  for (const { entry } of [...indexed]
+    .sort((a, b) => b.time - a.time || b.index - a.index)
+    .slice(0, MAX_RETAINED_INSPECTIONS)) {
+    keepIds.add(entry.id);
+  }
+  // Retain parentId ancestors of every kept inspection so question chains remain traversable.
+  const queue = [...keepIds];
+  while (queue.length > 0) {
+    const id = queue.pop();
+    const current = id ? byID.get(id) : undefined;
+    const parentId = current?.parentId;
+    if (parentId && byID.has(parentId) && !keepIds.has(parentId)) {
+      keepIds.add(parentId);
+      queue.push(parentId);
+    }
+  }
+  return list.filter((entry) => keepIds.has(entry.id));
+}
 
 type InspectionRow = ReturnType<typeof toInspectionRow>;
 
-function toInspectionRow(op: {
-  id: string;
-  scopeId: string;
-  state: string;
-  createdBy: string | null;
-  payload: Record<string, unknown>;
-}) {
-  const payload = op.payload;
-  const projectID = typeof payload["projectId"] === "string" ? payload["projectId"] : op.scopeId;
-  const sourceCommit = typeof payload["sourceCommit"] === "string" ? payload["sourceCommit"] : "";
-  const output = payload["output"] ?? null;
-  const failure = typeof payload["failure"] === "string" ? payload["failure"] : null;
-  const modelID = typeof payload["modelId"] === "string" ? payload["modelId"] : null;
-  const connectionID = typeof payload["connectionId"] === "string" ? payload["connectionId"] : null;
-  const rawVersion = payload["connectionVersion"];
+function toInspectionRow(record: SetupInspectionRecord) {
+  const rawVersion = record.connectionVersion;
   const connectionVersion =
     typeof rawVersion === "number"
       ? rawVersion
-      : typeof rawVersion === "string" && rawVersion.length > 0
+      : typeof rawVersion === "string" && String(rawVersion).length > 0
         ? Number(rawVersion)
         : null;
-  const parentID = typeof payload["parentId"] === "string" ? payload["parentId"] : null;
-  const rawAnswers = payload["answers"];
+  const rawAnswers = record.answers;
   const answers =
     rawAnswers && typeof rawAnswers === "object" && !Array.isArray(rawAnswers)
       ? (rawAnswers as Record<string, string>)
       : {};
-  const userID =
-    typeof payload["createdBy"] === "string" ? payload["createdBy"] : (op.createdBy ?? "");
   return {
-    id: op.id,
-    projectID,
-    sourceCommit,
-    state: op.state as InspectionState,
-    output,
-    failure,
-    modelID,
-    connectionID,
+    id: record.id,
+    projectID: record.projectId,
+    sourceCommit: record.sourceCommit ?? "",
+    state: record.state,
+    output: record.output ?? null,
+    failure: typeof record.failure === "string" ? record.failure : null,
+    modelID: typeof record.modelId === "string" ? record.modelId : null,
+    connectionID: typeof record.connectionId === "string" ? record.connectionId : null,
     connectionVersion,
-    userID,
-    parentID,
+    userID: typeof record.createdBy === "string" ? record.createdBy : "",
+    parentID: typeof record.parentId === "string" ? record.parentId : null,
     answers,
   };
 }
@@ -618,107 +692,155 @@ function toInspectionView(mapped: InspectionRow) {
   });
 }
 
+async function readProjectInspections(
+  db: InspectionDb,
+  projectID: string,
+): Promise<SetupInspectionRecord[]> {
+  const [row] = await db
+    .select({ setupState: projectTable.setupState })
+    .from(projectTable)
+    .where(eq(projectTable.id, projectID));
+  return parseSetupState(row?.setupState).inspections;
+}
+
+async function mutateProjectInspections(
+  database: Database,
+  projectID: string,
+  mutate: (inspections: SetupInspectionRecord[]) => SetupInspectionRecord[] | null,
+  tx?: InspectionDb,
+): Promise<void> {
+  const run = async (db: InspectionDb) => {
+    const [row] = await db
+      .select({ setupState: projectTable.setupState })
+      .from(projectTable)
+      .where(eq(projectTable.id, projectID))
+      .for("no key update");
+    if (!row) return;
+    const parsed = parseSetupState(row.setupState);
+    const next = mutate(parsed.inspections);
+    if (!next) return;
+    await db
+      .update(projectTable)
+      .set({
+        setupState: {
+          ...parsed.raw,
+          inspections: pruneInspections(next),
+        },
+      })
+      .where(eq(projectTable.id, projectID));
+  };
+  if (tx) await run(tx);
+  else await database.client.begin((transaction) => run(drizzleTransaction(transaction)));
+}
+
 async function loadInspectionRow(
   db: InspectionDb,
+  projectID: string,
   id: string,
-  lock = false,
 ): Promise<InspectionRow | undefined> {
-  const base = db
-    .select(inspectionOperationFields)
-    .from(operation)
-    .where(and(eq(operation.id, id), eq(operation.kind, SETUP_INSPECTION_KIND)));
-  const [value] = lock ? await base.for("update") : await base;
-  return value ? toInspectionRow(value) : undefined;
+  const inspections = await readProjectInspections(db, projectID);
+  const found = inspections.find((entry) => entry.id === id);
+  return found ? toInspectionRow(found) : undefined;
+}
+
+async function findInspectionByID(
+  db: InspectionDb,
+  id: string,
+): Promise<InspectionRow | undefined> {
+  const [row] = await db
+    .select({ setupState: projectTable.setupState })
+    .from(projectTable)
+    .where(
+      expression`EXISTS (
+        SELECT 1
+        FROM jsonb_array_elements(COALESCE(${projectTable.setupState}->'inspections', '[]'::jsonb)) AS item
+        WHERE item->>'id' = ${id}
+      )`,
+    )
+    .limit(1);
+  if (!row) return undefined;
+  const found = parseSetupState(row.setupState).inspections.find((entry) => entry.id === id);
+  return found ? toInspectionRow(found) : undefined;
 }
 
 async function loadLatestInspection(db: InspectionDb, projectID: string) {
-  const [value] = await db
-    .select(inspectionOperationFields)
-    .from(operation)
-    .where(
-      and(
-        eq(operation.kind, SETUP_INSPECTION_KIND),
-        eq(operation.scopeType, "project"),
-        eq(operation.scopeId, projectID),
-      ),
-    )
-    .orderBy(desc(operation.createdAt))
-    .limit(1);
-  return value ? toInspectionView(toInspectionRow(value)) : null;
-}
-
-async function hasActiveInspection(db: InspectionDb, projectID: string): Promise<boolean> {
-  const active = await db
-    .select({ id: operation.id })
-    .from(operation)
-    .where(
-      and(
-        eq(operation.kind, SETUP_INSPECTION_KIND),
-        eq(operation.scopeType, "project"),
-        eq(operation.scopeId, projectID),
-        inArray(operation.state, [...ACTIVE_INSPECTION_STATES]),
-      ),
-    );
-  return active.length > 0;
-}
-
-async function updateInspectionOperation(
-  db: InspectionDb,
-  id: string,
-  stateFilter: SQL,
-  values: {
-    state: InspectionState;
-    activeKey?: string | null;
-    error?: string | null;
-    payload?: SQL;
-    completedAt?: SQL;
-  },
-) {
-  await db
-    .update(operation)
-    .set({ ...values, updatedAt: expression`now()` })
-    .where(and(eq(operation.id, id), eq(operation.kind, SETUP_INSPECTION_KIND), stateFilter));
+  const inspections = await readProjectInspections(db, projectID);
+  let latest: SetupInspectionRecord | undefined;
+  let latestTime = -Infinity;
+  for (const entry of inspections) {
+    const time = Date.parse(entry.createdAt) || 0;
+    if (!latest || time >= latestTime) {
+      latest = entry;
+      latestTime = time;
+    }
+  }
+  return latest ? toInspectionView(toInspectionRow(latest)) : null;
 }
 
 async function transitionInspectionToProposal(
-  db: InspectionDb,
-  id: string,
+  database: Database,
   projectID: string,
+  id: string,
   output: SetupInspectionOutput,
 ) {
-  await updateInspectionOperation(db, id, eq(operation.state, "inspecting"), {
-    state: "proposal",
-    activeKey: setupInspectionActiveKey(projectID, "proposal"),
-    payload: expression`jsonb_set(${operation.payload}, '{output}', ${JSON.stringify(output)}::jsonb, true)`,
+  await mutateProjectInspections(database, projectID, (inspections) => {
+    const now = new Date().toISOString();
+    let changed = false;
+    const next = inspections.map((entry) => {
+      if (entry.id !== id || entry.state !== "inspecting") return entry;
+      changed = true;
+      return { ...entry, state: "proposal" as const, output, updatedAt: now };
+    });
+    return changed ? next : null;
   });
 }
 
-async function transitionInspectionToFailed(db: InspectionDb, id: string, failure: string) {
-  await updateInspectionOperation(db, id, eq(operation.state, "inspecting"), {
-    state: "failed",
-    activeKey: null,
-    error: failure,
-    payload: expression`jsonb_set(${operation.payload}, '{failure}', to_jsonb(${failure}::text), true)`,
-    completedAt: expression`now()`,
+async function transitionInspectionToFailed(
+  database: Database,
+  projectID: string,
+  id: string,
+  failure: string,
+) {
+  await mutateProjectInspections(database, projectID, (inspections) => {
+    const now = new Date().toISOString();
+    let changed = false;
+    const next = inspections.map((entry) => {
+      if (entry.id !== id || entry.state !== "inspecting") return entry;
+      changed = true;
+      return {
+        ...entry,
+        state: "failed" as const,
+        failure,
+        updatedAt: now,
+        completedAt: now,
+      };
+    });
+    return changed ? next : null;
   });
 }
 
 async function transitionInspectionToSuperseded(
-  db: InspectionDb,
+  database: Database,
+  projectID: string,
   id: string,
   fromStates: readonly ("inspecting" | "proposal")[],
   clearFailure = false,
 ) {
-  await updateInspectionOperation(db, id, inArray(operation.state, [...fromStates]), {
-    state: "superseded",
-    activeKey: null,
-    ...(clearFailure
-      ? {
-          error: null,
-          payload: expression`jsonb_set(${operation.payload}, '{failure}', 'null'::jsonb, true)`,
-        }
-      : {}),
-    completedAt: expression`now()`,
+  await mutateProjectInspections(database, projectID, (inspections) => {
+    const now = new Date().toISOString();
+    let changed = false;
+    const next = inspections.map((entry) => {
+      if (entry.id !== id || !(fromStates as readonly string[]).includes(entry.state)) return entry;
+      changed = true;
+      return {
+        ...entry,
+        state: "superseded" as const,
+        ...(clearFailure ? { failure: null } : {}),
+        updatedAt: now,
+        completedAt: now,
+      };
+    });
+    return changed ? next : null;
   });
 }
 
@@ -740,38 +862,84 @@ async function transitionInspectionToConfirmingIn(
       payload: { inspectionId: id },
     })
     .onConflictDoNothing({ target: auditEvent.dedupeKey });
-  await updateInspectionOperation(tx, id, eq(operation.state, "proposal"), {
-    state: "confirming",
-    activeKey: setupInspectionActiveKey(projectID, "confirming"),
+  const [row] = await tx
+    .select({ setupState: projectTable.setupState })
+    .from(projectTable)
+    .where(eq(projectTable.id, projectID))
+    .for("no key update");
+  if (!row) return;
+  const parsed = parseSetupState(row.setupState);
+  const now = new Date().toISOString();
+  let changed = false;
+  const next = parsed.inspections.map((entry) => {
+    if (entry.id !== id || entry.state !== "proposal") return entry;
+    changed = true;
+    return { ...entry, state: "confirming" as const, updatedAt: now };
   });
+  if (!changed) return;
+  await tx
+    .update(projectTable)
+    .set({
+      setupState: {
+        ...parsed.raw,
+        inspections: pruneInspections(next),
+      },
+    })
+    .where(eq(projectTable.id, projectID));
 }
 
-async function transitionInspectionToConfirmed(db: InspectionDb, id: string) {
-  await updateInspectionOperation(db, id, eq(operation.state, "confirming"), {
-    state: "confirmed",
-    activeKey: null,
-    error: null,
-    payload: expression`jsonb_set(${operation.payload}, '{failure}', 'null'::jsonb, true)`,
-    completedAt: expression`now()`,
+async function transitionInspectionToConfirmed(database: Database, projectID: string, id: string) {
+  await mutateProjectInspections(database, projectID, (inspections) => {
+    const now = new Date().toISOString();
+    let changed = false;
+    const next = inspections.map((entry) => {
+      if (entry.id !== id || entry.state !== "confirming") return entry;
+      changed = true;
+      return {
+        ...entry,
+        state: "confirmed" as const,
+        failure: null,
+        updatedAt: now,
+        completedAt: now,
+      };
+    });
+    return changed ? next : null;
   });
 }
 
 async function listConfirmedOrCompleteInspections(db: InspectionDb): Promise<InspectionRow[]> {
   const rows = await db
-    .select(inspectionOperationFields)
-    .from(operation)
+    .select({ setupState: projectTable.setupState })
+    .from(projectTable)
     .where(
-      and(
-        eq(operation.kind, SETUP_INSPECTION_KIND),
-        inArray(operation.state, ["confirmed", "complete"]),
-      ),
+      expression`EXISTS (
+        SELECT 1
+        FROM jsonb_array_elements(COALESCE(${projectTable.setupState}->'inspections', '[]'::jsonb)) AS item
+        WHERE item->>'state' IN ('confirmed', 'complete')
+      )`,
     );
-  return rows.map(toInspectionRow);
+  return rows
+    .flatMap((row) => parseSetupState(row.setupState).inspections)
+    .filter((entry) => entry.state === "confirmed" || entry.state === "complete")
+    .map(toInspectionRow);
 }
 
-async function listPendingInspections(db: InspectionDb): Promise<{ id: string }[]> {
-  return db
-    .select({ id: operation.id })
-    .from(operation)
-    .where(and(eq(operation.kind, SETUP_INSPECTION_KIND), eq(operation.state, "inspecting")));
+async function listPendingInspections(
+  db: InspectionDb,
+): Promise<{ id: string; projectID: string }[]> {
+  const rows = await db
+    .select({ id: projectTable.id, setupState: projectTable.setupState })
+    .from(projectTable)
+    .where(
+      expression`EXISTS (
+        SELECT 1
+        FROM jsonb_array_elements(COALESCE(${projectTable.setupState}->'inspections', '[]'::jsonb)) AS item
+        WHERE item->>'state' = 'inspecting'
+      )`,
+    );
+  return rows.flatMap((row) =>
+    parseSetupState(row.setupState)
+      .inspections.filter((entry) => entry.state === "inspecting")
+      .map((entry) => ({ id: entry.id, projectID: row.id })),
+  );
 }

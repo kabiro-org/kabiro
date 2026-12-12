@@ -1052,8 +1052,7 @@
   .kabiro-runtime-toolbar button,
   .kabiro-runtime-process,
   .kabiro-git-widget button,
-  .kabiro-compute-status button,
-  .kabiro-writer-actions .theia-button {
+  .kabiro-compute-status button {
     min-height: 44px;
   }
   .kabiro-git-commit input {
@@ -1075,42 +1074,6 @@
 :root {
   --kabiro-ide-space: 4px;
   --kabiro-ide-control-radius: 4px;
-}
-.kabiro-writer-status {
-  padding: calc(4 * var(--kabiro-ide-space));
-  width: min(440px, calc(100% - 8 * var(--kabiro-ide-space)));
-  box-sizing: border-box;
-  border: 1px solid var(--theia-panel-border);
-  border-radius: var(--kabiro-ide-control-radius);
-  background: var(--theia-panel-background);
-  color: var(--theia-editor-foreground);
-  font-size: var(--theia-ui-font-size1);
-}
-.kabiro-writer-status:not([open]),
-.kabiro-writer-status button[hidden] {
-  display: none;
-}
-.kabiro-writer-status p {
-  margin: 0 0 calc(4 * var(--kabiro-ide-space));
-  overflow-wrap: anywhere;
-}
-.kabiro-writer-actions {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: flex-end;
-  gap: calc(2 * var(--kabiro-ide-space));
-}
-.kabiro-writer-actions .theia-button {
-  margin: 0;
-  white-space: normal;
-}
-.kabiro-writer-status button:focus-visible {
-  outline: 1px solid var(--theia-focusBorder);
-  outline-offset: var(--kabiro-ide-space);
-}
-.kabiro-writer-status button:disabled {
-  opacity: 0.5;
-  cursor: wait;
 }
 
 .kabiro-agent-line {

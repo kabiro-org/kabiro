@@ -1,6 +1,6 @@
-import { and, DrizzleQueryError, eq, inArray, isNull, lt, or, sql as query } from "drizzle-orm";
+import { and, DrizzleQueryError, eq, sql as query } from "drizzle-orm";
 import { type createDatabase, drizzleTransaction } from "#db/client";
-import { change as changeTable, operation as operationTable } from "#db/schema";
+import { change as changeTable } from "#db/schema";
 import {
   type createForgejoClient,
   ForgeAmbiguousWriteError,
@@ -8,25 +8,12 @@ import {
 } from "#forge/forge";
 
 type Database = ReturnType<typeof createDatabase>;
-type ReservedConnection = Awaited<ReturnType<Database["client"]["reserve"]>>;
-type ReservedDB = Omit<Database["db"], "transaction">;
 
-async function withReservedTransaction(lock: ReservedConnection, work: () => Promise<void>) {
-  await lock`BEGIN`;
-  try {
-    await work();
-    await lock`COMMIT`;
-  } catch (cause) {
-    await lock`ROLLBACK`;
-    throw cause;
-  }
-}
-
-function executingBranchOperation(operationID: string) {
+function executingBranchCreate(changeID: string, operationID: string) {
   return and(
-    eq(operationTable.id, operationID),
-    eq(operationTable.kind, "delivery.branch_create"),
-    eq(operationTable.state, "executing"),
+    eq(changeTable.id, changeID),
+    query`${changeTable.meta}->'branchCreate'->>'id' = ${operationID}::text`,
+    query`${changeTable.meta}->'branchCreate'->>'state' = 'executing'`,
   );
 }
 
@@ -39,6 +26,24 @@ export function createBranchReconciler(options: {
   const { database, forge, onReady, protectNewBranch } = options;
   const running = new Set<string>();
   const retries = new Map<string, ReturnType<typeof setTimeout>>();
+  const repositoryQueues = new Map<string, Promise<void>>();
+
+  async function serializeForRepository<T>(key: string, work: () => Promise<T>): Promise<T> {
+    const previous = repositoryQueues.get(key) ?? Promise.resolve();
+    let release!: () => void;
+    const next = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const tail = previous.then(() => next);
+    repositoryQueues.set(key, tail);
+    await previous;
+    try {
+      return await work();
+    } finally {
+      release();
+      if (repositoryQueues.get(key) === tail) repositoryQueues.delete(key);
+    }
+  }
 
   function retry(changeID: string, delay: number) {
     clearTimeout(retries.get(changeID));
@@ -51,7 +56,6 @@ export function createBranchReconciler(options: {
   }
 
   async function markAmbiguous(
-    db: ReservedDB,
     operationID: string,
     changeID: string,
     error: string,
@@ -59,19 +63,26 @@ export function createBranchReconciler(options: {
   ) {
     const reconcileAfter =
       delaySeconds > 0
-        ? query`to_jsonb((now() + (${delaySeconds} * interval '1 second'))::text)`
-        : query`to_jsonb(now()::text)`;
-    await db
-      .update(operationTable)
+        ? query`(now() + (${delaySeconds} * interval '1 second'))::text`
+        : query`now()::text`;
+    await database.db
+      .update(changeTable)
       .set({
-        state: "ambiguous",
-        leaseOwner: null,
-        leaseExpiresAt: null,
-        payload: query`jsonb_set(${operationTable.payload}, '{reconcileAfter}', ${reconcileAfter})`,
-        error,
-        updatedAt: query`now()`,
+        meta: query`jsonb_set(
+          ${changeTable.meta},
+          '{branchCreate}',
+          (${changeTable.meta}->'branchCreate') || ${JSON.stringify({
+            state: "ambiguous",
+            leaseOwner: null,
+            leaseExpiresAt: null,
+            error,
+          })}::jsonb || jsonb_build_object(
+            'reconcileAfter', ${reconcileAfter},
+            'updatedAt', now()::text
+          )
+        )`,
       })
-      .where(executingBranchOperation(operationID));
+      .where(executingBranchCreate(changeID, operationID));
     retry(changeID, Math.max(delaySeconds, 1) * 1_000);
   }
 
@@ -89,40 +100,37 @@ export function createBranchReconciler(options: {
     changeID: string,
   ): Promise<ClaimedBranchOperation | undefined> {
     const claimed = await database.db
-      .update(operationTable)
+      .update(changeTable)
       .set({
-        state: "executing",
-        payload: query`${operationTable.payload} || jsonb_build_object(
-          'attemptCount', COALESCE((${operationTable.payload}->>'attemptCount')::integer, 0) + 1,
-          'leaseGeneration', COALESCE((${operationTable.payload}->>'leaseGeneration')::bigint, 0) + 1
+        meta: query`jsonb_set(
+          ${changeTable.meta},
+          '{branchCreate}',
+          (${changeTable.meta}->'branchCreate') || jsonb_build_object(
+            'state', 'executing',
+            'attemptCount', COALESCE((${changeTable.meta}->'branchCreate'->>'attemptCount')::integer, 0) + 1,
+            'leaseGeneration', COALESCE((${changeTable.meta}->'branchCreate'->>'leaseGeneration')::bigint, 0) + 1,
+            'leaseOwner', 'kabiro-server',
+            'leaseExpiresAt', (now() + interval '30 seconds')::text,
+            'updatedAt', now()::text
+          )
         )`,
-        leaseOwner: "kabiro-server",
-        leaseExpiresAt: query`now() + interval '30 seconds'`,
-        updatedAt: query`now()`,
       })
-      .from(changeTable)
       .where(
         and(
-          eq(operationTable.kind, "delivery.branch_create"),
-          eq(operationTable.scopeType, "change"),
-          eq(operationTable.scopeId, changeID),
           eq(changeTable.id, changeID),
           eq(changeTable.state, "branch-pending"),
-          inArray(operationTable.state, ["pending", "ambiguous"]),
-          query`COALESCE((${operationTable.payload}->>'reconcileAfter')::timestamptz, ${operationTable.createdAt}) <= now()`,
-          or(
-            isNull(operationTable.leaseExpiresAt),
-            lt(operationTable.leaseExpiresAt, query`now()`),
-          ),
+          query`(${changeTable.meta}->'branchCreate'->>'state') IN ('pending', 'ambiguous')`,
+          query`COALESCE((${changeTable.meta}->'branchCreate'->>'reconcileAfter')::timestamptz, ${changeTable.createdAt}) <= now()`,
+          query`((${changeTable.meta}->'branchCreate'->>'leaseExpiresAt') IS NULL OR (${changeTable.meta}->'branchCreate'->>'leaseExpiresAt')::timestamptz < now())`,
         ),
       )
       .returning({
-        operationID: operationTable.id,
-        owner: query<string>`${operationTable.payload}->>'repositoryOwner'`,
-        repository: query<string>`${operationTable.payload}->>'repositoryName'`,
-        branch: query<string>`${operationTable.payload}->>'branchName'`,
-        startSHA: query<string>`${operationTable.payload}->>'startSha'`,
-        attempts: query<number>`(${operationTable.payload}->>'attemptCount')::integer`,
+        operationID: query<string>`${changeTable.meta}->'branchCreate'->>'id'`,
+        owner: query<string>`${changeTable.meta}->'branchCreate'->>'repositoryOwner'`,
+        repository: query<string>`${changeTable.meta}->'branchCreate'->>'repositoryName'`,
+        branch: query<string>`COALESCE(${changeTable.meta}->'branchCreate'->>'branchName', ${changeTable.branchName})`,
+        startSHA: query<string>`COALESCE(${changeTable.meta}->'branchCreate'->>'startSha', ${changeTable.meta}->'branchCreate'->>'baseSha', ${changeTable.baseSha})`,
+        attempts: query<number>`(${changeTable.meta}->'branchCreate'->>'attemptCount')::integer`,
         userID: changeTable.createdBy,
       });
     return claimed[0];
@@ -151,15 +159,12 @@ export function createBranchReconciler(options: {
   }
 
   async function recordBranchFailure(
-    lock: ReservedConnection,
-    db: ReservedDB,
     operation: ClaimedBranchOperation,
     changeID: string,
     cause: unknown,
   ) {
     if (cause instanceof ForgeAmbiguousWriteError && operation.attempts < 12) {
       await markAmbiguous(
-        db,
         operation.operationID,
         changeID,
         cause.message,
@@ -168,19 +173,31 @@ export function createBranchReconciler(options: {
       return;
     }
     const message = cause instanceof Error ? cause.message : "branch creation failed";
-    await withReservedTransaction(lock, async () => {
+    await database.client.begin(async (tx) => {
+      const db = drizzleTransaction(tx);
       await db
-        .update(operationTable)
+        .select({ id: changeTable.id })
+        .from(changeTable)
+        .where(eq(changeTable.id, changeID))
+        .for("update");
+      await db
+        .update(changeTable)
         .set({
-          state: "failed",
-          activeKey: null,
-          completedAt: query`now()`,
-          leaseOwner: null,
-          leaseExpiresAt: null,
-          error: message,
-          updatedAt: query`now()`,
+          meta: query`jsonb_set(
+            ${changeTable.meta},
+            '{branchCreate}',
+            (${changeTable.meta}->'branchCreate') || ${JSON.stringify({
+              state: "failed",
+              leaseOwner: null,
+              leaseExpiresAt: null,
+              error: message,
+            })}::jsonb || jsonb_build_object(
+              'completedAt', now()::text,
+              'updatedAt', now()::text
+            )
+          )`,
         })
-        .where(executingBranchOperation(operation.operationID));
+        .where(executingBranchCreate(changeID, operation.operationID));
       await db
         .update(changeTable)
         .set({
@@ -193,27 +210,37 @@ export function createBranchReconciler(options: {
   }
 
   async function persistBranchSuccess(
-    lock: ReservedConnection,
-    db: ReservedDB,
     operation: ClaimedBranchOperation,
     changeID: string,
     headSha: string,
   ): Promise<boolean> {
     try {
-      await withReservedTransaction(lock, async () => {
+      await database.client.begin(async (tx) => {
+        const db = drizzleTransaction(tx);
         await db
-          .update(operationTable)
+          .select({ id: changeTable.id })
+          .from(changeTable)
+          .where(eq(changeTable.id, changeID))
+          .for("update");
+        await db
+          .update(changeTable)
           .set({
-            state: "succeeded",
-            activeKey: null,
-            result: { observedHeadSha: headSha },
-            completedAt: query`now()`,
-            leaseOwner: null,
-            leaseExpiresAt: null,
-            updatedAt: query`now()`,
-            error: null,
+            meta: query`jsonb_set(
+              ${changeTable.meta},
+              '{branchCreate}',
+              (${changeTable.meta}->'branchCreate') || ${JSON.stringify({
+                state: "succeeded",
+                observedHeadSha: headSha,
+                leaseOwner: null,
+                leaseExpiresAt: null,
+                error: null,
+              })}::jsonb || jsonb_build_object(
+                'completedAt', now()::text,
+                'updatedAt', now()::text
+              )
+            )`,
           })
-          .where(executingBranchOperation(operation.operationID));
+          .where(executingBranchCreate(changeID, operation.operationID));
         await db
           .update(changeTable)
           .set({ state: "active", version: query`${changeTable.version} + 1` })
@@ -223,7 +250,6 @@ export function createBranchReconciler(options: {
     } catch (cause) {
       const failure = cause instanceof DrizzleQueryError ? cause.cause : cause;
       await markAmbiguous(
-        db,
         operation.operationID,
         changeID,
         failure instanceof Error ? failure.message : "branch result persistence failed",
@@ -235,22 +261,16 @@ export function createBranchReconciler(options: {
 
   async function executeClaimedOperation(changeID: string, operation: ClaimedBranchOperation) {
     const repository = { owner: operation.owner, name: operation.repository };
-    const lock = await database.client.reserve();
-    const db = drizzleTransaction(lock);
-    await lock`SELECT pg_advisory_lock(hashtextextended(${`forge:${operation.owner}/${operation.repository}`}, 0))`;
-    try {
+    return serializeForRepository(`${operation.owner}/${operation.repository}`, async () => {
       let branch: Awaited<ReturnType<typeof forge.ensureBranch>>;
       try {
         branch = await ensureProtectedBranch(changeID, repository, operation);
       } catch (cause) {
-        await recordBranchFailure(lock, db, operation, changeID, cause);
+        await recordBranchFailure(operation, changeID, cause);
         return false;
       }
-      return await persistBranchSuccess(lock, db, operation, changeID, branch.headSha);
-    } finally {
-      await lock`SELECT pg_advisory_unlock(hashtextextended(${`forge:${operation.owner}/${operation.repository}`}, 0))`;
-      lock.release();
-    }
+      return persistBranchSuccess(operation, changeID, branch.headSha);
+    });
   }
 
   async function reconcile(changeID: string) {
@@ -272,20 +292,22 @@ export function createBranchReconciler(options: {
 
   async function recoverPendingBranches() {
     await database.db
-      .update(operationTable)
+      .update(changeTable)
       .set({
-        state: "ambiguous",
-        leaseOwner: null,
-        leaseExpiresAt: null,
-        payload: query`jsonb_set(${operationTable.payload}, '{reconcileAfter}', to_jsonb(now()::text))`,
-        updatedAt: query`now()`,
+        meta: query`jsonb_set(
+          ${changeTable.meta},
+          '{branchCreate}',
+          (${changeTable.meta}->'branchCreate') || ${JSON.stringify({
+            state: "ambiguous",
+            leaseOwner: null,
+            leaseExpiresAt: null,
+          })}::jsonb || jsonb_build_object(
+            'reconcileAfter', now()::text,
+            'updatedAt', now()::text
+          )
+        )`,
       })
-      .where(
-        and(
-          eq(operationTable.kind, "delivery.branch_create"),
-          inArray(operationTable.state, ["executing", "ambiguous"]),
-        ),
-      );
+      .where(query`(${changeTable.meta}->'branchCreate'->>'state') IN ('executing', 'ambiguous')`);
   }
 
   return { reconcile, recoverPendingBranches };

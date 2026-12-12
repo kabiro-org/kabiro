@@ -32,7 +32,6 @@ type SqlExecutor = Database["client"] | DatabaseTransaction;
 type StopTarget = { stopID: string | null; turnID: string | null };
 type StopOrigin = "user" | "authority-loss";
 
-export type PendingWriterHandoff = { turnID: string; epoch: string };
 type StopConfirmMode = "interrupt" | "observe";
 
 const ACTIVE_TURN_STATES = ["pending", "dispatching", "running", "uncertain"] as const;
@@ -255,25 +254,16 @@ async function publishStopBarrierIn(
   changeID: string,
   stopID: string,
   origin: StopOrigin,
-  handoff?: PendingWriterHandoff,
 ): Promise<{ stopID: string | null; turnID: string | null; pendingTurnID: string | null }> {
   const db = drizzleTransaction(sql);
   const lockedChange = alias(changeTable, "change");
   const lockedTicket = alias(ticket, "ticket");
-  const [change] = await db
+  await db
     .select({ attemptID: lockedChange.runtimeAttemptId })
     .from(lockedChange)
     .innerJoin(lockedTicket, eq(lockedTicket.id, lockedChange.ticketId))
     .where(eq(lockedChange.id, changeID))
     .for("update", { of: [lockedChange, lockedTicket] });
-  if (handoff) {
-    if (!change?.attemptID)
-      throw new CommandError(
-        "conflict",
-        "Pending writer handoff no longer owns cleanup of the original Workspace.",
-      );
-    await requirePendingWriterHandoffIn(sql, change.attemptID, handoff);
-  }
   // A pending admission may not yet have prepared the Session. With no active
   // turn, retain this exact Session's last assigned input: a failed outcome
   // does not prove that its native Inbox entry was removed.
@@ -283,17 +273,10 @@ async function publishStopBarrierIn(
       unbound: query<boolean>`${agentTurn.state}='pending' AND ${agentTurn.codingPromptId} IS NOT NULL AND ${agentTurn.codingRuntimeAttemptId} IS NULL`,
     })
     .from(agentTurn)
-    .where(
-      and(
-        eq(agentTurn.changeId, changeID),
-        inArray(agentTurn.state, [...ACTIVE_TURN_STATES]),
-        query`${agentTurn.id} IS DISTINCT FROM ${handoff?.turnID ?? null}::uuid`,
-      ),
-    )
+    .where(and(eq(agentTurn.changeId, changeID), inArray(agentTurn.state, [...ACTIVE_TURN_STATES])))
     .orderBy(desc(agentTurn.createdAt))
     .limit(1);
   if (
-    !handoff &&
     pending?.unbound &&
     (await tryCancelUnboundPendingTurnIn(sql, changeID, pending.id, origin))
   ) {
@@ -347,69 +330,19 @@ async function publishStopBarrierIn(
     });
   return {
     ...(row ?? { stopID: null, turnID: pending?.id ?? null }),
-    pendingTurnID: handoff ? null : (pending?.id ?? null),
+    pendingTurnID: pending?.id ?? null,
   };
-}
-
-// Read-only cleanup authority for the original Attempt, not permission to stop
-// or dispatch the newly commissioned writer's unassigned input.
-export async function requirePendingWriterHandoffIn(
-  sql: SqlExecutor,
-  attemptID: string,
-  handoff: PendingWriterHandoff,
-): Promise<void> {
-  const [pending] = await sql`
-    SELECT attempt.id FROM kabiro.runtime_attempt attempt
-    JOIN kabiro.development_workspace workspace ON workspace.id=attempt.workspace_id
-      AND workspace.project_id=attempt.project_id AND workspace.change_id=attempt.change_id
-      AND workspace.kind='ticket'
-    JOIN kabiro.change change ON change.id=attempt.change_id AND change.runtime_attempt_id=attempt.id
-      AND change.project_id=change.project_id
-    JOIN kabiro.ticket ticket ON ticket.id=change.ticket_id AND ticket.id=workspace.ticket_id
-      AND ticket.project_id=change.project_id
-      AND ticket.requirement_approval_id=change.requirement_approval_id
-    JOIN kabiro.agent_turn turn ON turn.id=(change.meta->>'writerTurnId')::uuid AND turn.change_id=change.id
-      AND turn.project_id=change.project_id AND turn.ticket_id=ticket.id
-      AND turn.coding_prompt_id IS NOT NULL
-    WHERE attempt.id=${attemptID}
-      AND change.state IN ('starting','active','failed') AND change.cancel_requested_at IS NULL
-      AND ticket.trashed_at IS NULL
-      AND change.writer_state='agent-preparing' AND (change.meta->>'writerTurnId')::uuid=${handoff.turnID}::uuid
-      AND change.writer_epoch=${handoff.epoch}::bigint AND COALESCE((change.meta->>'writerFenceRequired')::boolean, false)
-      AND change.writer_fence_attempt_id=attempt.id
-      AND turn.state='pending' AND turn.owner_token IS NOT NULL
-      AND turn.owner_expires_at>clock_timestamp() AND turn.authority->>'mode'='build'
-      AND turn.authority->>'requirementRevisionId'=ticket.approved_requirement_revision_id::text
-      AND ticket.approved_requirement_revision_id=(SELECT id FROM kabiro.requirement_revision
-        WHERE ticket_id=ticket.id ORDER BY ordinal DESC LIMIT 1)
-      AND turn.coding_runtime_attempt_id IS NULL
-      AND NOT EXISTS(SELECT 1 FROM kabiro.runtime_attempt newer
-        WHERE newer.workspace_id=workspace.id AND newer.generation>attempt.generation)
-      AND NOT EXISTS(SELECT 1 FROM kabiro.agent_turn active
-        WHERE active.change_id=change.id AND active.id<>turn.id
-          AND active.state IN ('pending','dispatching','running','uncertain'))`;
-  if (!pending)
-    throw new CommandError(
-      "conflict",
-      "Pending writer handoff no longer owns cleanup of the original Workspace.",
-    );
 }
 
 // Substrate teardown must not turn a lost/queued OpenCode input into apparent
 // cancellation. A fresh bootstrap whose native confirmation was fenced cannot
 // have submitted input; every confirmed/reused Session needs actual settlement.
-export async function requireStoppedAgentInputsIn(
-  sql: SqlExecutor,
-  attemptID: string,
-  handoff?: PendingWriterHandoff,
-) {
-  if (handoff) await requirePendingWriterHandoffIn(sql, attemptID, handoff);
+export async function requireStoppedAgentInputsIn(sql: SqlExecutor, attemptID: string) {
   const [unsettled] = await sql`
     SELECT attempt.id FROM kabiro.runtime_attempt attempt
     WHERE attempt.id=${attemptID} AND attempt.change_id IS NOT NULL AND (
       EXISTS(SELECT 1 FROM kabiro.agent_turn turn
-        WHERE turn.change_id=attempt.change_id AND turn.state IN ('pending','dispatching','running','uncertain')
-          AND turn.id IS DISTINCT FROM ${handoff?.turnID ?? null}::uuid)
+        WHERE turn.change_id=attempt.change_id AND turn.state IN ('pending','dispatching','running','uncertain'))
       OR EXISTS(SELECT 1 FROM kabiro.change session
         LEFT JOIN kabiro.agent_turn stopped ON stopped.id=(session.meta->>'sessionStopTurnId')::uuid
         WHERE session.id=attempt.change_id AND session.session_runtime_attempt_id=attempt.id
@@ -612,6 +545,23 @@ async function commitStopConfirmation(
   });
 }
 
+async function confirmUndispatchedStop(
+  database: Database,
+  changeID: string,
+  stopID: string,
+): Promise<boolean> {
+  const heldLocks = new Map<string, () => void>();
+  try {
+    return (
+      (await database.client.begin((sql) =>
+        confirmUndispatchedReviewStopsIn(sql, { changeID, stopID }, heldLocks),
+      )) > 0
+    );
+  } finally {
+    for (const release of heldLocks.values()) release();
+  }
+}
+
 export function createChangeAgentStop(
   database: Database,
   hub: RuntimeHub,
@@ -645,13 +595,13 @@ export function createChangeAgentStop(
   }
 
   return {
-    async persist(changeID: string, handoff?: PendingWriterHandoff, origin: StopOrigin = "user") {
+    async persist(changeID: string, origin: StopOrigin = "user") {
       const stopID = crypto.randomUUID();
       await withPublishingOrigin(stopID, changeID, origin, async () => {
         // Admission locks Change/Ticket before reading the barrier. Publish it
         // without waiting for any Turn lock: execution locks Turn before Change.
         const target = await database.client.begin((sql) =>
-          publishStopBarrierIn(sql, changeID, stopID, origin, handoff),
+          publishStopBarrierIn(sql, changeID, stopID, origin),
         );
         const targetOrigin = target.stopID ? getPublishingOrigin(target.stopID, changeID) : origin;
         await settleStopTurnIn(database.client, changeID, target, targetOrigin);
@@ -727,12 +677,7 @@ export function createChangeAgentStop(
         getPublishingOrigin(current.stopID, changeID),
       );
       const currentStopID = current.stopID;
-      if (
-        currentStopID &&
-        (await database.client.begin((sql) =>
-          confirmUndispatchedReviewStopsIn(sql, { changeID, stopID: currentStopID }),
-        ))
-      )
+      if (currentStopID && (await confirmUndispatchedStop(database, changeID, currentStopID)))
         return true;
       if (current.currentAttemptID !== current.attemptID) return false;
       const proof = await evaluateStopProof(changeID, current, mode);

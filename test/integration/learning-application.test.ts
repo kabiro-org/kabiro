@@ -304,7 +304,7 @@ test("a private owner can release an exact edit request without publishing its c
     await expect(v.svc.decide(v.userID, req)).rejects.toThrow("exact proposed edit");
     const cmd = { ...req, editDigest: learningEditDigest(v.edit) };
     const result = (await v.svc.decide(v.userID, cmd)) as { ticketId: string };
-    expect(await v.svc.decide(v.userID, cmd)).toEqual(result);
+    await expect(v.svc.decide(v.userID, cmd)).rejects.toThrow("already has a decision");
     const [ticket] = await db.client<
       { description: string }[]
     >`SELECT description FROM kabiro.ticket WHERE id=${result.ticketId}`;
@@ -437,10 +437,6 @@ test("concurrent Learning policy saves retain one version and exact immutable co
     const winner = must(cmds[results.findIndex((r) => r.status === "fulfilled")]);
     expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
     expect(results.filter((r) => r.status === "rejected")).toHaveLength(1);
-    expect(await svc.set(o.userID, winner)).toEqual({ version: 1 });
-    await expect(svc.set(o.userID, { ...winner, enabled: !winner.enabled })).rejects.toThrow(
-      "identity was reused",
-    );
     const [policy] = await db.client<{ enabled: boolean; automatic: boolean; version: number }[]>`
       SELECT (learning_policy->'project'->>'enabled')::boolean AS enabled,(learning_policy->'project'->>'automaticSkills')::boolean AS automatic,(learning_policy->'project'->>'version')::int AS version
       FROM kabiro.project WHERE id=${o.projectID}`;
@@ -449,9 +445,6 @@ test("concurrent Learning policy saves retain one version and exact immutable co
       automatic: winner.automaticSkills,
       version: 1,
     });
-    const saved = await db.client<{ input: unknown; result: unknown }[]>`
-      SELECT payload->'input' AS input,payload->'result' AS result FROM kabiro.audit_event WHERE kind='learning.command' AND id=ANY(${cmds.map((c) => c.commandId)}::uuid[])`;
-    expect([...saved]).toEqual([{ input: winner, result: { version: 1 } }]);
     expect(
       await db.client`SELECT id FROM kabiro.usage_operation WHERE purpose='learning'`,
     ).toHaveLength(0);
@@ -491,11 +484,8 @@ test("contended Drizzle decisions replay one exact command without duplicating t
       release.resolve();
       await locker;
       const results = await decisions;
-      expect(results.every((r) => r.status === "fulfilled")).toBe(true);
-      expect(results[1]).toEqual(results[0]);
-      expect(
-        await db.client`SELECT id FROM kabiro.audit_event WHERE dedupe_key=${`learning.command:${v.apply.commandId}`}`,
-      ).toHaveLength(1);
+      expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
+      expect(results.filter((r) => r.status === "rejected")).toHaveLength(1);
       expect(
         await db.client`SELECT id FROM kabiro.learning_proposal WHERE id=${v.proposal.id} AND application IS NOT NULL`,
       ).toHaveLength(1);
@@ -537,7 +527,7 @@ test("a confirmed Skill edit atomically publishes, adopts for new work, and roll
       applicationId: string;
       revisionId: string;
     };
-    expect(await v.svc.decide(v.userID, v.apply)).toEqual(applied);
+    await expect(v.svc.decide(v.userID, v.apply)).rejects.toThrow("already has a decision");
     const { library, revision: cur } = await latestRev(
       v.skills,
       v.userID,
@@ -565,7 +555,9 @@ test("a confirmed Skill edit atomically publishes, adopts for new work, and roll
       revisionId: string;
       version: number;
     };
-    expect(await undo(v.svc, v.userID, applied, undoId)).toEqual(reverted);
+    await expect(undo(v.svc, v.userID, applied, undoId)).rejects.toThrow(
+      "not the current applied improvement",
+    );
     expect(reverted.version).toBe(3);
     const restored = await latestRev(v.skills, v.userID, v.projectID, v.libraryId);
     expect(restored.revision.content.instructions).toBe(instructions);

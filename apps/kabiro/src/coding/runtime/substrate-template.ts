@@ -26,8 +26,6 @@ type SubstrateBootstrap = {
   childToken: string;
   kabiroCA: string;
   entryTokens: Record<string, string>;
-  initialWriterEpoch?: number;
-  initialReadOnly?: boolean;
 };
 
 export function substrateBootstrapCA(kabiroCAFile?: string) {
@@ -79,9 +77,15 @@ export function renderSubstrateTemplate(
   const toolsPath = "/opt/kabiro-tools";
   const publicTrustPath = "/run/kabiro-public";
   const skillsPath = "/run/kabiro-skills";
-  const projectTransportEnv = ["SSL_CERT_FILE", "GIT_SSL_CAINFO", "NODE_EXTRA_CA_CERTS"].map(
-    (name) => ({ name, value: `${publicTrustPath}/trust.pem` }),
-  );
+  const projectTransportEnv = [
+    ...["SSL_CERT_FILE", "GIT_SSL_CAINFO", "NODE_EXTRA_CA_CERTS"].map((name) => ({
+      name,
+      value: `${publicTrustPath}/trust.pem`,
+    })),
+    // Node.js 24+ native fetch/undici ignores HTTP_PROXY/HTTPS_PROXY unless NODE_USE_ENV_PROXY=1
+    // is set; Substrate Actors route all allowed external HTTPS traffic through atenet-egress.
+    { name: "NODE_USE_ENV_PROXY", value: "1" },
+  ];
   const reservedEnv = new Set([
     "KABIRO_NATIVE_PROJECT",
     ...projectTransportEnv.map(({ name }) => name),

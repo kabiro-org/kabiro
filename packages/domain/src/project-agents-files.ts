@@ -11,6 +11,43 @@ import {
 
 type GeneratedFile = { path: string; content: string };
 
+const FORBIDDEN_MASTRA_ROOT_SEGMENTS = new Set([".git", ".forgejo", ".kabiro"]);
+const SAFE_MASTRA_SEGMENT = /^[a-zA-Z0-9._-]+$/;
+
+/**
+ * Validates and normalizes a repository-relative Mastra root path (e.g. `src/mastra` or
+ * `apps/assistant-api/src/mastra`). Rejects traversal, empty segments, backslashes,
+ * null bytes, non-safe characters, and reserved repository directories (`.git`, `.forgejo`, `.kabiro`).
+ */
+export function validateMastraRoot(raw: string | undefined): string {
+  if (raw === undefined) return "src/mastra";
+  if (raw.includes("\0") || raw.includes("\\")) {
+    throw new Error("Invalid Mastra root path: backslashes and null bytes are not allowed.");
+  }
+  const trimmed = raw.trim();
+  if (!trimmed) return "src/mastra";
+  if (trimmed.length > 200) {
+    throw new Error("Invalid Mastra root path: path exceeds 200 characters.");
+  }
+  const segments = trimmed.split("/");
+  if (segments.length > 16) {
+    throw new Error("Invalid Mastra root path: too many path segments.");
+  }
+  for (let i = 0; i < segments.length; i += 1) {
+    const segment = segments[i] ?? "";
+    if (!segment || segment === "." || segment === ".." || /^\.{2,}$/.test(segment)) {
+      throw new Error(`Invalid Mastra root path segment: "${segment}".`);
+    }
+    if (!SAFE_MASTRA_SEGMENT.test(segment)) {
+      throw new Error(`Invalid Mastra root path segment: "${segment}".`);
+    }
+    if (FORBIDDEN_MASTRA_ROOT_SEGMENTS.has(segment.toLowerCase())) {
+      throw new Error(`Invalid Mastra root path: "${segment}" is a reserved directory.`);
+    }
+  }
+  return segments.join("/");
+}
+
 function buildTelemetryFile(cleanRoot: string, promptVersion: string): GeneratedFile {
   return {
     path: `${cleanRoot}/telemetry.ts`,
@@ -127,11 +164,7 @@ export function generateMastraAgentFiles(input: {
     | undefined;
 }): GeneratedFile[] {
   const slug = slugifyAgentName(input.slug || input.name);
-  const cleanRoot =
-    (input.mastraRoot ?? "src/mastra")
-      .trim()
-      .replace(/^\/+|\/+$/g, "")
-      .replace(/\.\./g, "") || "src/mastra";
+  const cleanRoot = validateMastraRoot(input.mastraRoot);
   const root = `${cleanRoot}/agents/${slug}`;
   const modelId = input.modelId || input.defaultModelId || "openai/gpt-6.1-sol";
   const normalizedModel = modelId.includes("/") ? modelId : `openai/${modelId}`;

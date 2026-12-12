@@ -49,18 +49,30 @@ const passed = candidateReviewResultInput.parse({
 async function setup(autofix = false) {
   const f = await candidateReviewFixture(undefined, undefined, autofix);
   const sql = f.database.client;
-  await sql`INSERT INTO kabiro.operation(
-    id,kind,scope_type,scope_id,idempotency_key,active_key,state,payload,result,created_by,completed_at)
-    SELECT ${uid()},'delivery.pull_request','change',id::text,
-      'delivery.pull_request:owned-'||id,NULL,'succeeded',
+  await sql`UPDATE kabiro.change
+    SET meta = meta || jsonb_build_object(
+      'pullRequest',
       jsonb_build_object(
-        'changeId',id::text,'repositoryOwner','owned','repositoryName','review',
-        'baseBranch','main','headBranch',branch_name,'commitSha',${f.commit}::text,
-        'firstHeadSha',${f.commit}::text,'title','Owned review','body',''
-      ),
-      jsonb_build_object('number',1,'url','https://forge.invalid/owned/review/pulls/1'),
-      created_by,now()
-    FROM kabiro.change WHERE id=${f.changeID}`;
+        'id', ${uid()}::text,
+        'state', 'succeeded',
+        'repositoryOwner', 'owned',
+        'repositoryName', 'review',
+        'baseBranch', 'main',
+        'headBranch', branch_name,
+        'commitSha', ${f.commit}::text,
+        'firstHeadSha', ${f.commit}::text,
+        'title', 'Owned review',
+        'body', '',
+        'number', 1,
+        'url', 'https://forge.invalid/owned/review/pulls/1',
+        'error', NULL::text,
+        'createdBy', created_by::text,
+        'createdAt', now()::text,
+        'updatedAt', now()::text,
+        'completedAt', now()::text
+      )
+    )
+    WHERE id=${f.changeID}`;
   let head = f.commit;
   let base = sha("a");
   let merges = 0;
@@ -239,7 +251,7 @@ const waitMergeState = (f: DeliveryFixture, state: string) =>
   );
 
 const approvalRows = (f: DeliveryFixture) =>
-  f.sql`SELECT id FROM kabiro.delivery_approval WHERE change_id=${f.changeID}`;
+  f.sql`SELECT el->>'id' AS id FROM kabiro.change, jsonb_array_elements(delivery_approvals) AS el WHERE id=${f.changeID}`;
 
 test("Autofix records delegated Delivery provenance and merges only the exact independently reviewed application candidate", () =>
   withSetup(async (f) => {
@@ -267,8 +279,8 @@ test("Autofix records delegated Delivery provenance and merges only the exact in
         commit: string;
         review: string;
       }[]
-    >`SELECT monitoring_incident_id AS incident,monitoring_policy_id AS policy,commit_sha AS commit,candidate_review_id AS review
-      FROM kabiro.delivery_approval WHERE change_id=${f.changeID}`;
+    >`SELECT el->>'monitoringIncidentId' AS incident,el->>'monitoringPolicyId' AS policy,el->>'commitSha' AS commit,el->>'candidateReviewId' AS review
+      FROM kabiro.change, jsonb_array_elements(delivery_approvals) AS el WHERE id=${f.changeID}`;
     expect(approval).toEqual({
       incident: monitoring.incidentID,
       policy: monitoring.policyID,
@@ -351,25 +363,6 @@ test("disabling Autofix after approval but before merge fences the irreversible 
     } finally {
       release.resolve();
     }
-  }, true));
-
-test("human source takeover disables delegated Delivery without removing explicit human approval", () =>
-  withSetup(async (f) => {
-    const monitoring = fixtureValue(f.monitoring, "Missing owned monitoring delegation");
-    await f.complete(passed);
-    expect((await f.writers.takeOver(f.changeID, f.userID, uid())).canWrite).toBe(true);
-    const details = await f.controller.get(f.changeID);
-    expect(details?.["monitoringState"]).toBe("blocked");
-    expect(details?.["monitoringReason"]).toContain("source editing");
-    await expect(
-      f.controller.approve(f.changeID, f.userID, monitoring.incidentID),
-    ).rejects.toThrow();
-    expect(f.merges()).toBe(0);
-    await f.controller.approve(f.changeID, f.userID);
-    await waitMergeState(f, "succeeded");
-    const [approval] = await f.sql<{ policy: string | null }[]>`
-      SELECT monitoring_policy_id AS policy FROM kabiro.delivery_approval WHERE change_id=${f.changeID}`;
-    expect(approval?.policy).toBeNull();
   }, true));
 
 test("ordinary comments do not block Delivery, but open and implemented Threads do", () =>
@@ -492,21 +485,15 @@ test("a settled Stop can resume submitted checks without repeating implementatio
 test.each([
   "unconfirmed-stop",
   "newer-stop",
-  "human-writer",
   "unfinished-source",
   "contributor",
   "wrong-verification",
   "cancelling",
-])("resuming checks refuses %s instead of bypassing its authority or source fence", (condition) =>
+])("resuming checks refuses %s instead of bypassing its authority", (condition) =>
   withSetup(async (f) => {
     const stopID = uid();
     await f.sql`UPDATE kabiro.change SET session_state='stopped',
         meta=meta || jsonb_build_object('sessionStopId', ${stopID}::text),session_stop_pending=${condition === "unconfirmed-stop"} WHERE id=${f.changeID}`;
-    if (condition === "human-writer") {
-      await f.sql`UPDATE kabiro.change SET writer_state='human',
-          meta=meta || jsonb_build_object('writerTurnId', NULL::text, 'writerFenceRequired', false),
-          writer_user_id=${f.userID},writer_fence_attempt_id=NULL WHERE id=${f.changeID}`;
-    }
     if (condition === "unfinished-source")
       await f.sql`UPDATE kabiro.change SET session_active_turn_id=NULL WHERE id=${f.changeID}`;
     if (condition === "contributor") {
@@ -560,7 +547,7 @@ test.each([
     withSetup(async (f) => {
       if (!["missing-candidate", "pending-review"].includes(condition)) await f.complete(passed);
       if (condition === "missing-candidate")
-        await f.sql`UPDATE kabiro.change_commit_operation SET state='failed' WHERE change_id=${f.changeID}`;
+        await f.sql`UPDATE kabiro.change SET head_sha=NULL WHERE id=${f.changeID}`;
       if (condition === "failed-verification")
         await f.sql`UPDATE kabiro.verification SET state='failed' WHERE id=${f.verificationID}`;
       if (condition === "changed-head") f.setHead(sha("e"));
@@ -574,7 +561,7 @@ test.each([
       });
       expect(await approvalRows(f)).toHaveLength(0);
       expect(
-        await f.sql`SELECT id FROM kabiro.operation WHERE kind='delivery.merge' AND scope_type='change' AND scope_id=${f.changeID}`,
+        await f.sql`SELECT meta->'merge' AS merge FROM kabiro.change WHERE id=${f.changeID} AND meta->'merge' IS NOT NULL`,
       ).toHaveLength(0);
       expect(f.merges()).toBe(0);
       expect(f.reviews).toHaveLength(0);
@@ -588,13 +575,13 @@ test("human approval records the exact completed review and newer source cannot 
     expect((await approvalRows(f))[0]).toBeUndefined();
     await f.native("approveDelivery", [f.changeID]);
     const [approval] = await f.sql<{ review: string; sha: string }[]>`
-      SELECT candidate_review_id AS review,commit_sha AS sha FROM kabiro.delivery_approval WHERE change_id=${f.changeID}`;
+      SELECT el->>'candidateReviewId' AS review,el->>'commitSha' AS sha FROM kabiro.change, jsonb_array_elements(delivery_approvals) AS el WHERE id=${f.changeID}`;
     expect(approval).toEqual({ review: f.reviewID, sha: f.commit });
     await observe(
       async () =>
         (
           await f.sql<{ state: string }[]>`
-            SELECT state FROM kabiro.operation WHERE kind='delivery.merge' AND scope_type='change' AND scope_id=${f.changeID}`
+            SELECT meta->'merge'->>'state' AS state FROM kabiro.change WHERE id=${f.changeID}`
         )[0]?.state,
       (state) => state === "succeeded",
     );
@@ -605,12 +592,7 @@ test("a changed candidate needs new Verification and review, not the previous pa
     await f.complete(passed);
     const newer = sha("e");
     f.setHead(newer);
-    await f.sql`INSERT INTO kabiro.change_commit_operation(
-      id,change_id,runtime_attempt_id,sequence,commit_sha,idempotency_key,state,created_by,completed_at,meta)
-      SELECT ${uid()},id,runtime_attempt_id,2,${newer},
-        ${uid()},'succeeded',created_by,now(),
-        jsonb_build_object('branchName',branch_name,'expectedParentSha',${f.commit}::text,'observedRemoteSha',${newer}::text,'commitMessage','Owned correction')
-      FROM kabiro.change WHERE id=${f.changeID}`;
+    await f.sql`UPDATE kabiro.change SET head_sha=${newer}, commit_error=NULL, meta=meta || jsonb_build_object('committedAt', now()::text) WHERE id=${f.changeID}`;
     await f.sql`INSERT INTO kabiro.verification(
       id,change_id,commit_sha,pull_request_number,action_run_id,created_by,state,completed_at)
       VALUES(${uid()},${f.changeID},${newer},1,2,${f.userID},'succeeded',now())`;

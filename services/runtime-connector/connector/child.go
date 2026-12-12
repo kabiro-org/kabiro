@@ -78,7 +78,7 @@ func RunChild(ctx context.Context, assignment Assignment, token string) error {
 	runtime := &childRuntime{
 		assignment: assignment,
 		httpClient: &http.Client{
-			Transport: &http.Transport{ResponseHeaderTimeout: 60 * time.Second},
+			Transport: &http.Transport{ResponseHeaderTimeout: 120 * time.Second},
 			CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
 				return http.ErrUseLastResponse
 			},
@@ -246,16 +246,6 @@ func dialInitialControl(ctx context.Context, assignment Assignment, token string
 
 func reconnectControl(ctx context.Context, assignment Assignment, token string, backoff *reconnectBackoff, fatal <-chan error) (*controlConnection, error) {
 	for {
-		if gate := assignment.NativeWriters(); gate != nil && gate.Frozen() {
-			if err := gate.Resume(ctx); err != nil {
-				select {
-				case <-ctx.Done():
-					return nil, nil
-				case <-time.After(backoff.Next()):
-					continue
-				}
-			}
-		}
 		control, err := dialControl(ctx, assignment, "child", token)
 		if err == nil {
 			backoff.Reset()

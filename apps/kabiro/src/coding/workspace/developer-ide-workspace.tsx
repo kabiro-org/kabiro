@@ -44,6 +44,7 @@ import {
   type IDEThemePalette,
   initialEditorPhase,
   initialSourcePhase,
+  isEditorSelectionStalled,
   markEditorFailed,
   markEditorReadyMessage,
   markEditorRestartFailed,
@@ -54,14 +55,15 @@ import {
   postThemePreference,
   postWorkspaceSelection,
   resetEditorForScopeChange,
-  resetEditorToLoadingFrame,
   resetSourceToIdle,
+  restartEditorFrame,
   resumeEditorFromFailure,
   type SourcePhase,
   scheduleFrameReload,
   selectedSourcePreparation,
   setEditorFrameReconnecting,
   setEditorReconnectingPhase,
+  setEditorSelectionStalled,
   setEditorSlowPhase,
   setSourceReconnectingPhase,
   sourceAccessMessage,
@@ -320,7 +322,6 @@ export function DeveloperIDEWorkspace(props: {
   let frame: HTMLIFrameElement | undefined;
   let container: HTMLDivElement | undefined;
   let frameReloadNonce = 0;
-  let selectionReloadedKey: string | undefined;
 
   const readSurfacePalette = (): IDEThemePalette => {
     if (typeof document === "undefined" || typeof getComputedStyle !== "function") return {};
@@ -474,45 +475,35 @@ export function DeveloperIDEWorkspace(props: {
         availableSource(),
         selected(),
         ready(),
-        props.active,
         editorOrigin(),
       ] as const,
-    ([workspaceID, allowed, sourceID, selectedID, editorReady, active, origin]) => {
+    ([workspaceID, allowed, sourceID, selectedID, editorReady, origin]) => {
+      setEditorPhase((prev) => setEditorSelectionStalled(prev, false));
       if (workspaceID && selectedID === workspaceID) {
-        selectionReloadedKey = undefined;
         return;
       }
-      if (
-        !active ||
-        !allowed ||
-        !editorReady ||
-        !workspaceID ||
-        sourceID !== workspaceID ||
-        !origin
-      ) {
+      if (!allowed || !editorReady || !workspaceID || sourceID !== workspaceID || !origin) {
         return;
       }
+      const sendSelection = () =>
+        postWorkspaceSelection(
+          frame,
+          origin,
+          true,
+          allowed,
+          editorReady,
+          workspaceID,
+          sourceID,
+          selected(),
+        );
       return scheduleWorkspaceSelectionHandshake({
         timers: browserTimers,
-        send: () =>
-          postWorkspaceSelection(
-            frame,
-            origin,
-            active,
-            allowed,
-            editorReady,
-            workspaceID,
-            sourceID,
-            selected(),
-          ),
+        send: sendSelection,
+        // Never kill and reload the entire Theia shell automatically on a slow attach; send one
+        // final selection attempt and surface the explicit Retry button so the user is never trapped.
         onStalled: () => {
-          const currentAttachment = attachment();
-          if (!currentAttachment || !frame || selected() === workspaceID) return;
-          const reloadKey = `${currentAttachment.epoch}:${workspaceID}`;
-          if (selectionReloadedKey === reloadKey) return;
-          selectionReloadedKey = reloadKey;
-          setEditorPhase(resetEditorToLoadingFrame);
-          frame.src = buildFrameURL(currentAttachment.url, ++frameReloadNonce);
+          sendSelection();
+          setEditorPhase((prev) => setEditorSelectionStalled(prev, true));
         },
       });
     },
@@ -602,6 +593,9 @@ export function DeveloperIDEWorkspace(props: {
     const phase = editorPhase();
     return phase.kind === "loading-frame" && phase.slow;
   };
+  const isSelectionStalled = () => isEditorSelectionStalled(editorPhase());
+  // Keep the clean Kabiro overlay until both Theia is ready and the requested workspace root has
+  // resolved so users never see Theia's blank .theia-preload spinner.
   const ideOverlayActive = () =>
     !ready() ||
     Boolean(editorError()) ||
@@ -623,6 +617,7 @@ export function DeveloperIDEWorkspace(props: {
     editorBackoffMS = 1_000;
     editorAutoAttempts = 0;
     setEditorAutoExhausted(false);
+    if (isSelectionStalled()) setEditorPhase(restartEditorFrame);
     reloadFrame();
     setEditorRetry((value) => value + 1);
   };
@@ -732,7 +727,8 @@ export function DeveloperIDEWorkspace(props: {
     <div
       ref={container}
       class="runtime-workspace-tab flex min-w-0 min-h-0 col-span-full [&[hidden]]:hidden [&>.runtime-workspace]:relative [&>.runtime-workspace]:flex-1"
-      hidden={!props.active}
+      aria-hidden={!props.active ? "true" : undefined}
+      hidden={!props.active && !attachment()}
       inert={!props.active || !props.allowed}
     >
       <div class="runtime-workspace relative flex-1">
@@ -756,11 +752,8 @@ export function DeveloperIDEWorkspace(props: {
           {(current) => (
             <div
               class="runtime-frame relative flex flex-1 min-w-0 min-h-0"
-              inert={
-                ready() &&
-                (selected() !== props.workspaceID || availableSource() !== props.workspaceID)
-              }
-              aria-busy={!ready() || selected() !== props.workspaceID ? "true" : "false"}
+              inert={!ready()}
+              aria-busy={!ready() ? "true" : "false"}
             >
               <iframe
                 class="w-full min-w-0 h-full min-h-0 flex-1 border-0 bg-transparent [&[inert]]:invisible"
@@ -797,9 +790,11 @@ export function DeveloperIDEWorkspace(props: {
                       ? editorAutoExhausted() || !editorError()
                         ? editorFrameOverlayMessage(editorPhase())
                         : t("workspace.ideOpeningEditor")
-                      : t("workspace.ideOpeningYourWorkspace")}
+                      : isSelectionStalled()
+                        ? t("workspace.ideEditorStillOpening")
+                        : t("workspace.ideOpeningYourWorkspace")}
                   </p>
-                  <Show when={editorAutoExhausted() || isEditorSlow()}>
+                  <Show when={editorAutoExhausted() || isEditorSlow() || isSelectionStalled()}>
                     <button type="button" class="quiet-button" onClick={retryEditorManually}>
                       {t("common.retry")}
                     </button>

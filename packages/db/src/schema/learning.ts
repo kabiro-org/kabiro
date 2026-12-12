@@ -124,6 +124,7 @@ export const learningProposal = kabiroSchema.table(
     decidedAt: timestamp("decided_at", { withTimezone: true }),
     ticketId: uuid("ticket_id"),
     application: jsonb("application").$type<LearningApplicationRecord | null>(),
+    trial: jsonb("trial").$type<Record<string, unknown> | null>(),
   },
   (table): PgTableExtraConfigValue[] => [
     foreignKey({

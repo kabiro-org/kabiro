@@ -1,6 +1,6 @@
-import { and, eq, sql as expression, inArray } from "drizzle-orm";
+import { sql as expression } from "drizzle-orm";
 import { drizzleTransaction } from "#db/client";
-import { operation } from "#db/schema";
+import { project } from "#db/schema";
 import { validateWikiGeneration } from "#domain/knowledge";
 import { projectAuthorityIn } from "../../platform/access/authority";
 import { recordedMastraUsage } from "../../platform/usage/record-mastra";
@@ -9,7 +9,6 @@ import type { generateWiki } from "./generation-agent";
 import { wikiGenerationFailureMessage } from "./generation-failure";
 import type { WikiGenerationInput } from "./generation-prompts";
 import {
-  attemptWhere,
   completedPublications,
   type ModelSettingsController,
   prepareWikiPublication,
@@ -18,7 +17,12 @@ import {
   WikiPublicationConflict,
   wikiPublicationSnapshotsIn,
 } from "./publication";
-import type { KnowledgeDatabase, KnowledgeRepository } from "./repository-source";
+import {
+  type KnowledgeDatabase,
+  type KnowledgeRepository,
+  mutateProjectKnowledgeState,
+  readProjectKnowledgeState,
+} from "./repository-source";
 
 export type WikiGenerationDeps = {
   database: KnowledgeDatabase;
@@ -32,6 +36,7 @@ export async function executeWikiGeneration(deps: WikiGenerationDeps, generation
   const { database, repository, models, generationAgent, signal } = deps;
   const attemptId = crypto.randomUUID();
   let failureMessage = "Wiki model is unavailable. Check Project settings and retry.";
+  let claimedProjectID: string | undefined;
   try {
     const initialProgress = {
       phase: "planning",
@@ -39,31 +44,50 @@ export async function executeWikiGeneration(deps: WikiGenerationDeps, generation
       topicsDone: 0,
       currentTopic: null,
     };
-    const [generation] = await database.db
-      .update(operation)
-      .set({
-        state: "running",
-        error: null,
-        updatedAt: expression`now()`,
-        payload: expression`${operation.payload} || jsonb_build_object(
-          'failure', NULL,
-          'attemptId', ${attemptId}::text,
-          'progress', ${JSON.stringify(initialProgress)}::jsonb
-        )`,
-      })
+    const [owner] = await database.db
+      .select({ id: project.id })
+      .from(project)
       .where(
-        and(
-          eq(operation.id, generationID),
-          eq(operation.kind, "knowledge.generation"),
-          inArray(operation.state, ["pending", "running"]),
-        ),
+        expression`EXISTS (
+          SELECT 1
+          FROM jsonb_array_elements(COALESCE(${project.knowledgeState}->'generations', '[]'::jsonb)) AS gen
+          WHERE gen->>'id' = ${generationID} AND gen->>'state' IN ('pending', 'running')
+        )`,
       )
-      .returning({
-        projectID: operation.scopeId,
-        commitSha: expression<string>`${operation.payload}->>'sourceCommitSha'`,
-        userID: expression<string>`coalesce(${operation.createdBy}::text, ${operation.payload}->>'createdBy')`,
-        modelId: expression<string | null>`${operation.payload}->>'modelId'`,
-      });
+      .limit(1);
+    if (!owner) return;
+    claimedProjectID = owner.id;
+    const generation = await mutateProjectKnowledgeState(database, owner.id, (state) => {
+      const target = state.generations.find(
+        (entry) =>
+          entry.id === generationID && (entry.state === "pending" || entry.state === "running"),
+      );
+      if (!target) return { skip: true, result: undefined };
+      const now = new Date().toISOString();
+      return {
+        state: {
+          ...state,
+          generations: state.generations.map((entry) =>
+            entry.id === generationID
+              ? {
+                  ...entry,
+                  state: "running" as const,
+                  failure: null,
+                  attemptId,
+                  progress: initialProgress,
+                  updatedAt: now,
+                }
+              : entry,
+          ),
+        },
+        result: {
+          projectID: owner.id,
+          commitSha: target.sourceCommitSha,
+          userID: target.createdBy,
+          modelId: target.modelId,
+        },
+      };
+    });
     if (!generation) return;
     const { modelId, connection } = await resolveGenerationConnection(
       database,
@@ -76,23 +100,50 @@ export async function executeWikiGeneration(deps: WikiGenerationDeps, generation
       signal.throwIfAborted();
       await database.client.begin(async (sql) => {
         await projectAuthorityIn(sql, generation.userID, generation.projectID);
-        const [current] = await drizzleTransaction(sql)
-          .select({ id: operation.id })
-          .from(operation)
-          .where(attemptWhere(generationID, attemptId, eq(operation.state, "running")));
+        const state = await readProjectKnowledgeState(
+          drizzleTransaction(sql),
+          generation.projectID,
+        );
+        const current = state.generations.find(
+          (entry) =>
+            entry.id === generationID && entry.attemptId === attemptId && entry.state === "running",
+        );
         if (!current) throw new CommandError("conflict", "Wiki execution authority changed.");
       });
     };
     const recordProgress = async (progress: unknown) => {
       // Progress is advisory; a lost write must never fail checked generation.
       try {
-        await database.db
-          .update(operation)
-          .set({
-            payload: expression`jsonb_set(${operation.payload}, '{progress}', ${JSON.stringify(progress)}::jsonb, true)`,
-            updatedAt: expression`now()`,
-          })
-          .where(attemptWhere(generationID, attemptId, eq(operation.state, "running")));
+        await mutateProjectKnowledgeState(database, generation.projectID, (state) => {
+          const matched = state.generations.some(
+            (entry) =>
+              entry.id === generationID &&
+              entry.attemptId === attemptId &&
+              entry.state === "running",
+          );
+          if (!matched) return { skip: true, result: undefined };
+          const now = new Date().toISOString();
+          return {
+            state: {
+              ...state,
+              generations: state.generations.map((entry) =>
+                entry.id === generationID &&
+                entry.attemptId === attemptId &&
+                entry.state === "running"
+                  ? {
+                      ...entry,
+                      progress:
+                        progress && typeof progress === "object" && !Array.isArray(progress)
+                          ? (progress as Record<string, unknown>)
+                          : null,
+                      updatedAt: now,
+                    }
+                  : entry,
+              ),
+            },
+            result: undefined,
+          };
+        });
       } catch {
         console.error("[kabiro] Wiki progress could not be recorded");
       }
@@ -196,18 +247,35 @@ export async function executeWikiGeneration(deps: WikiGenerationDeps, generation
     throw new Error(failureMessage);
   } catch (cause) {
     failureMessage = wikiGenerationFailureMessage(cause, failureMessage);
-    await database.db
-      .update(operation)
-      .set({
-        state: "failed",
-        activeKey: null,
-        error: failureMessage,
-        payload: expression`${operation.payload} || jsonb_build_object('failure', ${failureMessage}::text)`,
-        completedAt: expression`now()`,
-        updatedAt: expression`now()`,
-      })
-      .where(
-        attemptWhere(generationID, attemptId, inArray(operation.state, ["pending", "running"])),
+    if (!claimedProjectID) return;
+    await mutateProjectKnowledgeState(database, claimedProjectID, (state) => {
+      const matched = state.generations.some(
+        (entry) =>
+          entry.id === generationID &&
+          entry.attemptId === attemptId &&
+          (entry.state === "pending" || entry.state === "running"),
       );
+      if (!matched) return { skip: true, result: undefined };
+      const now = new Date().toISOString();
+      return {
+        state: {
+          ...state,
+          generations: state.generations.map((entry) =>
+            entry.id === generationID &&
+            entry.attemptId === attemptId &&
+            (entry.state === "pending" || entry.state === "running")
+              ? {
+                  ...entry,
+                  state: "failed" as const,
+                  failure: failureMessage,
+                  completedAt: now,
+                  updatedAt: now,
+                }
+              : entry,
+          ),
+        },
+        result: undefined,
+      };
+    });
   }
 }

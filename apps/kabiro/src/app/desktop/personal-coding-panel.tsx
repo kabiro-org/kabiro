@@ -90,6 +90,8 @@ function buildReadScope(projectID: string | undefined, workspaceID: string) {
     : null;
 }
 
+type BusyAction = "idle" | "sending" | "undoing" | "discarding" | "shipping";
+
 export function PersonalCodingPanel(props: PersonalCodingPanelProps) {
   const space = (): PersonalCodingSpace => props.space ?? "ide";
   const [resolvedWorkspaceID, setResolvedWorkspaceID] = createSignal<string | undefined>(undefined);
@@ -97,18 +99,16 @@ export function PersonalCodingPanel(props: PersonalCodingPanelProps) {
   const [selectedSessionId, setSelectedSessionId] = createSignal<string | undefined>(undefined);
   const [mode, setMode] = createSignal<"build" | "plan">("build");
   const [draft, setDraft] = createSignal("");
-  const [sending, setSending] = createSignal(false);
+  const [busyAction, setBusyAction] = createSignal<BusyAction>("idle");
   const [pendingWhileWaking, setPendingWhileWaking] = createSignal<StudioQueuedPrompt | null>(null);
   const [actionError, setActionError] = createSignal("");
   const [diffOpen, setDiffOpen] = createSignal(false);
   const [activeDiff, setActiveDiff] = createSignal<{ path: string; diff: string } | null>(null);
   const [diffLoading, setDiffLoading] = createSignal(false);
-  const [shipping, setShipping] = createSignal(false);
   const [shippedResult, setShippedResult] = createSignal<{
     ticketId: string;
     branch: string;
   } | null>(null);
-  const [actionBusy, setActionBusy] = createSignal(false);
 
   const [textareaElement, setTextareaElement] = createSignal<HTMLTextAreaElement | undefined>();
   let threadRef: HTMLDivElement | undefined;
@@ -176,55 +176,55 @@ export function PersonalCodingPanel(props: PersonalCodingPanelProps) {
   const view = viewQuery.data;
   const error = () => actionError() || viewQuery.error();
 
-  async function runGuarded(
-    task: () => Promise<void>,
-    options?: {
-      busy?: { get: () => boolean; set: (value: boolean) => void };
-      clearError?: boolean;
-    },
-  ) {
-    if (options?.busy?.get()) return;
-    options?.busy?.set(true);
-    if (options?.clearError) setActionError("");
+  async function runAction(task: () => Promise<void>, clearError = false) {
+    if (clearError) setActionError("");
+    try {
+      await task();
+    } catch (cause) {
+      setActionError(errorText(cause));
+    }
+  }
+
+  async function runMutating(action: Exclude<BusyAction, "idle">, task: () => Promise<void>) {
+    if (busyAction() !== "idle") return;
+    setBusyAction(action);
+    setActionError("");
     try {
       await task();
     } catch (cause) {
       setActionError(errorText(cause));
     } finally {
-      options?.busy?.set(false);
+      setBusyAction("idle");
     }
   }
 
   const sendPromptNow = (item: StudioQueuedPrompt) => {
     const workspaceID = effectiveWorkspaceID();
     if (!workspaceID) return Promise.resolve();
-    return runGuarded(
-      async () => {
-        setShippedResult(null);
-        const next = await serverCall(
-          sendPersonalCodingPrompt({
-            data: [
-              workspaceID,
-              {
-                text: item.text,
-                mode: item.mode,
-                ...sessionOptions(),
-                ...(item.focus ? { studioFocus: item.focus } : {}),
-              },
-            ],
-          }),
-        );
-        viewQuery.mutate(next);
-        if (next.sessionId) setSelectedSessionId(next.sessionId);
-      },
-      { busy: { get: sending, set: setSending }, clearError: true },
-    );
+    return runMutating("sending", async () => {
+      setShippedResult(null);
+      const next = await serverCall(
+        sendPersonalCodingPrompt({
+          data: [
+            workspaceID,
+            {
+              text: item.text,
+              mode: item.mode,
+              ...sessionOptions(),
+              ...(item.focus ? { studioFocus: item.focus } : {}),
+            },
+          ],
+        }),
+      );
+      viewQuery.mutate(next);
+      if (next.sessionId) setSelectedSessionId(next.sessionId);
+    });
   };
 
   const stop = () => {
     const workspaceID = effectiveWorkspaceID();
     if (!workspaceID) return Promise.resolve();
-    return runGuarded(async () => {
+    return runAction(async () => {
       viewQuery.mutate(
         await serverCall(stopPersonalCoding({ data: [workspaceID, sessionOptions()] })),
       );
@@ -234,48 +234,37 @@ export function PersonalCodingPanel(props: PersonalCodingPanelProps) {
   const newSession = () => {
     const workspaceID = effectiveWorkspaceID();
     if (!workspaceID) return Promise.resolve();
-    return runGuarded(
-      async () => {
-        setShippedResult(null);
-        const next = await serverCall(
-          resetPersonalCoding({ data: [workspaceID, { space: space() }] }),
-        );
-        viewQuery.mutate(next);
-        setSelectedSessionId(next.sessionId ?? undefined);
-      },
-      { clearError: true },
-    );
+    return runAction(async () => {
+      setShippedResult(null);
+      const next = await serverCall(
+        resetPersonalCoding({ data: [workspaceID, { space: space() }] }),
+      );
+      viewQuery.mutate(next);
+      setSelectedSessionId(next.sessionId ?? undefined);
+    }, true);
   };
 
   const undoLast = () => {
     const workspaceID = effectiveWorkspaceID();
     if (!workspaceID) return Promise.resolve();
-    return runGuarded(
-      async () => {
-        const next = await serverCall(
-          undoPersonalCoding({ data: [workspaceID, sessionOptions()] }),
-        );
-        viewQuery.mutate(next);
-        setActiveDiff(null);
-      },
-      { busy: { get: actionBusy, set: setActionBusy }, clearError: true },
-    );
+    return runMutating("undoing", async () => {
+      const next = await serverCall(undoPersonalCoding({ data: [workspaceID, sessionOptions()] }));
+      viewQuery.mutate(next);
+      setActiveDiff(null);
+    });
   };
 
   const discard = (path?: string) => {
     const workspaceID = effectiveWorkspaceID();
     if (!workspaceID) return Promise.resolve();
-    return runGuarded(
-      async () => {
-        const next = await serverCall(
-          discardPersonalCoding({ data: [workspaceID, path, sessionOptions()] }),
-        );
-        viewQuery.mutate(next);
-        if (!path || activeDiff()?.path === path) setActiveDiff(null);
-        if ((next.dirtyFiles?.length ?? 0) === 0) setDiffOpen(false);
-      },
-      { busy: { get: actionBusy, set: setActionBusy }, clearError: true },
-    );
+    return runMutating("discarding", async () => {
+      const next = await serverCall(
+        discardPersonalCoding({ data: [workspaceID, path, sessionOptions()] }),
+      );
+      viewQuery.mutate(next);
+      if (!path || activeDiff()?.path === path) setActiveDiff(null);
+      if ((next.dirtyFiles?.length ?? 0) === 0) setDiffOpen(false);
+    });
   };
 
   async function openFileDiff(path: string) {
@@ -285,35 +274,34 @@ export function PersonalCodingPanel(props: PersonalCodingPanelProps) {
       setActiveDiff(null);
       return;
     }
-    await runGuarded(
-      async () => {
+    setDiffLoading(true);
+    try {
+      await runAction(async () => {
         setActiveDiff(await serverCall(diffPersonalCodingFile({ data: [workspaceID, path] })));
-      },
-      { busy: { get: () => false, set: setDiffLoading } },
-    );
+      });
+    } finally {
+      setDiffLoading(false);
+    }
   }
 
   const shipToReview = () => {
     const workspaceID = effectiveWorkspaceID();
     if (!workspaceID || (view()?.dirtyFiles.length ?? 0) === 0) return Promise.resolve();
-    return runGuarded(
-      async () => {
-        const title = view()?.sessionTitle;
-        const res = await serverCall(
-          shipPersonalCoding({
-            data: [workspaceID, { space: space(), ...(title ? { title } : {}) }],
-          }),
-        );
-        setShippedResult({ ticketId: res.ticketId, branch: res.branch });
-        setDiffOpen(false);
-        setActiveDiff(null);
-        await viewQuery.reload();
-      },
-      { busy: { get: shipping, set: setShipping }, clearError: true },
-    );
+    return runMutating("shipping", async () => {
+      const title = view()?.sessionTitle;
+      const res = await serverCall(
+        shipPersonalCoding({
+          data: [workspaceID, { space: space(), ...(title ? { title } : {}) }],
+        }),
+      );
+      setShippedResult({ ticketId: res.ticketId, branch: res.branch });
+      setDiffOpen(false);
+      setActiveDiff(null);
+      await viewQuery.reload();
+    });
   };
 
-  const isWorking = createMemo(() => view()?.state === "working" || sending());
+  const isWorking = createMemo(() => view()?.state === "working" || busyAction() === "sending");
   const isAvailable = createMemo(() => Boolean(view()?.available));
   const messages = createMemo(() => view()?.messages ?? []);
   const dirtyFiles = createMemo(() => view()?.dirtyFiles ?? []);
@@ -457,9 +445,9 @@ export function PersonalCodingPanel(props: PersonalCodingPanelProps) {
     },
   );
   createChangeEffect(
-    () => [view()?.available, pendingWhileWaking()] as const,
-    ([available, queued]) => {
-      if (!available || !queued || sending()) return;
+    () => [view()?.available, pendingWhileWaking(), busyAction()] as const,
+    ([available, queued, currentBusy]) => {
+      if (!available || !queued || currentBusy !== "idle") return;
       setPendingWhileWaking(null);
       void sendPromptNow(queued);
     },
@@ -496,7 +484,7 @@ export function PersonalCodingPanel(props: PersonalCodingPanelProps) {
   async function submit(event?: Event) {
     event?.preventDefault();
     const text = draft().trim();
-    if (!text || sending()) return;
+    if (!text || busyAction() !== "idle") return;
     setDraft("");
     if (textareaRef) {
       textareaRef.value = "";
@@ -551,8 +539,8 @@ export function PersonalCodingPanel(props: PersonalCodingPanelProps) {
         diffOpen={diffOpen()}
         activeDiff={activeDiff()}
         diffLoading={diffLoading()}
-        actionBusy={actionBusy()}
-        shipping={shipping()}
+        actionBusy={busyAction() !== "idle"}
+        shipping={busyAction() === "shipping"}
         textareaRef={(el) => {
           textareaRef = el;
           setTextareaElement(el);
@@ -781,7 +769,7 @@ function PersonalCodingComposer(props: {
                 <button
                   type="submit"
                   class={COMPOSER_PRIMARY_BUTTON_CLASS}
-                  disabled={!props.draft.trim()}
+                  disabled={!props.draft.trim() || props.actionBusy}
                   aria-label={t("common.send")}
                   data-tip={t("desktop.sendMessage")}
                   data-tip-kbd="Enter"

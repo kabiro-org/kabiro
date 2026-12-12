@@ -12,10 +12,8 @@ export async function substrateVerificationAuthorityIn(
   attemptID?: string,
 ) {
   await projectAuthorityIn(sql, userID, projectID);
-  // Lock change, ticket before verification to match verification-retry.ts and lockChangeWriterIn.
   const [locked] = await sql<{ id: string }[]>`
-    SELECT change.id
-    FROM kabiro.change change
+    SELECT change.id FROM kabiro.change change
     JOIN kabiro.ticket ticket ON ticket.id=change.ticket_id
     WHERE change.id=(SELECT change_id FROM kabiro.verification WHERE id=${verificationID})
       AND change.project_id=${projectID}
@@ -37,8 +35,7 @@ export async function substrateVerificationAuthorityIn(
       verification.meta->>'runnerToken' AS "runnerToken",verification.meta->>'runnerJobHandle' AS "jobHandle",
       verification.runtime_attempt_id AS "attemptID"
     FROM kabiro.verification verification JOIN kabiro.change change ON change.id=verification.change_id
-    JOIN kabiro.ticket ticket ON ticket.id=change.ticket_id
-    JOIN kabiro.project project ON project.id=change.project_id
+    JOIN kabiro.ticket ticket ON ticket.id=change.ticket_id JOIN kabiro.project project ON project.id=change.project_id
     WHERE verification.id=${verificationID} AND change.id=${locked.id} AND change.project_id=${projectID}
       AND verification.created_by=${userID} AND verification.state IN ('pending','runner-starting','running')
       AND verification.action_run_id IS NOT NULL AND (verification.meta->>'runnerUuid') IS NOT NULL
@@ -110,9 +107,6 @@ export async function substrateVerificationPrincipalIn(
   return attempt.userID;
 }
 
-// The isolated bootstrap has no personal Workspace or canonical Source grant.
-// Resolve its repository only through the same exact-job authority that admitted
-// this immutable Verification generation; reading never commissions execution.
 export async function substrateVerificationSourceIn(sql: DatabaseTransaction, attemptID: string) {
   const [scope] = await sql<
     { projectID: string; verificationID: string; userID: string; repository: string }[]
@@ -122,8 +116,7 @@ export async function substrateVerificationSourceIn(sql: DatabaseTransaction, at
       AND provision.kind='verification' AND provision.owner_id=a.verification_id AND provision.generation=a.generation
     WHERE a.id=${attemptID} AND a.isolated_kind='verification' AND a.workspace_id IS NULL
       AND a.state IN ('create-intended','starting') AND a.ready_at IS NULL AND a.stop_intended_at IS NULL
-      AND provision.intent->>'repository'=project.repository_url
-      AND provision.intent->>'revision'=a.revision
+      AND provision.intent->>'repository'=project.repository_url AND provision.intent->>'revision'=a.revision
       AND a.actor_uid IS NOT NULL AND (a.meta->>'createAttemptedAt') IS NOT NULL
       AND NOT COALESCE((a.meta->>'createRejected')::boolean, false)
       AND a.delete_intended_at IS NULL AND a.deleted_at IS NULL`;

@@ -60,7 +60,8 @@ type StoredDeployOidcKey = z.output<typeof storedDeployOidcKey>;
 export type DeployOidcKeyStore = {
   readonly configured: boolean;
   read(key: string): Promise<StoredDeployOidcKey | undefined>;
-  create(key: string, value: StoredDeployOidcKey): Promise<void>;
+  put(key: string, value: StoredDeployOidcKey): Promise<void>;
+  create?(key: string, value: StoredDeployOidcKey): Promise<void>;
 };
 
 export function createOpenBaoDeployOidcKeyStore(input?: OpenBaoOptions): DeployOidcKeyStore {
@@ -175,6 +176,11 @@ export function createKabiroDeployOidcIssuer(options: {
 
   function ensureKeysSync(): KeyMaterial {
     if (cachedKeys) return cachedKeys;
+    if (keyStore?.configured) {
+      throw new Error(
+        "Deploy OIDC signing key has not been initialized from persistent secret storage",
+      );
+    }
     cachedKeys = generateFreshKeyMaterial();
     return cachedKeys;
   }
@@ -202,16 +208,13 @@ export function createKabiroDeployOidcIssuer(options: {
             return;
           }
           const fresh = generateFreshKeyMaterial();
-          await keyStore.create(OIDC_KEY_SECRET_PATH, {
+          await keyStore.put(OIDC_KEY_SECRET_PATH, {
             kid: fresh.kid,
             privateKeyPem: fresh.privateKeyPem,
             publicJwk: fresh.publicJwk,
             createdAt: new Date().toISOString(),
           });
           cachedKeys = fresh;
-        } catch {
-          // Graceful fallback to process-local RS256 key if OpenBao is temporarily unreachable.
-          ensureKeysSync();
         } finally {
           initPromise = undefined;
         }
@@ -225,7 +228,7 @@ export function createKabiroDeployOidcIssuer(options: {
     const prev = cachedKeys?.publicJwk;
     const fresh = generateFreshKeyMaterial(prev);
     if (keyStore?.configured) {
-      await keyStore.create(OIDC_KEY_SECRET_PATH, {
+      await keyStore.put(OIDC_KEY_SECRET_PATH, {
         kid: fresh.kid,
         privateKeyPem: fresh.privateKeyPem,
         publicJwk: fresh.publicJwk,

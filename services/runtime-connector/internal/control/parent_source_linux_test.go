@@ -27,7 +27,7 @@ func parentSourceFixture(t *testing.T, ws string) (*ParentSourceStreams, *Connec
 	source, err := workspacefiles.Open(root)
 	must(t, err)
 	t.Cleanup(func() { source.Close() })
-	access := workspacefiles.Access{WorkspaceID: ws, ServiceID: "source-" + ws, Epoch: 1, WriterEpoch: 1, Token: strings.Repeat("a", 32)}
+	access := workspacefiles.Access{WorkspaceID: ws, ServiceID: "source-" + ws, Epoch: 1, Token: strings.Repeat("a", 32)}
 	svc, err := workspacefiles.NewService(source, access)
 	must(t, err)
 	t.Cleanup(svc.Revoke)
@@ -100,10 +100,7 @@ func TestParentSourceControlUsesCanonicalTreeFencesCASAndPathBoundaries(t *testi
 	if string(call("workspace-a", "write", "1", create, 200)) != string(first) {
 		t.Fatal("lost save reply created a different result")
 	}
-	for _, epoch := range []string{"", "0", "2"} {
-		call("workspace-a", "write", epoch, map[string]any{"path": "private.txt", "content": []byte("stale")}, 409)
-	}
-	call("workspace-a", "write", "1", map[string]any{"path": "private.txt", "content": []byte("blind")}, 409)
+	call("workspace-a", "write", "", map[string]any{"path": "private.txt", "content": []byte("blind")}, 409)
 	outside := filepath.Join(t.TempDir(), "outside")
 	must(t, os.WriteFile(outside, []byte("outside-private"), 0600))
 	must(t, os.Symlink(outside, filepath.Join(root, "symlink")))

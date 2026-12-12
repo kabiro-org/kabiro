@@ -1,9 +1,14 @@
 import {
   Menu as PrimitiveMenu,
   MenuContent as PrimitiveMenuContent,
+  MenuGroup as PrimitiveMenuGroup,
+  MenuGroupLabel as PrimitiveMenuGroupLabel,
   MenuItem as PrimitiveMenuItem,
   MenuItemIcon as PrimitiveMenuItemIcon,
   MenuSeparator as PrimitiveMenuSeparator,
+  MenuSub as PrimitiveMenuSub,
+  MenuSubContent as PrimitiveMenuSubContent,
+  MenuSubTrigger as PrimitiveMenuSubTrigger,
   MenuTrigger as PrimitiveMenuTrigger,
 } from "@ui-sdk/solid/menu";
 import type { ComponentProps } from "solid-js";
@@ -13,7 +18,15 @@ import { Icon, type IconName } from "./icon";
 
 export const Menu = PrimitiveMenu;
 export const MenuTrigger = PrimitiveMenuTrigger;
+export const MenuGroup = PrimitiveMenuGroup;
 export const MenuItemIcon = PrimitiveMenuItemIcon;
+export const MenuSub = PrimitiveMenuSub;
+
+const MENU_CONTENT_CLASS =
+  "glass-menu m-0 grid max-h-[var(--available-height,calc(100dvh-16px))] min-w-[11rem] max-w-[calc(100vw-16px)] gap-0.5 overflow-y-auto overscroll-contain outline-none origin-[var(--transform-origin)] transition-[opacity,scale] duration-[var(--duration-fast)] ease-enter data-[starting-style]:scale-[0.97] data-[starting-style]:opacity-0 data-[ending-style]:scale-[0.97] data-[ending-style]:opacity-0 motion-reduce:transition-none";
+
+const MENU_ITEM_CLASS =
+  "group flex min-h-[30px] w-full cursor-pointer items-center gap-2 rounded-menu-item border-0 bg-transparent px-2.5 py-1.5 text-left font-sans text-sm font-medium leading-[1.25] text-ink shadow-none outline-none transition-[background-color,color] duration-150 ease-standard data-[highlighted]:bg-accent data-[highlighted]:text-river-deep focus-visible:bg-accent focus-visible:text-river-deep data-[disabled]:cursor-default data-[disabled]:opacity-45 data-[danger=true]:text-danger data-[danger=true]:data-[highlighted]:bg-danger-surface data-[danger=true]:data-[highlighted]:text-danger data-[danger=true]:focus-visible:bg-danger-surface data-[danger=true]:focus-visible:text-danger pointer-coarse:min-h-11 [&_svg]:size-4 [&_svg]:flex-none";
 
 export function MenuContent(props: ComponentProps<typeof PrimitiveMenuContent>) {
   return (
@@ -21,8 +34,28 @@ export function MenuContent(props: ComponentProps<typeof PrimitiveMenuContent>) 
       sideOffset={props.sideOffset ?? 4}
       collisionPadding={props.collisionPadding ?? 8}
       {...omit(props, "class", "sideOffset", "collisionPadding")}
+      class={mergePartClass(MENU_CONTENT_CLASS, props.class)}
+    />
+  );
+}
+
+export function MenuSubContent(props: ComponentProps<typeof PrimitiveMenuSubContent>) {
+  return (
+    <PrimitiveMenuSubContent
+      sideOffset={props.sideOffset ?? 4}
+      collisionPadding={props.collisionPadding ?? 8}
+      {...omit(props, "class", "sideOffset", "collisionPadding")}
+      class={mergePartClass(MENU_CONTENT_CLASS, props.class)}
+    />
+  );
+}
+
+export function MenuGroupLabel(props: ComponentProps<typeof PrimitiveMenuGroupLabel>) {
+  return (
+    <PrimitiveMenuGroupLabel
+      {...omit(props, "class")}
       class={mergePartClass(
-        "glass-menu m-0 grid max-h-[var(--available-height,calc(100dvh-16px))] min-w-[11rem] max-w-[calc(100vw-16px)] gap-0.5 overflow-y-auto overscroll-contain outline-none origin-[var(--transform-origin)] transition-[opacity,scale] duration-[var(--duration-fast)] ease-enter data-[starting-style]:scale-[0.97] data-[starting-style]:opacity-0 data-[ending-style]:scale-[0.97] data-[ending-style]:opacity-0 motion-reduce:transition-none",
+        "block w-full px-2 py-1 font-mono text-[10px] font-semibold leading-[1.2] tracking-[0.08em] text-ink-faint uppercase",
         props.class,
       )}
     />
@@ -33,15 +66,24 @@ export function MenuItem(props: ComponentProps<typeof PrimitiveMenuItem>) {
   return (
     <PrimitiveMenuItem
       {...omit(props, "class")}
+      class={mergePartClass(MENU_ITEM_CLASS, props.class)}
+    />
+  );
+}
+
+export function MenuSubTrigger(props: ComponentProps<typeof PrimitiveMenuSubTrigger>) {
+  return (
+    <PrimitiveMenuSubTrigger
+      {...omit(props, "class")}
       class={mergePartClass(
-        "group flex min-h-[30px] w-full cursor-pointer items-center gap-2 rounded-menu-item border-0 bg-transparent px-2.5 py-1.5 text-left font-sans text-sm font-medium leading-[1.25] text-ink shadow-none outline-none transition-[background-color,color] duration-150 ease-standard data-[highlighted]:bg-accent data-[highlighted]:text-river-deep focus-visible:bg-accent focus-visible:text-river-deep data-[disabled]:cursor-default data-[disabled]:opacity-45 data-[danger=true]:text-danger data-[danger=true]:data-[highlighted]:bg-danger-surface data-[danger=true]:data-[highlighted]:text-danger data-[danger=true]:focus-visible:bg-danger-surface data-[danger=true]:focus-visible:text-danger pointer-coarse:min-h-11 [&_svg]:size-4 [&_svg]:flex-none",
+        `${MENU_ITEM_CLASS} data-[open]:bg-accent data-[open]:text-river-deep`,
         props.class,
       )}
     />
   );
 }
 
-function MenuSeparator(props: ComponentProps<typeof PrimitiveMenuSeparator>) {
+export function MenuSeparator(props: ComponentProps<typeof PrimitiveMenuSeparator>) {
   return (
     <PrimitiveMenuSeparator
       {...omit(props, "class")}

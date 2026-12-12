@@ -719,21 +719,13 @@ export class KabiroScmContribution
     await Promise.all(dirty.map((widget) => widget.saveable.save()));
   }
 
-  async #ensureWriteAccess(workspaceID: string): Promise<boolean> {
+  #ensureWriteAccess(workspaceID: string): boolean {
     if (kabiroWriteContext.allows(workspaceID)) return true;
-    if (kabiroWriteContext.agentActiveFor(workspaceID)) {
-      void this.messages.warn("The coding agent is currently editing. Pause the agent first.");
-      return false;
-    }
-    // Trigger silent idle handover and wait briefly for confirmation.
-    window.dispatchEvent(
-      new CustomEvent("kabiro:request-idle-takeover", { detail: { workspaceID } }),
+    void this.messages.warn(
+      kabiroWriteContext.agentActiveFor(workspaceID)
+        ? "The coding agent is currently editing. Wait for it to finish before making Git changes."
+        : "Editing access is required for Git changes.",
     );
-    for (let i = 0; i < 20; i++) {
-      if (kabiroWriteContext.allows(workspaceID)) return true;
-      await new Promise((resolve) => setTimeout(resolve, 150));
-    }
-    void this.messages.warn("Editing access is required for Git changes.");
     return false;
   }
 
@@ -773,7 +765,7 @@ export class KabiroScmContribution
     const runtime = readyRuntime(this.#runtime);
     const status = this.#provider?.status;
     if (!runtime || !status || this.#busy) return undefined;
-    if (!(await this.#ensureWriteAccess(runtime.workspaceID))) return undefined;
+    if (!this.#ensureWriteAccess(runtime.workspaceID)) return undefined;
     if (options.saveBuffers) await this.#saveWorkspaceBuffers(runtime.workspaceID);
     const serial = this.#serial;
     this.#busy = true;

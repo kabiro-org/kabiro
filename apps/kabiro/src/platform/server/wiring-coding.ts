@@ -12,7 +12,6 @@ import {
   createOpenBaoDeployOidcKeyStore,
 } from "../../coding/deploy-targets/oidc";
 import { createSystemTopologyController } from "../../coding/system-topology/controller";
-import { createChangeWriterController } from "../../coding/writer/writer-controller";
 import { CommandError } from "../../shared/command-error";
 import type { ServerConfig } from "./config";
 import type { WiringHooks } from "./wiring-hooks";
@@ -27,7 +26,7 @@ type ProtectChange = (
 
 /**
  * Wires foundational coding workflows: ticket documents, change controller,
- * build browser recovery, and change writer authority with its hook binding.
+ * and build browser recovery.
  */
 export async function wireCodingFoundation({
   config,
@@ -44,7 +43,7 @@ export async function wireCodingFoundation({
 }) {
   const { owner: forgeOwner } = config.forge;
   const { forgeClient, forgeAccess } = platform;
-  const { runtimeController, buildBrowserController, workspaceSources } = runtime;
+  const { runtimeController, buildBrowserController } = runtime;
 
   const protectChange: ProtectChange = async (changeID, writers, unavailableMessage) => {
     if (!forgeAccess) throw new CommandError("unavailable", unavailableMessage);
@@ -66,22 +65,10 @@ export async function wireCodingFoundation({
   );
   await Promise.all([changeController.recover(), buildBrowserController.recover()]);
 
-  const changeWriters = createChangeWriterController({
-    database,
-    runtime: runtimeController,
-    stopAgent: (changeID) => hooks.stopAgent(changeID),
-    agentUsername: forgeOwner,
-    fenceSource: workspaceSources.fenceChange,
-    protect: (changeID, writers) =>
-      protectChange(changeID, writers, "Forge writing authority is not configured"),
-  });
-  hooks.registerWriterAccess(changeWriters);
-
   return {
     protectChange,
     ticketDocuments,
     changeController,
-    changeWriters,
   };
 }
 

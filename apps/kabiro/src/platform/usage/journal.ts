@@ -12,7 +12,6 @@ import {
   usagePurpose,
   usageRate,
 } from "#domain/usage";
-import { lockUsageIn } from "./policy";
 
 const identity = z.string().min(1).max(400);
 const sequenceNumber = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
@@ -130,7 +129,6 @@ export function createUsageJournal(database: Database) {
       sequenceNumber.parse(cursor.sequence);
     }
     await database.client.begin(async (sql) => {
-      await lockUsageIn(sql);
       const db = drizzleTransaction(sql);
       const [row] = await db
         .select({ rate: usageOperation.rate })
@@ -212,7 +210,6 @@ export function createUsageJournal(database: Database) {
     async prune(now = new Date()) {
       // PostgreSQL calendar subtraction avoids an approximate 365-day retention window.
       return database.client.begin(async (sql) => {
-        await lockUsageIn(sql);
         const db = drizzleTransaction(sql);
         const cutoff = expression`${now.toISOString()}::timestamptz - interval '12 months'`;
         const removed = await db

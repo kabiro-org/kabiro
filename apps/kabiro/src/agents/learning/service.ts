@@ -1,18 +1,18 @@
-import { and, count, eq, exists, isNotNull, isNull, ne, or, sql as typedSQL } from "drizzle-orm";
+import { and, count, eq, isNotNull, sql as typedSQL } from "drizzle-orm";
 import { z } from "zod";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import {
-  accountAccess,
+  auditEvent,
   learningCase as caseRecord,
   learningReview,
   project,
-  projectMembership,
   learningProposal as proposalRecord,
   ticketConversation,
 } from "#db/schema";
 import { insertInitialTicketIn } from "#db/ticket-authoring";
 import { requirementDigest } from "#domain/digests";
 import {
+  type LearningCase,
   learningDecisionCommand,
   learningPolicyCommand,
   learningProposal,
@@ -26,21 +26,19 @@ import { createAccessController } from "../../platform/access/api";
 import { projectAuthorityIn } from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";
 import {
-  advisoryLock,
+  eligiblePendingCasePredicate,
   type LearningAccess,
   type LearningDatabase,
   type LearningTargets,
-  lockProposalWithReview,
-  ownerPredicate,
-  policyScopeKey,
-  recordLearningCommand,
-  replayLearningCommand,
-} from "./command-ledger";
-import {
   learningAuthorityIn,
   learningEnabledIn,
+  lockProposalWithReview,
+  makeApplicationRecord,
+  ownerPredicate,
   pendingReviewRequests,
   readLearningReviewInput,
+  readProposalWithReview,
+  serializeLearningGroup,
 } from "./support";
 import { createLearningTargets, learningActivation, learningEditDigest } from "./targets";
 import { loadLearningView } from "./view-query";
@@ -53,140 +51,86 @@ async function setLearningPolicy(database: LearningDatabase, userId: string, raw
   return database.client.begin(async (sql) => {
     const db = drizzleTransaction(sql);
     await projectAuthorityIn(sql, userId, input.projectId, input.scope === "project");
-    const existing = await replayLearningCommand(sql, input.commandId, userId, input);
-    if (existing) return existing.result;
-    const ownerId = input.scope === "personal" ? userId : null;
-    const slot = ownerId ?? "project";
-    const key = policyScopeKey(input.projectId, ownerId);
-    await advisoryLock(db, `learning-policy:${key}`);
     const [row] = await db
       .select({ learningPolicy: project.learningPolicy })
       .from(project)
-      .where(eq(project.id, input.projectId));
-    const current = row?.learningPolicy?.[slot];
-    if ((current?.version ?? 0) !== input.expectedVersion)
+      .where(eq(project.id, input.projectId))
+      .for("update");
+    const slot = input.scope === "personal" ? userId : "project";
+    if ((row?.learningPolicy?.[slot]?.version ?? 0) !== input.expectedVersion)
       throw new CommandError("conflict", "Learning settings changed. Reload before saving.");
-    const nextVersion = input.expectedVersion + 1;
+    const version = input.expectedVersion + 1;
     await db
       .update(project)
       .set({
-        learningPolicy: typedSQL`jsonb_set(
-          coalesce(${project.learningPolicy}, '{}'::jsonb),
-          ARRAY[${slot}]::text[],
-          jsonb_build_object(
-            'enabled', ${input.enabled}::boolean,
-            'automaticSkills', ${input.automaticSkills}::boolean,
-            'version', ${nextVersion}::int,
-            'updatedBy', ${userId}::text,
-            'updatedAt', to_jsonb(now())
-          )
-        )`,
+        learningPolicy: typedSQL`jsonb_set(coalesce(${project.learningPolicy}, '{}'::jsonb), ARRAY[${slot}]::text[], jsonb_build_object('enabled', ${input.enabled}::boolean, 'automaticSkills', ${input.automaticSkills}::boolean, 'version', ${version}::int, 'updatedBy', ${userId}::text, 'updatedAt', to_jsonb(now())))`,
         updatedAt: typedSQL`now()`,
       })
       .where(eq(project.id, input.projectId));
-    const result = { version: nextVersion };
-    await recordLearningCommand(db, input.commandId, input.projectId, userId, input, result);
-    return result;
+    return { version };
   });
 }
 
 async function requestReviewNow(database: LearningDatabase, userId: string, raw: unknown) {
   const input = learningReviewNowCommand.parse(raw);
-  return database.client.begin(async (sql) => {
-    const db = drizzleTransaction(sql);
-    const ownerId = input.scope === "personal" ? userId : null;
-    const group = { projectId: input.projectId, ownerId, developerOnly: input.developerOnly };
-    // Spending Planning-model calls on shared work needs the same current Project manager
-    // as pausing it. Private work needs only its owner, plus Developer access when required.
-    await learningAuthorityIn(sql, userId, {
-      ...group,
-      managerOnly: input.scope === "project",
-    });
-    const existing = await replayLearningCommand(sql, input.commandId, userId, input);
-    if (existing) return existing.result;
-    await advisoryLock(
-      db,
-      `learning:${input.projectId}:${ownerId ?? "project"}:${input.developerOnly}`,
-    );
-    if (!(await learningEnabledIn(sql, input.projectId, ownerId)))
-      throw new CommandError("forbidden", "Learning is paused. Resume it to review now.");
-    const [busy] = await db
-      .select({ id: learningReview.id })
-      .from(learningReview)
-      .where(
-        and(
-          eq(learningReview.projectId, input.projectId),
-          ownerPredicate(learningReview.ownerId, ownerId),
-          eq(learningReview.developerOnly, input.developerOnly),
-          eq(learningReview.state, "running"),
-        ),
-      );
-    if (busy) throw new CommandError("conflict", "A review of this work is already running.");
-    if (
-      (await pendingReviewRequests(sql, { projectId: input.projectId, ownerId })).some(
-        (item) => item.developerOnly === input.developerOnly,
-      )
-    )
-      throw new CommandError("conflict", "A review of this work is already requested.");
-    const limited = db
-      .select({ id: caseRecord.id })
-      .from(caseRecord)
-      .where(
-        and(
-          eq(caseRecord.projectId, input.projectId),
-          ownerPredicate(caseRecord.ownerId, ownerId),
-          eq(caseRecord.developerOnly, input.developerOnly),
-          eq(caseRecord.selected, true),
-          isNull(caseRecord.batchId),
-          or(
-            ne(caseRecord.activity, "setup"),
-            exists(
-              db
-                .select({ userId: projectMembership.userId })
-                .from(projectMembership)
-                .where(
-                  and(
-                    eq(projectMembership.projectId, caseRecord.projectId),
-                    eq(projectMembership.userId, caseRecord.reviewerId),
-                    eq(projectMembership.manageProject, true),
-                  ),
-                ),
-            ),
-            exists(
-              db
-                .select({ userId: accountAccess.userId })
-                .from(accountAccess)
-                .where(
-                  and(
-                    eq(accountAccess.userId, caseRecord.reviewerId),
-                    isNotNull(accountAccess.administratorSince),
-                  ),
-                ),
-            ),
+  const ownerId = input.scope === "personal" ? userId : null;
+  const group = { projectId: input.projectId, ownerId, developerOnly: input.developerOnly };
+  return serializeLearningGroup(group, () =>
+    database.client.begin(async (sql) => {
+      const db = drizzleTransaction(sql);
+      await learningAuthorityIn(sql, userId, { ...group, managerOnly: input.scope === "project" });
+      if (!(await learningEnabledIn(sql, input.projectId, ownerId)))
+        throw new CommandError("forbidden", "Learning is paused. Resume it to review now.");
+      const [busy] = await db
+        .select({ id: learningReview.id })
+        .from(learningReview)
+        .where(
+          and(
+            eq(learningReview.projectId, input.projectId),
+            ownerPredicate(learningReview.ownerId, ownerId),
+            eq(learningReview.developerOnly, input.developerOnly),
+            eq(learningReview.state, "running"),
           ),
-        ),
-      )
-      .limit(input.cases)
-      .as("limited");
-    const [eligible] = await db.select({ count: count() }).from(limited);
-    if (!eligible?.count)
-      throw new CommandError("conflict", "No selected case is waiting for a review.");
-    const result = { cases: Math.min(eligible.count, input.cases) };
-    await recordLearningCommand(db, input.commandId, input.projectId, userId, input, result);
-    return result;
-  });
+        );
+      if (busy) throw new CommandError("conflict", "A review of this work is already running.");
+      const pending = await pendingReviewRequests(sql, { projectId: input.projectId, ownerId });
+      if (pending.some((item) => item.developerOnly === input.developerOnly))
+        throw new CommandError("conflict", "A review of this work is already requested.");
+      const limited = db
+        .select({ id: caseRecord.id })
+        .from(caseRecord)
+        .where(eligiblePendingCasePredicate(db, group))
+        .limit(input.cases)
+        .as("limited");
+      const [eligible] = await db.select({ count: count() }).from(limited);
+      if (!eligible?.count)
+        throw new CommandError("conflict", "No selected case is waiting for a review.");
+      const result = { cases: Math.min(eligible.count, input.cases) };
+      await db.insert(auditEvent).values({
+        id: crypto.randomUUID(),
+        kind: "learning.command",
+        scopeType: "learning",
+        scopeId: input.projectId,
+        dedupeKey: null,
+        actorId: userId,
+        payload: { input, result },
+      });
+      return result;
+    }),
+  );
 }
 
 async function applyProposalEdit(
   sql: DatabaseTransaction,
   db: ReturnType<typeof drizzleTransaction>,
   targets: LearningTargets,
-  proposal: { projectId: string; ownerId: string | null; cases: unknown },
+  proposal: { projectId: string; ownerId: string | null },
+  cases: LearningCase[],
   content: ProposalContent,
   scope: { scope: "personal" | "project" | "system"; label: string } | null,
   input: DecisionInput,
   userId: string,
-) {
+): Promise<{ applicationId: string; revisionId: string }> {
   if (!content.edit || !scope || input.editDigest !== learningEditDigest(content.edit))
     throw new CommandError("conflict", "Confirm the exact proposed edit before applying it.");
   if (proposal.ownerId && scope.scope !== "personal" && !input.releasePrivate)
@@ -194,7 +138,6 @@ async function applyProposalEdit(
       "forbidden",
       "Explicitly release this exact private edit before changing shared guidance.",
     );
-  const cases = await readLearningReviewInput(proposal.cases);
   validateLearningResult(
     {
       cases: cases.map((item) => ({
@@ -210,6 +153,7 @@ async function applyProposalEdit(
     },
     cases,
   );
+  const t = content.edit.target;
   const [reverted] = await db
     .select({ id: proposalRecord.id })
     .from(proposalRecord)
@@ -217,18 +161,9 @@ async function applyProposalEdit(
       and(
         isNotNull(proposalRecord.application),
         eq(typedSQL<string>`${proposalRecord.application}->>'state'`, "reverted"),
-        eq(
-          typedSQL<string>`${proposalRecord.application}->'target'->>'kind'`,
-          content.edit.target.kind,
-        ),
-        eq(
-          typedSQL<string>`${proposalRecord.application}->'target'->>'id'`,
-          content.edit.target.id,
-        ),
-        eq(
-          typedSQL<string>`${proposalRecord.application}->'target'->>'field'`,
-          content.edit.target.field,
-        ),
+        eq(typedSQL<string>`${proposalRecord.application}->'target'->>'kind'`, t.kind),
+        eq(typedSQL<string>`${proposalRecord.application}->'target'->>'id'`, t.id),
+        eq(typedSQL<string>`${proposalRecord.application}->'target'->>'field'`, t.field),
         eq(typedSQL<string>`${proposalRecord.content}->'edit'->>'after'`, content.edit.after),
       ),
     )
@@ -238,13 +173,12 @@ async function applyProposalEdit(
       "conflict",
       "This edit was already rolled back. Reassess its cause rather than applying it again.",
     );
-  const id = crypto.randomUUID();
-  const revisionId = crypto.randomUUID();
+  const id: string = crypto.randomUUID();
   const saved = await targets.apply(sql, {
     edit: content.edit,
     userId,
     projectId: proposal.projectId,
-    revisionId,
+    revisionId: crypto.randomUUID(),
   });
   await db
     .update(proposalRecord)
@@ -253,45 +187,43 @@ async function applyProposalEdit(
       decisionId: input.commandId,
       decidedBy: userId,
       decidedAt: typedSQL`now()`,
-      application: {
+      application: makeApplicationRecord({
         id,
         proposalId: input.proposalId,
-        target: content.edit.target,
+        target: t,
         editDigest: input.editDigest,
         activation: saved.activation,
         appliedRevisionId: saved.revisionId,
         appliedVersion: saved.version,
         appliedBy: userId,
         comparisonId: null,
-        createdAt: new Date().toISOString(),
-        state: "applied",
-        revertedRevisionId: null,
-        revertedVersion: null,
-        revertedBy: null,
-        revertedComparisonId: null,
-        revertedAt: null,
-      },
+      }),
     })
     .where(eq(proposalRecord.id, input.proposalId));
-  const result = { applicationId: id, revisionId: saved.revisionId };
-  await recordLearningCommand(db, input.commandId, proposal.projectId, userId, input, result);
-  return result;
+  return { applicationId: id, revisionId: saved.revisionId };
 }
 
 async function createProposalTicket(
   db: ReturnType<typeof drizzleTransaction>,
-  projectId: string,
+  proposal: { projectId: string; ownerId: string | null },
   content: ProposalContent,
+  input: DecisionInput,
   userId: string,
-) {
-  const ticketId = crypto.randomUUID();
-  // Only this explicitly displayed proposal is shared, not its private
-  // source packet, transcript, findings or personal configuration.
-  const description = `AI work-review proposal. No implementation or Delivery is approved.\n\n${content.change}\n\nExpected effect\n${content.expectedEffect}\n\nValidation\n${content.validation}${
-    content.edit
-      ? `\n\nExact Settings edit request. Review it in the owning settings; this is not a repository implementation task.\nTarget ${JSON.stringify(content.edit.target)}\n\nBefore\n${content.edit.before}\n\nAfter\n${content.edit.after}`
-      : ""
-  }`;
+): Promise<string> {
+  if (proposal.ownerId && !input.releasePrivate)
+    throw new CommandError(
+      "forbidden",
+      "Explicitly share the displayed private proposal before creating a shared Ticket",
+    );
+  if (content.edit && input.editDigest !== learningEditDigest(content.edit))
+    throw new CommandError(
+      "conflict",
+      "Confirm the exact proposed edit before sharing it as a Ticket.",
+    );
+  const ticketId: string = crypto.randomUUID();
+  const editNote = content.edit
+    ? `\n\nExact Settings edit request. Review it in the owning settings; this is not a repository implementation task.\nTarget ${JSON.stringify(content.edit.target)}\n\nBefore\n${content.edit.before}\n\nAfter\n${content.edit.after}`
+    : "";
   const canonical = canonicalRequirementContent({
     summary: content.change,
     acceptanceCriteria: [content.validation],
@@ -302,9 +234,9 @@ async function createProposalTicket(
   });
   await insertInitialTicketIn(db, {
     id: ticketId,
-    projectId,
+    projectId: proposal.projectId,
     title: content.title,
-    description,
+    description: `AI work-review proposal. No implementation or Delivery is approved.\n\n${content.change}\n\nExpected effect\n${content.expectedEffect}\n\nValidation\n${content.validation}${editNote}`,
     state: "ready",
     createdBy: userId,
     authoring: {
@@ -318,7 +250,7 @@ async function createProposalTicket(
   });
   await db.insert(ticketConversation).values({
     id: crypto.randomUUID(),
-    projectId,
+    projectId: proposal.projectId,
     ticketId,
     mode: "plan",
     createdBy: userId,
@@ -326,22 +258,24 @@ async function createProposalTicket(
   return ticketId;
 }
 
-function validateCreateTicketDecision(
-  proposal: { ownerId: string | null },
-  content: ProposalContent,
-  input: DecisionInput,
-) {
-  if (input.decision !== "create-ticket") return;
-  if (proposal.ownerId && !input.releasePrivate)
-    throw new CommandError(
-      "forbidden",
-      "Explicitly share the displayed private proposal before creating a shared Ticket",
-    );
-  if (content.edit && input.editDigest !== learningEditDigest(content.edit))
-    throw new CommandError(
-      "conflict",
-      "Confirm the exact proposed edit before sharing it as a Ticket.",
-    );
+function isDecisionIdUniqueViolation(cause: unknown): boolean {
+  let current: unknown = cause;
+  for (let depth = 0; depth < 8 && current && typeof current === "object"; depth++) {
+    const pg = current as {
+      code?: unknown;
+      constraint_name?: unknown;
+      constraint?: unknown;
+      cause?: unknown;
+    };
+    if (
+      pg.code === "23505" &&
+      (pg.constraint_name === "learning_proposal_decision_id_key" ||
+        pg.constraint === "learning_proposal_decision_id_key")
+    )
+      return true;
+    current = pg.cause;
+  }
+  return false;
 }
 
 async function decideLearningProposal(
@@ -349,47 +283,71 @@ async function decideLearningProposal(
   targets: LearningTargets,
   userId: string,
   raw: unknown,
-) {
+): Promise<{ applicationId: string; revisionId: string } | { ticketId: string | null }> {
   const input = learningDecisionCommand.parse(raw);
-  return database.client.begin(async (sql) => {
-    const db = drizzleTransaction(sql);
-    const proposal = await lockProposalWithReview(db, (row) => eq(row.id, input.proposalId));
-    if (!proposal) throw new CommandError("not-found", "Improvement not found");
-    const content = learningProposal.parse(proposal.content);
-    if (input.decision === "apply" && content.edit?.target.kind === "skill")
-      await advisoryLock(db, "kabiro-skills");
-    await learningAuthorityIn(sql, userId, proposal);
-    if (!proposal.ownerId && input.decision !== "apply")
-      await projectAuthorityIn(sql, userId, proposal.projectId, true);
-    const scope =
-      input.decision === "apply" && content.edit
-        ? await targets.authorize(sql, content.edit.target, userId, proposal.projectId)
-        : null;
-    const existing = await replayLearningCommand(sql, input.commandId, userId, input);
-    if (existing) return existing.result;
-    if (proposal.state !== "proposed")
-      throw new CommandError("conflict", "This improvement already has a decision");
-    validateCreateTicketDecision(proposal, content, input);
-    if (input.decision === "apply")
-      return applyProposalEdit(sql, db, targets, proposal, content, scope, input, userId);
-    const ticketId =
-      input.decision === "create-ticket"
-        ? await createProposalTicket(db, proposal.projectId, content, userId)
-        : null;
-    await db
-      .update(proposalRecord)
-      .set({
-        state: ticketId ? "ticket-created" : "dismissed",
-        decisionId: input.commandId,
-        decidedBy: userId,
-        decidedAt: typedSQL`now()`,
-        ticketId,
-      })
-      .where(eq(proposalRecord.id, input.proposalId));
-    const result = { ticketId };
-    await recordLearningCommand(db, input.commandId, proposal.projectId, userId, input, result);
-    return result;
-  });
+  const preview = await readProposalWithReview(database.db, (row) => eq(row.id, input.proposalId));
+  if (!preview) throw new CommandError("not-found", "Improvement not found");
+  const previewContent = learningProposal.parse(preview.content);
+  // Load object-storage review inputs outside the locked commit transaction.
+  const preloadedCases =
+    input.decision === "apply" &&
+    previewContent.edit &&
+    input.editDigest === learningEditDigest(previewContent.edit)
+      ? await readLearningReviewInput(preview.cases)
+      : [];
+
+  try {
+    return await database.client.begin(async (sql) => {
+      const db = drizzleTransaction(sql);
+      // Global lock order: account_access -> project_membership -> project -> learning_proposal.
+      await learningAuthorityIn(sql, userId, preview);
+      if (!preview.ownerId && input.decision !== "apply")
+        await projectAuthorityIn(sql, userId, preview.projectId, true);
+      const scope =
+        input.decision === "apply" && previewContent.edit
+          ? await targets.authorize(sql, previewContent.edit.target, userId, preview.projectId)
+          : null;
+      const proposal = await lockProposalWithReview(db, (row) => eq(row.id, input.proposalId));
+      if (!proposal) throw new CommandError("not-found", "Improvement not found");
+      if (proposal.state !== "proposed")
+        throw new CommandError("conflict", "This improvement already has a decision");
+      const content = learningProposal.parse(proposal.content);
+      if (input.decision === "apply")
+        return applyProposalEdit(
+          sql,
+          db,
+          targets,
+          proposal,
+          preloadedCases,
+          content,
+          scope,
+          input,
+          userId,
+        );
+      const ticketId: string | null =
+        input.decision === "create-ticket"
+          ? await createProposalTicket(db, proposal, content, input, userId)
+          : null;
+      await db
+        .update(proposalRecord)
+        .set({
+          state: ticketId ? "ticket-created" : "dismissed",
+          decisionId: input.commandId,
+          decidedBy: userId,
+          decidedAt: typedSQL`now()`,
+          ticketId,
+        })
+        .where(eq(proposalRecord.id, input.proposalId));
+      return { ticketId };
+    });
+  } catch (cause) {
+    if (isDecisionIdUniqueViolation(cause))
+      throw new CommandError(
+        "conflict",
+        "This command identity was already used for another decision.",
+      );
+    throw cause;
+  }
 }
 
 async function rollbackLearningApplication(
@@ -399,32 +357,37 @@ async function rollbackLearningApplication(
   raw: unknown,
 ) {
   const input = learningRollbackCommand.parse(raw);
+  const preview = await readProposalWithReview(database.db, (row) =>
+    and(
+      isNotNull(row.application),
+      eq(typedSQL<string>`${row.application}->>'id'`, input.applicationId),
+    ),
+  );
+  if (!preview?.application) throw new CommandError("not-found", "Applied improvement not found");
+  const previewTarget = learningTarget.parse(preview.application.target);
+
   return database.client.begin(async (sql) => {
     const db = drizzleTransaction(sql);
+    // Global lock order: account_access -> project_membership -> project -> learning_proposal.
+    await learningAuthorityIn(sql, userId, preview);
+    await targets.authorize(sql, previewTarget, userId, preview.projectId);
     const source = await lockProposalWithReview(db, (row) =>
       and(
+        eq(row.id, preview.proposalId),
         isNotNull(row.application),
         eq(typedSQL<string>`${row.application}->>'id'`, input.applicationId),
       ),
     );
     if (!source?.application) throw new CommandError("not-found", "Applied improvement not found");
-    const application = source.application;
-    const target = learningTarget.parse(application.target);
-    if (target.kind === "skill") await advisoryLock(db, "kabiro-skills");
-    await learningAuthorityIn(sql, userId, source);
-    await targets.authorize(sql, target, userId, source.projectId);
-    const old = await replayLearningCommand(sql, input.commandId, userId, input);
-    if (old) return old.result;
-    if (
-      application.state !== "applied" ||
-      application.appliedRevisionId !== input.expectedRevisionId
-    )
+    const app = source.application;
+    const target = learningTarget.parse(app.target);
+    if (app.state !== "applied" || app.appliedRevisionId !== input.expectedRevisionId)
       throw new CommandError("conflict", "This is not the current applied improvement.");
     const saved = await targets.revert(sql, {
       target,
-      appliedRevisionId: application.appliedRevisionId,
-      appliedVersion: application.appliedVersion,
-      activation: z.array(learningActivation).parse(application.activation),
+      appliedRevisionId: app.appliedRevisionId,
+      appliedVersion: app.appliedVersion,
+      activation: z.array(learningActivation).parse(app.activation),
       userId,
       projectId: source.projectId,
       revisionId: crypto.randomUUID(),
@@ -433,7 +396,7 @@ async function rollbackLearningApplication(
       .update(proposalRecord)
       .set({
         application: {
-          ...application,
+          ...app,
           state: "reverted",
           revertedRevisionId: saved.revisionId,
           revertedVersion: saved.version,
@@ -442,9 +405,7 @@ async function rollbackLearningApplication(
         },
       })
       .where(eq(proposalRecord.id, source.proposalId));
-    const result = { revisionId: saved.revisionId, version: saved.version };
-    await recordLearningCommand(db, input.commandId, source.projectId, userId, input, result);
-    return result;
+    return { revisionId: saved.revisionId, version: saved.version };
   });
 }
 
@@ -452,20 +413,13 @@ export function createLearningService(database: LearningDatabase, providedAccess
   const access = providedAccess ?? createAccessController(database);
   const targets = createLearningTargets(database);
   return {
-    get(userId: string, projectId: string | null, personal = false) {
-      return loadLearningView(database, targets, userId, projectId, personal, access);
-    },
-    set(userId: string, raw: unknown) {
-      return setLearningPolicy(database, userId, raw);
-    },
-    reviewNow(userId: string, raw: unknown) {
-      return requestReviewNow(database, userId, raw);
-    },
-    decide(userId: string, raw: unknown) {
-      return decideLearningProposal(database, targets, userId, raw);
-    },
-    rollback(userId: string, raw: unknown) {
-      return rollbackLearningApplication(database, targets, userId, raw);
-    },
+    get: (userId: string, projectId: string | null, personal = false) =>
+      loadLearningView(database, targets, userId, projectId, personal, access),
+    set: (userId: string, raw: unknown) => setLearningPolicy(database, userId, raw),
+    reviewNow: (userId: string, raw: unknown) => requestReviewNow(database, userId, raw),
+    decide: (userId: string, raw: unknown) =>
+      decideLearningProposal(database, targets, userId, raw),
+    rollback: (userId: string, raw: unknown) =>
+      rollbackLearningApplication(database, targets, userId, raw),
   };
 }

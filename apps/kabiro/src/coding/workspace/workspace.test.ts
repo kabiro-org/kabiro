@@ -26,7 +26,6 @@ import {
   markEditorWorkspaceSelected,
   postWorkspaceSelection,
   resetEditorForScopeChange,
-  resetEditorToLoadingFrame,
   resumeEditorFromFailure,
   setEditorSlowPhase,
   sourceWaitDetailMessage,
@@ -352,12 +351,10 @@ describe("workspace self-healing startup transitions", () => {
         markEditorReadyMessage(applyEditorObservedReady(initialEditorPhase(), 3, "ready").phase),
         "ws-1",
       );
-      const reloaded = resetEditorToLoadingFrame(ready);
-      expect(reloaded).toMatchObject({
-        kind: "loading-frame",
+      expect(ready).toMatchObject({
+        kind: "ready",
         attachment: { epoch: 3 },
-        slow: false,
-        reconnecting: false,
+        selectedWorkspaceID: "ws-1",
       });
     },
   );

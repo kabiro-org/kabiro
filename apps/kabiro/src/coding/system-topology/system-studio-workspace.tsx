@@ -48,6 +48,7 @@ export type SystemStudioWorkspaceProps = {
   onOpenAgents?: ((target?: { kind: "agent" | "workflow"; id: string }) => void) | undefined;
   onOpenTicket?: ((ticketID: string, projectID?: string) => void) | undefined;
   onBuildWithOrchestrator: (input: { title: string; prompt: string }) => void;
+  onCloseWindow?: (() => void) | undefined;
 };
 
 const TABS: ReadonlyArray<{
@@ -383,6 +384,7 @@ export function SystemStudioWorkspace(props: SystemStudioWorkspaceProps) {
           onOpenAgents={props.onOpenAgents}
           onOpenTicket={(ticketID) => props.onOpenTicket?.(ticketID, props.projectID)}
           onBuildWithOrchestrator={props.onBuildWithOrchestrator}
+          onCloseWindow={props.onCloseWindow}
         />
       </KeepMounted>
 
@@ -403,6 +405,7 @@ export function SystemStudioWorkspace(props: SystemStudioWorkspaceProps) {
             void studioQuery.reload();
             setActiveTab("topology");
           }}
+          onCloseWindow={props.onCloseWindow}
         />
       </KeepMounted>
 
@@ -421,6 +424,7 @@ export function SystemStudioWorkspace(props: SystemStudioWorkspaceProps) {
           onOpenMCP={() => props.onOpenSettings?.()}
           onOpenTicket={(ticketID, projectID) => props.onOpenTicket?.(ticketID, projectID)}
           onBuildWithOrchestrator={props.onBuildWithOrchestrator}
+          onCloseWindow={props.onCloseWindow}
         />
       </KeepMounted>
 
@@ -439,6 +443,7 @@ export function SystemStudioWorkspace(props: SystemStudioWorkspaceProps) {
           sharedLoading={loading()}
           onAutoOpenConsumed={() => setAutoOpenNewTarget(false)}
           onTargetsChanged={() => void studioQuery.reload()}
+          onCloseWindow={props.onCloseWindow}
         />
       </KeepMounted>
     </div>

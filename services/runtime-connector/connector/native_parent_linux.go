@@ -18,22 +18,12 @@ import (
 )
 
 type bootstrap struct {
-	ProjectTemplate    *nativeProjectTemplate        `json:"projectTemplate,omitempty"`
-	Assignment         Assignment                    `json:"assignment"`
-	Source             workspacefiles.Initialization `json:"source"`
-	ParentToken        string                        `json:"parentToken"`
-	ChildToken         string                        `json:"childToken"`
-	KabiroCA           string                        `json:"kabiroCA"`
-	InitialWriterEpoch uint64                        `json:"initialWriterEpoch,omitempty"`
-	InitialReadOnly    bool                          `json:"initialReadOnly,omitempty"`
-}
-
-func resolveBootstrapSourceRole(b bootstrap) (writerEpoch uint64, readOnly bool) {
-	writerEpoch = b.InitialWriterEpoch
-	if writerEpoch == 0 {
-		writerEpoch = 1
-	}
-	return writerEpoch, b.InitialReadOnly
+	ProjectTemplate *nativeProjectTemplate        `json:"projectTemplate,omitempty"`
+	Assignment      Assignment                    `json:"assignment"`
+	Source          workspacefiles.Initialization `json:"source"`
+	ParentToken     string                        `json:"parentToken"`
+	ChildToken      string                        `json:"childToken"`
+	KabiroCA        string                        `json:"kabiroCA"`
 }
 
 func selectNativeBootstrapTrust(b bootstrap, prepare bool) (string, error) {
@@ -121,14 +111,12 @@ func RunSubstrateParent(ctx context.Context) error {
 	parentContext := ctx
 	ctx, cancelSource := context.WithCancel(ctx)
 	defer cancelSource()
-	const ownerEpoch = uint64(1)
-	writerEpoch, readOnly := resolveBootstrapSourceRole(b)
-	handler, closeSource, err := startNativeSource(ctx, b.Source.WorkspaceID, b.Assignment.Generation, writerEpoch, readOnly, b.Assignment.ConnectorStateDir, cancelSource)
+	handler, closeSource, err := startNativeSource(ctx, b.Source.WorkspaceID, b.Assignment.Generation, b.Assignment.ConnectorStateDir, cancelSource)
 	if err != nil {
 		return err
 	}
 	owner := &nativeSourceOwner{service: handler, stop: closeSource}
-	owner.epoch.Store(ownerEpoch)
+	owner.epoch.Store(b.Assignment.Generation)
 	owner.ready.Store(true)
 	defer owner.close()
 	b.Assignment.SetNativeSource(owner)

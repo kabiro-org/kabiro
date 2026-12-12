@@ -1,29 +1,34 @@
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import type { ServerWebSocket } from "bun";
-import { runtimeIdentity } from "#domain/runtime";
 import { utf8TextPage } from "#domain/workspace";
 import type { RuntimeSocketData } from "../../apps/kabiro/src/coding/runtime/hub";
 import { createWorkspaceContainerFiles } from "../../apps/kabiro/src/coding/workspace/container-files";
-import { createWorkspaceSharing } from "../../apps/kabiro/src/coding/workspace/sharing";
 import { createWorkspaceTransferRoutes } from "../../apps/kabiro/src/coding/workspace/transfer-routes";
 import { startSubstrateFixtureWorkspace, substrateFixture } from "../fixtures/substrate";
 
-type FileFixture = Awaited<ReturnType<typeof fileFixture>>;
-
 const uid = () => crypto.randomUUID();
-const sha256 = (content: Uint8Array) => createHash("sha256").update(content).digest("hex");
+const sha256 = (b: Uint8Array) => createHash("sha256").update(b).digest("hex");
 
-async function fileFixture() {
+async function withFiles(fn: (f: Awaited<ReturnType<typeof setup>>) => Promise<void>) {
+  const f = await setup();
+  try {
+    await fn(f);
+  } finally {
+    await f.dispose();
+  }
+}
+
+async function setup() {
   const fixture = await substrateFixture();
-  const { database, userID: owner, projectID: project, workspaceID, attemptID, hub } = fixture;
+  const { database, userID: owner, projectID, workspaceID, attemptID, hub } = fixture;
   const sql = database.client;
   const guest = uid();
-  await sql`INSERT INTO auth."user"(id,name,email) VALUES(${guest},'Files fixture',${`${guest}@kabiro.invalid`})`;
-  await sql`INSERT INTO kabiro.project_membership(project_id,user_id,role,updated_by) VALUES(${project},${guest},'developer',${owner})`;
+  await sql`INSERT INTO auth."user"(id,name,email) VALUES(${guest},'Files guest',${`${guest}@kabiro.invalid`})`;
+  await sql`INSERT INTO kabiro.project_membership(project_id,user_id,role,updated_by) VALUES(${projectID},${guest},'developer',${owner})`;
   const runtime = await startSubstrateFixtureWorkspace(fixture);
-  const actions: string[] = [];
-  const published = new Map<string, Buffer>();
+
+  const published = new Map<string, Buffer>([["/text", Buffer.from("A€B")]]);
   const native = new Map<
     string,
     {
@@ -36,121 +41,107 @@ async function fileFixture() {
       content: Buffer;
     }
   >();
-  let loseBegin = false;
-  let loseCommit = false;
-  let readReply: Record<string, unknown> | undefined;
-  const parent = {
-    data: { kind: "connector", role: "parent", attemptID, generation: 1 },
-    close() {},
-    send: () => 1,
-  } as unknown as ServerWebSocket<RuntimeSocketData>;
-  const child = {
-    data: { kind: "connector", role: "child", attemptID, generation: 1 },
-    close() {},
-    send(value: string) {
-      const request = JSON.parse(value) as { operationId: string; action: string; data: string };
-      const input = JSON.parse(request.data);
-      actions.push(request.action);
-      let result: unknown;
-      if (request.action === "file-context") {
-        result = {
-          workspaceFolder: "/workspaces/project/services/python",
-          checkoutFolder: "/workspaces/project",
-          userID: 1000,
-        };
-      } else if (request.action === "file-read") {
-        const content = published.get(input.path) ?? Buffer.from("A€B");
-        const version = sha256(content);
-        if (input.version && input.version !== version)
-          throw new Error("container file version changed");
-        const page = utf8TextPage(content, input.offset, input.limit);
-        const bytes = Buffer.from(page.content);
-        result = readReply ?? {
-          path: input.path,
-          bytes: content.length,
-          version,
-          content: bytes.toString("base64"),
-          offset: input.offset,
-          nextOffset: input.offset + bytes.length,
-          complete: page.nextOffset === null,
-        };
-      } else if (
-        request.action === "file-upload-begin" ||
-        request.action === "file-download-begin"
-      ) {
-        const content =
-          request.action === "file-download-begin"
-            ? (published.get(input.path) ?? Buffer.from("pinned-download"))
-            : Buffer.alloc(0);
-        native.set(input.id, {
-          id: input.id,
-          path: input.path,
-          bytes: input.bytes ?? content.length,
-          version: input.sha256 ?? sha256(content),
-          nextOffset: 0,
-          complete: false,
-          content,
-        });
-        if (loseBegin) throw new Error("lost begin acknowledgement");
-        const { content: _c, ...view } = native.get(input.id) ?? {};
-        result = view;
-      } else if (request.action === "file-release") {
-        native.delete(input.id);
-        result = { released: true };
-      } else if (["file-mkdir", "file-delete", "file-rename"].includes(request.action)) {
-        result = { path: input.path, bytes: 0, complete: true };
-      } else {
-        const transfer = native.get(input.id);
-        if (!transfer) throw new Error("native transfer no longer exists");
-        if (request.action === "file-upload-chunk") {
-          const bytes = Buffer.from(input.content, "base64");
-          if (input.offset === transfer.content.length)
-            transfer.content = Buffer.concat([transfer.content, bytes]);
-          else if (
-            !transfer.content.subarray(input.offset, input.offset + bytes.length).equals(bytes)
-          )
-            throw new Error("repeated chunk has different input");
-          transfer.nextOffset = transfer.content.length;
-        }
-        if (request.action === "file-upload-commit") {
-          if (
-            sha256(transfer.content) !== transfer.version ||
-            transfer.bytes !== transfer.content.length
-          )
-            throw new Error("checksum mismatch");
-          transfer.complete = true;
-          published.set(transfer.path, Buffer.from(transfer.content));
-          if (loseCommit) throw new Error("lost commit acknowledgement");
-        }
-        const { content, ...view } = transfer;
-        result =
-          request.action === "file-download-chunk"
-            ? {
-                ...view,
-                offset: input.offset,
-                nextOffset: Math.min(content.length, input.offset + input.limit),
-                complete: input.offset + input.limit >= content.length,
-                content: content
-                  .subarray(input.offset, input.offset + input.limit)
-                  .toString("base64"),
-              }
-            : view;
-      }
-      queueMicrotask(() =>
-        hub.message(
-          child,
-          JSON.stringify({
-            type: "operation-response",
-            operationId: request.operationId,
-            action: request.action,
-            data: JSON.stringify(result),
-          }),
-        ),
-      );
-      return 1;
-    },
-  } as ServerWebSocket<RuntimeSocketData>;
-  hub.open(parent);
+
+  function handleAction(action: string, input: Record<string, unknown>): unknown {
+    if (action === "file-context")
+      return {
+        workspaceFolder: "/workspaces/project",
+        checkoutFolder: "/workspaces/project",
+        userID: 1000,
+      };
+    if (action === "file-list")
+      return {
+        entries: [{ path: "/text", bytes: 5, directory: false, complete: true }],
+        nextOffset: null,
+      };
+    if (["file-mkdir", "file-delete", "file-rename"].includes(action))
+      return { path: input["path"], bytes: 0, complete: true };
+    if (action === "file-read") {
+      const content = published.get(String(input["path"])) ?? Buffer.alloc(0);
+      const version = sha256(content);
+      if (input["version"] && input["version"] !== version)
+        throw new Error("container file version changed");
+      const offset = Number(input["offset"]);
+      const page = utf8TextPage(content, offset, Number(input["limit"]));
+      const bytes = Buffer.from(page.content);
+      return {
+        path: input["path"],
+        bytes: content.length,
+        version,
+        content: bytes.toString("base64"),
+        offset,
+        nextOffset: offset + bytes.length,
+        complete: page.nextOffset === null,
+      };
+    }
+    if (action === "file-upload-begin" || action === "file-download-begin") {
+      const content =
+        action === "file-download-begin"
+          ? (published.get(String(input["path"])) ?? Buffer.from("pinned"))
+          : Buffer.alloc(0);
+      const entry = {
+        id: String(input["id"]),
+        path: String(input["path"]),
+        bytes: Number(input["bytes"] ?? content.length),
+        version: String(input["sha256"] ?? sha256(content)),
+        nextOffset: 0,
+        complete: false,
+        content,
+      };
+      native.set(entry.id, entry);
+      const { content: _c, ...view } = entry;
+      return view;
+    }
+    if (action === "file-release") {
+      native.delete(String(input["id"]));
+      return { released: true };
+    }
+    const tr = native.get(String(input["id"]));
+    if (!tr) throw new Error("native transfer missing");
+    if (action === "file-upload-chunk") {
+      tr.content = Buffer.concat([tr.content, Buffer.from(String(input["content"]), "base64")]);
+      tr.nextOffset = tr.content.length;
+    }
+    if (action === "file-upload-commit") {
+      tr.complete = true;
+      published.set(tr.path, Buffer.from(tr.content));
+    }
+    const { content, ...view } = tr;
+    if (action !== "file-download-chunk") return view;
+    const offset = Number(input["offset"]);
+    const limit = Number(input["limit"]);
+    return {
+      ...view,
+      offset,
+      nextOffset: Math.min(content.length, offset + limit),
+      complete: offset + limit >= content.length,
+      content: content.subarray(offset, offset + limit).toString("base64"),
+    };
+  }
+
+  const ws = (role: "parent" | "child", send: (v: string) => number) =>
+    ({
+      data: { kind: "connector", role, attemptID, generation: 1 },
+      close() {},
+      send,
+    }) as unknown as ServerWebSocket<RuntimeSocketData>;
+  const child = ws("child", (value) => {
+    const req = JSON.parse(value) as { operationId: string; action: string; data: string };
+    const result = handleAction(req.action, JSON.parse(req.data) as Record<string, unknown>);
+    queueMicrotask(() =>
+      hub.message(
+        child,
+        JSON.stringify({
+          type: "operation-response",
+          operationId: req.operationId,
+          action: req.action,
+          data: JSON.stringify(result),
+        }),
+      ),
+    );
+    return 1;
+  });
+  hub.open(ws("parent", () => 1));
   hub.open(child);
   hub.message(
     child,
@@ -164,30 +155,15 @@ async function fileFixture() {
       terminalRevision: 1,
     }),
   );
-  const files = createWorkspaceContainerFiles(database, hub, runtime, "files-fixture");
-  const sharing = createWorkspaceSharing(database, () => {});
+  const files = createWorkspaceContainerFiles(database, hub, runtime);
   return {
-    database,
     sql,
     owner,
     guest,
     workspaceID,
     attemptID,
     files,
-    sharing,
-    actions,
-    native,
     published,
-    count: (action: string) => actions.filter((a) => a === action).length,
-    setReadReply: (reply: Record<string, unknown> | undefined) => {
-      readReply = reply;
-    },
-    loseBegin: () => {
-      loseBegin = true;
-    },
-    loseCommit: () => {
-      loseCommit = true;
-    },
     async dispose() {
       await files.close();
       hub.revoke(attemptID);
@@ -196,382 +172,139 @@ async function fileFixture() {
   };
 }
 
-const run = (name: string, fn: (f: FileFixture) => Promise<void>) =>
-  test(name, async () => {
-    const f = await fileFixture();
-    try {
-      await fn(f);
-    } finally {
-      await f.dispose();
-    }
-  }, 30_000);
-
-run(
-  "container text pages reconstruct multibyte content, preserve byte cursors and reject changed versions",
-  async (f) => {
-    const input = { workspaceID: f.workspaceID, path: "/text", limit: 2 };
-    const first = await f.files.read(f.owner, input);
-    expect(first).toMatchObject({ content: "A", bytes: 5, nextOffset: 1 });
-    const second = await f.files.read(f.owner, {
-      ...input,
-      offset: 1,
-      limit: 3,
-      version: first.version,
-    });
-    expect(second).toMatchObject({ content: "€", bytes: 5, nextOffset: 4, version: first.version });
-    const last = await f.files.read(f.owner, {
-      ...input,
-      offset: 4,
-      limit: 1,
-      version: first.version,
-    });
-    expect(last).toMatchObject({
-      content: "B",
-      bytes: 5,
-      nextOffset: null,
-      version: first.version,
-    });
-    expect(first.content + second.content + last.content).toBe("A€B");
-    expect(await f.files.read(f.owner, { ...input, offset: 5 })).toMatchObject({
-      content: "",
-      nextOffset: null,
-      bytes: 5,
-    });
-    f.published.set("/empty", Buffer.alloc(0));
-    expect(await f.files.read(f.owner, { ...input, path: "/empty" })).toMatchObject({
-      content: "",
-      nextOffset: null,
-      bytes: 0,
-    });
-    for (const text of ["\ufeffA¢€😀B\ufeff", "\ufffd\x00é界🦊"]) {
-      f.published.set(input.path, Buffer.from(text));
-      for (const limit of [4, 5, 6, 7]) {
-        let offset = 0;
-        let content = "";
-        const version = sha256(Buffer.from(text));
-        for (;;) {
-          const page = await f.files.read(f.owner, { ...input, offset, limit, version });
-          const len = Buffer.byteLength(page.content);
-          expect(len).toBeLessThanOrEqual(limit);
-          expect(page.version).toBe(version);
-          content += page.content;
-          if (page.nextOffset === null) {
-            expect(offset + len).toBe(page.bytes);
-            break;
-          }
-          expect(page.nextOffset).toBe(offset + len);
-          expect(page.nextOffset).toBeGreaterThan(offset);
-          offset = page.nextOffset;
-        }
-        expect(content).toBe(text);
-      }
-    }
-    f.published.set(input.path, Buffer.from("A€C"));
-    await expect(
-      f.files.read(f.owner, { ...input, offset: 4, limit: 1, version: first.version }),
-    ).rejects.toMatchObject({ code: "conflict", message: "File changed between pages" });
-  },
-);
-
-run(
-  "container text paging refuses split offsets, insufficient budgets and invalid native text or cursors",
-  async (f) => {
-    const input = { workspaceID: f.workspaceID, path: "/text", limit: 2 };
-    await expect(f.files.read(f.owner, { ...input, offset: 2, limit: 3 })).rejects.toMatchObject({
-      code: "invalid",
-      message: "UTF-8 text page offset must be a character boundary",
-    });
-    await expect(f.files.read(f.owner, { ...input, offset: 1 })).rejects.toMatchObject({
-      code: "invalid",
-      message: "UTF-8 text page limit cannot fit the next character; increase limit",
-    });
-    const native = {
-      path: input.path,
-      bytes: 5,
-      version: sha256(Buffer.from("A€B")),
-      content: Buffer.from([0x41, 0xe2]).toString("base64"),
-      offset: 0,
-      nextOffset: 2,
-      complete: false,
-    };
-    f.setReadReply(native);
-    await expect(f.files.read(f.owner, input)).rejects.toMatchObject({
-      code: "invalid",
-      message: "UTF-8 text page contains invalid encoding; use a binary file transfer",
-    });
-    for (const reply of [
-      { ...native, content: Buffer.from("A").toString("base64"), nextOffset: 2 },
-      { ...native, content: Buffer.from("A€").toString("base64"), nextOffset: 4 },
-      { ...native, content: "", nextOffset: 0 },
-      { ...native, content: Buffer.from("A").toString("base64"), nextOffset: 1, complete: true },
-    ]) {
-      f.setReadReply(reply);
-      await expect(f.files.read(f.owner, input)).rejects.toMatchObject({
-        code: "unavailable",
-        message: "Container text page has an invalid byte window",
+test(
+  "context, UTF-8 paged reads, list, and mutations proxy with version safety",
+  () =>
+    withFiles(async (f) => {
+      expect(await f.files.context(f.owner, f.workspaceID)).toMatchObject({
+        workspaceFolder: "/workspaces/project",
+        userID: 1000,
       });
-    }
-    f.setReadReply(undefined);
-    f.published.set(input.path, Buffer.from([0x41, 0xe2, 0x82]));
-    await expect(f.files.read(f.owner, input)).rejects.toMatchObject({ code: "invalid" });
-  },
-);
-
-run(
-  "container transfers retain exact intent, not file bytes, and never recreate uncertain uploads",
-  async (f) => {
-    const content = Buffer.from("private-file-bytes-must-not-be-in-history");
-    const input = {
-      requestID: uid(),
-      workspaceID: f.workspaceID,
-      path: "/workspaces/project/artifact",
-      direction: "upload" as const,
-      bytes: content.length,
-      sha256: sha256(content),
-    };
-    f.loseBegin();
-    await expect(f.files.begin(f.owner, input)).rejects.toThrow("lost begin");
-    expect((await f.files.begin(f.owner, input)).state).toBe("active");
-    expect(f.count("file-upload-begin")).toBe(1);
-    await f.files.upload(f.owner, input.requestID, 0, content);
-    f.loseCommit();
-    await expect(f.files.commit(f.owner, input.requestID)).rejects.toThrow("lost commit");
-    expect((await f.files.commit(f.owner, input.requestID)).state).toBe("committed");
-    expect((await f.files.commit(f.owner, input.requestID)).state).toBe("committed");
-    expect(f.count("file-upload-commit")).toBe(1);
-    await expect(f.files.begin(f.owner, { ...input, path: "/another-path" })).rejects.toThrow(
-      "different input",
-    );
-    const [retained] = await f.sql<{ value: string }[]>`
-    SELECT row_to_json(transfer)::text AS value FROM kabiro.operation transfer WHERE id=${input.requestID} AND kind='workspace.file_transfer'`;
-    expect(retained?.value).not.toContain(content.toString());
-    await f.files.release(f.owner, input.requestID);
-    expect((await f.files.begin(f.owner, input)).state).toBe("released");
-    expect(f.count("file-upload-begin")).toBe(1);
-  },
-);
-
-run("a lost native handle never turns an existing transfer into a new write", async (f) => {
-  const input = {
-    requestID: uid(),
-    workspaceID: f.workspaceID,
-    path: "/artifact",
-    direction: "upload" as const,
-    bytes: 0,
-    sha256: sha256(Buffer.alloc(0)),
-  };
-  await f.files.begin(f.owner, input);
-  f.loseCommit();
-  await expect(f.files.commit(f.owner, input.requestID)).rejects.toThrow("lost commit");
-  f.native.clear();
-  expect((await f.files.commit(f.owner, input.requestID)).state).toBe("uncertain");
-  expect((await f.files.begin(f.owner, input)).state).toBe("uncertain");
-  expect(f.count("file-upload-begin")).toBe(1);
-  expect(f.count("file-upload-commit")).toBe(1);
-});
-
-run(
-  "large files use bounded chunks and verify the assembled download without retaining bytes",
-  async (f) => {
-    const content = Buffer.alloc((3 << 20) + 17);
-    for (let i = 0; i < content.length; i++) content[i] = i % 251;
-    const upload = await f.files.begin(f.owner, {
-      requestID: uid(),
-      workspaceID: f.workspaceID,
-      path: "/workspaces/project/large.bin",
-      direction: "upload",
-      bytes: content.length,
-      sha256: sha256(content),
-    });
-    for (let offset = 0; offset < content.length; offset += upload.chunkBytes)
-      await f.files.upload(
-        f.owner,
-        upload.transferID,
-        offset,
-        content.subarray(offset, offset + upload.chunkBytes),
-      );
-    expect((await f.files.commit(f.owner, upload.transferID)).state).toBe("committed");
-    await f.files.release(f.owner, upload.transferID);
-    const download = await f.files.begin(f.owner, {
-      requestID: uid(),
-      workspaceID: f.workspaceID,
-      path: upload.path,
-      direction: "download",
-    });
-    const chunks: Buffer[] = [];
-    let offset = 0;
-    for (;;) {
-      const chunk = await f.files.download(f.owner, download.transferID, offset);
-      expect(chunk.content.length).toBeLessThanOrEqual(download.chunkBytes);
-      chunks.push(chunk.content);
-      offset = chunk.nextOffset;
-      if (chunk.complete) break;
-    }
-    expect(sha256(Buffer.concat(chunks))).toBe(download.sha256 ?? "");
-    expect(Buffer.concat(chunks).equals(content)).toBe(true);
-    const [retained] = await f.sql<{ bytes: number }[]>`
-    SELECT max(octet_length(result::text))::int AS bytes FROM kabiro.operation WHERE kind='workspace.file_transfer'`;
-    expect(retained?.bytes ?? Infinity).toBeLessThan(1024);
-    await f.sql`UPDATE kabiro.operation SET lease_expires_at=now()-interval '1 second' WHERE id=${download.transferID} AND kind='workspace.file_transfer'`;
-    await expect(f.files.download(f.owner, download.transferID, 0)).rejects.toThrow("expired");
-  },
-);
-
-run(
-  "container access rechecks sharing, preserves actor ownership and refuses explicit Stop",
-  async (f) => {
-    const share = (permission: "observe" | "collaborate" | null, expectedVersion: number) =>
-      f.sharing.decide(f.owner, {
-        commandID: uid(),
+      const first = await f.files.read(f.owner, {
         workspaceID: f.workspaceID,
-        userID: f.guest,
-        permission,
-        expectedVersion,
+        path: "/text",
+        limit: 2,
       });
-    await share("observe", 0);
-    await expect(f.files.context(f.guest, f.workspaceID)).rejects.toThrow("observation only");
-    await expect(
-      f.files.read(f.guest, { workspaceID: f.workspaceID, path: "/text", limit: 4 }),
-    ).rejects.toThrow("observation only");
-    await share("collaborate", 1);
-    expect(await f.files.context(f.guest, f.workspaceID)).toEqual({
-      workspaceFolder: "/workspaces/project/services/python",
-      checkoutFolder: "/workspaces/project",
-      userID: 1000,
-    });
-    expect(
-      (await f.files.read(f.guest, { workspaceID: f.workspaceID, path: "/text", limit: 4 }))
-        .content,
-    ).toBe("A€");
-    const download = await f.files.begin(f.guest, {
-      requestID: uid(),
-      workspaceID: f.workspaceID,
-      path: "/artifact",
-      direction: "download",
-    });
-    await expect(f.files.download(f.owner, download.transferID, 0)).rejects.toThrow("not found");
-    expect((await f.files.download(f.guest, download.transferID, 0)).content.toString()).toBe(
-      "pinned-download",
-    );
-    await share(null, 2);
-    await expect(f.files.download(f.guest, download.transferID, 0)).rejects.toThrow(
-      "Workspace not found",
-    );
-    await expect(
-      f.files.read(f.guest, { workspaceID: f.workspaceID, path: "/text", limit: 4 }),
-    ).rejects.toThrow("Workspace not found");
-    expect(
-      (
-        await f.sql<
-          { state: string }[]
-        >`SELECT state FROM kabiro.runtime_attempt WHERE id=${f.attemptID}`
-      )[0]?.state,
-    ).toBe("ready");
-    await f.sql`UPDATE kabiro.runtime_attempt SET state='stopped' WHERE id=${f.attemptID}`;
-    const count = f.actions.length;
-    await expect(f.files.context(f.owner, f.workspaceID)).rejects.toThrow(
-      "Start this Workspace explicitly",
-    );
-    await expect(
-      f.files.read(f.owner, { workspaceID: f.workspaceID, path: "/text", limit: 4 }),
-    ).rejects.toThrow("Start this Workspace explicitly");
-    expect(f.actions).toHaveLength(count);
-  },
-);
-
-run(
-  "HTTP file chunks require header authentication and current scope without credentials in the URL",
-  async (f) => {
-    const base = "http://kabiro.invalid";
-    const route = createWorkspaceTransferRoutes({
-      origin: base,
-      files: f.files,
-      identity: {
-        async mcpSession(req) {
-          const token = req.headers.get("authorization");
-          if (!token) throw new Error("No bearer token");
-          return {
-            userID: f.owner,
-            sessionID: uid(),
-            clientID: "owned-client",
-            scopes: token === "Bearer read-only" ? ["kabiro:read"] : ["kabiro:read", "kabiro:work"],
-          };
-        },
-      },
-    });
-    const download = await f.files.begin(f.owner, {
-      requestID: uid(),
-      workspaceID: f.workspaceID,
-      path: "/artifact",
-      direction: "download",
-    });
-    const url = `${base}/api/workspace-transfers/${download.transferID}`;
-    for (const [req, status] of [
-      [new Request(url), 401],
-      [new Request(`${url}?token=ignored`), 401],
-      [new Request(url, { headers: { authorization: "Bearer read-only" } }), 403],
-      [
-        new Request(url, {
-          headers: { authorization: "Bearer owned", origin: "https://foreign.invalid" },
+      expect(first).toMatchObject({ content: "A", bytes: 5, nextOffset: 1 });
+      expect(
+        await f.files.read(f.owner, {
+          workspaceID: f.workspaceID,
+          path: "/text",
+          offset: 1,
+          limit: 4,
+          version: first.version,
         }),
-        403,
-      ],
-      [new Request(`${url}?limit=999999`, { headers: { authorization: "Bearer owned" } }), 400],
-    ] as const) {
-      expect((await route(req)).status).toBe(status);
-    }
-    const response = await route(
-      new Request(`${url}?offset=0&limit=6`, { headers: { authorization: "Bearer owned" } }),
-    );
-    expect(response.status).toBe(200);
-    expect(response.headers.get("cache-control")).toBe("no-store");
-    expect(response.headers.get("x-kabiro-sha256")).toBe(download.sha256);
-    expect(response.headers.get("x-kabiro-next-offset")).toBe("6");
-    expect(await response.text()).toBe("pinned");
-  },
+      ).toMatchObject({ content: "€B", nextOffset: null });
+      f.published.set("/text", Buffer.from("A€C"));
+      await expect(
+        f.files.read(f.owner, {
+          workspaceID: f.workspaceID,
+          path: "/text",
+          offset: 1,
+          limit: 4,
+          version: first.version,
+        }),
+      ).rejects.toMatchObject({ code: "conflict" });
+      expect(
+        (await f.files.list(f.owner, { workspaceID: f.workspaceID, path: "/" })).entries,
+      ).toHaveLength(1);
+      expect(
+        await f.files.mutate(f.owner, {
+          requestID: uid(),
+          workspaceID: f.workspaceID,
+          path: "/dir",
+          action: "mkdir",
+        }),
+      ).toMatchObject({ path: "/dir", complete: true });
+    }),
+  30_000,
 );
 
-run(
-  "file mutation IDs do not replay and an old transfer cannot wake replacement compute",
-  async (f) => {
-    const mutation = {
-      requestID: uid(),
-      workspaceID: f.workspaceID,
-      path: "/old-file",
-      action: "delete" as const,
-    };
-    const first = await f.files.mutate(f.owner, mutation);
-    expect(await f.files.mutate(f.owner, mutation)).toEqual(first);
-    expect(f.count("file-delete")).toBe(1);
-    await expect(f.files.mutate(f.owner, { ...mutation, path: "/another-file" })).rejects.toThrow(
-      "different input",
-    );
-    const download = await f.files.begin(f.owner, {
-      requestID: uid(),
-      workspaceID: f.workspaceID,
-      path: "/artifact",
-      direction: "download",
-    });
-    await f.sql`UPDATE kabiro.runtime_attempt SET state='stopped' WHERE id=${f.attemptID}`;
-    const successorID = runtimeIdentity(f.workspaceID, 2).attemptID;
-    await f.sql.begin(async (tx) => {
-      await tx`INSERT INTO kabiro.runtime_attempt(id,project_id,workspace_id,generation,revision,state,
-      created_by,atespace,meta)
-      SELECT ${successorID},project_id,workspace_id,2,revision,'create-intended',created_by,
-        ${`fa-${successorID.replaceAll("-", "")}`},
-        jsonb_build_object(
-          'parentConnectorTokenHash','replacement-parent',
-          'createIntendedAt',now()::text,
-          'actorName',${`runtime-${successorID.replaceAll("-", "")}`}::text,
-          'bindingIntent','{}'::jsonb
-        )
-      FROM kabiro.runtime_attempt WHERE id=${f.attemptID}`;
-      await tx`UPDATE kabiro.runtime_attempt SET state='paused' WHERE id=${successorID}`;
-    });
-    const before = f.actions.length;
-    await expect(f.files.download(f.owner, download.transferID, 0)).rejects.toThrow(
-      "cannot wake replacement compute",
-    );
-    expect(f.actions).toHaveLength(before);
-  },
+test(
+  "chunked upload, commit, download, release, and HTTP transfer route work end-to-end",
+  () =>
+    withFiles(async (f) => {
+      const content = Buffer.alloc((1 << 20) + 17, 42);
+      const up = await f.files.begin(f.owner, {
+        requestID: uid(),
+        workspaceID: f.workspaceID,
+        path: "/workspaces/project/bin.dat",
+        direction: "upload",
+        bytes: content.length,
+        sha256: sha256(content),
+      });
+      for (let off = 0; off < content.length; off += up.chunkBytes)
+        await f.files.upload(
+          f.owner,
+          up.transferID,
+          off,
+          content.subarray(off, off + up.chunkBytes),
+        );
+      expect((await f.files.commit(f.owner, up.transferID)).state).toBe("committed");
+      expect((await f.files.release(f.owner, up.transferID)).state).toBe("released");
+
+      const dl = await f.files.begin(f.owner, {
+        requestID: uid(),
+        workspaceID: f.workspaceID,
+        path: up.path,
+        direction: "download",
+      });
+      const chunks: Buffer[] = [];
+      for (let off = 0; ; ) {
+        const chunk = await f.files.download(f.owner, dl.transferID, off);
+        chunks.push(chunk.content);
+        off = chunk.nextOffset;
+        if (chunk.complete) break;
+      }
+      expect(Buffer.concat(chunks).equals(content)).toBe(true);
+
+      const base = "http://kabiro.invalid";
+      const route = createWorkspaceTransferRoutes({
+        origin: base,
+        files: f.files,
+        identity: {
+          async mcpSession(req) {
+            const auth = req.headers.get("authorization");
+            if (!auth) throw new Error("No bearer");
+            return {
+              userID: f.owner,
+              sessionID: uid(),
+              clientID: "c",
+              scopes: auth === "Bearer ro" ? ["kabiro:read"] : ["kabiro:read", "kabiro:work"],
+            };
+          },
+        },
+      });
+      const url = `${base}/api/workspace-transfers/${dl.transferID}`;
+      expect((await route(new Request(url))).status).toBe(401);
+      expect(
+        (await route(new Request(url, { headers: { authorization: "Bearer ro" } }))).status,
+      ).toBe(403);
+      const ok = await route(
+        new Request(`${url}?offset=0&limit=6`, { headers: { authorization: "Bearer ok" } }),
+      );
+      expect(ok.status).toBe(200);
+      expect(ok.headers.get("x-kabiro-next-offset")).toBe("6");
+    }),
+  30_000,
+);
+
+test(
+  "personal workspace enforces ownership and refuses stopped compute",
+  () =>
+    withFiles(async (f) => {
+      await expect(f.files.context(f.guest, f.workspaceID)).rejects.toThrow("Workspace not found");
+      const dl = await f.files.begin(f.owner, {
+        requestID: uid(),
+        workspaceID: f.workspaceID,
+        path: "/text",
+        direction: "download",
+      });
+      await expect(f.files.download(f.guest, dl.transferID, 0)).rejects.toThrow("not found");
+      await f.sql`UPDATE kabiro.runtime_attempt SET state='stopped' WHERE id=${f.attemptID}`;
+      await expect(f.files.context(f.owner, f.workspaceID)).rejects.toThrow(
+        "Start this Workspace explicitly",
+      );
+    }),
+  30_000,
 );

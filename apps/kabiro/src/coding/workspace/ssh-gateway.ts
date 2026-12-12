@@ -7,6 +7,7 @@ import { authSession } from "#db/schema";
 import { DEFAULT_SSH_PORT, parseWorkspaceSSHUsername } from "#domain/workspace";
 import type { RuntimeIdentityPolicyReader } from "../../platform/access/runtime";
 import { workspaceAuthorityIn } from "../../platform/access/workspace";
+import { logFailure } from "../../platform/server/failure-log";
 import { json, readBoundedJSON } from "../../platform/server/http";
 import { CommandError } from "../../shared/command-error";
 import type { RuntimeSocketData } from "../runtime/api";
@@ -15,6 +16,94 @@ import { createWorkspaceComputeAccess } from "./compute-access";
 const GATEWAY_SECRET_HEADER = "x-kabiro-ssh-gateway-secret";
 const STREAM_TOKEN_HEADER = "x-kabiro-ssh-stream-token";
 const PENDING_STREAM_TTL_MS = 30_000;
+const DEFAULT_RESTART_BACKOFF_BASE_MS = 1_000;
+const DEFAULT_RESTART_BACKOFF_MAX_MS = 30_000;
+const STABLE_UPTIME_RESET_MS = 60_000;
+const STDERR_TAIL_MAX_CHARS = 4_096;
+
+type PipeDrain = {
+  recentText: () => string;
+  done: Promise<void>;
+};
+
+function drainReadableStream(stream: ReadableStream<Uint8Array>): PipeDrain {
+  const decoder = new TextDecoder();
+  let tail = "";
+  const done = (async () => {
+    const reader = stream.getReader();
+    try {
+      for (;;) {
+        const { done: finished, value } = await reader.read();
+        if (finished) break;
+        const text = decoder.decode(value, { stream: true });
+        if (text) tail = (tail + text).slice(-STDERR_TAIL_MAX_CHARS);
+      }
+      const remaining = decoder.decode();
+      if (remaining) tail = (tail + remaining).slice(-STDERR_TAIL_MAX_CHARS);
+    } catch {
+      // Stream closed when subprocess exited.
+    } finally {
+      reader.releaseLock();
+    }
+  })();
+  return {
+    recentText: () => tail.trim(),
+    done,
+  };
+}
+
+function drainRemainingReader(reader: ReadableStreamDefaultReader<Uint8Array>): void {
+  void (async () => {
+    try {
+      for (;;) {
+        const { done } = await reader.read();
+        if (done) break;
+      }
+    } catch {
+      // Stream closed when subprocess exited.
+    } finally {
+      reader.releaseLock();
+    }
+  })();
+}
+
+async function terminateSubprocess(proc: ReturnType<typeof Bun.spawn>): Promise<void> {
+  if (proc.exitCode !== null) return;
+  proc.kill("SIGTERM");
+  await Promise.race([proc.exited, Bun.sleep(3_000)]);
+  if (proc.exitCode === null) proc.kill("SIGKILL");
+  await Promise.race([proc.exited, Bun.sleep(1_000)]);
+}
+
+type ReadyBanner = {
+  listenAddr: string;
+  hostKeyFingerprint: string;
+};
+
+async function readGatewayReadyLine(
+  reader: ReadableStreamDefaultReader<Uint8Array>,
+  timeoutMs: number,
+): Promise<{ ready?: ReadyBanner; error?: unknown }> {
+  const decoder = new TextDecoder();
+  let buffered = "";
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const chunk = await Promise.race([
+      reader.read(),
+      Bun.sleep(Math.max(50, deadline - Date.now())).then(() => null),
+    ]);
+    if (!chunk || chunk.done) return {};
+    buffered += decoder.decode(chunk.value, { stream: true });
+    const nl = buffered.indexOf("\n");
+    if (nl === -1) continue;
+    try {
+      return { ready: JSON.parse(buffered.slice(0, nl)) as ReadyBanner };
+    } catch (error) {
+      return { error };
+    }
+  }
+  return {};
+}
 
 export type PublicSSHGatewayConfig = {
   enabled: boolean;
@@ -197,12 +286,9 @@ export function createWorkspaceSSHGateway(services: {
         const policyRejection = await checkIdentityPolicy(keyOwner.userID);
         if (policyRejection) return policyRejection;
 
-        const auth = await services.database.client.begin((sql) =>
+        await services.database.client.begin((sql) =>
           workspaceAuthorityIn(sql, workspaceID, keyOwner.userID),
         );
-        if (auth.permission !== "collaborate") {
-          throw new CommandError("forbidden", "Developer Workspace access is required for SSH");
-        }
         const attemptID = await demandCompute(workspaceID, keyOwner.userID, true);
         if (!services.runtimeHub.ready(attemptID)) {
           throw new CommandError("unavailable", "Workspace SSH runtime is not connected");
@@ -269,11 +355,14 @@ export function createWorkspaceSSHGateway(services: {
       listenHost?: string | undefined;
       listenPort: number;
       binaryPath?: string | undefined;
+      restartBackoffBaseMs?: number | undefined;
+      restartBackoffMaxMs?: number | undefined;
     }): Promise<{
       listenAddr: string;
       hostKeyFingerprint: string;
       stop: () => Promise<void>;
     }> {
+      if (closing) throw new Error("SSH gateway is closing");
       const binary =
         options.binaryPath ??
         env["KABIRO_RUNTIME_CONNECTOR_BINARY"] ??
@@ -281,6 +370,14 @@ export function createWorkspaceSSHGateway(services: {
           ? "/usr/local/bin/kabiro-runtime-connector"
           : "kabiro-runtime-connector");
       const listenHost = options.listenHost ?? "0.0.0.0";
+      const baseBackoffMs = Math.max(
+        10,
+        options.restartBackoffBaseMs ?? DEFAULT_RESTART_BACKOFF_BASE_MS,
+      );
+      const maxBackoffMs = Math.max(
+        baseBackoffMs,
+        options.restartBackoffMaxMs ?? DEFAULT_RESTART_BACKOFF_MAX_MS,
+      );
       const configJSON = JSON.stringify({
         listenAddr: `${listenHost}:${options.listenPort}`,
         authorizeURL: `http://127.0.0.1:${options.httpPort}/internal/ssh-gateway/authorize`,
@@ -289,51 +386,120 @@ export function createWorkspaceSSHGateway(services: {
         hostKeySeed: hostKeySeed(),
       });
 
-      const proc = Bun.spawn([binary, "ssh-gateway"], {
-        stdin: new Blob([configJSON]),
-        stdout: "pipe",
-        stderr: "pipe",
-      });
-
-      const reader = proc.stdout.getReader();
-      const decoder = new TextDecoder();
-      let buffered = "";
-      let ready: { listenAddr: string; hostKeyFingerprint: string } | undefined;
-      const deadline = Date.now() + 10_000;
-      while (!ready && Date.now() < deadline) {
-        const chunk = await Promise.race([
-          reader.read(),
-          Bun.sleep(Math.max(50, deadline - Date.now())).then(() => null),
-        ]);
-        if (!chunk || chunk.done) break;
-        buffered += decoder.decode(chunk.value, { stream: true });
-        const nl = buffered.indexOf("\n");
-        if (nl !== -1) {
-          ready = JSON.parse(buffered.slice(0, nl)) as {
-            listenAddr: string;
-            hostKeyFingerprint: string;
-          };
-          break;
+      async function spawnGatewayProcess() {
+        const proc = Bun.spawn([binary, "ssh-gateway"], {
+          stdin: new Blob([configJSON]),
+          stdout: "pipe",
+          stderr: "pipe",
+        });
+        const stderrDrain = drainReadableStream(proc.stderr);
+        const reader = proc.stdout.getReader();
+        const { ready, error: parseError } = await readGatewayReadyLine(reader, 10_000);
+        if (!ready) {
+          proc.kill();
+          await Promise.race([proc.exited, Bun.sleep(500)]);
+          await reader.cancel().catch(() => {});
+          reader.releaseLock();
+          await Promise.race([stderrDrain.done, Bun.sleep(500)]);
+          const detail =
+            stderrDrain.recentText() ||
+            (parseError instanceof Error ? parseError.message : "timed out");
+          throw new Error(`SSH gateway failed to start: ${detail}`);
         }
+        drainRemainingReader(reader);
+        return {
+          proc,
+          stderrDrain,
+          listenAddr: ready.listenAddr,
+          hostKeyFingerprint: ready.hostKeyFingerprint,
+        };
       }
-      reader.releaseLock();
-      if (!ready) {
-        proc.kill();
-        const errText = await new Response(proc.stderr).text().catch(() => "");
-        throw new Error(`SSH gateway failed to start: ${errText.trim() || "timed out"}`);
-      }
+
+      const initial = await spawnGatewayProcess();
+      let currentProc: ReturnType<typeof Bun.spawn> | null = initial.proc;
+      let stopped = false;
+      let restartAttempts = 0;
+      let restartTimer: ReturnType<typeof setTimeout> | null = null;
 
       const handle = {
-        listenAddr: ready.listenAddr,
-        hostKeyFingerprint: ready.hostKeyFingerprint,
+        listenAddr: initial.listenAddr,
+        hostKeyFingerprint: initial.hostKeyFingerprint,
         async stop() {
+          stopped = true;
+          if (restartTimer !== null) {
+            clearTimeout(restartTimer);
+            restartTimer = null;
+          }
           if (runningProcess === handle) runningProcess = null;
-          proc.kill("SIGTERM");
-          await Promise.race([proc.exited, Bun.sleep(3_000)]);
-          if (proc.exitCode === null) proc.kill("SIGKILL");
+          const procToStop = currentProc;
+          currentProc = null;
+          if (procToStop) await terminateSubprocess(procToStop);
         },
       };
+
+      function scheduleRestart(): void {
+        if (stopped || closing) return;
+        const delayMs = Math.min(maxBackoffMs, baseBackoffMs * 2 ** Math.min(restartAttempts, 10));
+        restartAttempts++;
+        restartTimer = setTimeout(() => {
+          restartTimer = null;
+          if (stopped || closing) return;
+          void spawnGatewayProcess()
+            .then((next) => {
+              if (stopped || closing) {
+                void terminateSubprocess(next.proc);
+                return;
+              }
+              currentProc = next.proc;
+              handle.listenAddr = next.listenAddr;
+              handle.hostKeyFingerprint = next.hostKeyFingerprint;
+              console.info(
+                `Kabiro SSH gateway restarted on ${next.listenAddr} (${next.hostKeyFingerprint})`,
+              );
+              watchProcess(next.proc, next.stderrDrain, Date.now());
+            })
+            .catch((cause) => {
+              if (stopped || closing) return;
+              logFailure("Kabiro SSH gateway restart failed; retrying with backoff", cause, {
+                component: "ssh-gateway",
+                attempt: restartAttempts,
+              });
+              scheduleRestart();
+            });
+        }, delayMs);
+        restartTimer.unref();
+      }
+
+      function watchProcess(
+        activeProc: ReturnType<typeof Bun.spawn>,
+        stderrDrain: PipeDrain,
+        startedAt: number,
+      ): void {
+        void activeProc.exited.then(async (exitCode) => {
+          if (stopped || closing || currentProc !== activeProc) return;
+          currentProc = null;
+          await Promise.race([stderrDrain.done, Bun.sleep(200)]);
+          const stderrText = stderrDrain.recentText();
+          const detail = stderrText
+            ? `ssh-gateway exited with code ${exitCode}: ${stderrText}`
+            : `ssh-gateway exited with code ${exitCode}`;
+          logFailure(
+            "Kabiro SSH gateway exited unexpectedly; scheduling restart",
+            new Error(detail),
+            {
+              component: "ssh-gateway",
+              exitCode,
+            },
+          );
+          if (Date.now() - startedAt >= STABLE_UPTIME_RESET_MS) {
+            restartAttempts = 0;
+          }
+          scheduleRestart();
+        });
+      }
+
       runningProcess = handle;
+      watchProcess(initial.proc, initial.stderrDrain, Date.now());
       return handle;
     },
 

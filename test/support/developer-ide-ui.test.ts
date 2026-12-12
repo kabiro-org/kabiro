@@ -1,19 +1,18 @@
 import { describe, expect, mock, test } from "bun:test";
-import { activityNavigationMessage } from "../../deploy/theia-ide/kabiro-ide-extension/lib/browser/kabiro-activity-message";
-import { AgentFollowGate } from "../../deploy/theia-ide/kabiro-ide-extension/lib/browser/kabiro-agent-follow";
-import { KabiroEditingActivity } from "../../deploy/theia-ide/kabiro-ide-extension/lib/browser/kabiro-editing-activity";
+import { activityNavigationMessage } from "../../deploy/theia-ide/kabiro-ide-extension/src/browser/kabiro-activity-message";
+import { AgentFollowGate } from "../../deploy/theia-ide/kabiro-ide-extension/src/browser/kabiro-agent-follow";
 import {
   KabiroSourceClient,
   SourceResponseError,
+  type SourceTransport,
 } from "../../deploy/theia-ide/kabiro-ide-extension/lib/browser/kabiro-source-client";
-import { workspaceResource } from "../../deploy/theia-ide/kabiro-ide-extension/lib/browser/kabiro-workspace-files";
-import { KabiroWorkspaceLabels } from "../../deploy/theia-ide/kabiro-ide-extension/lib/browser/kabiro-workspace-labels";
-import type { SourceTransport } from "../../deploy/theia-ide/kabiro-ide-extension/src/browser/kabiro-source-client";
 import { KabiroWorkspaceFileSearch } from "../../deploy/theia-ide/kabiro-ide-extension/src/browser/kabiro-workspace-file-search";
 import { KabiroWriteContext } from "../../deploy/theia-ide/kabiro-ide-extension/src/browser/kabiro-write-context";
 import { kabiroWriterLabel } from "../../deploy/theia-ide/kabiro-ide-extension/src/browser/kabiro-writer-label";
 import type { StatusBarEntry } from "../../deploy/theia-ide/node_modules/@theia/core/lib/browser/status-bar/status-bar";
 import URI from "../../deploy/theia-ide/node_modules/@theia/core/lib/common/uri";
+import { workspaceResource } from "../../deploy/theia-ide/kabiro-ide-extension/lib/browser/kabiro-workspace-files";
+import { KabiroWorkspaceLabels } from "../../deploy/theia-ide/kabiro-ide-extension/lib/browser/kabiro-workspace-labels";
 import { FileStat } from "../../deploy/theia-ide/node_modules/@theia/filesystem/lib/common/files";
 
 const statusBarWrites: Array<{ id: string; entry: StatusBarEntry }> = [];
@@ -43,7 +42,7 @@ mock.module(
   }),
 );
 const { KabiroStatusBar } = await import(
-  "../../deploy/theia-ide/kabiro-ide-extension/lib/browser/kabiro-status-bar"
+  "../../deploy/theia-ide/kabiro-ide-extension/src/browser/kabiro-status-bar"
 );
 
 function stubFileSearchTransport(
@@ -93,62 +92,7 @@ describe("developer IDE file search", () => {
   });
 });
 
-describe("developer IDE editing activity and write context", () => {
-  test("input stays with its original Workspace and heartbeats never replace queued editing", async () => {
-    const sent: unknown[] = [];
-    const reporter = new KabiroEditingActivity(async (...args) => {
-      sent.push(args.slice(0, 3));
-      return true;
-    });
-    reporter.confirm("buffer-a", 3);
-    reporter.confirm("explorer-b", 7);
-    reporter.queue("buffer-a", "edit");
-    reporter.queue("buffer-a", "heartbeat");
-    reporter.queue("explorer-b", "heartbeat");
-    await reporter.flush("buffer-a");
-    await reporter.flush("explorer-b");
-    expect(sent).toEqual([
-      ["buffer-a", 3, "edit"],
-      ["explorer-b", 7, "heartbeat"],
-    ]);
-    reporter.close();
-  });
-
-  test("authority changes discard pending signals and old responses cannot erase a newer epoch", async () => {
-    const release = Promise.withResolvers<boolean>();
-    const sent: unknown[] = [];
-    let firstSignal: AbortSignal | undefined;
-    const reporter = new KabiroEditingActivity(async (workspace, epoch, kind, signal) => {
-      sent.push([workspace, epoch, kind]);
-      if (epoch === 2) {
-        firstSignal = signal;
-        return release.promise;
-      }
-      return true;
-    });
-    reporter.confirm("a", 1);
-    reporter.queue("a", "edit");
-    reporter.confirm("a", 2);
-    await reporter.flush("a");
-    expect(sent).toHaveLength(0);
-    reporter.queue("a", "edit");
-    const pending = reporter.flush("a");
-    reporter.confirm("a", 3);
-    expect(firstSignal?.aborted).toBe(true);
-    reporter.queue("a", "heartbeat");
-    release.resolve(false);
-    await pending;
-    await reporter.flush("a");
-    expect(sent).toEqual([
-      ["a", 2, "edit"],
-      ["a", 3, "heartbeat"],
-    ]);
-    reporter.queue("a", "edit");
-    reporter.close();
-    await reporter.flush("a");
-    expect(sent).toHaveLength(2);
-  });
-
+describe("developer IDE write context", () => {
   test("Theia process controls fail closed and ignore stale Workspace writer responses", () => {
     const context = new KabiroWriteContext();
     let updates = 0;
@@ -173,62 +117,13 @@ describe("developer IDE editing activity and write context", () => {
 });
 
 describe("developer IDE writer labels and presentation", () => {
-  test("writer labels distinguish the human holder from the Agent commissioner and handoff requester", () => {
-    const actor = { user: { id: "anna", name: "Anna" }, delegated: false };
-    expect(kabiroWriterLabel({ state: "human", canWrite: false, actor })).toBe(
-      "Anna is editing. Files remain available to read.",
-    );
-    expect(kabiroWriterLabel({ state: "agent", canWrite: false, actor })).toBe(
-      "Agent working · requested by Anna. Observation mode.",
-    );
-    expect(
-      kabiroWriterLabel({
-        state: "handoff",
-        canWrite: false,
-        actor,
-        requester: { id: "ben", name: "Ben" },
-      }),
-    ).toBe("Transferring editing to Ben. Existing files are preserved.");
-    expect(kabiroWriterLabel({ state: "human", canWrite: true, actor })).toBe(
-      "You are editing this implementation.",
-    );
-  });
-
-  test("missing identity never invents an owner or changes writing authority", () => {
-    expect(kabiroWriterLabel({ state: "human", canWrite: false, actor: {} })).toContain(
-      "Another developer",
-    );
-    expect(kabiroWriterLabel({ state: "agent", canWrite: false })).toBe(
-      "Agent working. Observation mode.",
-    );
-    expect(kabiroWriterLabel({ state: "unassigned", canWrite: false })).toBe(
-      "Editing is available.",
-    );
-    expect(
-      kabiroWriterLabel({
-        state: "agent",
-        canWrite: false,
-        actor: { user: { name: "Anna" }, delegated: true },
-      }),
-    ).toBe("Agent working · delegated by Anna. Observation mode.");
-    expect(
-      kabiroWriterLabel({
-        state: "agent",
-        canWrite: false,
-        actor: { user: { name: "Anna" }, workState: "uncertain" },
-      }),
-    ).toBe("Agent outcome unconfirmed · requested by Anna. Observation mode.");
-  });
-
-  test("a stopped Turn with unconfirmed Agent Stop is not presented as settled editing", () => {
-    expect(
-      kabiroWriterLabel({
-        state: "agent",
-        canWrite: false,
-        stopPending: true,
-        actor: { user: { name: "Anna" }, workState: "stopped" },
-      }),
-    ).toBe("Agent Stop unconfirmed. Check Stop in this Ticket. Files remain available to read.");
+  test.each([
+    [{ state: "human" as const, canWrite: true }, "You are editing"],
+    [{ state: "human" as const, canWrite: false }, "Read-only · Observation mode"],
+    [{ state: "agent" as const, canWrite: false }, "Agent working · Observation mode"],
+    [{ state: "unavailable" as const, canWrite: false }, "Workspace unavailable"],
+  ])("writer label formats %o as %s", (status, expected) => {
+    expect(kabiroWriterLabel(status)).toBe(expected);
   });
 
   test("Workspace names and file captions retain their original immutable source identity", async () => {

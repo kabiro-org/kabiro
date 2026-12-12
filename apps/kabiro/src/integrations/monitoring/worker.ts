@@ -9,7 +9,6 @@ import {
   lt,
   lte,
   notExists,
-  notInArray,
   sql as query,
   type SQL,
 } from "drizzle-orm";
@@ -18,25 +17,16 @@ import { drizzleTransaction } from "#db/client";
 import {
   agentTurn,
   candidateReview,
-  changeCommitOperation,
   change as changeTable,
   monitoringIncident,
-  operation as operationTable,
   projectAgentRun,
   ticket,
 } from "#db/schema";
-import { lockChangeWriterIn } from "../../platform/access/change-writer";
 import type { createAgentController } from "../../agents/agent/api";
-import type { createChangeController } from "../../coding/change/api";
-import { CommandError } from "../../shared/command-error";
 import {
   type BroadcastPhraser,
   broadcastWorkerGateForChangeIn,
 } from "../../agents/conversations/api";
-import type { createDeliveryController } from "../../coding/delivery/api";
-import { reportFailure } from "../../platform/server/failure-log";
-import type { createKnowledgeController } from "../../planning/knowledge/api";
-import type { createMCPConnections } from "../mcp/api";
 import {
   createModelConnections,
   createModelSettingsController,
@@ -44,7 +34,14 @@ import {
 } from "../../agents/models/api";
 import type { clarifyProjectInput } from "../../agents/orchestrator/api";
 import { createSkillController } from "../../agents/skills/api";
+import type { createChangeController } from "../../coding/change/api";
+import type { createDeliveryController } from "../../coding/delivery/api";
+import type { createKnowledgeController } from "../../planning/knowledge/api";
+import { lockChangeIn } from "../../platform/access/workspace";
+import { reportFailure } from "../../platform/server/failure-log";
 import { createUsageJournal } from "../../platform/usage/api";
+import { CommandError } from "../../shared/command-error";
+import type { createMCPConnections } from "../mcp/api";
 import { monitoringAuthorityIn } from "./authority";
 import type { diagnoseMonitoringIncident } from "./diagnosis";
 import {
@@ -150,8 +147,8 @@ function createIncidentAutofix(database: Database, deps: AutofixDeps) {
     // Share admission's writer lock before rechecking the exact completed
     // review. A newer candidate or continuation keeps its own authority.
     await database.client.begin(async (sql) => {
-      const writer = await lockChangeWriterIn(sql, changeId);
-      if (!writer.available || writer.state === "human" || writer.state === "handoff") return;
+      const locked = await lockChangeIn(sql, changeId);
+      if (!locked.available) return;
       const db = drizzleTransaction(sql);
       const latestReview = alias(candidateReview, "latest_review");
       const updated = await db
@@ -173,6 +170,7 @@ function createIncidentAutofix(database: Database, deps: AutofixDeps) {
                 .select({ id: candidateReview.id })
                 .from(candidateReview)
                 .innerJoin(agentTurn, eq(agentTurn.id, candidateReview.turnId))
+                .innerJoin(changeTable, eq(changeTable.id, candidateReview.changeId))
                 .where(
                   and(
                     eq(candidateReview.id, reviewId),
@@ -197,20 +195,7 @@ function createIncidentAutofix(database: Database, deps: AutofixDeps) {
                         .orderBy(desc(latestReview.ordinal))
                         .limit(1),
                     ),
-                    eq(
-                      candidateReview.commitSha,
-                      db
-                        .select({ commitSha: changeCommitOperation.commitSha })
-                        .from(changeCommitOperation)
-                        .where(
-                          and(
-                            eq(changeCommitOperation.changeId, candidateReview.changeId),
-                            eq(changeCommitOperation.state, "succeeded"),
-                          ),
-                        )
-                        .orderBy(desc(changeCommitOperation.sequence))
-                        .limit(1),
-                    ),
+                    eq(candidateReview.commitSha, changeTable.headSha),
                     notExists(
                       db
                         .select({ id: agentTurn.id })
@@ -227,33 +212,7 @@ function createIncidentAutofix(database: Database, deps: AutofixDeps) {
                           ),
                         ),
                     ),
-                    notExists(
-                      db
-                        .select({ id: changeCommitOperation.id })
-                        .from(changeCommitOperation)
-                        .where(
-                          and(
-                            eq(changeCommitOperation.changeId, candidateReview.changeId),
-                            notInArray(changeCommitOperation.state, ["succeeded", "failed"]),
-                          ),
-                        ),
-                    ),
-                    notExists(
-                      db
-                        .select({ id: operationTable.id })
-                        .from(operationTable)
-                        .where(
-                          and(
-                            eq(operationTable.kind, "delivery.merge"),
-                            eq(operationTable.scopeType, "change"),
-                            eq(
-                              operationTable.scopeId,
-                              query<string>`${candidateReview.changeId}::text`,
-                            ),
-                            query`${operationTable.result}->>'mergeSha' IS NOT NULL`,
-                          ),
-                        ),
-                    ),
+                    query`(${changeTable.meta}->'merge'->>'mergeSha') IS NULL`,
                   ),
                 ),
             ),

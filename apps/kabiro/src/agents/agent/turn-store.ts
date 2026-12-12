@@ -15,7 +15,6 @@ import { agentTurn, change } from "#db/schema";
 import {
   type AgentTurnCommand,
   agentTurnAuthorityInput,
-  agentTurnBoundary,
   agentTurnCommandInput,
   assertAgentTurnAuthority,
 } from "#domain/agent-execution";
@@ -157,7 +156,6 @@ async function admitTurnIn(
     throw new CommandError("forbidden", "Autofix must use its recorded Project delegation");
   }
   const digest = fingerprintCommand(command);
-  await transaction`SELECT pg_advisory_xact_lock(hashtextextended(${`agent-command:${command.commandId}`}, 0))`;
   const db = drizzleTransaction(transaction);
   const [existing] = await db
     .select()
@@ -172,7 +170,6 @@ async function admitTurnIn(
     }
     return { turn: toTurnRecord(existing), replayed: true };
   }
-  await transaction`SELECT pg_advisory_xact_lock(hashtextextended(${agentTurnBoundary(command)}, 0))`;
   const [active] = await db
     .select({ id: agentTurn.id })
     .from(agentTurn)
@@ -211,8 +208,27 @@ async function admitTurnIn(
       authority,
       meta: { inputDigest: digest },
     })
+    .onConflictDoNothing()
     .returning();
-  if (!inserted) throw new Error("Agent Turn admission was not recorded");
+  if (!inserted) {
+    const [replayed] = await db
+      .select()
+      .from(agentTurn)
+      .where(eq(agentTurn.commandId, command.commandId));
+    if (replayed) {
+      if ((replayed.meta.inputDigest ?? null) !== digest) {
+        throw new CommandError(
+          "conflict",
+          "The Agent command identity was reused with different input",
+        );
+      }
+      return { turn: toTurnRecord(replayed), replayed: true };
+    }
+    throw new CommandError(
+      "conflict",
+      "An active or unresolved Agent turn already owns this conversation",
+    );
+  }
   const record = toTurnRecord(inserted);
   await bindAdmittedTurnMcpIn(database, transaction, record, monitoring);
   await persistInput?.(transaction, record);
@@ -488,8 +504,7 @@ export function createAgentTurnStore(database: Database) {
             AND turn.coding_prompt_id IS NOT NULL
             AND turn.coding_runtime_attempt_id IS NULL
             AND EXISTS(SELECT 1 FROM kabiro.change c
-              WHERE c.id=turn.change_id AND (c.meta->>'writerTurnId')::uuid=turn.id
-                AND c.writer_state='agent' AND NOT COALESCE((c.meta->>'writerFenceRequired')::boolean, false)
+              WHERE c.id=turn.change_id
                 AND c.session_active_turn_id IS DISTINCT FROM turn.id
                 AND NOT c.session_stop_pending)
           RETURNING turn.id`;

@@ -2,7 +2,7 @@ import { eq } from "drizzle-orm";
 import type { createDatabase } from "#db/client";
 import { developmentWorkspace, runtimeAttempt } from "#db/schema";
 import type { createAccessController, createProjectAppPreviews } from "../../platform/access/api";
-import { workspaceWriteAuthorityIn } from "../../platform/access/change-writer";
+import { workspaceWriteAuthorityIn } from "../../platform/access/workspace";
 import type { createChangeController } from "../change/api";
 import { changeSchema, changesResponseSchema } from "../change/contracts";
 import { CommandError } from "../../shared/command-error";
@@ -52,10 +52,7 @@ export function createRuntimeService(options: {
         .from(developmentWorkspace)
         .where(eq(developmentWorkspace.changeId, changeID));
       if (!workspace)
-        throw new CommandError(
-          "conflict",
-          "Prepare source and take over editing before starting compute",
-        );
+        throw new CommandError("conflict", "Prepare workspace source before starting compute");
       await options.database.client.begin((sql) =>
         workspaceWriteAuthorityIn(sql, workspace.id, userID),
       );

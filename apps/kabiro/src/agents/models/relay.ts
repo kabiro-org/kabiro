@@ -53,10 +53,30 @@ function upstreamAuthHeaders(provider: string, apiKey: string): Record<string, s
   };
 }
 
-function providerErrorMessage(status: number): string {
-  return status === 429
-    ? "Model provider rate limit reached"
-    : "Model provider rejected the request";
+function extractSafeProviderError(raw: string, status: number, modelLabel?: string): string {
+  if (status === 429) return "Model provider rate limit reached";
+  let detail = "";
+  try {
+    const parsed = JSON.parse(raw) as { error?: { message?: unknown } | string; message?: unknown };
+    const candidate =
+      typeof parsed.error === "string"
+        ? parsed.error
+        : typeof parsed.error?.message === "string"
+          ? parsed.error.message
+          : typeof parsed.message === "string"
+            ? parsed.message
+            : "";
+    detail = candidate
+      .replace(/(?:(?:sk|AIza)[A-Za-z0-9._-]{8,}|Bearer\s+[A-Za-z0-9._-]+)/g, "[redacted]")
+      .trim();
+  } catch {
+    /* ignore non-JSON upstream error body */
+  }
+  const cleanDetail = detail.replace(/\s+/g, " ").slice(0, 180);
+  const modelPrefix = modelLabel ? ` (${modelLabel})` : "";
+  return cleanDetail
+    ? `Model provider rejected the request${modelPrefix}: ${cleanDetail}`
+    : `Model provider rejected the request${modelPrefix}`;
 }
 
 async function resolveRelayConnection(
@@ -138,7 +158,7 @@ async function fetchPersonalUpstream(params: {
       console.error(
         `[kabiro] Personal model relay 400 (${params.suffix}, model=${params.modelLabel}): ${errText.slice(0, 300)}`,
       );
-      return json({ error: "Model provider rejected the request" }, 400);
+      return json({ error: extractSafeProviderError(errText, 400, params.modelLabel) }, 400);
     }
   }
   if (!response.ok) {
@@ -146,7 +166,10 @@ async function fetchPersonalUpstream(params: {
     console.error(
       `[kabiro] Personal model relay ${response.status} (${params.suffix}, model=${params.modelLabel}): ${errText.slice(0, 300)}`,
     );
-    return json({ error: providerErrorMessage(response.status) }, response.status);
+    return json(
+      { error: extractSafeProviderError(errText, response.status, params.modelLabel) },
+      response.status,
+    );
   }
   return new Response(response.body, {
     status: response.status,
@@ -224,6 +247,8 @@ async function relayPersonalWorkspace(params: {
     });
   } catch {
     return json({ error: "Model provider is unavailable" }, 502);
+  } finally {
+    await payload.dispose();
   }
 }
 
@@ -362,8 +387,8 @@ async function forwardUpstreamBuildResponse(upstream: Promise<Response>): Promis
   try {
     const response = await upstream;
     if (!response.ok) {
-      await response.body?.cancel();
-      return json({ error: providerErrorMessage(response.status) }, response.status);
+      const errText = await response.text().catch(() => "");
+      return json({ error: extractSafeProviderError(errText, response.status) }, response.status);
     }
     return new Response(response.body, {
       status: response.status,

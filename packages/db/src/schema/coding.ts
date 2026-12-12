@@ -1,10 +1,8 @@
 import { sql } from "drizzle-orm";
 import {
-  bigint,
   check,
   foreignKey,
   index,
-  integer,
   jsonb,
   type PgTableExtraConfigValue,
   text,
@@ -37,6 +35,11 @@ export type AgentTurnMeta = {
   codingModelRequestEpoch?: number | null;
   codingTerminalOutcome?: Record<string, unknown> | null;
   codingIntentCreatedAt?: string | null;
+  committedSha?: string | null;
+  parentSha?: string | null;
+  committedAt?: string | null;
+  emptyCommitSummary?: string | null;
+  reviewFeedbackBatch?: Array<{ id: string; version: number }>;
 };
 
 export const agentTurn = kabiroSchema.table(
@@ -163,76 +166,5 @@ END) text_ops`,
       sql`((${table.input} ->> 'kind'::text) = 'change-review'::text) = (${table.authority} ? 'review'::text)`,
     ),
     check("agent_turn_meta_object_check", sql`jsonb_typeof(${table.meta}) = 'object'::text`),
-  ],
-);
-
-export type BuildBrowserSessionMeta = {
-  createConfirmedAt?: string | null;
-  cleanupIntendedAt?: string | null;
-  cleanupConfirmedAt?: string | null;
-  outcomeSummary?: string | null;
-  inspectionContext?: Record<string, unknown> | null;
-  reopenAllowed?: boolean;
-};
-
-export const buildBrowserSession = kabiroSchema.table(
-  "build_browser_session",
-  {
-    id: uuid("id").primaryKey().notNull(),
-    turnId: uuid("turn_id").notNull(),
-    changeId: uuid("change_id").notNull(),
-    runtimeAttemptId: uuid("runtime_attempt_id").notNull(),
-    generation: bigint("generation", { mode: "number" }).notNull(),
-    agentSessionId: text("agent_session_id").notNull(),
-    ownerId: text("owner_id").notNull(),
-    ordinal: integer("ordinal").default(1).notNull(),
-    state: text("state")
-      .$type<"intended" | "active" | "closing" | "closed">()
-      .default("intended")
-      .notNull(),
-    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
-    meta: jsonb("meta").$type<BuildBrowserSessionMeta>().default({}).notNull(),
-  },
-  (table): PgTableExtraConfigValue[] => [
-    uniqueIndex("build_browser_one_unclosed_session")
-      .using("btree", table.turnId.asc().nullsLast(), table.ownerId.asc().nullsLast())
-      .where(sql`(${table.state} <> 'closed'::text)`),
-    index("build_browser_session_cleanup_idx")
-      .using("btree", table.runtimeAttemptId.asc().nullsLast())
-      .where(sql`(${table.state} <> 'closed'::text)`),
-    foreignKey({
-      columns: [table.changeId],
-      foreignColumns: [change.id],
-      name: "build_browser_session_change_id_fkey",
-    }),
-    foreignKey({
-      columns: [table.runtimeAttemptId, table.changeId],
-      foreignColumns: [runtimeAttempt.id, runtimeAttempt.changeId],
-      name: "build_browser_session_runtime_attempt_id_change_id_fkey",
-    }),
-    foreignKey({
-      columns: [table.turnId],
-      foreignColumns: [agentTurn.id],
-      name: "build_browser_session_turn_id_fkey",
-    }).onDelete("cascade"),
-    unique("build_browser_session_owner_ordinal_key").on(
-      table.turnId,
-      table.ownerId,
-      table.ordinal,
-    ),
-    check(
-      "build_browser_session_agent_session_id_check",
-      sql`(${table.agentSessionId} ~~ 'ses%'::text) AND (length(${table.agentSessionId}) <= 200)`,
-    ),
-    check("build_browser_session_generation_check", sql`${table.generation} > 0`),
-    check("build_browser_session_ordinal_check", sql`${table.ordinal} > 0`),
-    check(
-      "build_browser_session_state_check",
-      sql`${table.state} = ANY (ARRAY['intended'::text, 'active'::text, 'closing'::text, 'closed'::text])`,
-    ),
-    check(
-      "build_browser_session_meta_object_check",
-      sql`jsonb_typeof(${table.meta}) = 'object'::text`,
-    ),
   ],
 );

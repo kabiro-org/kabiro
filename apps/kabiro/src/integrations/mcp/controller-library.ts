@@ -43,7 +43,6 @@ export const mcpDigest = (value: unknown) =>
   createHash("sha256").update(canonicalMCPJSON(value)).digest("hex");
 
 const NIL_UUID = "00000000-0000-0000-0000-000000000000";
-export const MCP_OAUTH_FLOW_KIND = "mcp.oauth_flow";
 
 export type MCPDatabase = ReturnType<typeof createDatabase>;
 type MCPEntry = typeof libraryItem.$inferSelect;
@@ -92,9 +91,12 @@ function hasScopeManagerAccess(
 }
 
 export async function lockMCPKeyIn(sql: DatabaseTransaction, key: string) {
-  await drizzleTransaction(sql).execute(
-    expression`SELECT pg_advisory_xact_lock(hashtextextended(${key}, 0))`,
-  );
+  const id = key.slice(key.lastIndexOf(":") + 1);
+  await drizzleTransaction(sql)
+    .select({ id: libraryItem.id })
+    .from(libraryItem)
+    .where(and(eq(libraryItem.kind, "mcp"), eq(libraryItem.id, id)))
+    .for("no key update");
 }
 
 async function isAdministratorIn(sql: DatabaseTransaction, userId: string) {
@@ -385,32 +387,59 @@ export async function viewMCPLibraryIn(
 
 type MCPSaveInput = typeof mcpSaveInput._output;
 
+async function validateExistingMCPLibraryEntryIn(
+  sql: DatabaseTransaction,
+  old: MCPEntry,
+  userId: string,
+  input: MCPSaveInput,
+) {
+  if (old.kind !== "mcp")
+    throw new CommandError("conflict", "MCP library identity is already in use");
+  await authorizeIn(sql, old.id, userId);
+  const expectedProjectId = input.scope === "project" ? input.projectId : null;
+  if (old.scope !== input.scope || old.projectId !== expectedProjectId)
+    throw new CommandError(
+      "conflict",
+      "MCP ownership cannot change; create a separate shared definition",
+    );
+}
+
 async function ensureMCPLibraryEntryIn(
   sql: DatabaseTransaction,
   db: ReturnType<typeof drizzleTransaction>,
   userId: string,
   input: MCPSaveInput,
 ) {
-  const [old] = await db.select().from(libraryItem).where(eq(libraryItem.id, input.libraryId));
+  const [old] = await db
+    .select()
+    .from(libraryItem)
+    .where(eq(libraryItem.id, input.libraryId))
+    .for("no key update");
   if (old) {
-    if (old.kind !== "mcp")
-      throw new CommandError("conflict", "MCP library identity is already in use");
-    await authorizeIn(sql, old.id, userId);
-    const expectedProjectId = input.scope === "project" ? input.projectId : null;
-    if (old.scope !== input.scope || old.projectId !== expectedProjectId)
-      throw new CommandError(
-        "conflict",
-        "MCP ownership cannot change; create a separate shared definition",
-      );
+    await validateExistingMCPLibraryEntryIn(sql, old, userId, input);
     return;
   }
-  await db.insert(libraryItem).values({
-    id: input.libraryId,
-    kind: "mcp",
-    scope: input.scope,
-    ownerId: input.scope === "personal" ? userId : null,
-    projectId: input.scope === "project" ? (input.projectId ?? null) : null,
-  });
+  const [inserted] = await db
+    .insert(libraryItem)
+    .values({
+      id: input.libraryId,
+      kind: "mcp",
+      scope: input.scope,
+      ownerId: input.scope === "personal" ? userId : null,
+      projectId: input.scope === "project" ? (input.projectId ?? null) : null,
+    })
+    .onConflictDoNothing({ target: libraryItem.id })
+    .returning({ id: libraryItem.id });
+  if (!inserted) {
+    const [existing] = await db
+      .select()
+      .from(libraryItem)
+      .where(eq(libraryItem.id, input.libraryId))
+      .for("no key update");
+    if (!existing) throw new CommandError("conflict", "MCP library identity is already in use");
+    await validateExistingMCPLibraryEntryIn(sql, existing, userId, input);
+    return;
+  }
   if (input.content.provider === "custom")
     await initializeLibraryCoverIn(
       sql,
@@ -428,7 +457,6 @@ export async function saveMCPLibraryEntry(database: MCPDatabase, value: unknown,
     const access = await capabilitiesIn(sql, userId, input.projectId);
     if (!hasScopeManagerAccess(access, input.scope, input.projectId))
       throw new CommandError("forbidden", "Manager access is required for shared MCP entries");
-    await lockMCPKeyIn(sql, `mcp-entry:${input.libraryId}`);
     await ensureMCPLibraryEntryIn(sql, db, userId, input);
     const content = mcpDefinition.parse(input.content);
     const digest = mcpDigest(content);
@@ -467,7 +495,11 @@ export async function saveMCPLibraryEntry(database: MCPDatabase, value: unknown,
 export async function saveMCPLibraryCover(database: MCPDatabase, value: unknown, userId: string) {
   const input = libraryCoverInput.parse(value);
   return database.client.begin(async (sql) => {
-    await lockMCPKeyIn(sql, `mcp-entry:${input.libraryId}`);
+    await drizzleTransaction(sql)
+      .select({ id: libraryItem.id })
+      .from(libraryItem)
+      .where(and(eq(libraryItem.kind, "mcp"), eq(libraryItem.id, input.libraryId)))
+      .for("no key update");
     await authorizeIn(sql, input.libraryId, userId);
     return saveLibraryCoverIn(sql, "mcp", input, userId);
   });
@@ -517,10 +549,6 @@ export async function chooseMCPDefault(database: MCPDatabase, value: unknown, us
   return database.client.begin(async (sql) => {
     const db = drizzleTransaction(sql);
     const { contextId, ownerId } = await validateMCPChoiceTargetIn(sql, userId, input);
-    await lockMCPKeyIn(
-      sql,
-      `mcp-choice:${input.libraryId}:${contextId}:${ownerId}:${input.role}:${input.scope}`,
-    );
     const [current] = await db
       .select({ version: libraryChoice.version })
       .from(libraryChoice)
@@ -533,10 +561,11 @@ export async function chooseMCPDefault(database: MCPDatabase, value: unknown, us
           eq(libraryChoice.userId, ownerId),
           eq(libraryChoice.role, input.role),
         ),
-      );
+      )
+      .for("update");
     if ((current?.version ?? 0) !== input.expectedVersion)
       throw new CommandError("conflict", "The MCP choice changed. Reload before saving");
-    await db
+    const [upserted] = await db
       .insert(libraryChoice)
       .values({
         id: crypto.randomUUID(),
@@ -566,7 +595,11 @@ export async function chooseMCPDefault(database: MCPDatabase, value: unknown, us
           version: input.expectedVersion + 1,
           updatedAt: expression`now()`,
         },
-      });
+        setWhere: eq(libraryChoice.version, input.expectedVersion),
+      })
+      .returning({ id: libraryChoice.id });
+    if (!upserted)
+      throw new CommandError("conflict", "The MCP choice changed. Reload before saving");
     return { saved: true };
   });
 }

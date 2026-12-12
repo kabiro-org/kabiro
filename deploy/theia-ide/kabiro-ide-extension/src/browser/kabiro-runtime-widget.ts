@@ -1194,7 +1194,9 @@ export class KabiroRuntimeContribution extends AbstractViewContribution<KabiroRu
   }
 
   async initializeLayout(): Promise<void> {
-    await this.navigator.openView({ activate: false, reveal: true });
-    await this.openView({ activate: false, reveal: true });
+    await Promise.all([
+      this.navigator.openView({ activate: false, reveal: true }),
+      this.openView({ activate: false, reveal: true }),
+    ]);
   }
 }

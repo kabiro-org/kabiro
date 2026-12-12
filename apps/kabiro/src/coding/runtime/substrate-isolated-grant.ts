@@ -10,7 +10,8 @@ export type SubstrateIsolatedOwner = {
   isolatedID: string;
   promotionID: string | null;
 };
-export type SubstrateIsolatedScope = {
+
+type SubstrateIsolatedScope = {
   revision: string;
   repository: string;
   actorTemplatePath: string;
@@ -24,8 +25,6 @@ export function substrateStagingOwner(projectID: string) {
   return runtimeIdentity(`staging:${projectID}`, 1).attemptID;
 }
 
-// The existing Preview, human-approved promotion and bound publication job own
-// authority. Native provisioning records do not create another product decision.
 export async function substrateIsolatedAuthorityIn(
   sql: DatabaseTransaction,
   projectID: string,
@@ -38,19 +37,18 @@ export async function substrateIsolatedAuthorityIn(
     await projectDevelopmentAuthorityIn(sql, userID, projectID);
     const [scope] = await sql<SubstrateIsolatedScope[]>`
       SELECT release.commit_sha AS revision,project.repository_url AS repository,
-        project.actor_template_path AS "actorTemplatePath",publication.payload->>'runnerUuid' AS "runnerUUID",
-        publication.payload->>'runnerToken' AS "runnerToken",publication.payload->>'jobHandle' AS "jobHandle",release.version
-      FROM kabiro.operation publication JOIN kabiro.project_release release ON release.id::text=publication.scope_id
+        project.actor_template_path AS "actorTemplatePath",release.attempt->>'runnerUuid' AS "runnerUUID",
+        release.attempt->>'runnerToken' AS "runnerToken",release.attempt->>'jobHandle' AS "jobHandle",release.version
+      FROM kabiro.project_release release
       JOIN kabiro.project project ON project.id=release.project_id
-      WHERE publication.id=${owner.isolatedID} AND publication.kind='releases.attempt' AND publication.scope_type='project_release'
-        AND release.project_id=${projectID}
-        AND release.created_by=${userID} AND release.state='running' AND publication.state='running'
-        AND (publication.payload->>'dispatchIntendedAt') IS NOT NULL AND (publication.payload->>'runId') IS NOT NULL
-        AND (publication.payload->>'runnerUuid') IS NOT NULL AND (publication.payload->>'runnerToken') IS NOT NULL
-        AND (publication.payload->>'jobHandle') IS NOT NULL
-        AND publication.id=(SELECT id FROM kabiro.operation WHERE kind='releases.attempt' AND scope_type='project_release' AND scope_id=release.id::text ORDER BY (payload->>'ordinal')::int DESC LIMIT 1)
-        AND ((publication.payload->>'runtimeAttemptId') IS NULL OR publication.payload->>'runtimeAttemptId'=${attemptID})
-      FOR UPDATE OF publication,release`;
+      WHERE release.attempt IS NOT NULL
+        AND release.attempt->>'id'=${owner.isolatedID} AND release.project_id=${projectID}
+        AND release.created_by=${userID} AND release.state='running' AND release.attempt->>'state'='running'
+        AND (release.attempt->>'dispatchIntendedAt') IS NOT NULL AND (release.attempt->>'runId') IS NOT NULL
+        AND (release.attempt->>'runnerUuid') IS NOT NULL AND (release.attempt->>'runnerToken') IS NOT NULL
+        AND (release.attempt->>'jobHandle') IS NOT NULL
+        AND ((release.attempt->>'runtimeAttemptId') IS NULL OR release.attempt->>'runtimeAttemptId'=${attemptID})
+      FOR NO KEY UPDATE OF release`;
     if (!scope)
       throw new CommandError("conflict", "Current exact native publication job is required");
     return scope;
@@ -60,29 +58,27 @@ export async function substrateIsolatedAuthorityIn(
     if (owner.isolatedID !== owner.promotionID)
       throw new CommandError("conflict", "Promotion execution identity is invalid");
     const [scope] = await sql<SubstrateIsolatedScope[]>`
-      SELECT promotion.commit_sha AS revision,project.repository_url AS repository,
+      SELECT promotion->>'commitSha' AS revision,project.repository_url AS repository,
         project.actor_template_path AS "actorTemplatePath",NULL::text AS "runnerUUID",
         NULL::text AS "runnerToken",NULL::text AS "jobHandle",NULL::text AS version
-      FROM kabiro.staging_promotion promotion JOIN kabiro.change change ON change.id=promotion.change_id
-      JOIN kabiro.ticket ticket ON ticket.id=change.ticket_id JOIN kabiro.project project ON project.id=promotion.project_id
-      JOIN kabiro.operation merge ON merge.kind='delivery.merge' AND merge.scope_type='change' AND merge.scope_id=change.id::text
-        AND merge.payload->>'commitSha'=promotion.commit_sha
-        AND merge.state='succeeded' AND merge.result->>'mergeSha'=merge.payload->>'commitSha'
-      JOIN kabiro.delivery_approval approval ON approval.id::text=merge.payload->>'approvalId'
-        AND approval.change_id=change.id AND approval.commit_sha=merge.payload->>'commitSha'
-      JOIN kabiro.verification verification ON verification.id=approval.verification_id
-        AND verification.change_id=change.id AND verification.commit_sha=merge.payload->>'commitSha' AND verification.state='succeeded'
-      JOIN kabiro.candidate_review review ON review.id=approval.candidate_review_id AND review.verification_id=verification.id
-        AND review.change_id=change.id AND review.commit_sha=merge.payload->>'commitSha' AND review.state='passed'
-      WHERE promotion.id=${owner.promotionID}
-        AND promotion.project_id=${projectID} AND change.project_id=${projectID}
-        AND ticket.trashed_at IS NULL AND NOT EXISTS(SELECT 1 FROM kabiro.staging_promotion newer WHERE newer.change_id=promotion.change_id AND newer.ordinal>promotion.ordinal)
-        AND ((promotion.state IN ('pending','starting','switching') AND change.state='delivering' AND change.cancel_requested_at IS NULL)
-          OR (promotion.state='succeeded' AND change.state='delivered'
-            AND (project.staging_preview->>'runtimeAttemptId')=${attemptID}
-            AND project.staging_preview->>'revision'=promotion.commit_sha))
-        AND (promotion.replacement_runtime_attempt_id IS NULL OR promotion.replacement_runtime_attempt_id=${attemptID})
-      FOR UPDATE OF promotion,change,ticket`;
+      FROM kabiro.change change
+      JOIN LATERAL jsonb_array_elements(change.staging_promotions) AS promotion ON promotion->>'id'=${owner.promotionID}
+      JOIN kabiro.ticket ticket ON ticket.id=change.ticket_id JOIN kabiro.project project ON project.id=change.project_id
+      JOIN LATERAL jsonb_array_elements(change.delivery_approvals) AS approval
+        ON approval->>'id'=change.meta->'merge'->>'approvalId' AND approval->>'commitSha'=change.meta->'merge'->>'commitSha'
+      JOIN kabiro.verification verification ON verification.id::text=approval->>'verificationId'
+        AND verification.change_id=change.id AND verification.commit_sha=change.meta->'merge'->>'commitSha' AND verification.state='succeeded'
+      JOIN kabiro.candidate_review review ON review.id::text=approval->>'candidateReviewId' AND review.verification_id=verification.id
+        AND review.change_id=change.id AND review.commit_sha=change.meta->'merge'->>'commitSha' AND review.state='passed'
+      WHERE change.project_id=${projectID} AND change.meta->'merge'->>'commitSha'=promotion->>'commitSha'
+        AND change.meta->'merge'->>'state'='succeeded' AND change.meta->'merge'->>'mergeSha'=change.meta->'merge'->>'commitSha'
+        AND ticket.trashed_at IS NULL
+        AND NOT EXISTS(SELECT 1 FROM jsonb_array_elements(change.staging_promotions) AS newer WHERE (newer->>'ordinal')::integer>(promotion->>'ordinal')::integer)
+        AND ((promotion->>'state' IN ('pending','starting','switching') AND change.state='delivering' AND change.cancel_requested_at IS NULL)
+          OR (promotion->>'state'='succeeded' AND change.state='delivered'
+            AND (project.staging_preview->>'runtimeAttemptId')=${attemptID} AND project.staging_preview->>'revision'=promotion->>'commitSha'))
+        AND ((promotion->>'replacementRuntimeAttemptId') IS NULL OR promotion->>'replacementRuntimeAttemptId'=${attemptID})
+      FOR UPDATE OF change,ticket`;
     if (!scope)
       throw new CommandError(
         "conflict",
@@ -96,8 +92,7 @@ export async function substrateIsolatedAuthorityIn(
     SELECT project.staging_preview->>'revision' AS revision,project.repository_url AS repository,project.actor_template_path AS "actorTemplatePath",
       NULL::text AS "runnerUUID",NULL::text AS "runnerToken",NULL::text AS "jobHandle",NULL::text AS version
     FROM kabiro.project project
-    WHERE project.id=${projectID}
-      AND project.staging_preview IS NOT NULL
+    WHERE project.id=${projectID} AND project.staging_preview IS NOT NULL
       AND ((project.staging_preview->>'runtimeAttemptId') IS NULL
         OR (project.staging_preview->>'runtimeAttemptId')=${attemptID}
         OR EXISTS(SELECT 1 FROM kabiro.runtime_attempt predecessor

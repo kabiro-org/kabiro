@@ -39,6 +39,32 @@ import { substrateTemplateSHA256 } from "./substrate";
 import { substrateResources } from "./substrate-resources";
 import { renderSubstrateTemplate, substrateBootstrapCA } from "./substrate-template";
 
+export type SubstrateDatabase = ReturnType<typeof createDatabase>;
+type SubstrateSQL = SubstrateDatabase["client"] | DatabaseTransaction;
+type ProjectStartupConfiguration = {
+  systemContract: SystemContract | null;
+  actorTemplate: { path: string; content: string; sha256: string } | null;
+};
+export type FrozenProjectTemplate = NonNullable<ProjectStartupConfiguration["actorTemplate"]>;
+export type ProjectConfigurationReader = (
+  repository: string,
+  revision: string,
+  actorTemplatePath: string,
+) => Promise<ProjectStartupConfiguration>;
+
+export type SubstrateAssignmentChannel = {
+  name: string;
+  kind: string;
+  target: string;
+  healthPath?: string | undefined;
+};
+export type SubstrateAssignmentProcess = {
+  name: string;
+  label?: string | undefined;
+  command: readonly string[];
+  env?: Record<string, string | undefined> | undefined;
+};
+
 export function runtimePublicKabiroOrigin(value: string | undefined) {
   if (value === undefined) return null;
   const parsed = new URL(value);
@@ -46,6 +72,20 @@ export function runtimePublicKabiroOrigin(value: string | undefined) {
     throw new Error("Runtime App publication requires an exact HTTP(S) Kabiro origin");
   return value;
 }
+
+export const declaredAppName = (id: string, primaryApp: string | undefined) =>
+  id === primaryApp ? "app" : `app-${id}`;
+
+export const substrateAtespaceName = (attemptID: string, sharedAtespace?: string) =>
+  sharedAtespace ?? `fa-${attemptID.replaceAll("-", "")}`;
+
+export const buildAppChannels = (contract: SystemContract) =>
+  contract.apps.map((app) => ({
+    name: declaredAppName(app.id, contract.primaryApp),
+    kind: "app" as const,
+    target: `http://127.0.0.1:${app.port}`,
+    healthPath: app.healthPath,
+  }));
 
 export function runtimeAppOrigins(
   publicKabiroOrigin: string | null,
@@ -57,11 +97,7 @@ export function runtimeAppOrigins(
   return Object.fromEntries(
     contract.apps.map((app) => [
       String(app.port),
-      appRuntimeOrigin(
-        publicKabiroOrigin,
-        attemptID,
-        app.id === contract.primaryApp ? "app" : `app-${app.id}`,
-      ),
+      appRuntimeOrigin(publicKabiroOrigin, attemptID, declaredAppName(app.id, contract.primaryApp)),
     ]),
   );
 }
@@ -77,27 +113,32 @@ const installationConfiguration = z.strictObject({
   provisioner: substrateConnection,
   editorPrincipal: z.string().regex(/^user:system:serviceaccount:[a-z0-9-]+:[a-z0-9-]+$/),
   connectorURL: z.url().refine((value) => {
-    const url = new URL(value);
+    const u = new URL(value);
     return (
-      url.protocol === "wss:" &&
-      url.hostname !== "localhost" &&
-      !url.hostname.endsWith(".localhost") &&
-      !url.username &&
-      !url.password &&
-      !url.search &&
-      !url.hash &&
-      url.pathname === "/internal/runtime-connect"
+      u.protocol === "wss:" &&
+      u.hostname !== "localhost" &&
+      !u.hostname.endsWith(".localhost") &&
+      !u.username &&
+      !u.password &&
+      !u.search &&
+      !u.hash &&
+      u.pathname === "/internal/runtime-connect"
     );
   }),
+  publicOrigin: z
+    .url()
+    .refine((v) => {
+      const u = new URL(v);
+      return ["http:", "https:"].includes(u.protocol) && u.origin === v;
+    })
+    .optional(),
   kabiroCAFile: z.string().startsWith("/").optional(),
   workloadImage: z.string().regex(/^[a-zA-Z0-9.:/_-]+@sha256:[a-f0-9]{64}$/),
   resources: substrateResources.optional(),
   browserResources: substrateResources.optional(),
   profile: z.string().min(1).max(63),
   runtime: nativeRuntime,
-  workerSelector: z
-    .record(z.string(), z.string())
-    .refine((labels) => Object.keys(labels).length > 0),
+  workerSelector: z.record(z.string(), z.string()).refine((l) => Object.keys(l).length > 0),
   egressHosts: z.array(z.string().regex(/^[a-z0-9.-]+$/)),
   openRegistryEgress: z.boolean().optional(),
 });
@@ -110,14 +151,11 @@ export function substrateInstallationConfiguration(
   input: unknown,
 ): SubstrateInstallationConfiguration {
   const parsed = installationConfiguration.parse(input);
-  // Freeze current defaults before creating a new owner. Persisted configuration
-  // without resources keeps its original implicit limits during continuation.
   return { ...parsed, resources: parsed.resources ?? { cpuMilli: 1500, memoryMiB: 3072 } };
 }
 
-export function substrateWorkspaceConfiguration(input: unknown) {
-  return workspaceConfiguration.parse(input);
-}
+export const substrateWorkspaceConfiguration = (input: unknown) =>
+  workspaceConfiguration.parse(input);
 
 export function retainedSubstrateConfiguration(
   desired: SubstrateWorkspaceConfiguration,
@@ -125,29 +163,21 @@ export function retainedSubstrateConfiguration(
   options: { allowRevokedEgress?: boolean } = {},
 ) {
   const retained = workspaceConfiguration.parse(value);
-  // Allow installation-level upgrades of workloadImage, profile, runtime, and
-  // workerSelector without bricking retained Workspaces, while keeping security
-  // boundaries (project, database, cluster endpoint, egress) immutable.
-  const selected = {
+  // Preserve retained workloadImage, publicOrigin, profile, runtime, workerSelector,
+  // resources, browserResources, and atespace so installation upgrades never brick
+  // recovery of already-running Actors, while enforcing security boundaries.
+  const selected: SubstrateWorkspaceConfiguration = {
     ...desired,
     workloadImage: retained.workloadImage,
     profile: retained.profile,
     runtime: retained.runtime,
     workerSelector: retained.workerSelector,
   };
-  // An operator may admit another download host for fresh generations. Keep
-  // this owner's exact original policy; never add hosts to a retained Actor.
-  // Observation/teardown paths pass allowRevokedEgress so removing an egress host
-  // never bricks stop(), pause(), get(), or recover(); active start/resume paths
-  // keep strict revocation enforcement.
   if (
     options.allowRevokedEgress ||
     retained.egressHosts.every((host) => desired.egressHosts.includes(host))
   )
     selected.egressHosts = retained.egressHosts;
-  // An operator may broaden openRegistryEgress (false/undefined -> true) for fresh
-  // generations without bricking retained Actors, but revoking it (true -> false/undefined)
-  // must invalidate continuation so the retained Actor cannot keep broader egress.
   if (
     options.allowRevokedEgress ||
     retained.openRegistryEgress !== true ||
@@ -157,12 +187,10 @@ export function retainedSubstrateConfiguration(
       selected.openRegistryEgress = retained.openRegistryEgress;
     else delete selected.openRegistryEgress;
   }
-  if (retained.resources) selected.resources = retained.resources;
-  else delete selected.resources;
-  if (retained.browserResources) selected.browserResources = retained.browserResources;
-  else delete selected.browserResources;
-  if (retained.atespace) selected.atespace = retained.atespace;
-  else delete selected.atespace;
+  for (const key of ["resources", "browserResources", "atespace", "publicOrigin"] as const) {
+    if (retained[key] !== undefined) (selected as Record<string, unknown>)[key] = retained[key];
+    else delete selected[key];
+  }
   if (!isDeepStrictEqual(retained, selected))
     throw new Error("Native provisioning configuration differs from immutable intent");
   return retained;
@@ -185,40 +213,28 @@ export function applyProjectExecutionPolicy(
         : computeTierResources(policy.computeTier, "workspace");
     resources = tierBase;
     if (options.oomStepFrom) {
-      const tierCeiling = tierOomCeiling(policy.computeTier);
-      const ceiling = {
-        cpuMilli:
-          policy.cpuMilli !== null
-            ? Math.min(tierCeiling.cpuMilli, policy.cpuMilli)
-            : tierCeiling.cpuMilli,
+      const tc = tierOomCeiling(policy.computeTier);
+      const stepped = nextOomStepUp(options.oomStepFrom, {
+        cpuMilli: policy.cpuMilli !== null ? Math.min(tc.cpuMilli, policy.cpuMilli) : tc.cpuMilli,
         memoryMiB:
-          policy.memoryMiB !== null
-            ? Math.min(tierCeiling.memoryMiB, policy.memoryMiB)
-            : tierCeiling.memoryMiB,
-      };
-      const stepped = nextOomStepUp(options.oomStepFrom, ceiling);
-      if (stepped && stepped.memoryMiB > tierBase.memoryMiB) {
+          policy.memoryMiB !== null ? Math.min(tc.memoryMiB, policy.memoryMiB) : tc.memoryMiB,
+      });
+      if (stepped && stepped.memoryMiB > tierBase.memoryMiB)
         resources = {
           cpuMilli: Math.max(tierBase.cpuMilli, stepped.cpuMilli),
           memoryMiB: stepped.memoryMiB,
         };
-      }
     }
   }
-  return {
-    ...base,
-    egressHosts,
-    ...(resources ? { resources } : {}),
-  };
+  return { ...base, egressHosts, ...(resources ? { resources } : {}) };
 }
 
 export async function previousCrashedOomResources(
-  sql: ProvisionSQL,
+  sql: SubstrateSQL,
   ownerID: string,
   kind: "workspace" | "staging" | "publication" | "verification",
 ): Promise<ComputeSize | null> {
-  const db = drizzleTransaction(sql);
-  const [row] = await db
+  const [row] = await drizzleTransaction(sql)
     .select({
       failure: runtimeAttempt.failure,
       observation: runtimeAttempt.observation,
@@ -239,19 +255,33 @@ export async function previousCrashedOomResources(
     .limit(1);
   if (!row?.resources?.memoryMiB || !row.resources.cpuMilli) return null;
   const obsText = row.observation ? JSON.stringify(row.observation) : "";
-  const crashed = OOM_CRASH_PATTERN.test(row.failure ?? "") || OOM_CRASH_PATTERN.test(obsText);
-  return crashed
+  return OOM_CRASH_PATTERN.test(row.failure ?? "") || OOM_CRASH_PATTERN.test(obsText)
     ? { cpuMilli: Number(row.resources.cpuMilli), memoryMiB: Number(row.resources.memoryMiB) }
     : null;
 }
 
 export async function resolveProjectSubstrateConfig(
-  sql: ProvisionSQL,
+  sql: SubstrateSQL,
   base: SubstrateWorkspaceConfiguration,
   options: { applyTier?: boolean; oomStepFrom?: ComputeSize | null } = {},
-): Promise<SubstrateWorkspaceConfiguration> {
+) {
   const projectPolicy = await policyIn(sql, base.projectID);
   return applyProjectExecutionPolicy(base, projectPolicy.effective, options);
+}
+
+function verifyProjectTemplateDigest(
+  template: FrozenProjectTemplate,
+  expectedPath: string,
+  commandErrors: boolean,
+) {
+  if (
+    template.path !== expectedPath ||
+    createHash("sha256").update(template.content).digest("hex") !== template.sha256
+  ) {
+    throw commandErrors
+      ? new CommandError("unavailable", "Project ActorTemplate version is unconfirmed")
+      : new Error("Project ActorTemplate version is unconfirmed");
+  }
 }
 
 export async function loadValidatedStartupConfiguration(options: {
@@ -276,11 +306,7 @@ export async function loadValidatedStartupConfiguration(options: {
   const { systemContract, actorTemplate: projectTemplate } = startup;
   if (!projectTemplate)
     throw new CommandError("invalid", `Saved ${actorTemplatePath} is required for Workspace Start`);
-  if (
-    projectTemplate.path !== actorTemplatePath ||
-    createHash("sha256").update(projectTemplate.content).digest("hex") !== projectTemplate.sha256
-  )
-    throw new CommandError("unavailable", "Project ActorTemplate version is unconfirmed");
+  verifyProjectTemplateDigest(projectTemplate, actorTemplatePath, true);
   try {
     return {
       systemContract,
@@ -294,26 +320,50 @@ export async function loadValidatedStartupConfiguration(options: {
   }
 }
 
+export async function nativeProjectConfiguration(
+  retained: FrozenProjectTemplate | undefined,
+  read: ProjectConfigurationReader | undefined,
+  repository: string,
+  revision: string,
+  path: string,
+) {
+  if (!retained && !read)
+    throw new Error("Native execution requires the normal exact-revision Project reader");
+  const frozen = retained ?? (await read?.(repository, revision, path))?.actorTemplate;
+  if (!frozen) throw new Error(`Saved ${path} is required for native execution`);
+  verifyProjectTemplateDigest(frozen, path, false);
+  return { frozen, template: parseSubstrateProjectTemplate(frozen.content) };
+}
+
 export function applyActorEdgeConfiguration(
   raw: Record<string, unknown>,
-  environment: Record<string, string | undefined> = process.env,
+  env: Record<string, string | undefined> = process.env,
 ): Record<string, unknown> {
-  const actorConnectorURL = environment["KABIRO_ACTOR_CONNECTOR_URL"];
-  const actorForgeURL = environment["KABIRO_FORGEJO_ACTOR_URL"];
-  const actorCAFile = environment["KABIRO_ACTOR_CA_FILE"];
-  if (!actorConnectorURL && !actorForgeURL && !actorCAFile) return raw;
-  const existingEgress = Array.isArray(raw["egressHosts"])
-    ? raw["egressHosts"].filter((entry): entry is string => typeof entry === "string")
+  const conn = env["KABIRO_ACTOR_CONNECTOR_URL"];
+  const forge = env["KABIRO_FORGEJO_ACTOR_URL"];
+  const ca = env["KABIRO_ACTOR_CA_FILE"];
+  if (!conn && !forge && !ca) return raw;
+  const existing = Array.isArray(raw["egressHosts"])
+    ? raw["egressHosts"].filter((e): e is string => typeof e === "string")
     : [];
-  const addedHosts = [
-    ...(actorConnectorURL ? [new URL(actorConnectorURL).hostname] : []),
-    ...(actorForgeURL ? [new URL(actorForgeURL).hostname] : []),
+  const egressHosts = [
+    ...new Set([
+      ...existing,
+      ...(conn ? [new URL(conn).hostname] : []),
+      ...(forge ? [new URL(forge).hostname] : []),
+    ]),
   ];
-  const egressHosts = [...new Set([...existingEgress, ...addedHosts])];
+  const publicOrigin =
+    typeof raw["publicOrigin"] === "string"
+      ? raw["publicOrigin"]
+      : conn && env["KABIRO_BASE_URL"]
+        ? new URL(env["KABIRO_BASE_URL"]).origin
+        : undefined;
   return {
     ...raw,
-    ...(actorConnectorURL ? { connectorURL: actorConnectorURL } : {}),
-    ...(actorCAFile ? { kabiroCAFile: actorCAFile } : {}),
+    ...(conn ? { connectorURL: conn } : {}),
+    ...(publicOrigin ? { publicOrigin } : {}),
+    ...(ca ? { kabiroCAFile: ca } : {}),
     egressHosts,
   };
 }
@@ -321,10 +371,9 @@ export function applyActorEdgeConfiguration(
 export function configuredSubstrateInstallation() {
   const file = process.env["KABIRO_SUBSTRATE_WORKSPACES_CONFIGURATION"];
   if (!file) return undefined;
-  const raw = JSON.parse(readFileSync(file, "utf8")) as Record<string, unknown>;
   return substrateInstallationConfiguration({
     openRegistryEgress: true,
-    ...applyActorEdgeConfiguration(raw),
+    ...applyActorEdgeConfiguration(JSON.parse(readFileSync(file, "utf8"))),
   });
 }
 
@@ -332,7 +381,7 @@ export const boundNativeProvisioningResource = z.object({ metadata: nativeMetada
 type Resource = z.infer<typeof boundNativeProvisioningResource>;
 export const boundNativeProvisioningKinds = ["atespace", "policy", "template"] as const;
 type Kind = (typeof boundNativeProvisioningKinds)[number];
-type ProvisionSQL = ReturnType<typeof createDatabase>["client"] | DatabaseTransaction;
+
 export type BoundNativeProvisioningFacts = {
   atespace: Resource | null;
   policy: Resource | null;
@@ -348,30 +397,24 @@ export type BoundNativeProvisioningFacts = {
 export function readProvisionResources(
   resources: SubstrateProvisionResources | null | undefined,
 ): BoundNativeProvisioningFacts {
-  const entry = (kind: Kind) => resources?.[kind];
-  const timestamp = (kind: Kind) => {
-    const value = entry(kind)?.attemptedAt;
-    return typeof value === "string" ? new Date(value) : null;
-  };
-  const resourceValue = (kind: Kind) => {
-    const value = entry(kind)?.value;
-    return value ? (value as Resource) : null;
-  };
+  const ts = (k: Kind) =>
+    typeof resources?.[k]?.attemptedAt === "string" ? new Date(resources[k].attemptedAt) : null;
+  const val = (k: Kind) => (resources?.[k]?.value ? (resources[k].value as Resource) : null);
   return {
-    atespace: resourceValue("atespace"),
-    policy: resourceValue("policy"),
-    template: resourceValue("template"),
-    atespaceAttemptedAt: timestamp("atespace"),
-    policyAttemptedAt: timestamp("policy"),
-    templateAttemptedAt: timestamp("template"),
-    atespaceRejected: entry("atespace")?.rejected === true,
-    policyRejected: entry("policy")?.rejected === true,
-    templateRejected: entry("template")?.rejected === true,
+    atespace: val("atespace"),
+    policy: val("policy"),
+    template: val("template"),
+    atespaceAttemptedAt: ts("atespace"),
+    policyAttemptedAt: ts("policy"),
+    templateAttemptedAt: ts("template"),
+    atespaceRejected: resources?.atespace?.rejected === true,
+    policyRejected: resources?.policy?.rejected === true,
+    templateRejected: resources?.template?.rejected === true,
   };
 }
 
 function patchProvisionResourceIn(
-  sql: ProvisionSQL,
+  sql: SubstrateSQL,
   where: SQL | undefined,
   kind: Kind,
   patch: SQL,
@@ -384,35 +427,6 @@ function patchProvisionResourceIn(
     .where(where);
 }
 
-function dispatchProvisionResourceIn(sql: ProvisionSQL, where: SQL | undefined, kind: Kind) {
-  return patchProvisionResourceIn(
-    sql,
-    where,
-    kind,
-    query`jsonb_build_object('attemptedAt', to_jsonb(now()))`,
-  );
-}
-
-function rejectProvisionResourceIn(sql: ProvisionSQL, where: SQL | undefined, kind: Kind) {
-  return patchProvisionResourceIn(sql, where, kind, query`'{"rejected":true}'::jsonb`);
-}
-
-function rememberProvisionResourceIn(
-  sql: ProvisionSQL,
-  where: SQL | undefined,
-  kind: Kind,
-  value: Resource,
-) {
-  return patchProvisionResourceIn(
-    sql,
-    where,
-    kind,
-    query`jsonb_build_object('value', ${JSON.stringify(value)}::text::jsonb)`,
-  );
-}
-
-// Requests and identity checks for these three concrete native resources only.
-// The caller retains authorization, locks, durable intent and dispatch/outcome writes.
 export function boundNativeProvisioningChecks(
   label: "Workspace" | "Verification" | "isolated",
   atespace: string,
@@ -422,7 +436,7 @@ export function boundNativeProvisioningChecks(
   sharedAtespace = false,
 ) {
   const bindings = [{ role: "editor", members: [editorPrincipal] }];
-  const declarations = {
+  const decl = {
     atespace: {
       name: atespace,
       getMethod: "GetAtespace",
@@ -448,13 +462,13 @@ export function boundNativeProvisioningChecks(
       createRequest: { actorTemplate: template },
     },
   };
-  return (kind: (typeof boundNativeProvisioningKinds)[number]) => ({
-    ...declarations[kind],
+  return (kind: Kind) => ({
+    ...decl[kind],
     requireOriginal(value: Resource, original: Resource | null, attempted: Date | null) {
       const preExistingShared = sharedAtespace && kind !== "template";
       if (
         !attempted ||
-        value.metadata.name !== declarations[kind].name ||
+        value.metadata.name !== decl[kind].name ||
         value.metadata.atespace !== (kind === "template" ? atespace : undefined) ||
         (!preExistingShared &&
           Date.parse(value.metadata.createTime) < attempted.getTime() - 30_000) ||
@@ -471,104 +485,6 @@ export function boundNativeProvisioningChecks(
   });
 }
 
-type ProvisionBoundInput<T extends BoundNativeProvisioningFacts> = {
-  label: string;
-  checks: ReturnType<typeof boundNativeProvisioningChecks>;
-  editor: SubstrateCall;
-  owner: SubstrateCall;
-  sharedAtespace?: boolean;
-  read(): Promise<T>;
-  authorize(): Promise<unknown>;
-  dispatch(kind: Kind): Promise<unknown>;
-  reject(kind: Kind): Promise<unknown>;
-  remember(kind: Kind, value: Resource): Promise<unknown>;
-};
-
-async function provisionSharedAtespaceResource<T extends BoundNativeProvisioningFacts>(
-  input: ProvisionBoundInput<T>,
-  kind: Kind,
-  check: ReturnType<ReturnType<typeof boundNativeProvisioningChecks>>,
-  currentRow: T,
-): Promise<T> {
-  let row = currentRow;
-  // Shared installation Atespace and its Editor policy are bootstrapped once at pod startup.
-  if (!row[`${kind}AttemptedAt`]) {
-    await input.authorize();
-    await input.dispatch(kind);
-    row = await input.read();
-  }
-  const actual = boundNativeProvisioningResource.parse(
-    await input.editor(check.getMethod, check.getRequest),
-  );
-  check.requireOriginal(actual, row[kind], row[`${kind}AttemptedAt`]);
-  if (!row[kind]) {
-    await input.remember(kind, actual);
-    row = await input.read();
-  }
-  return row;
-}
-
-async function provisionOwnedBoundResource<T extends BoundNativeProvisioningFacts>(
-  input: ProvisionBoundInput<T>,
-  kind: Kind,
-  check: ReturnType<ReturnType<typeof boundNativeProvisioningChecks>>,
-  currentRow: T,
-): Promise<T> {
-  let row = currentRow;
-  const call = kind === "template" ? input.editor : input.owner;
-  const rememberValue = (value: Resource) =>
-    kind === "template" ? { metadata: value.metadata } : value;
-  if (!row[`${kind}AttemptedAt`]) {
-    if (await absentBoundNativeResource(call, check.getMethod, check.getRequest))
-      throw new Error(`Preexisting native ${input.label} resource was not adopted`);
-    await input.authorize();
-    await input.dispatch(kind);
-    row = await input.read();
-    try {
-      const created = boundNativeProvisioningResource.parse(
-        await call(check.createMethod, check.createRequest),
-      );
-      check.requireOriginal(created, row[kind], row[`${kind}AttemptedAt`]);
-      await input.remember(kind, rememberValue(created));
-    } catch (error) {
-      if (boundNativeCreateRejected(error)) await input.reject(kind);
-      throw error;
-    }
-    row = await input.read();
-  }
-  // Once the grant is confirmed, even Atespace observations use the Editor.
-  const observer = kind === "template" || row.policy ? input.editor : input.owner;
-  const actual = boundNativeProvisioningResource.parse(
-    await observer(check.getMethod, check.getRequest),
-  );
-  check.requireOriginal(actual, row[kind], row[`${kind}AttemptedAt`]);
-  if (!row[kind]) {
-    await input.remember(kind, rememberValue(actual));
-    row = await input.read();
-  }
-  return row;
-}
-
-// The purpose owner holds its existing lock and supplies its durable writes and
-// live authority. Only the mechanical sequence for these three resources is shared.
-export async function provisionBoundNativeResources<T extends BoundNativeProvisioningFacts>(
-  input: ProvisionBoundInput<T>,
-): Promise<T> {
-  let row = await input.read();
-  for (const kind of boundNativeProvisioningKinds) {
-    if (row[`${kind}Rejected`])
-      throw new Error(
-        `Native ${input.label} Create was rejected; foreign resources are never adopted`,
-      );
-    const check = input.checks(kind);
-    row =
-      input.sharedAtespace && kind !== "template"
-        ? await provisionSharedAtespaceResource(input, kind, check, row)
-        : await provisionOwnedBoundResource(input, kind, check, row);
-  }
-  return row;
-}
-
 export async function absentBoundNativeResource(
   call: SubstrateCall,
   method: string,
@@ -582,59 +498,76 @@ export async function absentBoundNativeResource(
   }
 }
 
-export function boundNativeCreateRejected(error: unknown) {
-  // Only permanent conflict/validation failures mark a create as rejected; transient
-  // auth/token rotation errors (Unauthenticated/PermissionDenied) remain retryable.
-  return (
-    error instanceof SubstrateRPCError && ["AlreadyExists", "InvalidArgument"].includes(error.code)
-  );
-}
+export const boundNativeCreateRejected = (error: unknown) =>
+  error instanceof SubstrateRPCError && ["AlreadyExists", "InvalidArgument"].includes(error.code);
 
-export type SubstrateDatabase = ReturnType<typeof createDatabase>;
-export type SubstrateSQL = SubstrateDatabase["client"] | DatabaseTransaction;
-type ProjectStartupConfiguration = {
-  systemContract: SystemContract | null;
-  actorTemplate: { path: string; content: string; sha256: string } | null;
+type ProvisionBoundInput<T extends BoundNativeProvisioningFacts> = {
+  label: string;
+  checks: ReturnType<typeof boundNativeProvisioningChecks>;
+  editor: SubstrateCall;
+  owner: SubstrateCall;
+  sharedAtespace?: boolean;
+  read(): Promise<T>;
+  authorize(): Promise<unknown>;
+  dispatch(kind: Kind): Promise<unknown>;
+  reject(kind: Kind): Promise<unknown>;
+  remember(kind: Kind, value: Resource): Promise<unknown>;
 };
-export type FrozenProjectTemplate = NonNullable<ProjectStartupConfiguration["actorTemplate"]>;
-export type ProjectConfigurationReader = (
-  repository: string,
-  revision: string,
-  actorTemplatePath: string,
-) => Promise<ProjectStartupConfiguration>;
 
-export const substrateAtespaceName = (attemptID: string, sharedAtespace?: string) =>
-  sharedAtespace ?? `fa-${attemptID.replaceAll("-", "")}`;
-
-export const declaredAppName = (id: string, primaryApp: string | undefined) =>
-  id === primaryApp ? "app" : `app-${id}`;
-
-export function buildAppChannels(contract: SystemContract) {
-  return contract.apps.map((app) => ({
-    name: declaredAppName(app.id, contract.primaryApp),
-    kind: "app" as const,
-    target: `http://127.0.0.1:${app.port}`,
-    healthPath: app.healthPath,
-  }));
+async function provisionOneBoundResource<T extends BoundNativeProvisioningFacts>(
+  input: ProvisionBoundInput<T>,
+  kind: Kind,
+  initial: T,
+): Promise<T> {
+  let row = initial;
+  const check = input.checks(kind);
+  const isShared = Boolean(input.sharedAtespace && kind !== "template");
+  const rememberVal = (v: Resource) => (kind === "template" ? { metadata: v.metadata } : v);
+  if (!row[`${kind}AttemptedAt`]) {
+    const creator = kind === "template" ? input.editor : input.owner;
+    if (!isShared && (await absentBoundNativeResource(creator, check.getMethod, check.getRequest)))
+      throw new Error(`Preexisting native ${input.label} resource was not adopted`);
+    await input.authorize();
+    await input.dispatch(kind);
+    row = await input.read();
+    if (!isShared) {
+      try {
+        const created = boundNativeProvisioningResource.parse(
+          await creator(check.createMethod, check.createRequest),
+        );
+        check.requireOriginal(created, row[kind], row[`${kind}AttemptedAt`]);
+        await input.remember(kind, rememberVal(created));
+      } catch (error) {
+        if (boundNativeCreateRejected(error)) await input.reject(kind);
+        throw error;
+      }
+      row = await input.read();
+    }
+  }
+  const observer = isShared || kind === "template" || row.policy ? input.editor : input.owner;
+  const actual = boundNativeProvisioningResource.parse(
+    await observer(check.getMethod, check.getRequest),
+  );
+  check.requireOriginal(actual, row[kind], row[`${kind}AttemptedAt`]);
+  if (!row[kind]) {
+    await input.remember(kind, rememberVal(actual));
+    row = await input.read();
+  }
+  return row;
 }
 
-export async function nativeProjectConfiguration(
-  retained: FrozenProjectTemplate | undefined,
-  read: ProjectConfigurationReader | undefined,
-  repository: string,
-  revision: string,
-  path: string,
-) {
-  if (!retained && !read)
-    throw new Error("Native execution requires the normal exact-revision Project reader");
-  const frozen = retained ?? (await read?.(repository, revision, path))?.actorTemplate;
-  if (!frozen) throw new Error(`Saved ${path} is required for native execution`);
-  if (
-    frozen.path !== path ||
-    createHash("sha256").update(frozen.content).digest("hex") !== frozen.sha256
-  )
-    throw new Error("Project ActorTemplate version is unconfirmed");
-  return { frozen, template: parseSubstrateProjectTemplate(frozen.content) };
+export async function provisionBoundNativeResources<T extends BoundNativeProvisioningFacts>(
+  input: ProvisionBoundInput<T>,
+): Promise<T> {
+  let row = await input.read();
+  for (const kind of boundNativeProvisioningKinds) {
+    if (row[`${kind}Rejected`])
+      throw new Error(
+        `Native ${input.label} Create was rejected; foreign resources are never adopted`,
+      );
+    row = await provisionOneBoundResource(input, kind, row);
+  }
+  return row;
 }
 
 export async function assertCurrentSubstrateDatabase(
@@ -642,8 +575,8 @@ export async function assertCurrentSubstrateDatabase(
   expectedDatabase: string,
   errorMessage: string,
 ) {
-  const [currentDatabase] = await sql<{ name: string }[]>`SELECT current_database() AS name`;
-  if (currentDatabase?.name !== expectedDatabase) throw new Error(errorMessage);
+  const [cur] = await sql<{ name: string }[]>`SELECT current_database() AS name`;
+  if (cur?.name !== expectedDatabase) throw new Error(errorMessage);
 }
 
 export async function readProjectEnvironmentIn(
@@ -652,10 +585,7 @@ export async function readProjectEnvironmentIn(
   environmentName: "development" | "main-preview",
 ) {
   const [row] = await drizzleTransaction(sql)
-    .select({
-      version: projectEnvironment.version,
-      secretKey: projectEnvironment.secretKey,
-    })
+    .select({ version: projectEnvironment.version, secretKey: projectEnvironment.secretKey })
     .from(projectEnvironment)
     .where(
       and(
@@ -697,19 +627,6 @@ export function buildBoundSubstrateBase(
   };
 }
 
-export type SubstrateAssignmentChannel = {
-  name: string;
-  kind: string;
-  target: string;
-  healthPath?: string | undefined;
-};
-export type SubstrateAssignmentProcess = {
-  name: string;
-  label?: string | undefined;
-  command: readonly string[];
-  env?: Record<string, string | undefined> | undefined;
-};
-
 export function renderBoundSubstrateTemplate(options: {
   config: SubstrateWorkspaceConfiguration;
   secret: string;
@@ -725,68 +642,60 @@ export function renderBoundSubstrateTemplate(options: {
   sourceWorkspaceID: string;
   branch?: string;
   browserToolsImage?: string;
-  initialWriterEpoch?: number;
-  initialReadOnly?: boolean;
 }) {
   const atespace = substrateAtespaceName(options.attemptID, options.config.atespace);
   const templateName = options.config.atespace
     ? `runtime-${options.attemptID.replaceAll("-", "")}`
     : "runtime";
-  const kabiroOrigin = `https://${new URL(options.config.connectorURL).host}`;
   const repositoryURL = new URL(
     `/internal/runtime-source/${options.attemptID}/${runtimeSourceCapability(options.attemptID)}`,
-    kabiroOrigin,
+    `https://${new URL(options.config.connectorURL).host}`,
   ).href;
   const tokens = runtimeConnectorTokens(options.secret, options.attemptID, options.generation);
-  const bootstrap = {
-    entryTokens: Object.fromEntries(
-      options.nativeProject.containers.map(({ name }) => [
-        name,
-        runtimeProjectEntryToken(options.secret, options.attemptID, options.generation, name),
-      ]),
-    ),
-    projectTemplate: {
-      path: options.projectTemplate.path,
-      sha256: options.projectTemplate.sha256,
-    },
-    assignment: {
-      version: 1,
-      runtimeAttemptId: options.attemptID,
-      generation: options.generation,
-      workspaceFolder: "/var/lib/kabiro/source/project",
-      remoteWorkspaceFolder: "/workspace/project",
-      repositoryUrl: repositoryURL,
-      repositoryIdentity: options.config.projectID,
-      preserveWorkspace: true,
-      revision: options.revision,
-      actorTemplatePath: options.actorTemplatePath,
-      controlUrl: options.config.connectorURL,
-      connectorStateDir: "/var/lib/kabiro/control",
-      channels: options.channels,
-      processes: options.processes,
-      environmentVersion: options.environmentVersion,
-      ...(options.browserToolsImage ? { browserToolsImage: options.browserToolsImage } : {}),
-    },
-    source: {
-      workspaceId: options.sourceWorkspaceID,
-      projectId: options.config.projectID,
-      revision: options.revision,
-      ...(options.branch !== undefined ? { branch: options.branch } : {}),
-      repositoryUrl: repositoryURL,
-      originUrl: repositoryURL,
-    },
-    parentToken: tokens.parent,
-    childToken: tokens.child,
-    kabiroCA: substrateBootstrapCA(options.config.kabiroCAFile),
-    ...(options.initialWriterEpoch !== undefined
-      ? { initialWriterEpoch: options.initialWriterEpoch }
-      : {}),
-    ...(options.initialReadOnly !== undefined ? { initialReadOnly: options.initialReadOnly } : {}),
-  };
   return renderSubstrateTemplate(
     atespace,
     options.config,
-    bootstrap,
+    {
+      entryTokens: Object.fromEntries(
+        options.nativeProject.containers.map(({ name }) => [
+          name,
+          runtimeProjectEntryToken(options.secret, options.attemptID, options.generation, name),
+        ]),
+      ),
+      projectTemplate: {
+        path: options.projectTemplate.path,
+        sha256: options.projectTemplate.sha256,
+      },
+      assignment: {
+        version: 1,
+        runtimeAttemptId: options.attemptID,
+        generation: options.generation,
+        workspaceFolder: "/var/lib/kabiro/source/project",
+        remoteWorkspaceFolder: "/workspace/project",
+        repositoryUrl: repositoryURL,
+        repositoryIdentity: options.config.projectID,
+        preserveWorkspace: true,
+        revision: options.revision,
+        actorTemplatePath: options.actorTemplatePath,
+        controlUrl: options.config.connectorURL,
+        connectorStateDir: "/var/lib/kabiro/control",
+        channels: options.channels,
+        processes: options.processes,
+        environmentVersion: options.environmentVersion,
+        ...(options.browserToolsImage ? { browserToolsImage: options.browserToolsImage } : {}),
+      },
+      source: {
+        workspaceId: options.sourceWorkspaceID,
+        projectId: options.config.projectID,
+        revision: options.revision,
+        ...(options.branch !== undefined ? { branch: options.branch } : {}),
+        repositoryUrl: repositoryURL,
+        originUrl: repositoryURL,
+      },
+      parentToken: tokens.parent,
+      childToken: tokens.child,
+      kabiroCA: substrateBootstrapCA(options.config.kabiroCAFile),
+    },
     options.nativeProject,
     templateName,
   );
@@ -828,7 +737,7 @@ export async function provisionAndPrepareBoundResources<T extends BoundNativePro
     editorPrincipal: string;
     template: ReturnType<typeof renderSubstrateTemplate>;
     templateSHA256: string;
-    identity: Parameters<typeof dispatchProvisionResourceIn>[1];
+    identity: SQL | undefined;
     editor: SubstrateCall;
     owner: SubstrateCall;
     authorize(): Promise<unknown>;
@@ -853,9 +762,22 @@ export async function provisionAndPrepareBoundResources<T extends BoundNativePro
     ...(options.sharedAtespace ? { sharedAtespace: true } : {}),
     authorize: options.authorize,
     read: options.read,
-    dispatch: (kind) => dispatchProvisionResourceIn(sql, options.identity, kind),
-    reject: (kind) => rejectProvisionResourceIn(sql, options.identity, kind),
-    remember: (kind, value) => rememberProvisionResourceIn(sql, options.identity, kind, value),
+    dispatch: (k) =>
+      patchProvisionResourceIn(
+        sql,
+        options.identity,
+        k,
+        query`jsonb_build_object('attemptedAt', to_jsonb(now()))`,
+      ),
+    reject: (k) =>
+      patchProvisionResourceIn(sql, options.identity, k, query`'{"rejected":true}'::jsonb`),
+    remember: (k, v) =>
+      patchProvisionResourceIn(
+        sql,
+        options.identity,
+        k,
+        query`jsonb_build_object('value', ${JSON.stringify(v)}::text::jsonb)`,
+      ),
   });
   if (options.repository?.startsWith("file://") && options.attemptID && options.revision)
     await prepareRuntimeRepository(options.attemptID, options.repository, options.revision);

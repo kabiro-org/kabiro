@@ -1,6 +1,7 @@
 package sshgateway
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/ed25519"
@@ -238,5 +239,105 @@ func TestGatewayEndToEndPublicKeyAuthExecPTYForwardAndRevocation(t *testing.T) {
 	case <-waitDone:
 	case <-time.After(5 * time.Second):
 		t.Fatal("SSH client did not disconnect after backend revocation")
+	}
+}
+
+func readSSHBanner(conn net.Conn, timeout time.Duration) (string, error) {
+	_ = conn.SetReadDeadline(time.Now().Add(timeout))
+	line, err := bufio.NewReader(conn).ReadString('\n')
+	_ = conn.SetReadDeadline(time.Time{})
+	return line, err
+}
+
+func TestGatewayConcurrencyAndPerIPLimits(t *testing.T) {
+	if authRequestTimeout != 120*time.Second {
+		t.Fatalf("expected authRequestTimeout=120s, got %v", authRequestTimeout)
+	}
+	if sshHandshakeTimeout != 135*time.Second {
+		t.Fatalf("expected sshHandshakeTimeout=135s, got %v", sshHandshakeTimeout)
+	}
+	if maxConcurrentHandshakes != 64 || maxActiveConnections != 256 || maxConnectionsPerIP != 16 {
+		t.Fatalf("unexpected default gateway limits: handshakes=%d active=%d perIP=%d",
+			maxConcurrentHandshakes, maxActiveConnections, maxConnectionsPerIP)
+	}
+
+	cases := []struct {
+		name           string
+		maxHandshakes  int
+		maxActive      int
+		maxPerIP       int
+	}{
+		{name: "per-IP cap", maxHandshakes: 10, maxActive: 10, maxPerIP: 2},
+		{name: "handshake semaphore cap", maxHandshakes: 2, maxActive: 10, maxPerIP: 10},
+		{name: "total active connections cap", maxHandshakes: 10, maxActive: 2, maxPerIP: 10},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+
+			gw, err := New(Config{
+				ListenAddr:              "127.0.0.1:0",
+				AuthorizeURL:            "http://127.0.0.1:1/authorize",
+				Secret:                  "limit-test-secret",
+				HostKeySeed:             []byte("limit-test-seed"),
+				MaxConcurrentHandshakes: tc.maxHandshakes,
+				MaxActiveConnections:    tc.maxActive,
+				MaxConnectionsPerIP:     tc.maxPerIP,
+			})
+			must(t, err)
+			addr, err := gw.Start(ctx)
+			must(t, err)
+			defer gw.Close()
+
+			held := make([]net.Conn, 0, 2)
+			defer func() {
+				for _, c := range held {
+					_ = c.Close()
+				}
+			}()
+
+			for i := 0; i < 2; i++ {
+				c, err := net.DialTimeout("tcp", addr.String(), 2*time.Second)
+				must(t, err)
+				held = append(held, c)
+				banner, err := readSSHBanner(c, 2*time.Second)
+				must(t, err)
+				if !strings.HasPrefix(banner, "SSH-2.0-KabiroGateway") {
+					t.Fatalf("connection %d expected gateway banner, got %q", i, banner)
+				}
+			}
+
+			excess, err := net.DialTimeout("tcp", addr.String(), 2*time.Second)
+			must(t, err)
+			banner, readErr := readSSHBanner(excess, 2*time.Second)
+			_ = excess.Close()
+			if readErr == nil || strings.HasPrefix(banner, "SSH-2.0-KabiroGateway") {
+				t.Fatalf("expected 3rd connection to be rejected by %s, got banner=%q err=%v", tc.name, banner, readErr)
+			}
+
+			_ = held[0].Close()
+			held = held[1:]
+			deadline := time.Now().Add(2 * time.Second)
+			for time.Now().Before(deadline) {
+				gw.mu.Lock()
+				active := len(gw.conns)
+				gw.mu.Unlock()
+				if active < 2 {
+					break
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+
+			replacement, err := net.DialTimeout("tcp", addr.String(), 2*time.Second)
+			must(t, err)
+			defer replacement.Close()
+			banner, err = readSSHBanner(replacement, 2*time.Second)
+			must(t, err)
+			if !strings.HasPrefix(banner, "SSH-2.0-KabiroGateway") {
+				t.Fatalf("expected replacement connection after slot release to receive banner, got %q", banner)
+			}
+		})
 	}
 }

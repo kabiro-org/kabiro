@@ -135,10 +135,6 @@ function agentStatusLabel(state: AgentView["state"]): string {
 export function buildAgentStatus(view: AgentView) {
   if (view.stopPending) return t("desktop.agentStatusStopUnconfirmed");
   if (view.state === "stopped") return t("desktop.agentStatusStopped");
-  if (view.commitOperation)
-    return view.commitOperation.lastError
-      ? t("desktop.agentStatusCommitUnconfirmed")
-      : t("desktop.agentStatusSavingCommit");
   if (view.state === "working" && !view.runtimeConnected)
     return t("desktop.agentStatusReconnecting");
   if (view.turn?.purpose === "review") {
@@ -160,10 +156,6 @@ export function buildAgentHint(view: AgentView) {
     if (view.state === "failed" && view.turn.state !== "uncertain")
       return t("desktop.agentHintReviewFailed");
   }
-  if (view.commitOperation)
-    return view.commitOperation.lastError
-      ? t("desktop.agentHintCommitUnconfirmed")
-      : t("desktop.agentHintSavingCommit");
   if (view.state === "working")
     return view.runtimeConnected
       ? t("desktop.agentHintWorking")
@@ -182,8 +174,7 @@ export function buildAgentNeedsStart(view: AgentView) {
     view.state === "failed" &&
     view.turn?.state === "failed" &&
     view.sessionAvailable &&
-    !view.stopPending &&
-    !view.commitOperation;
+    !view.stopPending;
   return (
     view.state === "idle" ||
     (view.state === "failed" && !retainedFailure) ||
@@ -193,7 +184,6 @@ export function buildAgentNeedsStart(view: AgentView) {
 
 export function buildAgentEmptyMessage(view: AgentView) {
   if (view.stopPending) return t("desktop.agentEmptyStopPending");
-  if (view.commitOperation) return t("desktop.agentEmptyCommit");
   if (view.turn?.purpose === "review") return t("desktop.agentEmptyReview");
   switch (view.state) {
     case "idle":

@@ -19,7 +19,6 @@ import { SearchInWorkspaceServer } from "@theia/search-in-workspace/lib/common/s
 import { WorkspaceService } from "@theia/workspace/lib/browser/workspace-service";
 import { KabiroActivityNavigation } from "./kabiro-activity-navigation";
 import { KabiroChromeContribution } from "./kabiro-chrome";
-import { KabiroCollaboration } from "./kabiro-collaboration";
 import { KabiroComputeStatusContribution } from "./kabiro-compute-status";
 import { KabiroLanguageGrammars } from "./kabiro-language-grammars";
 import { KabiroLanguageTools } from "./kabiro-language-tools";
@@ -120,8 +119,6 @@ export default new ContainerModule((bind, _unbind, _isBound, rebind) => {
     },
   }));
   bind(KabiroWriterContribution).toSelf().inSingletonScope();
-  bind(KabiroCollaboration).toSelf().inSingletonScope();
-  bind(FrontendApplicationContribution).toService(KabiroCollaboration);
   bind(FrontendApplicationContribution).toService(KabiroWriterContribution);
 
   bind(KabiroLanguageTools).toSelf().inSingletonScope();

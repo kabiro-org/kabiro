@@ -6,8 +6,8 @@ BEGIN
   IF TG_OP = 'UPDATE' AND (NEW.id <> OLD.id OR NEW.project_id <> OLD.project_id) THEN
     RAISE EXCEPTION '% identity and Project are immutable', TG_ARGV[0] USING ERRCODE = '23514';
   END IF;
-  PERFORM id FROM kabiro.project WHERE id = NEW.project_id FOR UPDATE;
   IF NEW.parent_id IS NOT NULL THEN
+    PERFORM pg_advisory_xact_lock(hashtextextended('tree-hierarchy:' || TG_TABLE_NAME || ':' || NEW.project_id::text, 0));
     -- During a multi-row INSERT the closing Epic might not exist yet.
     EXECUTE format($q$
       SELECT EXISTS (

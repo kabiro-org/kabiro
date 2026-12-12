@@ -3,7 +3,6 @@ import { substrateKabiroURL } from "#domain/runtime";
 import { closePersistentSubstrateBridges } from "#runtime-kubernetes/substrate-control";
 import { pruneMastraStorage, shutdownMastraRuntime } from "../../agents/mastra/api";
 import { drainNativeOperations } from "../../coding/runtime/native-lock";
-import { pruneCompletedOperations } from "../installation/retention";
 import { sweepOrphanedBlobs } from "../storage/blob-gc";
 import type { KabiroApplication } from "./application";
 import { logFailure } from "./failure-log";
@@ -16,12 +15,10 @@ type LifecycleServices = Pick<
   | "buildBrowserController"
   | "developerIDEEdge"
   | "deliveryController"
-  | "environmentController"
   | "environmentSecrets"
   | "idleCompute"
   | "knowledgeController"
   | "learningWorker"
-  | "mcpConnections"
   | "monitoringWorker"
   | "observeRecoveredRuntimes"
   | "projectAgentController"
@@ -35,7 +32,6 @@ type LifecycleServices = Pick<
   | "accessRevocation"
   | "workspaceCommands"
   | "workspaceFiles"
-  | "workspaceCollaboration"
   | "workspaceSubmission"
 > &
   Partial<
@@ -61,12 +57,10 @@ export function startKabiroLifecycle(
     buildBrowserController,
     developerIDEEdge,
     deliveryController,
-    environmentController,
     environmentSecrets,
     idleCompute,
     knowledgeController,
     learningWorker,
-    mcpConnections,
     monitoringWorker,
     observeRecoveredRuntimes,
     projectAgentController,
@@ -134,11 +128,6 @@ export function startKabiroLifecycle(
         run: () => projectSetup.recover(),
         everyMs: 15_000,
       },
-      {
-        failure: "Shared submission observation is unavailable",
-        run: () => application.workspaceSubmission.recover(),
-        everyMs: 15_000,
-      },
     ],
     true,
   );
@@ -153,10 +142,6 @@ export function startKabiroLifecycle(
       {
         failure: "Project preparation recovery is unavailable",
         run: async () => application.setupReadiness.recover?.(),
-      },
-      {
-        failure: "MCP credential recovery is unavailable",
-        run: () => mcpConnections.recover(),
       },
       {
         failure: "Runtime access refresh failed",
@@ -209,20 +194,8 @@ export function startKabiroLifecycle(
         everyMs: 60 * 60_000,
       },
       {
-        failure: "Environment save recovery failed",
-        run: () => environmentController.recover(),
-        everyMs: 60 * 60_000,
-      },
-      {
         failure: "Mastra storage retention failed",
         run: () => pruneMastraStorage(),
-        everyMs: 6 * 60 * 60_000,
-      },
-      {
-        failure: "Completed operation retention failed",
-        run: async () => {
-          await pruneCompletedOperations(application.database);
-        },
         everyMs: 6 * 60 * 60_000,
       },
       {
@@ -248,7 +221,6 @@ export function startKabiroLifecycle(
         application.workspaceCommands.close(),
         application.workspaceFiles.close(),
         application.workspaceSSHGateway?.close(),
-        application.workspaceCollaboration.close(),
         application.workspaceSubmission.close(),
         monitoringWorker.close(),
         deliveryController.close(),

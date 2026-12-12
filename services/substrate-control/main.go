@@ -69,13 +69,19 @@ func validActorIdentity(atespace, name string) bool {
 	return kabiroAtespace.MatchString(atespace) && kabiroAtespace.MatchString(name)
 }
 
+const (
+	defaultRPCTimeout   = 180 * time.Second
+	lifecycleRPCTimeout = 10 * time.Minute
+)
+
 func commandContext(parent context.Context, method string) (context.Context, context.CancelFunc) {
-	// Substrate bounds checkpoint/upload and wakeup work. A separate three-minute
-	// client deadline can cancel finalization after the checkpoint has committed.
+	// Substrate bounds checkpoint/upload and wakeup work; keep a generous client
+	// ceiling so a hung gRPC stream cannot leak a serve slot or advisory lock
+	// indefinitely while avoiding premature cancellation during finalization.
 	if method == "SuspendActor" || method == "ResumeActor" {
-		return context.WithCancel(parent)
+		return context.WithTimeout(parent, lifecycleRPCTimeout)
 	}
-	return context.WithTimeout(parent, 180*time.Second)
+	return context.WithTimeout(parent, defaultRPCTimeout)
 }
 
 func call(ctx context.Context, c command) (proto.Message, error) {
@@ -233,15 +239,6 @@ func dispatchActorRPC(ctx context.Context, client ate.ControlClient, c command) 
 			return nil, invalidArg("deterministic Kabiro atespace and actor name required")
 		}
 		return client.ResumeActor(ctx, r)
-	case "RevertActor":
-		r := &ate.RevertActorRequest{}
-		if err := decodeRequest(c.Request, r); err != nil {
-			return nil, err
-		}
-		if !validActorIdentity(r.GetActor().GetAtespace(), r.GetActor().GetName()) {
-			return nil, invalidArg("deterministic Kabiro atespace and actor name required")
-		}
-		return client.RevertActor(ctx, r)
 	case "SuspendActor":
 		r := &ate.SuspendActorRequest{}
 		if err := decodeRequest(c.Request, r); err != nil {

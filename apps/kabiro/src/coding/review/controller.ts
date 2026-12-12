@@ -4,10 +4,8 @@ import { bindAttachmentReferencesIn } from "#db/attachment-binding";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import {
   agentTurn,
-  auditEvent,
   candidateReview,
   change,
-  changeCommitOperation,
   reviewFeedback,
   reviewMedia,
   reviewMessage,
@@ -56,16 +54,12 @@ async function feedbackIn(sql: DatabaseTransaction, changeID: string) {
     FROM kabiro.review_feedback feedback JOIN auth."user" author ON author.id=feedback.author_id
     LEFT JOIN LATERAL (
       SELECT (entry->>'version')::int AS version,turn.state
-      FROM kabiro.audit_event command
-      JOIN kabiro.agent_turn turn ON turn.id=(command.payload->>'turnId')::uuid
-      CROSS JOIN LATERAL jsonb_array_elements(COALESCE(command.payload->'input'->'feedback','[]'::jsonb)) entry
-      WHERE command.kind='review.feedback_command'
-        AND command.scope_type='feedback'
-        AND command.scope_id=feedback.change_id::text
-        AND command.payload->>'changeId'=feedback.change_id::text
-        AND command.payload->>'turnId' IS NOT NULL
+      FROM kabiro.agent_turn turn
+      CROSS JOIN LATERAL jsonb_array_elements(COALESCE(turn.meta->'reviewFeedbackBatch','[]'::jsonb)) entry
+      WHERE turn.change_id=feedback.change_id
+        AND turn.meta ? 'reviewFeedbackBatch'
         AND entry->>'id'=feedback.id::text
-      ORDER BY command.created_at DESC,command.id DESC LIMIT 1
+      ORDER BY turn.created_at DESC,turn.id DESC LIMIT 1
     ) dispatch ON true
     WHERE feedback.change_id=${changeID} ORDER BY feedback.created_at,feedback.id`;
   return z.array(feedbackSchema).parse(rows);
@@ -84,17 +78,7 @@ export async function reviewChangeIn(
     .select({
       projectID: change.projectId,
       state: change.state,
-      commitSHA: query<string>`COALESCE((${db
-        .select({ commitSha: changeCommitOperation.commitSha })
-        .from(changeCommitOperation)
-        .where(
-          and(
-            eq(changeCommitOperation.changeId, change.id),
-            eq(changeCommitOperation.state, "succeeded"),
-          ),
-        )
-        .orderBy(desc(changeCommitOperation.sequence))
-        .limit(1)}), ${change.baseSha})`,
+      commitSHA: query<string>`COALESCE(${change.headSha}, ${change.baseSha})`,
     })
     .from(change)
     .where(eq(change.id, changeID))
@@ -171,15 +155,16 @@ async function executeFeedbackToolInTx(
   const db = drizzleTransaction(sql);
   const [bundle] = await db
     .select({
-      changeID: query<string>`${auditEvent.payload}->>'changeId'`,
-      userID: auditEvent.actorId,
+      changeID: agentTurn.changeId,
+      userID: agentTurn.createdBy,
       selection: query<
-        { id: string; version: number }[]
-      >`${auditEvent.payload}->'input'->'feedback'`,
+        { id: string; version: number }[] | null
+      >`${agentTurn.meta}->'reviewFeedbackBatch'`,
     })
-    .from(auditEvent)
-    .where(eq(auditEvent.dedupeKey, `review.feedback_turn:${turnID}`));
-  if (!bundle) throw new CommandError("forbidden", "This turn has no human revision batch");
+    .from(agentTurn)
+    .where(and(eq(agentTurn.id, turnID), query`${agentTurn.meta} ? 'reviewFeedbackBatch'`));
+  if (!bundle?.changeID || !Array.isArray(bundle.selection))
+    throw new CommandError("forbidden", "This turn has no human revision batch");
   await reviewChangeIn(sql, bundle.changeID, bundle.userID, true);
   if (call.name === "feedback_list") {
     return { content: [{ type: "text", text: JSON.stringify(bundle.selection) }] };
@@ -473,69 +458,12 @@ export function createVisualReviewController(
   mediaBytes?: (id: string) => Promise<Uint8Array>,
 ) {
   const turns = createAgentTurnAuthority(database);
-  async function command<T extends { commandId: string }>(
-    changeID: string,
-    userID: string,
-    input: T,
-    work: (
-      sql: DatabaseTransaction,
-      current: CurrentChange,
-    ) => Promise<{ feedbackId?: string; turnId?: string }>,
-  ) {
-    return database.client.begin(async (sql) => {
-      await sql`SELECT pg_advisory_xact_lock(hashtextextended(${`visual-review:${input.commandId}`}, 0))`;
-      const db = drizzleTransaction(sql);
-      const [previous] = await db
-        .select({
-          feedbackId: query<string | null>`${auditEvent.payload}->>'feedbackId'`,
-          turnId: query<string | null>`${auditEvent.payload}->>'turnId'`,
-        })
-        .from(auditEvent)
-        .where(
-          and(eq(auditEvent.id, input.commandId), eq(auditEvent.kind, "review.feedback_command")),
-        );
-      if (previous) {
-        await reviewChangeIn(sql, changeID, userID);
-        const [same] = await db
-          .select({ id: auditEvent.id })
-          .from(auditEvent)
-          .where(
-            and(
-              eq(auditEvent.id, input.commandId),
-              eq(auditEvent.kind, "review.feedback_command"),
-              eq(query<string>`${auditEvent.payload}->>'changeId'`, changeID),
-              eq(auditEvent.actorId, userID),
-              query`${auditEvent.payload}->'input'=${JSON.stringify(input)}::jsonb`,
-            ),
-          );
-        if (!same) throw new CommandError("conflict", "Feedback command changed input");
-        return previous;
-      }
-      const current = await reviewChangeIn(sql, changeID, userID, true);
-      const result = await work(sql, current);
-      await db.insert(auditEvent).values({
-        id: input.commandId,
-        kind: "review.feedback_command",
-        scopeType: "feedback",
-        scopeId: result.feedbackId ?? changeID,
-        dedupeKey: result.turnId ? `review.feedback_turn:${result.turnId}` : null,
-        actorId: userID,
-        payload: {
-          changeId: changeID,
-          input,
-          feedbackId: result.feedbackId ?? null,
-          turnId: result.turnId ?? null,
-        },
-      });
-      return result;
-    });
-  }
   return {
     async tools(turnID: string) {
       const [bundle] = await database.db
-        .select({ id: auditEvent.id })
-        .from(auditEvent)
-        .where(eq(auditEvent.dedupeKey, `review.feedback_turn:${turnID}`));
+        .select({ id: agentTurn.id })
+        .from(agentTurn)
+        .where(and(eq(agentTurn.id, turnID), query`${agentTurn.meta} ? 'reviewFeedbackBatch'`));
       return bundle ? feedbackToolCatalogue : [];
     },
     async call(turnID: string, ownerToken: string, raw: unknown): Promise<BuildBrowserResult> {
@@ -634,7 +562,8 @@ export function createVisualReviewController(
     },
     async create(changeID: string, userID: string, raw: unknown) {
       const input = feedbackCreateInput.parse(raw);
-      return command(changeID, userID, input, async (sql, current) => {
+      return database.client.begin(async (sql) => {
+        const current = await reviewChangeIn(sql, changeID, userID, true);
         await assertMessageAttachmentsIn(sql, current.projectID, userID, input.body);
         const db = drizzleTransaction(sql);
         const { commitSHA, annotation } = await resolveFeedbackAnnotation({
@@ -678,9 +607,10 @@ export function createVisualReviewController(
     },
     async update(changeID: string, userID: string, raw: unknown) {
       const input = feedbackUpdateInput.parse(raw);
-      return command(changeID, userID, input, (sql, current) =>
-        updateFeedbackInTx({ sql, changeID, userID, current, input }),
-      );
+      return database.client.begin(async (sql) => {
+        const current = await reviewChangeIn(sql, changeID, userID, true);
+        return updateFeedbackInTx({ sql, changeID, userID, current, input });
+      });
     },
     async dispatch(
       changeID: string,
@@ -691,7 +621,9 @@ export function createVisualReviewController(
       const input = feedbackDispatchInput.parse(raw);
       if (new Set(input.feedback.map((item) => item.id)).size !== input.feedback.length)
         throw new CommandError("conflict", "A revision batch cannot contain duplicate Threads");
-      const dispatched = await command(changeID, userID, input, async (sql, current) => {
+      const dispatched = await database.client.begin(async (sql) => {
+        const current = await reviewChangeIn(sql, changeID, userID, true);
+        const db = drizzleTransaction(sql);
         const pending = pendingReviewThreads(await feedbackIn(sql, changeID));
         if (
           pending.length !== input.feedback.length ||
@@ -719,6 +651,15 @@ export function createVisualReviewController(
         ].join("\n\n");
         const turnId = await admit(sql, text, input.commandId);
         await freezeFeedbackAttachmentsIn(sql, turnId, current.projectID, userID, pending);
+        await db
+          .update(agentTurn)
+          .set({
+            meta: query`${agentTurn.meta} || jsonb_build_object(
+              'reviewFeedbackBatch',
+              COALESCE(${agentTurn.meta}->'reviewFeedbackBatch', ${JSON.stringify(input.feedback)}::jsonb)
+            )`,
+          })
+          .where(eq(agentTurn.id, turnId));
         return { turnId };
       });
       if (dispatched.turnId) await offloadTurnMetaBlobs(database, dispatched.turnId);

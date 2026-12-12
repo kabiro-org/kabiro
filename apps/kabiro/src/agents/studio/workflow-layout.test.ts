@@ -251,7 +251,9 @@ describe("workflow layout, stdout parser, eval import, and cost estimation", () 
       [],
       false,
       [
-        "__channels__",
+        "__channel__:web",
+        "__channel__:voice",
+        "__channel__:teams",
         "__guardrails__",
         "__agent__",
         "__tool__:fuel-prices",
@@ -282,7 +284,7 @@ describe("workflow layout, stdout parser, eval import, and cost estimation", () 
         } satisfies RepoWorkflowSummary,
       ],
       true,
-      ["__start__", "route", "__end__"],
+      ["__channel__:web", "__channel__:voice", "__channel__:teams", "route", "__end__"],
     ],
   ] as const)(
     "buildUnifiedAgentFlow unifies simple agents and workflow-backed agents: %s",
@@ -295,6 +297,10 @@ describe("workflow layout, stdout parser, eval import, and cost estimation", () 
         capabilities: {
           ...DEFAULT_AGENT_CAPABILITIES,
           tools: ["fuel-prices"],
+          channels: [
+            { kind: "web", enabled: true },
+            { kind: "teams", enabled: true },
+          ],
           mcpServers: [
             {
               id: "crm",
@@ -324,7 +330,10 @@ describe("workflow layout, stdout parser, eval import, and cost estimation", () 
       });
       expect(flow.isRealWorkflow).toBe(isRealWorkflow);
       expect(flow.nodes.map((n) => n.id)).toEqual([...expectedNodeIds]);
-      expect(flow.nodes[0]?.description).toContain("Google Gemini Live");
+      expect(flow.nodes.find((n) => n.id === "__channel__:voice")?.description).toContain(
+        "Google Gemini Live",
+      );
+      expect(flow.nodes.find((n) => n.id === "__channel__:teams")?.label).toBe("Microsoft Teams");
     },
   );
 });

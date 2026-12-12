@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { and, eq } from "drizzle-orm";
-import { operation, projectRelease, releaseAccessGrant } from "#db/schema";
+import { eq } from "drizzle-orm";
+import { project, projectRelease } from "#db/schema";
 import { releaseContract } from "#domain/project";
 import type { createForgejoClient } from "#forge/forge";
 import type { createForgejoReleases } from "#forge/releases";
@@ -88,12 +88,7 @@ test("release admission commits frozen intent before dispatch and rolls back con
         .from(projectRelease)
         .where(eq(projectRelease.id, id))
         .then((r) => r[0]);
-    const readAttempt = (id: string) =>
-      f.database.db
-        .select()
-        .from(operation)
-        .where(and(eq(operation.id, id), eq(operation.kind, "releases.attempt")))
-        .then((r) => r[0]);
+    const readAttempt = (id: string) => readRelease(id).then((r) => r?.attempt ?? null);
     try {
       process.env["KABIRO_FORGEJO_PUBLIC_URL"] = "https://forge.example";
       const ticketID = uid(),
@@ -150,12 +145,12 @@ test("release admission commits frozen intent before dispatch and rolls back con
               state: "dispatching",
             });
             const attempt = await readAttempt(attemptID);
-            expect(attempt?.payload).toMatchObject({
+            expect(attempt).toMatchObject({
               releaseId: attemptID,
               commandId: command.commandID,
               ordinal: 1,
             });
-            expect(typeof attempt?.payload["dispatchIntendedAt"]).toBe("string");
+            expect(typeof attempt?.["dispatchIntendedAt"]).toBe("string");
             atDispatch = true;
             await gate.promise;
             throw Error("Lost dispatch acknowledgement");
@@ -164,10 +159,28 @@ test("release admission commits frozen intent before dispatch and rolls back con
         } as unknown as ReturnType<typeof createForgejoReleases>,
       });
       await expect(controller.publish(f.userID, f.projectID, command)).rejects.toThrow("Staging");
-      await f.database.client`INSERT INTO kabiro.staging_promotion(
-        id,change_id,project_id,ordinal,commit_sha,previous_runtime_attempt_id,replacement_runtime_attempt_id,
-        supersedes_id,retry_command_id,state,idempotency_key,completed_at)
-        VALUES(${uid()},${changeID},${f.projectID},1,${sha},NULL,NULL,NULL,NULL,'succeeded',${`delivery.promotion:${changeID}:1`},now())`;
+      const now = new Date().toISOString();
+      await f.database.client`UPDATE kabiro.change
+        SET staging_promotions = staging_promotions || ${JSON.stringify([
+          {
+            id: uid(),
+            ordinal: 1,
+            commitSha: sha,
+            previousRuntimeAttemptId: null,
+            replacementRuntimeAttemptId: null,
+            supersedesId: null,
+            retryCommandId: null,
+            state: "succeeded",
+            lastError: null,
+            activeKey: null,
+            idempotencyKey: `delivery.promotion:${changeID}:1`,
+            createdBy: null,
+            requestedAt: now,
+            updatedAt: now,
+            completedAt: now,
+          },
+        ])}::jsonb
+        WHERE id=${changeID}`;
       head = "c".repeat(40);
       await expect(controller.publish(f.userID, f.projectID, command)).rejects.toThrow("Staging");
       head = sha;
@@ -197,9 +210,10 @@ test("release admission commits frozen intent before dispatch and rolls back con
       expect(conflict).toBeInstanceOf(CommandError);
       expect(conflict).toMatchObject({ code: "conflict" });
       expect(await f.database.db.select().from(projectRelease)).toHaveLength(1);
-      expect(
-        await f.database.db.select().from(operation).where(eq(operation.kind, "releases.attempt")),
-      ).toHaveLength(1);
+      expect(await readAttempt(accepted.id)).toMatchObject({
+        id: accepted.id,
+        ordinal: 1,
+      });
       gate.resolve();
       await controller.reconcile(f.userID, f.projectID, accepted.id);
       expect((await controller.view(f.userID, f.projectID)).releases[0]).toMatchObject({
@@ -216,24 +230,25 @@ test("release admission commits frozen intent before dispatch and rolls back con
       expect(dispatches).toBe(1);
 
       const nextAttemptID = uid();
-      await f.database
-        .client`INSERT INTO kabiro.operation(id,kind,scope_type,scope_id,idempotency_key,active_key,state,payload,created_by)
-        VALUES(${nextAttemptID},'releases.attempt','project_release',${accepted.id},${`releases.attempt:${nextAttemptID}`},
-          ${`releases.attempt.ordinal:${accepted.id}:2`},'pending',
-          ${JSON.stringify({
-            id: nextAttemptID,
-            releaseId: accepted.id,
-            commandId: nextAttemptID,
-            ordinal: 2,
-            dispatchIntendedAt: null,
-            runId: null,
-            runnerId: runnerID,
-            runnerUuid: "owned-runner",
-            runnerToken: "owned-token",
-            jobHandle: null,
-            runtimeAttemptId: null,
-            cleanedAt: null,
-          })}::jsonb,${f.userID})`;
+      await f.database.client`UPDATE kabiro.project_release
+        SET attempt = ${JSON.stringify({
+          id: nextAttemptID,
+          releaseId: accepted.id,
+          commandId: nextAttemptID,
+          ordinal: 2,
+          state: "pending",
+          dispatchIntendedAt: null,
+          runId: null,
+          runnerId: runnerID,
+          runnerUuid: "owned-runner",
+          runnerToken: "owned-token",
+          jobHandle: null,
+          runtimeAttemptId: null,
+          cleanedAt: null,
+          completedAt: null,
+          updatedAt: new Date().toISOString(),
+        })}::jsonb
+        WHERE id=${accepted.id}`;
       await controller.end(f.userID, f.projectID, accepted.id);
       const ended = await readRelease(accepted.id);
       await controller.end(f.userID, f.projectID, accepted.id);
@@ -241,19 +256,16 @@ test("release admission commits frozen intent before dispatch and rolls back con
       expect(again?.endedAt).toEqual(ended?.endedAt);
       expect(again?.state).toBe("uncertain");
       expect(removed).toEqual([runnerID, runnerID]);
-      const latest = await readAttempt(nextAttemptID);
-      expect(latest?.completedAt).toBeInstanceOf(Date);
-      expect(latest?.payload["runnerToken"]).toBeNull();
-      expect((await readAttempt(accepted.id))?.completedAt).toBeNull();
+      const latest = await readAttempt(accepted.id);
+      expect(latest?.["id"]).toBe(nextAttemptID);
+      expect(typeof latest?.["completedAt"]).toBe("string");
+      expect(latest?.["runnerToken"]).toBeNull();
       const reusedVersion = await controller
         .publish(f.userID, f.projectID, { ...command, commandID: uid() })
         .catch((c: unknown) => c);
       expect(reusedVersion).toBeInstanceOf(CommandError);
       expect(reusedVersion).toMatchObject({ code: "conflict" });
       expect(await f.database.db.select().from(projectRelease)).toHaveLength(1);
-      expect(
-        await f.database.db.select().from(operation).where(eq(operation.kind, "releases.attempt")),
-      ).toHaveLength(2);
     } finally {
       gate.resolve();
       try {
@@ -277,10 +289,10 @@ test("release access retains revocation intent after a lost native response and 
       loseRevocation = true;
     const readGrant = () =>
       f.database.db
-        .select()
-        .from(releaseAccessGrant)
-        .where(eq(releaseAccessGrant.id, id))
-        .then((r) => r[0]);
+        .select({ releaseGrants: project.releaseGrants })
+        .from(project)
+        .where(eq(project.id, f.projectID))
+        .then((r) => r[0]?.releaseGrants.find((g) => g.id === id));
     const controller = f.makeController({
       secrets: {
         configured: true,
@@ -296,7 +308,8 @@ test("release access retains revocation intent after a lost native response and 
           expect(username).toBe(`fr-${id.replaceAll("-", "")}`);
           expect(await readGrant()).toMatchObject({
             state: "pending",
-            payload: { commandId: id, scope: "packages" },
+            id,
+            scope: "packages",
           });
         },
         packageGrant: async (_o: string, _u: string, publish: boolean) => {
@@ -319,7 +332,7 @@ test("release access retains revocation intent after a lost native response and 
     );
     const active = await readGrant();
     expect(active?.state).toBe("active");
-    expect(active?.payload["tokenId"]).toBe(4_294_967_298);
+    expect(active?.tokenId).toBe(4_294_967_298);
     expect(await controller.createAccess(f.userID, f.projectID, input)).toMatchObject({
       id,
       token: null,
@@ -337,12 +350,7 @@ test("release access retains revocation intent after a lost native response and 
     expect((await controller.view(f.userID, f.otherProjectID)).access).toEqual([]);
     const view = await controller.view(f.userID, f.projectID);
     expect(view.access).toHaveLength(1);
-    expect(view.access[0]?.createdAt).toEqual(
-      (
-        await f.database
-          .client`SELECT created_at::text AS created FROM kabiro.release_access_grant WHERE id=${id}`
-      )[0]?.["created"],
-    );
+    expect(view.access[0]?.createdAt).toEqual(active?.createdAt);
     expect(view.access[0]).not.toHaveProperty("tokenId");
     await expect(controller.revokeAccess(f.userID, f.projectID, id)).rejects.toThrow(
       "Lost revocation",

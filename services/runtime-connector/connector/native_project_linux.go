@@ -14,7 +14,6 @@ import (
 	"syscall"
 	"time"
 
-	"kabiro.dev/services/runtime-connector/internal/writergate"
 	"golang.org/x/sys/unix"
 )
 
@@ -136,12 +135,6 @@ func RunSubstrateProject(ctx context.Context) error {
 	}
 	entry.Assignment.RuntimeEnvironment = values
 	entry.Assignment.SetNativeActorUID(actorUID)
-	entry.Assignment.SetNativeWriters(writergate.NewGate(func(refresh context.Context) error {
-		refresh, cancel := context.WithTimeout(refresh, 30*time.Second)
-		defer cancel()
-		_, err := readNativeProjectEnvironment(refresh, entry, actorUID, client)
-		return err
-	}))
 	if entry.Preparation != nil {
 		argv := entry.Preparation.Command
 		command := exec.CommandContext(ctx, argv[0], argv[1:]...)

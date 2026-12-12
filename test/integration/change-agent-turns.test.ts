@@ -5,17 +5,12 @@ import { createDatabase, type DatabaseTransaction } from "#db/client";
 import { agentTurn, libraryRevision } from "#db/schema";
 import { canonicalRequirementContent } from "#domain/requirement";
 import { createChangeAdmission } from "../../apps/kabiro/src/agents/agent/change-admission";
-import { createAgentController } from "../../apps/kabiro/src/agents/agent/controller";
 import { createChangeAgentStop } from "../../apps/kabiro/src/agents/agent/stop";
 import { readTurnObservation } from "../../apps/kabiro/src/agents/agent/turn-observation";
 import { createAgentTurnStore } from "../../apps/kabiro/src/agents/agent/turn-store";
 import { createModelConnections } from "../../apps/kabiro/src/agents/models/connections";
 import type { StoredModelConnection } from "../../apps/kabiro/src/agents/models/secrets";
-import { createChangeWriterController } from "../../apps/kabiro/src/coding/writer/writer-controller";
-import {
-  claimAgentWriterIn,
-  lockChangeWriterIn,
-} from "../../apps/kabiro/src/platform/access/change-writer";
+import { lockChangeIn } from "../../apps/kabiro/src/platform/access/workspace";
 import { buildModelID, fixture } from "../fixtures/change-agent-turns";
 import { kabiroProcess } from "../fixtures/kabiro-process";
 import { ownedPostgresServer } from "../fixtures/postgres-server";
@@ -86,14 +81,30 @@ async function modeRoundTrip(owned: OwnedFixture, id: string) {
 }
 
 async function seedBranchCreated(owned: OwnedFixture) {
-  await owned.database
-    .client`INSERT INTO kabiro.operation(id,kind,scope_type,scope_id,idempotency_key,state,payload,result,completed_at)
-    SELECT ${uid()},'delivery.branch_create','change',id::text,
-      'delivery.branch_create:change:'||id::text||':create-branch','succeeded',
+  await owned.database.client`UPDATE kabiro.change
+    SET meta = meta || jsonb_build_object(
+      'branchCreate',
       jsonb_build_object(
-        'changeId',id::text,'repositoryOwner','owned','repositoryName','fixture',
-        'branchName',branch_name,'startSha',base_sha,'attemptCount',1,'leaseGeneration',0,'reconcileAfter',NULL),
-      jsonb_build_object('observedHeadSha',base_sha),now() FROM kabiro.change WHERE id=${owned.changeID}`;
+        'id', ${uid()}::text,
+        'state', 'succeeded',
+        'repositoryOwner', 'owned',
+        'repositoryName', 'fixture',
+        'branchName', branch_name,
+        'baseSha', base_sha,
+        'startSha', base_sha,
+        'attemptCount', 1,
+        'leaseGeneration', 0,
+        'reconcileAfter', NULL::text,
+        'leaseOwner', NULL::text,
+        'leaseExpiresAt', NULL::text,
+        'observedHeadSha', base_sha,
+        'error', NULL::text,
+        'createdAt', now()::text,
+        'updatedAt', now()::text,
+        'completedAt', now()::text
+      )
+    )
+    WHERE id=${owned.changeID}`;
 }
 
 async function newerRequirements(sql: DatabaseTransaction, owned: OwnedFixture) {
@@ -316,14 +327,10 @@ ownedTest(
 );
 
 ownedTest(
-  "Build admission rolls back its typed dispatch intent and writer claim on the caller's transaction",
+  "Build admission rolls back its typed dispatch intent on the caller's transaction",
   async (owned) => {
     const commandID = uid();
     const sql = owned.database.client;
-    const readWriter = () =>
-      sql`SELECT writer_state AS state,writer_epoch::text AS epoch,meta->>'writerTurnId' AS turn_id,COALESCE((meta->>'writerFenceRequired')::boolean, false) AS fence_required,writer_fence_attempt_id AS fence_attempt_id,writer_updated_at::text AS updated_at
-        FROM kabiro.change WHERE id=${owned.changeID}`;
-    const before = await readWriter();
     await expect(
       sql.begin(async (tx) => {
         const accepted = await createChangeAdmission(owned.database, buildModelID).admitIn(
@@ -341,16 +348,10 @@ ownedTest(
           prompt_id: `msg_kabiro_${accepted.turn.id.replaceAll("-", "")}`,
           bootstrap: true,
         });
-        expect(
-          (
-            await tx`SELECT writer_state AS state,meta->>'writerTurnId' AS turn_id FROM kabiro.change WHERE id=${owned.changeID}`
-          )[0],
-        ).toEqual({ state: "agent-preparing", turn_id: accepted.turn.id });
         expect(owned.requests()).toBe(0);
         throw new Error("Owned admission rollback");
       }),
     ).rejects.toThrow("Owned admission rollback");
-    expect(await readWriter()).toEqual(before);
     expect(await owned.turn(commandID)).toBeUndefined();
     expect(
       await sql`SELECT id FROM kabiro.agent_turn WHERE change_id=${owned.changeID} AND coding_prompt_id IS NOT NULL`,
@@ -880,7 +881,6 @@ ownedTest(
         requirementRevisionId: owned.revisionID,
         conversationVersion: null,
       },
-      (sql, record) => claimAgentWriterIn(sql, owned.changeID, record.id, owned.userID),
     );
     const owner = await store.claimPending(turn.id);
     if (!owner?.ownerToken) throw new Error("Owned claim required");
@@ -972,7 +972,7 @@ ownedTest(
       await withDbLock(
         owned,
         async (sql) => {
-          await lockChangeWriterIn(sql, owned.changeID);
+          await lockChangeIn(sql, owned.changeID);
           const [conn] = await sql<{ pid: number }[]>`SELECT pg_backend_pid() AS pid`;
           if (!conn) throw new Error("Owned writer connection required");
           return conn.pid;
@@ -1089,7 +1089,8 @@ describe("pending preparation authority", () => {
         await waitTurn(owned, turn.commandId, "failed");
         expect(await createAgentTurnStore(owned.database).get(turn.id)).toMatchObject({
           state: "failed",
-          outcomeSummary: "Build authority changed before Source preparation",
+          outcomeSummary:
+            "The work changed while this was running. Check its current status, then try again.",
           ownerToken: null,
           ownerExpiresAt: null,
         });
@@ -1099,79 +1100,6 @@ describe("pending preparation authority", () => {
         expect<unknown>(
           await sql`SELECT coding_runtime_attempt_id AS runtime_attempt_id FROM kabiro.agent_turn WHERE id=${turn.id} AND coding_prompt_id IS NOT NULL`,
         ).toEqual([{ runtime_attempt_id: null }]);
-      }),
-  );
-
-  test.each(["Source fence", "predecessor Stop fence"] as const)(
-    "pending preparation preserves a waiting %s",
-    (boundary) =>
-      withPrep(async (owned) => {
-        const sql = owned.database.client;
-        let ctl: ReturnType<typeof createAgentController> | undefined;
-        const connected = owned.hub.connected;
-        let starts = 0;
-        let refused = false;
-        try {
-          await buildConversation(owned);
-          const { turn } = await admit(owned, { kind: "change-start", commandId: uid() });
-          await sql`UPDATE kabiro.change
-            SET meta=meta || jsonb_build_object('writerFenceRequired', true),writer_fence_attempt_id=${owned.attemptID}
-            WHERE id=${owned.changeID} AND (meta->>'writerTurnId')::uuid=${turn.id}::uuid`;
-          if (boundary === "predecessor Stop fence") {
-            await sql`UPDATE kabiro.change
-              SET session_state='stopped',session_stop_pending=true,meta=meta || jsonb_build_object('sessionStopId', ${uid()}::text) WHERE id=${owned.changeID}`;
-            owned.hub.connected = () => false;
-          }
-          const sessionBefore =
-            await sql`SELECT session_runtime_attempt_id,opencode_session_id,session_state,session_created_by,session_updated_at,session_active_turn_id,session_stop_pending,meta FROM kabiro.change WHERE id=${owned.changeID}`;
-          const writers = createChangeWriterController({
-            database: owned.database,
-            agentUsername: "owned-control",
-            runtime: { stop: async () => {}, get: async () => ({ state: "stopping" }) },
-            stopDeadlineMs: 0,
-            stopAgent: async () => {},
-            protect: async () => {},
-            fenceSource: async () => {},
-          });
-          ctl = createAgentController(
-            owned.database,
-            owned.hub,
-            {
-              startPersisted: async () => {
-                starts++;
-                return null;
-              },
-            },
-            undefined,
-            {
-              confirmSource: writers.confirmSource,
-              prepareAgent: async (...args) => {
-                const ready = await writers.prepareAgent(...args);
-                refused = !ready;
-                return ready;
-              },
-            },
-          );
-          await ctl.recover();
-          await until(async () => refused);
-          const turns = createAgentTurnStore(owned.database);
-          await until(async () => (await turns.get(turn.id))?.ownerToken === null);
-          expect(await turns.get(turn.id)).toMatchObject({
-            state: "pending",
-            outcomeSummary: null,
-            ownerToken: null,
-            ownerExpiresAt: null,
-          });
-          expect(
-            await sql`SELECT session_runtime_attempt_id,opencode_session_id,session_state,session_created_by,session_updated_at,session_active_turn_id,session_stop_pending,meta FROM kabiro.change WHERE id=${owned.changeID}`,
-          ).toEqual(sessionBefore);
-          expect(starts).toBe(0);
-          expect(owned.requests()).toBe(0);
-          expect(owned.commitCalls).toEqual([]);
-        } finally {
-          await ctl?.shutdown();
-          owned.hub.connected = connected;
-        }
       }),
   );
 
@@ -1301,9 +1229,9 @@ ownedTest("successful outcome and exact-turn commit intent settle together", asy
   if (!turn) throw new Error("Completed turn required");
   expect([
     ...(await owned.database.client<
-      Array<{ id: string; state: string }>
-    >`SELECT id, state FROM kabiro.change_commit_operation WHERE change_id = ${owned.changeID}`),
-  ]).toEqual([{ id: turn.id, state: "succeeded" }]);
+      Array<{ head: string | null; sha: string | null }>
+    >`SELECT c.head_sha AS head, t.meta->>'committedSha' AS sha FROM kabiro.change c JOIN kabiro.agent_turn t ON t.id = ${turn.id} WHERE c.id = ${owned.changeID}`),
+  ]).toEqual([{ head: "d".repeat(40), sha: "d".repeat(40) }]);
   await sendPrompt(owned, "Complete this implementation", cmd);
   expect(owned.requests()).toBe(1);
   expect(owned.commitCalls).toHaveLength(2);
@@ -1322,7 +1250,7 @@ ownedTest(
     expect(owned.commitCalls).toEqual(commitSteps);
     expect(
       await owned.database
-        .client`SELECT id FROM kabiro.delivery_approval WHERE change_id=${owned.changeID}`,
+        .client`SELECT el->>'id' AS id FROM kabiro.change, jsonb_array_elements(delivery_approvals) AS el WHERE id=${owned.changeID}`,
     ).toHaveLength(0);
     expect(owned.requests()).toBe(1);
   },

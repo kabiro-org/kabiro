@@ -1,18 +1,13 @@
 import { createHmac } from "node:crypto";
-import { and, desc, eq, sql as expression, inArray, isNotNull, isNull, ne, or } from "drizzle-orm";
+import { and, eq, sql as expression, isNotNull, isNull, or } from "drizzle-orm";
 import { z } from "zod";
-import {
-  type createDatabase,
-  type DatabaseTransaction,
-  drizzleTransaction,
-  withTryAdvisoryLock,
-} from "#db/client";
+import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import {
   accountAccess,
-  operation,
+  installationSetting,
+  type ProjectSetupDraftRecord,
   project,
   projectMembership,
-  projectSetupDraft,
 } from "#db/schema";
 import {
   isStarterProjectKind,
@@ -75,33 +70,35 @@ function resolveSetupSourceURL(
 
 async function assertNoExistingProjectOrIntentIn(
   tx: ReturnType<typeof drizzleTransaction>,
+  pendingIntents: readonly RepositoryIntentRecord[],
   params: { projectID: string; setupID: string; slug: string; credentialKey: string | null },
 ): Promise<void> {
   // Check before recording/dispatching Git creation. A retained Project or
   // another admitted setup is never converted or adopted as the fresh one.
+  const pendingConflict = pendingIntents.some(
+    (entry) =>
+      entry.projectID === params.projectID ||
+      entry.setupID === params.setupID ||
+      entry.slug === params.slug ||
+      (params.credentialKey !== null && entry.credentialKey === params.credentialKey),
+  );
+  if (pendingConflict) throw setupConflictError();
   const [existing] = await tx
     .select({ id: project.id })
     .from(project)
-    .where(eq(project.id, params.projectID))
-    .unionAll(
-      tx
-        .select({ id: operation.id })
-        .from(operation)
-        .where(
-          and(
-            eq(operation.kind, REPOSITORY_INTENT_KIND),
-            eq(operation.scopeType, "project"),
-            or(
-              eq(operation.idempotencyKey, repositoryIntentKey(params.projectID)),
-              expression`${operation.payload}->>'setupId' = ${params.setupID}`,
-              expression`${operation.payload}->>'slug' = ${params.slug}`,
-              ...(params.credentialKey
-                ? [expression`${operation.payload}->>'credentialKey' = ${params.credentialKey}`]
-                : []),
-            ),
-          ),
-        ),
-    );
+    .where(
+      or(
+        eq(project.id, params.projectID),
+        eq(project.slug, params.slug),
+        expression`${project.setupState}->'repositoryIntent'->>'setupID' = ${params.setupID}`,
+        ...(params.credentialKey
+          ? [
+              expression`${project.setupState}->'repositoryIntent'->>'credentialKey' = ${params.credentialKey}`,
+            ]
+          : []),
+      ),
+    )
+    .limit(1);
   if (existing) throw setupConflictError();
 }
 
@@ -117,6 +114,8 @@ export type SetupCreateProjectIn = (
     createdBy: string;
   },
 ) => Promise<unknown>;
+
+const activeSetupRegistrations = new Set<string>();
 
 export function createProjectSetupController(options: {
   database: Database;
@@ -136,21 +135,32 @@ export function createProjectSetupController(options: {
 
   async function removeCredential(row: RepositoryIntentSnapshot) {
     if (!row.credentialKey) return;
-    const unremoved = and(
-      eq(operation.id, row.commandID),
-      eq(operation.kind, REPOSITORY_INTENT_KIND),
-      expression`(${operation.result}->>'credentialRemovedAt') IS NULL`,
-    );
-    const [active] = await db.select({ id: operation.id }).from(operation).where(unremoved);
-    if (!active) return;
+    const current = await loadRepositoryIntent(db, row.commandID);
+    if (!current || current.credentialRemovedAt !== null) return;
     await options.secrets.remove(row.credentialKey);
-    await db
-      .update(operation)
-      .set({
-        result: expression`COALESCE(${operation.result}, '{}'::jsonb) || jsonb_build_object('credentialRemovedAt', to_jsonb(now()))`,
-        updatedAt: expression`now()`,
-      })
-      .where(unremoved);
+    const removedAt = new Date().toISOString();
+    await sql.begin(async (transaction) => {
+      const tx = drizzleTransaction(transaction);
+      const updated = await tx
+        .update(project)
+        .set({
+          setupState: expression`jsonb_set(${project.setupState}, '{repositoryIntent}', (${project.setupState}->'repositoryIntent') || jsonb_build_object('credentialRemovedAt', ${removedAt}::text, 'updatedAt', ${removedAt}::text))`,
+        })
+        .where(
+          and(
+            eq(project.id, row.projectID),
+            expression`${project.setupState}->'repositoryIntent'->>'commandID' = ${row.commandID}`,
+            expression`(${project.setupState}->'repositoryIntent'->>'credentialRemovedAt') IS NULL`,
+          ),
+        )
+        .returning({ id: project.id });
+      if (updated.length) return;
+      await mutatePendingIntentIn(tx, row.commandID, (entry) =>
+        entry.credentialRemovedAt === null
+          ? { ...entry, credentialRemovedAt: removedAt, updatedAt: removedAt }
+          : null,
+      );
+    });
   }
 
   async function ensureImportCredential(
@@ -184,39 +194,28 @@ export function createProjectSetupController(options: {
   async function finishRegistration(row: RepositoryIntentSnapshot, branch: string) {
     await sql.begin(async (transaction) => {
       const tx = drizzleTransaction(transaction);
-      await transaction`SELECT pg_advisory_xact_lock(hashtextextended('kabiro-account-policy',0))`;
       const [manager] = await tx
         .select({ userID: accountAccess.userId })
         .from(accountAccess)
         .where(
           and(eq(accountAccess.userId, row.userID), isNotNull(accountAccess.administratorSince)),
         )
-        .for("share");
-      if (!manager) throw new CommandError("forbidden", "System Manager access required");
-      const [locked] = await tx
-        .select({
-          state: operation.state,
-          result: operation.result,
-          createdAt: operation.createdAt,
-          completedAt: operation.completedAt,
-        })
-        .from(operation)
-        .where(and(eq(operation.id, row.commandID), eq(operation.kind, REPOSITORY_INTENT_KIND)))
         .for("update");
-      if (locked?.state === "committed") return;
+      if (!manager) throw new CommandError("forbidden", "System Manager access required");
+      const [existingProject] = await tx
+        .select({ setupState: project.setupState })
+        .from(project)
+        .where(eq(project.id, row.projectID))
+        .for("no key update");
+      const existingIntent = parseRepositoryIntent(existingProject?.setupState);
+      if (existingIntent?.state === "committed") return;
+      const pending = await lockPendingIntentsIn(tx);
+      const locked = pending.find((entry) => entry.commandID === row.commandID);
       if (locked) {
-        const result = locked.result as RepositoryIntentResult | null;
-        assertRepositoryIntentMutable(
-          {
-            ...row,
-            state: locked.state as RepositoryIntentState,
-            defaultBranch: result?.defaultBranch ?? null,
-            credentialRemovedAt: result?.credentialRemovedAt ?? null,
-            createdAt: locked.createdAt,
-            completedAt: locked.completedAt,
-          },
-          { state: "committed", defaultBranch: branch },
-        );
+        assertRepositoryIntentMutable(toRepositoryIntentSnapshot(locked), {
+          state: "committed",
+          defaultBranch: branch,
+        });
       }
       const url = new URL(
         `${encodeURIComponent(options.forgeOwner)}/${encodeURIComponent(row.slug)}`,
@@ -238,27 +237,45 @@ export function createProjectSetupController(options: {
         manageProject: true,
         updatedBy: row.userID,
       });
-      await updateRepositoryIntentState(tx, row.commandID, {
+      const now = new Date().toISOString();
+      const committedIntent: RepositoryIntentRecord = {
+        ...(locked ?? { ...row, createdAt: row.createdAt.toISOString() }),
         state: "committed",
         defaultBranch: branch,
         error: null,
-        completed: true,
-      });
+        updatedAt: now,
+        completedAt: now,
+      };
       await tx
-        .update(projectSetupDraft)
+        .update(project)
         .set({
-          state: "created",
-          result: { projectID: row.projectID },
-          error: null,
+          setupState: expression`${project.setupState} || jsonb_build_object('repositoryIntent', ${JSON.stringify(committedIntent)}::jsonb)`,
+        })
+        .where(eq(project.id, row.projectID));
+      await writePendingIntentsIn(
+        tx,
+        pending.filter((entry) => entry.commandID !== row.commandID),
+        row.userID,
+      );
+      await tx
+        .update(accountAccess)
+        .set({
+          setupDraft: expression`${accountAccess.setupDraft} || jsonb_build_object(
+            'state', 'created'::text,
+            'projectID', ${row.projectID}::text,
+            'failure', NULL::text,
+            'updatedAt', to_jsonb(now()),
+            'completedAt', to_jsonb(now())
+          )`,
           updatedAt: expression`now()`,
-          completedAt: expression`now()`,
         })
         .where(
           and(
-            eq(projectSetupDraft.id, row.setupID),
-            eq(projectSetupDraft.userId, row.userID),
-            isNull(projectSetupDraft.completedAt),
-            expression`${projectSetupDraft.payload}->>'commandID' = ${row.commandID}`,
+            eq(accountAccess.userId, row.userID),
+            isNotNull(accountAccess.setupDraft),
+            expression`${accountAccess.setupDraft}->>'id' = ${row.setupID}`,
+            expression`(${accountAccess.setupDraft}->>'completedAt') IS NULL`,
+            expression`${accountAccess.setupDraft}->>'commandID' = ${row.commandID}`,
           ),
         );
     });
@@ -276,7 +293,9 @@ export function createProjectSetupController(options: {
     const head = await options.forge.getBranch(repository, defaultBranch || "main");
     if (!head) {
       assertRepositoryIntentMutable(current, { state: "repository-ready" });
-      await updateRepositoryIntentState(db, row.commandID, { state: "repository-ready" });
+      await updateRepositoryIntentState(options.database, row.commandID, {
+        state: "repository-ready",
+      });
       await options.forge.createSetupFiles({
         repository,
         branch: "main",
@@ -315,7 +334,7 @@ export function createProjectSetupController(options: {
     if (existing) return existing;
     if (!authorizeCreate) {
       assertRepositoryIntentMutable(current, { state: "uncertain" });
-      await updateRepositoryIntentState(db, row.commandID, { state: "uncertain" });
+      await updateRepositoryIntentState(options.database, row.commandID, { state: "uncertain" });
       await updateActiveDraftState(db, row.setupID, row.userID, {
         state: "checking",
         error:
@@ -325,7 +344,9 @@ export function createProjectSetupController(options: {
     }
     const token = await loadVerifiedImportToken(row);
     assertRepositoryIntentMutable(current, { state: "create-intended" });
-    await updateRepositoryIntentState(db, row.commandID, { state: "create-intended" });
+    await updateRepositoryIntentState(options.database, row.commandID, {
+      state: "create-intended",
+    });
     return options.forge.createSetupRepository({
       repository,
       setupID: row.setupID,
@@ -334,33 +355,36 @@ export function createProjectSetupController(options: {
     });
   }
 
+  async function runRegistration(row: RepositoryIntentSnapshot, authorizeCreate: boolean) {
+    await access.requireSystemManager(row.userID);
+    const current = await loadRepositoryIntent(db, row.commandID);
+    if (!current) throw setupConflictError();
+    if (current.state === "committed") {
+      await removeCredential(current);
+      return;
+    }
+    const repository = { owner: options.forgeOwner, name: row.slug };
+    let observed = await ensureObservedRepository(repository, row, current, authorizeCreate);
+    if (!observed) return;
+    if (isStarterProjectKind(row.kind)) {
+      await ensureStarterFiles(repository, observed.defaultBranch, row, current);
+      observed = { defaultBranch: "main", empty: false };
+    }
+    const head = await options.forge.getBranch(repository, observed.defaultBranch);
+    if (!head || observed.empty) throw setupUnavailableError();
+    await finishRegistration(row, observed.defaultBranch);
+  }
+
   async function executeRegistration(row: RepositoryIntentSnapshot, authorizeCreate: boolean) {
-    // Cross-process serialization covers the external call, not just SQL intent.
+    if (activeSetupRegistrations.has(row.setupID)) return;
+    activeSetupRegistrations.add(row.setupID);
     try {
-      await withTryAdvisoryLock(options.database, `project-setup:${row.setupID}`, async () => {
-        await access.requireSystemManager(row.userID);
-        const current = await loadRepositoryIntent(db, row.commandID);
-        if (!current) throw setupConflictError();
-        if (current.state === "committed") {
-          await removeCredential(current);
-          return;
-        }
-        const repository = { owner: options.forgeOwner, name: row.slug };
-        let observed = await ensureObservedRepository(repository, row, current, authorizeCreate);
-        if (!observed) return;
-        if (isStarterProjectKind(row.kind)) {
-          await ensureStarterFiles(repository, observed.defaultBranch, row, current);
-          observed = { defaultBranch: "main", empty: false };
-        }
-        const head = await options.forge.getBranch(repository, observed.defaultBranch);
-        if (!head || observed.empty) throw setupUnavailableError();
-        await finishRegistration(row, observed.defaultBranch);
-      });
+      await runRegistration(row, authorizeCreate);
     } catch (error) {
       const ambiguous =
         error instanceof ForgeAmbiguousWriteError ||
         (error instanceof CommandError && error.code === "unavailable");
-      await updateRepositoryIntentState(db, row.commandID, {
+      await updateRepositoryIntentState(options.database, row.commandID, {
         state: ambiguous ? "uncertain" : "failed",
         error: ambiguous
           ? "Repository setup is unconfirmed. Kabiro is checking without repeating creation or import."
@@ -378,6 +402,8 @@ export function createProjectSetupController(options: {
         await removeCredential(row).catch(
           reportFailure("Setup repository credential cleanup failed"),
         );
+    } finally {
+      activeSetupRegistrations.delete(row.setupID);
     }
   }
 
@@ -389,18 +415,20 @@ export function createProjectSetupController(options: {
   async function begin(userID: string) {
     await access.requireSystemManager(userID);
     await db
-      .insert(projectSetupDraft)
-      .values({
-        id: crypto.randomUUID(),
-        userId: userID,
-        state: "draft",
-        payload: initialDraftPayload,
-        createdBy: userID,
+      .update(accountAccess)
+      .set({
+        setupDraft: createInitialDraft(crypto.randomUUID()),
+        updatedAt: expression`now()`,
       })
-      .onConflictDoNothing({
-        target: projectSetupDraft.userId,
-        where: expression`${projectSetupDraft.completedAt} IS NULL`,
-      });
+      .where(
+        and(
+          eq(accountAccess.userId, userID),
+          or(
+            isNull(accountAccess.setupDraft),
+            expression`(${accountAccess.setupDraft}->>'completedAt') IS NOT NULL`,
+          ),
+        ),
+      );
     return view(userID);
   }
 
@@ -408,21 +436,29 @@ export function createProjectSetupController(options: {
     await access.requireSystemManager(userID);
     const value = projectSetupSave.parse(input);
     const rows = await db
-      .update(projectSetupDraft)
+      .update(accountAccess)
       .set({
-        payload: expression`${projectSetupDraft.payload} || jsonb_build_object('name', ${value.name}::text, 'slug', ${value.slug}::text, 'kind', ${value.kind}::text, 'sourceURL', ${value.sourceURL}::text, 'version', (${projectSetupDraft.payload}->>'version')::bigint + 1)`,
+        setupDraft: expression`${accountAccess.setupDraft} || jsonb_build_object(
+          'name', ${value.name}::text,
+          'slug', ${value.slug}::text,
+          'kind', ${value.kind}::text,
+          'sourceURL', ${value.sourceURL}::text,
+          'version', (${accountAccess.setupDraft}->>'version')::bigint + 1,
+          'updatedAt', to_jsonb(now())
+        )`,
         updatedAt: expression`now()`,
       })
       .where(
         and(
-          eq(projectSetupDraft.id, value.id),
-          eq(projectSetupDraft.userId, userID),
-          isNull(projectSetupDraft.completedAt),
-          expression`(${projectSetupDraft.payload}->>'version')::bigint = ${value.version}`,
-          eq(projectSetupDraft.state, "draft"),
+          eq(accountAccess.userId, userID),
+          isNotNull(accountAccess.setupDraft),
+          expression`${accountAccess.setupDraft}->>'id' = ${value.id}`,
+          expression`(${accountAccess.setupDraft}->>'completedAt') IS NULL`,
+          expression`(${accountAccess.setupDraft}->>'version')::bigint = ${value.version}`,
+          expression`${accountAccess.setupDraft}->>'state' = 'draft'`,
         ),
       )
-      .returning({ id: projectSetupDraft.id });
+      .returning({ userId: accountAccess.userId });
     if (!rows.length) throw setupConflictError();
     return view(userID);
   }
@@ -431,32 +467,23 @@ export function createProjectSetupController(options: {
     await access.requireSystemManager(userID);
     // Keep every external intent immutable. A new draft is a new operation,
     // never a retry with changed credentials or a replacement of retained Git.
-    await sql.begin(async (transaction) => {
-      const tx = drizzleTransaction(transaction);
-      const rows = await tx
-        .update(projectSetupDraft)
-        .set({
-          completedAt: expression`now()`,
-          updatedAt: expression`now()`,
-        })
-        .where(
-          and(
-            eq(projectSetupDraft.userId, userID),
-            eq(projectSetupDraft.id, setupID),
-            isNull(projectSetupDraft.completedAt),
-            inArray(projectSetupDraft.state, ["checking", "failed"]),
-          ),
-        )
-        .returning({ id: projectSetupDraft.id });
-      if (!rows.length) throw setupConflictError();
-      await tx.insert(projectSetupDraft).values({
-        id: crypto.randomUUID(),
-        userId: userID,
-        state: "draft",
-        payload: initialDraftPayload,
-        createdBy: userID,
-      });
-    });
+    const rows = await db
+      .update(accountAccess)
+      .set({
+        setupDraft: createInitialDraft(crypto.randomUUID()),
+        updatedAt: expression`now()`,
+      })
+      .where(
+        and(
+          eq(accountAccess.userId, userID),
+          isNotNull(accountAccess.setupDraft),
+          expression`${accountAccess.setupDraft}->>'id' = ${setupID}`,
+          expression`(${accountAccess.setupDraft}->>'completedAt') IS NULL`,
+          expression`${accountAccess.setupDraft}->>'state' IN ('checking', 'failed')`,
+        ),
+      )
+      .returning({ userId: accountAccess.userId });
+    if (!rows.length) throw setupConflictError();
     return view(userID);
   }
 
@@ -478,8 +505,7 @@ export function createProjectSetupController(options: {
     if (value.importToken && draft.kind !== "import") throw setupConflictError();
     if (value.importToken && !options.secrets.configured) throw setupUnavailableError();
     const projectID = crypto.randomUUID();
-    await transaction`SELECT pg_advisory_xact_lock(hashtextextended(${`project-setup-identity:${projectID}`},0))`;
-    await transaction`SELECT pg_advisory_xact_lock(hashtextextended(${`project-setup-slug:${draft.slug}`},0))`;
+    const pendingIntents = await lockPendingIntentsIn(tx);
     const fingerprint = computeRepositoryFingerprint(options.signingKey, {
       setupID: value.id,
       name: draft.name,
@@ -489,39 +515,51 @@ export function createProjectSetupController(options: {
       token: value.importToken ?? "",
     });
     const key = value.importToken ? `imports/${value.id}/${value.commandID}` : null;
-    await assertNoExistingProjectOrIntentIn(tx, {
+    await assertNoExistingProjectOrIntentIn(tx, pendingIntents, {
       projectID,
       setupID: value.id,
       slug: draft.slug,
       credentialKey: key,
     });
-    await tx.insert(operation).values({
-      id: value.commandID,
-      kind: REPOSITORY_INTENT_KIND,
-      scopeType: "project",
-      scopeId: projectID,
-      idempotencyKey: repositoryIntentKey(projectID),
+    const now = new Date().toISOString();
+    const record: RepositoryIntentRecord = {
+      commandID: value.commandID,
+      setupID: value.id,
+      userID,
+      projectID,
+      name: draft.name,
+      slug: draft.slug,
+      kind: draft.kind,
+      sourceURL,
+      credentialKey: key,
+      fingerprint,
       state: key ? "credential-intended" : "create-intended",
-      payload: {
-        setupId: value.id,
-        name: draft.name,
-        slug: draft.slug,
-        kind: draft.kind,
-        sourceUrl: sourceURL,
-        credentialKey: key,
-        fingerprint,
-      },
-      createdBy: userID,
-    });
+      defaultBranch: null,
+      error: null,
+      credentialRemovedAt: null,
+      createdAt: now,
+      updatedAt: now,
+      completedAt: null,
+    };
+    await writePendingIntentsIn(tx, [...pendingIntents, record], userID);
     await tx
-      .update(projectSetupDraft)
+      .update(accountAccess)
       .set({
-        state: "creating",
-        payload: expression`${projectSetupDraft.payload} || jsonb_build_object('commandID', ${value.commandID}::text)`,
-        error: null,
+        setupDraft: expression`${accountAccess.setupDraft} || jsonb_build_object(
+          'state', 'creating'::text,
+          'commandID', ${value.commandID}::text,
+          'failure', NULL::text,
+          'updatedAt', to_jsonb(now())
+        )`,
         updatedAt: expression`now()`,
       })
-      .where(eq(projectSetupDraft.id, value.id));
+      .where(
+        and(
+          eq(accountAccess.userId, userID),
+          isNotNull(accountAccess.setupDraft),
+          expression`${accountAccess.setupDraft}->>'id' = ${value.id}`,
+        ),
+      );
     return true;
   }
 
@@ -575,7 +613,7 @@ export function createProjectSetupController(options: {
 type Database = ReturnType<typeof createDatabase>;
 type SetupDb = Database["db"] | ReturnType<typeof drizzleTransaction>;
 
-const REPOSITORY_INTENT_KIND = "projects.repository_intent";
+const PENDING_REPOSITORY_INTENTS_KEY = "project_setup_repository_intents";
 
 type SetupDraftState = "draft" | "creating" | "checking" | "failed" | "created";
 
@@ -587,29 +625,14 @@ type RepositoryIntentState =
   | "uncertain"
   | "failed";
 
-const RECOVERABLE_INTENT_STATES = [
+const RECOVERABLE_INTENT_STATES: readonly RepositoryIntentState[] = [
   "credential-intended",
   "create-intended",
   "repository-ready",
   "uncertain",
-] as const;
+];
 
-type RepositoryIntentPayload = {
-  setupId: string;
-  name: string;
-  slug: string;
-  kind: "starter" | "import";
-  sourceUrl: string;
-  credentialKey: string | null;
-  fingerprint: string;
-};
-
-type RepositoryIntentResult = {
-  defaultBranch?: string | null;
-  credentialRemovedAt?: string | null;
-};
-
-type RepositoryIntentSnapshot = {
+export type RepositoryIntentRecord = {
   commandID: string;
   setupID: string;
   userID: string;
@@ -622,29 +645,19 @@ type RepositoryIntentSnapshot = {
   fingerprint: string;
   state: RepositoryIntentState;
   defaultBranch: string | null;
+  error: string | null;
   credentialRemovedAt: string | null;
-  createdAt: Date;
-  completedAt: Date | null;
+  createdAt: string;
+  updatedAt: string;
+  completedAt: string | null;
 };
 
-type RepositoryIntentMutation = {
-  commandID?: string;
-  setupID?: string;
-  userID?: string;
-  projectID?: string;
-  name?: string;
-  slug?: string;
-  kind?: "starter" | "import";
-  sourceURL?: string;
-  credentialKey?: string | null;
-  fingerprint?: string;
-  state?: RepositoryIntentState;
-  defaultBranch?: string | null;
-  failure?: string | null;
-  credentialRemovedAt?: string | null;
-  createdAt?: Date;
-  completedAt?: Date | null;
-};
+type RepositoryIntentSnapshot = Omit<
+  RepositoryIntentRecord,
+  "error" | "updatedAt" | "createdAt" | "completedAt"
+> & { createdAt: Date; completedAt: Date | null };
+
+type RepositoryIntentMutation = Partial<RepositoryIntentSnapshot> & { failure?: string | null };
 
 const IMMUTABLE_INTENT_KEYS = [
   "commandID",
@@ -659,16 +672,124 @@ const IMMUTABLE_INTENT_KEYS = [
   "fingerprint",
 ] as const;
 
-const repositoryIntentKey = (projectID: string) => `${REPOSITORY_INTENT_KIND}:${projectID}`;
+const MAX_RETAINED_FAILED_INTENTS = 50;
 
-const initialDraftPayload = {
-  version: 1,
-  name: "",
-  slug: "",
-  kind: "starter",
-  sourceURL: "",
-  commandID: null,
-};
+function parseRepositoryIntent(raw: unknown): RepositoryIntentRecord | null {
+  const intent =
+    raw && typeof raw === "object" && !Array.isArray(raw)
+      ? (raw as Record<string, unknown>)["repositoryIntent"]
+      : null;
+  return intent && typeof intent === "object" && !Array.isArray(intent)
+    ? (intent as RepositoryIntentRecord)
+    : null;
+}
+
+function parsePendingIntents(raw: unknown): RepositoryIntentRecord[] {
+  const intents =
+    raw && typeof raw === "object" && !Array.isArray(raw)
+      ? (raw as Record<string, unknown>)["intents"]
+      : null;
+  return Array.isArray(intents) ? [...(intents as RepositoryIntentRecord[])] : [];
+}
+
+function prunePendingIntents(list: readonly RepositoryIntentRecord[]): RepositoryIntentRecord[] {
+  const isTerminalFailed = (entry: RepositoryIntentRecord) =>
+    entry.state === "failed" &&
+    (entry.credentialKey === null || entry.credentialRemovedAt !== null);
+  return [
+    ...list.filter((entry) => !isTerminalFailed(entry)),
+    ...list.filter(isTerminalFailed).slice(-MAX_RETAINED_FAILED_INTENTS),
+  ];
+}
+
+async function readPendingIntents(db: SetupDb): Promise<RepositoryIntentRecord[]> {
+  const [row] = await db
+    .select({ payload: installationSetting.payload })
+    .from(installationSetting)
+    .where(eq(installationSetting.key, PENDING_REPOSITORY_INTENTS_KEY));
+  return parsePendingIntents(row?.payload);
+}
+
+async function lockPendingIntentsIn(tx: SetupDb): Promise<RepositoryIntentRecord[]> {
+  await tx
+    .insert(installationSetting)
+    .values({
+      key: PENDING_REPOSITORY_INTENTS_KEY,
+      state: "active",
+      payload: { intents: [] },
+      updatedBy: null,
+    })
+    .onConflictDoNothing({ target: installationSetting.key });
+  const [row] = await tx
+    .select({ payload: installationSetting.payload })
+    .from(installationSetting)
+    .where(eq(installationSetting.key, PENDING_REPOSITORY_INTENTS_KEY))
+    .for("update");
+  return parsePendingIntents(row?.payload);
+}
+
+async function writePendingIntentsIn(
+  tx: SetupDb,
+  intents: readonly RepositoryIntentRecord[],
+  updatedBy?: string,
+): Promise<void> {
+  await tx
+    .update(installationSetting)
+    .set({
+      state: "active",
+      payload: { intents: prunePendingIntents(intents) },
+      ...(updatedBy ? { updatedBy } : {}),
+      updatedAt: expression`now()`,
+    })
+    .where(eq(installationSetting.key, PENDING_REPOSITORY_INTENTS_KEY));
+}
+
+function toRepositoryIntentSnapshot(record: RepositoryIntentRecord): RepositoryIntentSnapshot {
+  const { error: _error, updatedAt: _updatedAt, ...rest } = record;
+  return {
+    ...rest,
+    credentialKey: record.credentialKey ?? null,
+    defaultBranch: record.defaultBranch ?? null,
+    credentialRemovedAt: record.credentialRemovedAt ?? null,
+    createdAt: new Date(record.createdAt),
+    completedAt: record.completedAt ? new Date(record.completedAt) : null,
+  };
+}
+
+async function mutatePendingIntentIn(
+  tx: SetupDb,
+  commandID: string,
+  updater: (entry: RepositoryIntentRecord) => RepositoryIntentRecord | null,
+): Promise<void> {
+  const pending = await lockPendingIntentsIn(tx);
+  const index = pending.findIndex((entry) => entry.commandID === commandID);
+  const target = index >= 0 ? pending[index] : undefined;
+  const next = target ? updater(target) : null;
+  if (!next) return;
+  await writePendingIntentsIn(
+    tx,
+    pending.map((entry, i) => (i === index ? next : entry)),
+  );
+}
+
+function createInitialDraft(id: string): ProjectSetupDraftRecord {
+  const now = new Date().toISOString();
+  return {
+    id,
+    state: "draft",
+    version: 1,
+    name: "",
+    slug: "",
+    kind: "starter",
+    sourceURL: "",
+    commandID: null,
+    projectID: null,
+    failure: null,
+    createdAt: now,
+    updatedAt: now,
+    completedAt: null,
+  };
+}
 
 const setupConflictError = () =>
   new CommandError("conflict", "Project setup changed. Reload before continuing.");
@@ -720,94 +841,40 @@ export function assertRepositoryIntentMutable(
     throw new CommandError("conflict", "Project repository intent is immutable");
 }
 
-function parseDraftRow(row: typeof projectSetupDraft.$inferSelect): ProjectSetupView {
-  const payload = row.payload;
-  const result = row.result;
-  return projectSetupView.parse({
-    id: row.id,
-    version: payload["version"],
-    name: payload["name"],
-    slug: payload["slug"],
-    kind: payload["kind"],
-    sourceURL: payload["sourceURL"],
-    state: row.state,
-    projectID: typeof result?.["projectID"] === "string" ? result["projectID"] : null,
-    commandID: typeof payload["commandID"] === "string" ? payload["commandID"] : null,
-    failure: row.error,
-  });
-}
-
 async function loadSetupDraft(
   db: SetupDb,
   userID: string,
   lock = false,
 ): Promise<ProjectSetupView | null> {
   const base = db
-    .select()
-    .from(projectSetupDraft)
-    .where(
-      and(
-        eq(projectSetupDraft.userId, userID),
-        or(isNull(projectSetupDraft.completedAt), eq(projectSetupDraft.state, "created")),
-      ),
-    )
-    .orderBy(
-      desc(expression`(${projectSetupDraft.completedAt} IS NULL)`),
-      expression`${projectSetupDraft.completedAt} DESC NULLS LAST`,
-      desc(projectSetupDraft.createdAt),
-    )
+    .select({ setupDraft: accountAccess.setupDraft })
+    .from(accountAccess)
+    .where(eq(accountAccess.userId, userID))
     .limit(1);
   const [row] = lock ? await base.for("update") : await base;
-  return row ? parseDraftRow(row) : null;
+  if (!row?.setupDraft) return null;
+  if (row.setupDraft.completedAt !== null && row.setupDraft.state !== "created") return null;
+  const { createdAt: _c, updatedAt: _u, completedAt: _d, ...view } = row.setupDraft;
+  return projectSetupView.parse(view);
 }
 
 async function loadRepositoryIntent(
   db: SetupDb,
   commandID: string,
 ): Promise<RepositoryIntentSnapshot | undefined> {
-  const [row] = await db
-    .select({
-      commandID: operation.id,
-      userID: operation.createdBy,
-      projectID: operation.scopeId,
-      state: operation.state,
-      payload: operation.payload,
-      result: operation.result,
-      createdAt: operation.createdAt,
-      completedAt: operation.completedAt,
-    })
-    .from(operation)
-    .where(
-      and(
-        eq(operation.id, commandID),
-        eq(operation.kind, REPOSITORY_INTENT_KIND),
-        eq(operation.scopeType, "project"),
-      ),
-    );
-  if (!row?.userID) return undefined;
-  const payload = row.payload as RepositoryIntentPayload;
-  const result = row.result as RepositoryIntentResult | null;
-  return {
-    commandID: row.commandID,
-    setupID: payload.setupId,
-    userID: row.userID,
-    projectID: row.projectID,
-    name: payload.name,
-    slug: payload.slug,
-    kind: payload.kind,
-    sourceURL: payload.sourceUrl,
-    credentialKey: payload.credentialKey ?? null,
-    fingerprint: payload.fingerprint,
-    state: row.state as RepositoryIntentState,
-    defaultBranch: result?.defaultBranch ?? null,
-    credentialRemovedAt: result?.credentialRemovedAt ?? null,
-    createdAt: row.createdAt,
-    completedAt: row.completedAt,
-  };
+  const inFlight = (await readPendingIntents(db)).find((entry) => entry.commandID === commandID);
+  if (inFlight) return toRepositoryIntentSnapshot(inFlight);
+  const [projectRow] = await db
+    .select({ setupState: project.setupState })
+    .from(project)
+    .where(expression`${project.setupState}->'repositoryIntent'->>'commandID' = ${commandID}`)
+    .limit(1);
+  const committed = parseRepositoryIntent(projectRow?.setupState);
+  return committed ? toRepositoryIntentSnapshot(committed) : undefined;
 }
 
 async function updateRepositoryIntentState(
-  db: SetupDb,
+  database: Database,
   commandID: string,
   patch: {
     state: RepositoryIntentState;
@@ -816,81 +883,77 @@ async function updateRepositoryIntentState(
     defaultBranch?: string;
   },
 ): Promise<void> {
-  await db
-    .update(operation)
-    .set({
-      state: patch.state,
-      ...(patch.defaultBranch !== undefined
-        ? {
-            result: expression`COALESCE(${operation.result}, '{}'::jsonb) || jsonb_build_object('defaultBranch', ${patch.defaultBranch}::text)`,
-          }
-        : {}),
-      ...(patch.error !== undefined ? { error: patch.error } : {}),
-      updatedAt: expression`now()`,
-      ...(patch.completed !== undefined
-        ? { completedAt: patch.completed ? expression`now()` : null }
-        : {}),
-    })
-    .where(
-      and(
-        eq(operation.id, commandID),
-        eq(operation.kind, REPOSITORY_INTENT_KIND),
-        ne(operation.state, "committed"),
-      ),
-    );
+  const now = new Date().toISOString();
+  await database.client.begin((transaction) =>
+    mutatePendingIntentIn(drizzleTransaction(transaction), commandID, (entry) =>
+      entry.state === "committed"
+        ? null
+        : {
+            ...entry,
+            state: patch.state,
+            ...(patch.defaultBranch !== undefined ? { defaultBranch: patch.defaultBranch } : {}),
+            ...(patch.error !== undefined ? { error: patch.error } : {}),
+            updatedAt: now,
+            ...(patch.completed !== undefined ? { completedAt: patch.completed ? now : null } : {}),
+          },
+    ),
+  );
 }
 
 async function updateActiveDraftState(
   db: SetupDb,
   setupID: string,
   userID: string,
-  patch: {
-    state: SetupDraftState;
-    error: string | null;
-    excludeCreated?: boolean;
-  },
+  patch: { state: SetupDraftState; error: string | null; excludeCreated?: boolean },
 ): Promise<void> {
   await db
-    .update(projectSetupDraft)
+    .update(accountAccess)
     .set({
-      state: patch.state,
-      error: patch.error,
+      setupDraft: expression`${accountAccess.setupDraft} || jsonb_build_object(
+        'state', ${patch.state}::text,
+        'failure', ${patch.error}::text,
+        'updatedAt', to_jsonb(now())
+      )`,
       updatedAt: expression`now()`,
     })
     .where(
       and(
-        eq(projectSetupDraft.id, setupID),
-        eq(projectSetupDraft.userId, userID),
-        isNull(projectSetupDraft.completedAt),
-        patch.excludeCreated ? ne(projectSetupDraft.state, "created") : undefined,
+        eq(accountAccess.userId, userID),
+        isNotNull(accountAccess.setupDraft),
+        expression`${accountAccess.setupDraft}->>'id' = ${setupID}`,
+        expression`(${accountAccess.setupDraft}->>'completedAt') IS NULL`,
+        patch.excludeCreated
+          ? expression`${accountAccess.setupDraft}->>'state' <> 'created'`
+          : undefined,
       ),
     );
 }
 
 async function listRecoverableIntents(db: SetupDb): Promise<{ commandID: string }[]> {
-  return db
-    .select({ commandID: operation.id })
-    .from(operation)
-    .where(
-      and(
-        eq(operation.kind, REPOSITORY_INTENT_KIND),
-        eq(operation.scopeType, "project"),
-        inArray(operation.state, [...RECOVERABLE_INTENT_STATES]),
-      ),
-    );
+  return (await readPendingIntents(db))
+    .filter((entry) => RECOVERABLE_INTENT_STATES.includes(entry.state))
+    .map((entry) => ({ commandID: entry.commandID }));
 }
 
 async function listPendingCredentialCleanupIntents(db: SetupDb): Promise<{ commandID: string }[]> {
-  return db
-    .select({ commandID: operation.id })
-    .from(operation)
+  const needsCleanup = (entry: RepositoryIntentRecord | null): entry is RepositoryIntentRecord =>
+    entry !== null &&
+    (entry.state === "committed" || entry.state === "failed") &&
+    entry.credentialKey !== null &&
+    entry.credentialRemovedAt === null;
+  const pending = (await readPendingIntents(db)).filter(needsCleanup);
+  const committedRows = await db
+    .select({ setupState: project.setupState })
+    .from(project)
     .where(
       and(
-        eq(operation.kind, REPOSITORY_INTENT_KIND),
-        eq(operation.scopeType, "project"),
-        inArray(operation.state, ["committed", "failed"]),
-        expression`(${operation.payload}->>'credentialKey') IS NOT NULL`,
-        expression`(${operation.result}->>'credentialRemovedAt') IS NULL`,
+        expression`(${project.setupState}->'repositoryIntent'->>'state') IN ('committed', 'failed')`,
+        expression`(${project.setupState}->'repositoryIntent'->>'credentialKey') IS NOT NULL`,
+        expression`(${project.setupState}->'repositoryIntent'->>'credentialRemovedAt') IS NULL`,
       ),
     );
+  const committed = committedRows
+    .map((row) => parseRepositoryIntent(row.setupState))
+    .filter(needsCleanup);
+  return [...pending, ...committed].map((entry) => ({ commandID: entry.commandID }));
 }

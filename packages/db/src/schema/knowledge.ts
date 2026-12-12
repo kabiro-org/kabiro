@@ -15,7 +15,6 @@ import {
 import { authUser } from "./auth";
 import { knowledgePageState, knowledgeRevisionKind } from "./enums";
 import { kabiroSchema } from "./namespaces";
-import { operation } from "./operations";
 import { project } from "./projects";
 
 export const knowledgeRevision = kabiroSchema.table(
@@ -38,11 +37,6 @@ export const knowledgeRevision = kabiroSchema.table(
       columns: [table.createdBy],
       foreignColumns: [authUser.id],
       name: "knowledge_revision_created_by_fkey",
-    }),
-    foreignKey({
-      columns: [table.generationId],
-      foreignColumns: [operation.id],
-      name: "knowledge_revision_generation_id_fkey",
     }),
     foreignKey({
       columns: [table.pageId],

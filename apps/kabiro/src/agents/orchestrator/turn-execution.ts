@@ -5,10 +5,13 @@ import {
   type InterviewQuestion,
   interviewQuestionInput,
   type ProjectAgentOutput,
+  type ResponseLocale,
+  responseLocaleInput,
 } from "#domain/conversation";
 import { modelProvider } from "#domain/models";
 import { type TechnicalPlanningBase, technicalPlanningBaseInput } from "#domain/requirement";
 import type { SkillRevision } from "#domain/skills-and-mcp";
+import { readPreviousTechnicalDesign } from "../../planning/technical-design/api";
 import { recordedMastraUsage } from "../../platform/usage/record-mastra";
 import { CommandError } from "../../shared/command-error";
 import type { createAgentTurnStore } from "../agent/api";
@@ -181,6 +184,7 @@ type PreparedTurnContext = {
   loadedSkills: SkillRevision[];
   request: ConversationEntry | undefined;
   technicalPlanning: TechnicalPlanningBase | undefined;
+  previousTechnicalDesign: { design: string; previousRequirement: string | null } | undefined;
 };
 
 async function prepareTurnExecutionContext(
@@ -212,7 +216,22 @@ async function prepareTurnExecutionContext(
         ? resolveEnvTechnicalConnection(authority.modelId)
         : installationPlanningConnection();
     const loadedSkills = await skills.load(authority.skillRevisionIds);
-    return { history, connection, loadedSkills, request, technicalPlanning };
+    const previousTechnicalDesign =
+      technicalPlanning?.previousDesignId && command.ticketId
+        ? await readPreviousTechnicalDesign(
+            database,
+            command.ticketId,
+            technicalPlanning.previousDesignId,
+          )
+        : undefined;
+    return {
+      history,
+      connection,
+      loadedSkills,
+      request,
+      technicalPlanning,
+      previousTechnicalDesign,
+    };
   } catch (cause) {
     await turns.failPending(
       owner.id,
@@ -223,6 +242,22 @@ async function prepareTurnExecutionContext(
     );
     throw cause;
   }
+}
+
+export function resolveResponseLocale(
+  command: ProjectTurnCommand,
+  request: ConversationEntry | undefined,
+  history: readonly ConversationEntry[],
+): ResponseLocale | undefined {
+  if (command.locale) return command.locale;
+  const fromRequest = responseLocaleInput.safeParse(request?.payload["locale"]);
+  if (fromRequest.success) return fromRequest.data;
+  const latestUserWithLocale = history.findLast(
+    (entry) =>
+      entry.actor === "user" && responseLocaleInput.safeParse(entry.payload["locale"]).success,
+  );
+  const parsed = responseLocaleInput.safeParse(latestUserWithLocale?.payload["locale"]);
+  return parsed.success ? parsed.data : undefined;
 }
 
 async function generateAndHandleTurnOutput(
@@ -239,7 +274,9 @@ async function generateAndHandleTurnOutput(
   observer?: ProjectResponseObserver,
 ): Promise<ProjectAgentOutput | null> {
   const { database, access, turns, usage, progress } = deps;
-  const { history, connection, loadedSkills, technicalPlanning } = prepared;
+  const { history, connection, loadedSkills, request, technicalPlanning, previousTechnicalDesign } =
+    prepared;
+  const responseLocale = resolveResponseLocale(command, request, history);
   const streamableMessage =
     command.kind === "project-message" && command.intent !== "requirements-interview";
   let tools: Awaited<ReturnType<typeof assembleTurnTools>> | undefined;
@@ -269,6 +306,8 @@ async function generateAndHandleTurnOutput(
         command.ticketId === null && (command.kind !== "project-message" || !command.intent),
       requirementsInterview: isRequirementsInterview(command, history),
       ...(technicalPlanning ? { technicalPlanning } : {}),
+      ...(previousTechnicalDesign ? { previousTechnicalDesign } : {}),
+      ...(responseLocale ? { responseLocale } : {}),
       mode: authority.mode,
       modelId: authority.modelId,
       connection,

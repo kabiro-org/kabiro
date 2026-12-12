@@ -13,6 +13,7 @@ import { RuntimeHub, type RuntimeSocketData } from "./hub";
 import { previewAttachmentFailure } from "./preview-attachment-failure";
 import {
   retryableMainPreview,
+  runtimeReconnecting,
   runtimeStateLabel,
   runtimeWorkspaceURL,
 } from "./runtime-workspace-state";
@@ -92,6 +93,32 @@ describe("runtime workspace state, demand, and origins", () => {
     expect(url(preview, pid, [paused], pausedURL, [], false)).toBe(pausedURL);
     expect(url(preview, pid, [reconn], pURL)).toBe(pURL);
     expect(url(stTab, pid, [{ ...ready, runtimeKind: "staging" }])).toBe(stURL);
+    expect(
+      url(stTab, pid, [{ ...ready, runtimeKind: "staging" }], undefined, [], false, true),
+    ).toBe(stURL);
+    expect(
+      url(
+        formsTab,
+        pid,
+        [staged],
+        undefined,
+        stagedApps.map((app) => ({ ...app, state: "ready" })),
+        false,
+        true,
+      ),
+    ).toContain("app-forms");
+    expect(
+      url(
+        stTab,
+        pid,
+        [{ ...ready, runtimeKind: "staging", state: "paused" }],
+        undefined,
+        [],
+        false,
+        true,
+      ),
+    ).toBeUndefined();
+    expect(url(preview, pid, [ready], undefined, apps, false, true)).toBeUndefined();
     const pReconn = {
       ...ready,
       runtimeKind: "staging" as const,
@@ -504,5 +531,98 @@ describe("App request failures, preview attachment failures, and embedding CSP",
       "default-src 'self'; frame-ancestors 'self' http://127.0.0.1:3000; report-uri /csp",
       "default-src 'self'",
     ]);
+  });
+});
+
+describe("runtimeReconnecting", () => {
+  const baseAttempt: RuntimeAttempt = {
+    id: "attempt-1",
+    projectId: "project-1",
+    workspaceId: "workspace-1",
+    workspaceKind: "personal",
+    runtimeKind: "personal",
+    state: "ready",
+  };
+  const previewTab: WorkspaceTab = {
+    id: "preview:workspace-1:web",
+    view: "preview",
+    label: "Web",
+    attemptID: baseAttempt.id,
+    appChannel: "web",
+  };
+
+  test.each([
+    ["undefined attempt", undefined, false],
+    ["starting without failure", { ...baseAttempt, state: "starting" }, false],
+    [
+      "starting with parent connector reconnecting",
+      { ...baseAttempt, state: "starting", failure: "parent connector reconnecting" },
+      true,
+    ],
+    [
+      "starting with child connector reconnecting",
+      { ...baseAttempt, state: "starting", failure: "child connector reconnecting" },
+      true,
+    ],
+    [
+      "starting with Waiting for runtime connectors",
+      { ...baseAttempt, state: "starting", failure: "Waiting for runtime connectors" },
+      true,
+    ],
+    [
+      "ready with Waiting for runtime connectors",
+      { ...baseAttempt, state: "ready", failure: "Waiting for runtime connectors" },
+      true,
+    ],
+    [
+      "ready with parent connector reconnecting",
+      { ...baseAttempt, state: "ready", failure: "parent connector reconnecting" },
+      true,
+    ],
+    ["ready without failure", { ...baseAttempt, state: "ready" }, false],
+    [
+      "starting with unrelated failure",
+      { ...baseAttempt, state: "starting", failure: "Native execution crashed" },
+      false,
+    ],
+    [
+      "failed with Waiting for runtime connectors",
+      { ...baseAttempt, state: "failed", failure: "Waiting for runtime connectors" },
+      false,
+    ],
+    [
+      "stopping with child connector reconnecting",
+      { ...baseAttempt, state: "stopping", failure: "child connector reconnecting" },
+      false,
+    ],
+    [
+      "paused with Waiting for runtime connectors",
+      { ...baseAttempt, state: "paused", failure: "Waiting for runtime connectors" },
+      false,
+    ],
+  ])("%s -> %s", (_label, attempt, expected) => {
+    expect(runtimeReconnecting(attempt)).toBe(expected);
+  });
+
+  test("runtimeWorkspaceURL keeps attached tab URL while waiting for runtime connectors", () => {
+    const attachedURL =
+      "/api/runtime-access?embed=1&path=%2Fruntime%2Fattempt-1%2Fpreview%2Fweb%2F";
+    const waiting = {
+      ...baseAttempt,
+      state: "starting",
+      failure: "Waiting for runtime connectors",
+    };
+    expect(runtimeWorkspaceURL(previewTab, baseAttempt.projectId, [waiting], attachedURL)).toBe(
+      attachedURL,
+    );
+    expect(runtimeWorkspaceURL(previewTab, baseAttempt.projectId, [waiting])).toBeUndefined();
+    expect(
+      runtimeWorkspaceURL(
+        previewTab,
+        baseAttempt.projectId,
+        [{ ...waiting, state: "failed" }],
+        attachedURL,
+      ),
+    ).toBeUndefined();
   });
 });

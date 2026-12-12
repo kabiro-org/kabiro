@@ -119,29 +119,6 @@ describe("agent-view-state", () => {
     );
     expect(buildAgentEmptyMessage(unavailable)).not.toBe(buildAgentHint(unavailable));
     expect(buildAgentEmptyMessage({ ...unavailable, stopPending: true })).not.toContain("Resume");
-
-    const commitPending: AgentView = {
-      ...loaded,
-      state: "waiting",
-      commitOperation: {
-        id: crypto.randomUUID(),
-        state: "push-intended",
-        lastError: "Commit outcome not confirmed",
-      },
-    };
-    expect(buildAgentStatus(commitPending)).toBe("Commit pending");
-    expect(buildAgentHint(commitPending)).toBe(
-      "Could not confirm the commit yet. Next build waits for recovery.",
-    );
-    expect(buildAgentStatus({ ...commitPending, state: "stopped" })).toBe("Stopped");
-    expect(buildAgentHint({ ...commitPending, state: "stopped" })).not.toContain("resumes");
-    expect(buildAgentStatus({ ...commitPending, stopPending: true })).toBe("Stop pending");
-    expect(
-      buildAgentStatus({
-        ...commitPending,
-        commitOperation: { id: crypto.randomUUID(), state: "push-intended" },
-      }),
-    ).toBe("Saving changes");
   });
 
   test("buildAgentNeedsStart distinguishes startup stop, failed ready/stopped sessions, and blocked states", () => {
@@ -173,10 +150,6 @@ describe("agent-view-state", () => {
         turn: { ...fixtureValue(failedReady.turn, "turn"), state: "uncertain" as const },
       },
       { ...failedReady, stopPending: true },
-      {
-        ...failedReady,
-        commitOperation: { id: crypto.randomUUID(), state: "commit-intended" as const },
-      },
     ])
       expect(buildAgentNeedsStart(blocked)).toBe(true);
 

@@ -128,13 +128,18 @@ export async function loadLocaleDictionary(locale: SupportedLocale): Promise<Fla
   if (cached) return cached;
   if (locale === "de") {
     if (!pendingDeLoad) {
-      pendingDeLoad = import("./locales/de/index").then((mod) => {
-        const flat = flattenStrings(
-          mod.deDictionary as unknown as Record<string, Record<string, string>>,
-        );
-        loadedDictionaries.set("de", flat);
-        return flat;
-      });
+      pendingDeLoad = import("./locales/de/index")
+        .then((mod) => {
+          const flat = flattenStrings(
+            mod.deDictionary as unknown as Record<string, Record<string, string>>,
+          );
+          loadedDictionaries.set("de", flat);
+          return flat;
+        })
+        .catch((cause) => {
+          pendingDeLoad = undefined;
+          throw cause;
+        });
     }
     return pendingDeLoad;
   }

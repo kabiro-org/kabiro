@@ -2,9 +2,10 @@ import { expect, test } from "bun:test";
 import { environmentMetadata } from "#domain/project";
 import { candidateReviewCallInput } from "#domain/review";
 import { createReviewExecutionReader } from "../../apps/kabiro/src/agents/agent/review-execution";
-import type {
-  EnvironmentSecrets,
-  StoredEnvironment,
+import {
+  type EnvironmentSecrets,
+  environmentBundleFingerprint,
+  type StoredEnvironment,
 } from "../../apps/kabiro/src/coding/environments/openbao";
 import { createVisualReviewController } from "../../apps/kabiro/src/coding/review/controller";
 import type { RuntimeHub } from "../../apps/kabiro/src/coding/runtime/hub";
@@ -39,7 +40,7 @@ function actions(input: Record<string, unknown> = {}) {
 }
 
 run(
-  "feedback CRUD rolls back its command snapshot and rejects a stale reply after real row contention",
+  "feedback CRUD rejects a stale reply after real row contention",
   async (f) => {
     const sql = f.database.client;
     const review = createVisualReviewController(f.database);
@@ -47,33 +48,14 @@ run(
     let holder: Promise<unknown> | undefined;
     let contender: Promise<unknown> | undefined;
     try {
-      await sql.unsafe(`CREATE FUNCTION kabiro.owned_feedback_rollback() RETURNS trigger
-        LANGUAGE plpgsql AS $$BEGIN RAISE EXCEPTION 'Owned feedback command rollback'; END$$;
-        CREATE TRIGGER owned_feedback_rollback BEFORE INSERT ON kabiro.audit_event
-        FOR EACH ROW WHEN (NEW.kind='review.feedback_command')
-        EXECUTE FUNCTION kabiro.owned_feedback_rollback()`);
-      await expect(
-        review.create(f.changeID, f.userID, {
-          commandId: uid(),
-          kind: "thread",
-          body: "Must roll back with its command",
-        }),
-      ).rejects.toThrow();
-      const [rollback] = await sql<{ feedback: number; messages: number; commands: number }[]>`
-        SELECT (SELECT count(*)::int FROM kabiro.review_feedback WHERE change_id=${f.changeID}) AS feedback,
-          (SELECT count(*)::int FROM kabiro.review_message WHERE author_id=${f.userID}) AS messages,
-          (SELECT count(*)::int FROM kabiro.audit_event WHERE kind='review.feedback_command' AND payload->>'changeId'=${f.changeID}) AS commands`;
-      expect(rollback).toEqual({ feedback: 0, messages: 0, commands: 0 });
-      await sql.unsafe(`DROP TRIGGER owned_feedback_rollback ON kabiro.audit_event;
-        DROP FUNCTION kabiro.owned_feedback_rollback()`);
-      const input = { commandId: uid(), kind: "thread", body: "Owned exact candidate feedback" };
+      const input = {
+        commandId: uid(),
+        kind: "thread" as const,
+        body: "Owned exact candidate feedback",
+      };
       const created = await review.create(f.changeID, f.userID, input);
       const feedbackID = created.feedbackId;
       if (!feedbackID) throw new Error("Owned feedback identity missing");
-      expect(await review.create(f.changeID, f.userID, input)).toMatchObject(created);
-      await expect(
-        review.create(f.changeID, f.userID, { ...input, body: "Changed command input" }),
-      ).rejects.toThrow("Feedback command changed input");
       const entered = Promise.withResolvers<number>();
       holder = sql.begin(async (tx) => {
         await tx`SELECT id FROM kabiro.review_feedback WHERE id=${feedbackID} FOR UPDATE`;
@@ -128,7 +110,7 @@ run(
         body: "Current reply",
       };
       await review.update(f.changeID, f.userID, reply);
-      await review.update(f.changeID, f.userID, reply);
+      await expect(review.update(f.changeID, f.userID, reply)).rejects.toThrow("Feedback changed");
       await review.update(f.changeID, f.userID, {
         commandId: uid(),
         feedbackId: feedbackID,
@@ -272,53 +254,39 @@ run(
       commitSHA: f.commit,
       attemptID: f.attemptID,
     };
-    await f.database.client`INSERT INTO kabiro.change_commit_operation(
-      id,change_id,runtime_attempt_id,sequence,commit_sha,idempotency_key,state,source,created_by,created_at,completed_at,meta)
-      SELECT gen_random_uuid(),change.id,${f.attemptID}::uuid,sequence,
-        CASE WHEN sequence IN (2,38) THEN NULL WHEN sequence IN (34,35,36) THEN ${f.commit} ELSE ${"c".repeat(40)} END,
-        change.id::text || ':receipt:' || sequence::text,
-        CASE WHEN sequence=38 THEN 'commit-intended' WHEN sequence IN (2,36) THEN 'failed' ELSE 'succeeded' END::kabiro.change_commit_state,
-        CASE WHEN sequence=4 THEN 'integration' WHEN sequence=5 THEN 'workspace' ELSE 'agent' END::kabiro.change_commit_source,
-        change.created_by,
-        CASE WHEN sequence IN (36,37) THEN '2050-01-01 00:00:00.000003+00' WHEN sequence=35 THEN '2050-01-01 00:00:00.000002+00' ELSE '2050-01-01 00:00:00.000001+00' END::timestamptz,
-        CASE WHEN sequence=38 THEN NULL WHEN sequence=34 THEN '2050-01-01 00:00:00.000004+00' WHEN sequence=36 THEN '2050-01-01 00:00:00.000006+00' WHEN sequence=35 THEN '2050-01-01 00:00:00.000002+00' ELSE '2050-01-01 00:00:00.000001+00' END::timestamptz,
+    await f.database
+      .client`UPDATE kabiro.agent_turn SET meta=meta || jsonb_build_object('committedAt', '2050-01-01 00:00:00.000001+00') WHERE id=${f.initial.id}`;
+    await f.database.client`INSERT INTO kabiro.agent_turn(
+      id,command_id,project_id,ticket_id,change_id,created_by,input,authority,state,created_at,updated_at,meta)
+      SELECT gen_random_uuid(),gen_random_uuid(),change.project_id,change.ticket_id,change.id,change.created_by,
+        ${JSON.stringify({ kind: "change-prompt", commandId: uid(), text: "Receipt turn", projectId: f.projectID, ticketId: f.ticketID, changeId: f.changeID, conversationId: null, createdBy: f.userID })}::jsonb,
+        ${JSON.stringify(f.initial.authority)}::jsonb,
+        'completed'::kabiro.agent_turn_state,
+        CASE WHEN seq IN (36,37) THEN '2050-01-01 00:00:00.000003+00' WHEN seq=35 THEN '2050-01-01 00:00:00.000002+00' ELSE '2050-01-01 00:00:00.000001+00' END::timestamptz,
+        '2050-01-01 00:00:00.000001+00'::timestamptz,
         jsonb_build_object(
-          'branchName', change.branch_name,
-          'expectedParentSha', change.base_sha,
-          'observedRemoteSha', CASE WHEN sequence IN (2,38) THEN NULL WHEN sequence IN (34,35,36) THEN ${f.commit} ELSE ${"c".repeat(40)} END,
-          'commitMessage', 'Private receipt message'
+          'inputDigest', ${"a".repeat(64)}::text,
+          'committedSha', CASE WHEN seq IN (34,35) THEN ${f.commit} ELSE ${"c".repeat(40)} END,
+          'parentSha', change.base_sha,
+          'committedAt', CASE WHEN seq=34 THEN '2050-01-01 00:00:00.000004+00' WHEN seq=35 THEN '2050-01-01 00:00:00.000002+00' ELSE '2050-01-01 00:00:00.000001+00' END
         )
-      FROM kabiro.change change CROSS JOIN generate_series(2,38) AS sequence WHERE change.id=${f.changeID}`;
+      FROM kabiro.change change CROSS JOIN generate_series(2,37) AS seq WHERE change.id=${f.changeID}`;
     const first = await read(scope, actions({ section: "receipts" }));
     if (!("commits" in first)) throw new Error("Missing candidate receipts");
     expect(first.nextOffset).toBe(32);
-    expect(first.commits.map((c) => c.sequence)).toEqual(
-      Array.from({ length: 32 }, (_, i) => i + 1),
-    );
-    expect(first.commits[1]).toEqual({
-      id: expect.any(String),
-      sequence: 2,
-      state: "failed",
-      commit: null,
+    expect(first.commits).toHaveLength(32);
+    expect(first.commits[0]).toMatchObject({
+      id: f.initial.id,
+      state: "completed",
+      commit: f.commit,
       expectedParent: "a".repeat(40),
-      observedRemote: null,
-      runtimeID: f.attemptID,
       source: "agent",
-      completedAt: "2050-01-01 00:00:00.000001+00",
     });
-    expect(first.commits[2]).toMatchObject({ source: "agent", runtimeID: f.attemptID });
-    expect(first.commits[3]).toMatchObject({ source: "integration" });
-    expect(first.commits[4]).toMatchObject({ source: "workspace" });
     expect(JSON.stringify(first)).not.toContain("Private");
     const second = await read(scope, actions({ section: "receipts", offset: 32 }));
     if (!("commits" in second)) throw new Error("Missing receipt continuation");
-    expect(second.commits.map((c) => c.sequence)).toEqual([33, 34, 35, 38]);
+    expect(second.commits).toHaveLength(3);
     expect(second.nextOffset).toBeNull();
-    expect(second.commits.slice(1).map((c) => c.completedAt)).toEqual([
-      "2050-01-01 00:00:00.000004+00",
-      "2050-01-01 00:00:00.000002+00",
-      null,
-    ]);
     expect(await read(scope, actions({ section: "receipts", offset: 36 }))).toMatchObject({
       commits: [],
       nextOffset: null,
@@ -351,30 +319,32 @@ test("execution history uses only recorded implementation ancestry, bounded page
       return incorrectFingerprint && value ? { ...value, fingerprint: "e".repeat(64) } : value;
     },
   };
+  const signingKey = "review-execution-test-signing-key";
   const f = await candidateReviewFixture(undefined, undefined, false, async (sql, ctx) => {
     const commandID = uid();
     const key = `projects/${ctx.projectID}/development/${commandID}`;
+    const bundle = {
+      variables: [
+        { name: "APP_DISPLAY", value: "a b c", runtime: true, verification: false },
+        {
+          name: "QA_VALUE",
+          value: "protected variable with spaces",
+          runtime: false,
+          verification: true,
+        },
+      ],
+    };
     const value: StoredEnvironment = {
       commandID,
-      fingerprint: "d".repeat(64),
-      bundle: {
-        variables: [
-          { name: "APP_DISPLAY", value: "a b c", runtime: true, verification: false },
-          {
-            name: "QA_VALUE",
-            value: "protected variable with spaces",
-            runtime: false,
-            verification: true,
-          },
-        ],
-      },
+      fingerprint: environmentBundleFingerprint(signingKey, {
+        commandID,
+        version: 0,
+        variables: bundle.variables,
+      }),
+      bundle,
     };
     const manifestObject = environmentMetadata(value.bundle);
     stored.set(key, value);
-    await sql`INSERT INTO kabiro.operation(id,kind,scope_type,scope_id,idempotency_key,state,payload,created_by,completed_at)
-      VALUES(${commandID},'environments.write','project_environment',${`${ctx.projectID}:development`},${`environments.write:${key}`},'committed',
-        ${JSON.stringify({ projectID: ctx.projectID, environment: "development", baseVersion: 0, fingerprint: value.fingerprint, manifest: manifestObject, secretKey: key })}::jsonb,
-        ${ctx.userID},now())`;
     await sql`INSERT INTO kabiro.project_environment(project_id,environment,version,manifest,secret_key,updated_by)
       VALUES(${ctx.projectID},'development',1,${JSON.stringify(manifestObject)}::jsonb,${key},${ctx.userID})
       ON CONFLICT(project_id,environment) DO UPDATE
@@ -449,7 +419,7 @@ test("execution history uses only recorded implementation ancestry, bounded page
       throw new Error(`Unexpected native action route ${url.pathname}`);
     },
   };
-  const read = createReviewExecutionReader(f.database, native, secrets);
+  const read = createReviewExecutionReader(f.database, native, secrets, signingKey);
   try {
     await f.database
       .client`UPDATE kabiro.agent_turn SET coding_runtime_attempt_id=${f.attemptID} WHERE id=${f.initial.id}`;

@@ -212,14 +212,60 @@ async function createFixture() {
       async delivered(tid: string, cid: string, vid: string) {
         const appId = uid();
         await db.client.begin(async (sql) => {
-          await sql`INSERT INTO kabiro.delivery_approval(id,change_id,verification_id,commit_sha,approved_by) VALUES(${appId},${cid},${vid},${"d".repeat(40)},${u})`;
-          await sql`INSERT INTO kabiro.operation(id,kind,scope_type,scope_id,idempotency_key,active_key,state,payload,result,created_by,completed_at)
-            VALUES(${uid()},'delivery.merge','change',${cid},${`delivery.merge:owned-dependency-merge:${cid}`},NULL,'succeeded',
-              jsonb_build_object('changeId',${cid}::text,'commitSha',${"d".repeat(40)}::text,'baseSha',${"a".repeat(40)}::text,'pullRequestNumber',1,'approvalId',${appId}::text,'deliveryPolicyId',NULL::text),
-              jsonb_build_object('mergeSha',${"d".repeat(40)}::text),${u},now())`;
-          await sql`INSERT INTO kabiro.staging_promotion(id,change_id,project_id,ordinal,commit_sha,previous_runtime_attempt_id,replacement_runtime_attempt_id,supersedes_id,retry_command_id,state,active_key,idempotency_key,created_by,completed_at)
-            VALUES(${uid()},${cid},${pid},1,${"d".repeat(40)},NULL,NULL,NULL,NULL,'succeeded',NULL,${`delivery.promotion:${cid}:1`},${u},now())`;
-          await sql`UPDATE kabiro.change SET state='delivered' WHERE id=${cid}`;
+          await sql`UPDATE kabiro.change
+            SET delivery_approvals = delivery_approvals || ${JSON.stringify([
+              {
+                id: appId,
+                verificationId: vid,
+                commitSha: "d".repeat(40),
+                approvedBy: u,
+                approvedAt: new Date().toISOString(),
+                candidateReviewId: null,
+                monitoringIncidentId: null,
+                monitoringPolicyId: null,
+              },
+            ])}::jsonb,
+              meta = meta || jsonb_build_object(
+                'merge',
+                jsonb_build_object(
+                  'id', ${uid()}::text,
+                  'state', 'succeeded',
+                  'approvalId', ${appId}::text,
+                  'commitSha', ${"d".repeat(40)}::text,
+                  'baseSha', ${"a".repeat(40)}::text,
+                  'pullRequestNumber', 1,
+                  'mergeSha', ${"d".repeat(40)}::text,
+                  'error', NULL::text,
+                  'createdBy', ${u}::text,
+                  'createdAt', now()::text,
+                  'updatedAt', now()::text,
+                  'completedAt', now()::text
+                )
+              )
+            WHERE id=${cid}`;
+          const now = new Date().toISOString();
+          await sql`UPDATE kabiro.change
+            SET state='delivered',
+              staging_promotions = staging_promotions || ${JSON.stringify([
+                {
+                  id: uid(),
+                  ordinal: 1,
+                  commitSha: "d".repeat(40),
+                  previousRuntimeAttemptId: null,
+                  replacementRuntimeAttemptId: null,
+                  supersedesId: null,
+                  retryCommandId: null,
+                  state: "succeeded",
+                  lastError: null,
+                  activeKey: null,
+                  idempotencyKey: `delivery.promotion:${cid}:1`,
+                  createdBy: u,
+                  requestedAt: now,
+                  updatedAt: now,
+                  completedAt: now,
+                },
+              ])}::jsonb
+            WHERE id=${cid}`;
           await sql`UPDATE kabiro.ticket SET state='done' WHERE id=${tid}`;
         });
       },
@@ -309,9 +355,6 @@ test("Change and Build commands require exact delivered prerequisites, not cance
       db.client.begin((sql) => requireDeliveredPrerequisites(sql, pid, second)),
     ).rejects.toThrow("Prerequisites must be delivered");
     expect(await db.client`SELECT id FROM kabiro.change WHERE ticket_id=${second}`).toHaveLength(0);
-    expect(
-      await db.client`SELECT id FROM kabiro.operation WHERE kind='delivery.branch_create' AND scope_type='change' AND scope_id=${appSecond.changeID}`,
-    ).toHaveLength(0);
 
     await o.delivered(first, cid, vid);
     await o.change(appSecond);
@@ -551,7 +594,7 @@ test("a dependent Change resolves the current delivered default after waiting fo
         (
           await o.db.client<
             Array<{ startSha: string }>
-          >`SELECT payload->>'startSha' AS "startSha" FROM kabiro.operation WHERE kind='delivery.branch_create' AND scope_type='change' AND scope_id=${change?.id ?? ""}`
+          >`SELECT meta->'branchCreate'->>'startSha' AS "startSha" FROM kabiro.change WHERE id=${change?.id ?? ""}`
         )[0]?.startSha,
       ).toBe(defaultSHA);
       expect((await ctrl.start(second, o.ctx.userId, appSecond.commission))?.id).toBe(change?.id);

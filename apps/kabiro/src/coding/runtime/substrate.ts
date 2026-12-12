@@ -8,7 +8,6 @@ import {
   inArray,
   isNotNull,
   isNull,
-  notExists,
   or,
 } from "drizzle-orm";
 import { z } from "zod";
@@ -18,7 +17,6 @@ import {
   change,
   developmentWorkspace,
   installationSetting,
-  operation as operationTable,
   runtimeAttempt,
   substrateProvision,
 } from "#db/schema";
@@ -29,8 +27,7 @@ import {
   type SubstrateCall,
   SubstrateRPCError,
 } from "#runtime-kubernetes/substrate-control";
-import type { CodingRuntimeShutdown, PendingWriterHandoff } from "../../agents/agent/api";
-import { templateInitialSourceRole } from "../../platform/access/api";
+import type { CodingRuntimeShutdown } from "../../agents/agent/api";
 import { CommandError } from "../../shared/command-error";
 import type { RuntimeHub } from "./hub";
 import { trackNativeOperation } from "./native-lock";
@@ -46,7 +43,6 @@ import {
   getActor,
   insertAttemptIntentIn,
   locked,
-  noNewerWorkspaceAttempt,
   observe,
   profile,
   remember,
@@ -69,6 +65,7 @@ import {
   suspendIn,
 } from "./substrate-exec-lifecycle";
 import {
+  latestWorkspaceAttemptWhere,
   substrateRetainedSourceIn,
   substrateRuntimePrincipalIn,
   substrateWorkspaceGrantIn,
@@ -383,8 +380,7 @@ function resumeExecution(ctx: SubstrateExecContext, userID: string, sourceOnly =
 
 const suspendExecution = (ctx: SubstrateExecContext) => locked(ctx, (sql) => suspendIn(ctx, sql));
 
-const stopExecution = (ctx: SubstrateExecContext, handoff?: PendingWriterHandoff) =>
-  locked(ctx, (sql) => stopIn(ctx, sql, handoff));
+const stopExecution = (ctx: SubstrateExecContext) => locked(ctx, (sql) => stopIn(ctx, sql));
 
 // The maintenance caller holds the installation fence and this Workspace's
 // transaction lock. This permits retaining stopped work across an upgrade,
@@ -450,20 +446,11 @@ async function stoppedWorkRetainedIn(
         expression`(${change.meta}->>'sessionStopId')::uuid = ${stopID}::uuid`,
         expression`(${change.meta}->>'sessionNativeSessionConfirmedAt') IS NOT NULL`,
         inArray(agentTurn.state, ["failed", "stopped", "completed"]),
-        notExists(
-          db
-            .select({ id: operationTable.id })
-            .from(operationTable)
-            .where(
-              and(
-                eq(operationTable.kind, "runtime.actor_rpc"),
-                eq(operationTable.scopeType, "runtime_attempt"),
-                eq(operationTable.scopeId, expression`${runtimeAttempt.id}::text`),
-                isNull(operationTable.result),
-              ),
-            ),
-        ),
-        noNewerWorkspaceAttempt(db, developmentWorkspace.id),
+        expression`NOT EXISTS (
+          SELECT 1 FROM jsonb_each(COALESCE(${runtimeAttempt.meta}->'actorRpcs', '{}'::jsonb)) AS rpc(k, v)
+          WHERE NULLIF(v->'outcome', 'null'::jsonb) IS NULL
+        )`,
+        latestWorkspaceAttemptWhere(runtimeAttempt, developmentWorkspace.id),
       ),
     );
   if (!retained) return false;
@@ -476,41 +463,6 @@ async function stoppedWorkRetainedIn(
   if (!saved.checkpoint) return false;
   requireDurableROOTFS(actor, saved, nativeSnapshot.parse(saved.checkpoint));
   return true;
-}
-
-function supportsInitialSourceRole(ctx: SubstrateExecContext, sql: DatabaseTransaction) {
-  return trackNativeOperation(
-    (async () => {
-      if (!ctx.workspaceID || ctx.config.deployment !== "fresh-workspaces") return false;
-      const [db] = await sql<{ name: string }[]>`SELECT current_database() AS name`;
-      if (db?.name !== ctx.config.database)
-        throw new Error("Native adapter is limited to its explicitly owned database");
-      const saved = await binding(ctx, sql);
-      if (saved.deleting || saved.deleted || !saved.actorUID || saved.checkpoint) return false;
-      const [provision] = await drizzleTransaction(sql)
-        .select({
-          workloadImage: expression<
-            string | null
-          >`${substrateProvision.intent}#>>'{configuration,workloadImage}'`,
-        })
-        .from(substrateProvision)
-        .where(
-          and(
-            eq(substrateProvision.ownerId, ctx.workspaceID),
-            eq(substrateProvision.kind, "workspace"),
-            eq(substrateProvision.generation, ctx.config.generation),
-          ),
-        );
-      if (!provision?.workloadImage) return false;
-      return templateInitialSourceRole(await profile(ctx), {
-        workspaceID: ctx.workspaceID,
-        attemptID: ctx.attemptID,
-        generation: ctx.config.generation,
-        projectID: ctx.config.projectID,
-        workloadImage: provision.workloadImage,
-      });
-    })(),
-  );
 }
 
 function resolveExecutionPrincipal(
@@ -773,7 +725,7 @@ function authorizeConnectorRequest(ctx: SubstrateExecContext, request: Request) 
             ),
           ),
           isNull(runtimeAttempt.stopIntendedAt),
-          noNewerWorkspaceAttempt(db),
+          latestWorkspaceAttemptWhere(),
         ),
       );
     if (!attempt) return false;
@@ -817,13 +769,12 @@ export function createSubstrateExecution(
   return {
     stoppedWorkRetainedIn: (sql: DatabaseTransaction, stopID: string) =>
       stoppedWorkRetainedIn(ctx, sql, stopID),
-    supportsInitialSourceRole: (sql: DatabaseTransaction) => supportsInitialSourceRole(ctx, sql),
     recover: () => recoverExecution(ctx),
     start: (userID: string, sourceOnly = false) => startExecution(ctx, userID, sourceOnly),
     get: () => getExecution(ctx),
     resume: (userID: string, sourceOnly = false) => resumeExecution(ctx, userID, sourceOnly),
     suspend: () => suspendExecution(ctx),
-    stop: (handoff?: PendingWriterHandoff) => stopExecution(ctx, handoff),
+    stop: () => stopExecution(ctx),
     authorizeConnector: (request: Request) => authorizeConnectorRequest(ctx, request),
   };
 }

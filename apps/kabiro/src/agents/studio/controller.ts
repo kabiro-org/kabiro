@@ -37,6 +37,7 @@ import {
   createEvalOperations,
   createRunOperations,
   createToolBindingsLoader,
+  requireDeveloperOrManagerAuthority,
 } from "./controller-runs";
 import {
   type AgentRow,
@@ -344,6 +345,9 @@ export function createProjectAgentsController(dependencies: ProjectAgentsControl
   const requireMember = (userID: string, projectID: string) =>
     database.client.begin(async (sql) => projectAccessIn(sql, userID, projectID));
 
+  const requireDeveloperOrManager = (userID: string, projectID: string, message?: string) =>
+    requireDeveloperOrManagerAuthority(requireMember, userID, projectID, message);
+
   const repoSync = createProjectAgentRepoSync({
     database,
     forge,
@@ -408,7 +412,7 @@ export function createProjectAgentsController(dependencies: ProjectAgentsControl
       projectID: string,
       raw: ProjectAgentCreate,
     ): Promise<ProjectAgentView> {
-      await requireMember(userID, projectID);
+      await requireDeveloperOrManager(userID, projectID);
       const input = projectAgentCreateInput.parse(raw);
       const now = new Date();
       const initialRevisions = appendAgentRevision([], input.instructions, input.modelId ?? null, {
@@ -459,7 +463,7 @@ export function createProjectAgentsController(dependencies: ProjectAgentsControl
       agentID: string,
       raw: ProjectAgentUpdate,
     ): Promise<ProjectAgentView> {
-      await requireMember(userID, projectID);
+      await requireDeveloperOrManager(userID, projectID);
       const input = projectAgentUpdateInput.parse(raw);
       const { recordRevision: _, capabilities, ...patch } = input;
       const defined = Object.fromEntries(
@@ -502,7 +506,7 @@ export function createProjectAgentsController(dependencies: ProjectAgentsControl
       throw new CommandError("conflict", "Failed to update agent.");
     },
     async deleteAgent(userID: string, projectID: string, agentID: string) {
-      await requireMember(userID, projectID);
+      await requireDeveloperOrManager(userID, projectID);
       await database.db
         .delete(projectAgent)
         .where(and(eq(projectAgent.id, agentID), eq(projectAgent.projectId, projectID)));
@@ -514,7 +518,7 @@ export function createProjectAgentsController(dependencies: ProjectAgentsControl
       agentID: string,
       raw: ProjectAgentKnowledgeUpload,
     ): Promise<ProjectAgentView> {
-      await requireMember(userID, projectID);
+      await requireDeveloperOrManager(userID, projectID);
       const input = projectAgentKnowledgeUploadInput.parse(raw);
       const mediaType = normalizeKnowledgeMediaType(input.fileName, input.mediaType);
       if (!SUPPORTED_KNOWLEDGE_MEDIA_TYPES.has(mediaType)) {
@@ -563,7 +567,7 @@ export function createProjectAgentsController(dependencies: ProjectAgentsControl
       agentID: string,
       docID: string,
     ): Promise<ProjectAgentView> {
-      await requireMember(userID, projectID);
+      await requireDeveloperOrManager(userID, projectID);
       return updateKnowledgeDocs(
         projectID,
         agentID,
@@ -586,7 +590,7 @@ export function createProjectAgentsController(dependencies: ProjectAgentsControl
         }
       | { source: "unavailable" }
     > {
-      await requireMember(userID, projectID);
+      await requireDeveloperOrManager(userID, projectID);
       const agentRow = await requireProjectAgent(database.db, projectID, agentID);
       if (!synthesizeWorkspaceVoice) return { source: "unavailable" };
       const text = input.text.trim().slice(0, 1500);
@@ -621,7 +625,7 @@ export function createProjectAgentsController(dependencies: ProjectAgentsControl
       projectID: string,
       repoAgentId: string,
     ): Promise<ProjectAgentView> {
-      await requireMember(userID, projectID);
+      await requireDeveloperOrManager(userID, projectID);
       return repoSync.importRepoAgent(userID, projectID, repoAgentId);
     },
     async syncFromRepo(
@@ -629,7 +633,7 @@ export function createProjectAgentsController(dependencies: ProjectAgentsControl
       projectID: string,
       agentID: string,
     ): Promise<ProjectAgentView> {
-      await requireMember(userID, projectID);
+      await requireDeveloperOrManager(userID, projectID);
       return repoSync.syncFromRepo(projectID, agentID);
     },
     async publishToRepo(
@@ -638,13 +642,11 @@ export function createProjectAgentsController(dependencies: ProjectAgentsControl
       agentID: string,
       targetMastraRoot?: string | undefined,
     ): Promise<{ agent: ProjectAgentView; branch: string; prUrl: string; filesWritten: string[] }> {
-      const authority = await requireMember(userID, projectID);
-      if (!authority.develop && !authority.manage) {
-        throw new CommandError(
-          "forbidden",
-          "Developer or Project Manager permission is required to publish an agent to the repository.",
-        );
-      }
+      await requireDeveloperOrManager(
+        userID,
+        projectID,
+        "Developer or Project Manager permission is required to publish an agent to the repository.",
+      );
       return repoSync.publishToRepo(userID, projectID, agentID, targetMastraRoot);
     },
   };

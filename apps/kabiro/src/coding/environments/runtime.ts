@@ -2,7 +2,7 @@ import { createHash, timingSafeEqual } from "node:crypto";
 import { and, eq, sql as expression, inArray, isNull } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
-import { operation as operationTable, projectEnvironment, runtimeAttempt } from "#db/schema";
+import { projectEnvironment, runtimeAttempt } from "#db/schema";
 import {
   type EnvironmentBundle,
   environmentManifest,
@@ -11,14 +11,19 @@ import {
 } from "#domain/project";
 import { hashConnectorToken, runtimeProjectEntryToken } from "#domain/runtime";
 import { parseSubstrateProjectTemplate } from "#runtime-kubernetes/substrate-project-template";
-import { CommandError } from "../../shared/command-error";
 import { json } from "../../platform/server/http";
+import { CommandError } from "../../shared/command-error";
 import {
   nativeProjectEntryIn,
   substrateRuntimePrincipalIn,
   substrateWorkspaceGrantIn,
 } from "../runtime/api";
-import { type EnvironmentSecrets, emptyEnvironment } from "./openbao";
+import {
+  type EnvironmentSecrets,
+  emptyEnvironment,
+  environmentBundleFingerprint,
+  sameHexDigest,
+} from "./openbao";
 
 type Database = ReturnType<typeof createDatabase>;
 type SQL = Database["client"] | DatabaseTransaction;
@@ -102,7 +107,6 @@ export async function freezeRuntimeEnvironment(
       ),
     );
   if (!attempt) throw new Error("Runtime Environment selection requires active create intent");
-  await sql`SELECT pg_advisory_xact_lock(hashtextextended(${`project-environment:${attempt.projectID}:${attempt.environment}`}, 0))`;
   const [current] = attempt.publication
     ? []
     : await db
@@ -156,6 +160,7 @@ async function loadRuntimeAttempt(db: DrizzleTx, attemptID: string) {
   const attempt = alias(runtimeAttempt, "attempt");
   const [runtime] = await db
     .select({
+      projectID: attempt.projectId,
       generation: attempt.generation,
       parentHash: expression<string>`COALESCE(${attempt.meta}->>'parentConnectorTokenHash', '')`,
       workspaceID: attempt.workspaceId,
@@ -320,34 +325,63 @@ function validateNativeDelivery(
 async function loadVerifiedEnvironmentBundle(
   db: DrizzleTx,
   secrets: EnvironmentSecrets,
+  projectID: string,
+  environment: ProjectEnvironment,
   secretKey: string,
+  version: number,
+  signingKey: string | undefined,
 ): Promise<EnvironmentBundle | null> {
   const stored = await secrets.read(secretKey);
-  const [writeRow] = await db
+  if (
+    !stored ||
+    !/^[0-9a-f]{64}$/.test(stored.fingerprint) ||
+    secretKey !== `projects/${projectID}/${environment}/${stored.commandID}`
+  )
+    return null;
+  if (signingKey !== undefined) {
+    if (!Number.isInteger(version) || version < 1) return null;
+    let expectedFingerprint: string;
+    try {
+      expectedFingerprint = environmentBundleFingerprint(signingKey, {
+        commandID: stored.commandID,
+        version: version - 1,
+        variables: stored.bundle.variables,
+      });
+    } catch {
+      return null;
+    }
+    if (!sameHexDigest(stored.fingerprint, expectedFingerprint)) return null;
+  }
+  const [envRow] = await db
     .select({
-      commandID: operationTable.id,
-      payload: operationTable.payload,
+      secretKey: projectEnvironment.secretKey,
+      manifest: projectEnvironment.manifest,
     })
-    .from(operationTable)
+    .from(projectEnvironment)
     .where(
       and(
-        eq(operationTable.kind, "environments.write"),
-        eq(operationTable.idempotencyKey, `environments.write:${secretKey}`),
-        eq(operationTable.state, "committed"),
+        eq(projectEnvironment.projectId, projectID),
+        eq(projectEnvironment.environment, environment),
       ),
     );
-  if (!stored || !writeRow) return null;
-  const fingerprint =
-    typeof writeRow.payload["fingerprint"] === "string" ? writeRow.payload["fingerprint"] : null;
-  if (stored.commandID !== writeRow.commandID || stored.fingerprint !== fingerprint) return null;
-  const storedMetadata = JSON.stringify(environmentMetadata(stored.bundle));
-  const expectedMetadata = JSON.stringify(environmentManifest.parse(writeRow.payload["manifest"]));
-  return storedMetadata === expectedMetadata ? stored.bundle : null;
+  if (!envRow) return null;
+  if (envRow.secretKey === secretKey) {
+    const expectedMetadata = environmentManifest.safeParse(envRow.manifest);
+    const storedMetadata = environmentManifest.safeParse(environmentMetadata(stored.bundle));
+    if (
+      !expectedMetadata.success ||
+      !storedMetadata.success ||
+      JSON.stringify(storedMetadata.data) !== JSON.stringify(expectedMetadata.data)
+    )
+      return null;
+  }
+  return stored.bundle;
 }
 
 async function resolveRuntimeEnvironmentResponse(input: {
   db: DrizzleTx;
   secrets: EnvironmentSecrets;
+  signingKey: string | undefined;
   attemptID: string;
   runtime: RuntimeAttemptRow;
   nativeEntry: boolean;
@@ -358,9 +392,22 @@ async function resolveRuntimeEnvironmentResponse(input: {
     typeof input.runtime.environmentPayload["secretKey"] === "string"
       ? input.runtime.environmentPayload["secretKey"]
       : null;
+  const rawEnvironment = input.runtime.environmentPayload["environment"];
+  const environment: ProjectEnvironment | null =
+    rawEnvironment === "development" || rawEnvironment === "main-preview" ? rawEnvironment : null;
   const version = Number(input.runtime.environmentPayload["version"]);
   const bundle = secretKey
-    ? await loadVerifiedEnvironmentBundle(input.db, input.secrets, secretKey)
+    ? environment
+      ? await loadVerifiedEnvironmentBundle(
+          input.db,
+          input.secrets,
+          input.runtime.projectID,
+          environment,
+          secretKey,
+          version,
+          input.signingKey,
+        )
+      : null
     : emptyEnvironment;
   if (!bundle) return unavailableResponse();
   const selected = selectRuntimeEnvironment(bundle, input.runtime.verification);
@@ -412,6 +459,7 @@ export function createRuntimeEnvironmentEndpoint(
         return resolveRuntimeEnvironmentResponse({
           db,
           secrets,
+          signingKey: secret,
           attemptID,
           runtime,
           nativeEntry,

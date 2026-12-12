@@ -1,9 +1,8 @@
 import { describe, expect, test } from "bun:test";
-import { WriterActivity, writerIdleMilliseconds } from "./change-writer";
 import { ownProfileInput } from "./commands";
 import { sessionSchema } from "./contracts";
 
-describe("access profile contracts and writer activity", () => {
+describe("access profile contracts", () => {
   test("ownProfileInput and sessionSchema validate display names and raster avatar data URLs", () => {
     const png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB";
     expect(ownProfileInput.parse({ name: "  Ada Lovelace  ", image: png })).toEqual({
@@ -42,36 +41,5 @@ describe("access profile contracts and writer activity", () => {
         systemManager: false,
       }).user.image,
     ).toBe("data:image/webp;base64,UklGRh4AAABXRUJQ");
-  });
-
-  test("WriterActivity distinguishes heartbeats from edits and discards presence across epochs/restarts", () => {
-    let now = 0;
-    const presence = new WriterActivity(() => now);
-    expect(presence.snapshot("change", "anna", "1")).toEqual({
-      idle: false,
-      secondsSinceEdit: null,
-      connected: false,
-    });
-    presence.observe("change", "anna", "1", "edit");
-    now = writerIdleMilliseconds;
-    presence.observe("change", "anna", "1", "heartbeat");
-    expect(presence.snapshot("change", "anna", "1")).toEqual({
-      idle: true,
-      secondsSinceEdit: 300,
-      connected: true,
-    });
-    presence.observe("change", "anna", "1", "edit");
-    expect(presence.snapshot("change", "anna", "1").idle).toBe(false);
-
-    now += writerIdleMilliseconds + 1;
-    expect(presence.snapshot("change", "anna", "1").idle).toBe(true);
-    expect(presence.snapshot("change", "ben", "2")).toEqual({
-      idle: false,
-      secondsSinceEdit: null,
-      connected: false,
-    });
-    expect(new WriterActivity(() => now).snapshot("change", "ben", "2").idle).toBe(false);
-    presence.clear("change");
-    expect(presence.snapshot("change", "ben", "2").idle).toBe(false);
   });
 });

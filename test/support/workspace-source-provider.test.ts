@@ -1,8 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import composition from "../../deploy/theia-ide/browser-app/package.json";
-// Exercise the extension compiled by its pinned TypeScript build. Theia's
-// published const enums have no runtime exports for Bun's isolated transpiler.
 import {
   KabiroSourceClient,
   type SourceChange,

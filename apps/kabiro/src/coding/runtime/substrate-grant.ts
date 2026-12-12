@@ -8,18 +8,13 @@ import {
   isNotNull,
   isNull,
   notExists,
+  type SQL,
 } from "drizzle-orm";
-import { alias } from "drizzle-orm/pg-core";
-import {
-  type createDatabase,
-  type DatabaseTransaction,
-  drizzleTransaction,
-  withAdvisoryLock,
-} from "#db/client";
+import { type AnyPgColumn, alias } from "drizzle-orm/pg-core";
+import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import {
   agentTurn,
   change,
-  changeCommitOperation,
   developmentWorkspace,
   runtimeAttempt,
   substrateProvision,
@@ -27,10 +22,16 @@ import {
 import { personalWorkspaceIdentity, ticketWorkspaceIdentity } from "#domain/digests";
 import { runtimeIdentity } from "#domain/runtime";
 import { createAgentTurnStore } from "../../agents/agent/api";
-import { retainedSourcePreparationIn } from "../../platform/access/api";
 import { projectAuthorityIn } from "../../platform/access/authority";
-import { lockChangeWriterIn, workspaceWriteAuthorityIn } from "../../platform/access/change-writer";
-import { workspaceAuthorityIn } from "../../platform/access/workspace";
+import {
+  lockChangeIn,
+  workspaceAuthorityIn,
+  workspaceWriteAuthorityIn,
+} from "../../platform/access/workspace";
+import {
+  withRuntimeSingleflight,
+  withTryRuntimeSingleflight,
+} from "../../platform/installation/maintenance";
 import { CommandError } from "../../shared/command-error";
 import { resolveRepositoryRevision } from "./git-http";
 import type { ProjectConfigurationReader } from "./substrate-configuration";
@@ -40,8 +41,38 @@ import {
   substrateVerificationPrincipalIn,
 } from "./substrate-verification-grant";
 
+export { withRuntimeSingleflight, withTryRuntimeSingleflight };
+
 export const substrateBootstrapContinuationBlocked =
   "Initial startup has an unsettled outcome with Source retained in its original Actor. Reconcile the startup outcome before continuing; no Feature or lifecycle hook was repeated.";
+
+type RuntimeAttemptActorColumns = {
+  actorUid: AnyPgColumn;
+  meta: AnyPgColumn;
+  deleteIntendedAt: AnyPgColumn;
+  deletedAt: AnyPgColumn;
+};
+
+type RuntimeAttemptGenerationColumns = {
+  workspaceId: AnyPgColumn;
+  generation: AnyPgColumn;
+};
+
+const attemptAlias = alias(runtimeAttempt, "a");
+const namedAttemptAlias = alias(runtimeAttempt, "attempt");
+
+/** True when a runtime_attempt owns a live, non-rejected, undeleted native Actor. */
+export function liveNativeActorWhere(table: RuntimeAttemptActorColumns = runtimeAttempt): SQL {
+  return expression`(${table.actorUid} IS NOT NULL AND (${table.meta}->>'createAttemptedAt') IS NOT NULL AND NOT COALESCE((${table.meta}->>'createRejected')::boolean, false) AND ${table.deleteIntendedAt} IS NULL AND ${table.deletedAt} IS NULL)`;
+}
+
+/** True when no newer generation exists for the same workspace. */
+export function latestWorkspaceAttemptWhere(
+  table: RuntimeAttemptGenerationColumns = runtimeAttempt,
+  workspace: AnyPgColumn | SQL | string = table.workspaceId,
+): SQL {
+  return expression`NOT EXISTS(SELECT 1 FROM kabiro.runtime_attempt newer WHERE newer.workspace_id=${workspace} AND newer.generation>${table.generation})`;
+}
 
 export async function substrateUnsettledBootstrapIn(
   sql: ReturnType<typeof createDatabase>["client"] | DatabaseTransaction,
@@ -119,54 +150,51 @@ export async function substrateBootstrapRetentionIn(
 // Application readiness is not Source liveness: a failed first startup must
 // reconnect its exact Parent before the saved checkpoint can be confirmed.
 export async function substrateTicketSourcePauseIn(sql: DatabaseTransaction, attemptID: string) {
-  const [pause] = await sql<{ userID: string; projectID: string }[]>`
-    SELECT original.created_by AS "userID",a.project_id AS "projectID"
-    FROM kabiro.runtime_attempt a
-    JOIN kabiro.development_workspace w ON w.id=a.workspace_id AND w.project_id=a.project_id
-      AND w.kind='ticket' AND w.change_id=a.change_id
-    JOIN kabiro.change c ON c.id=w.change_id AND c.runtime_attempt_id=a.id
-      AND c.project_id=a.project_id AND c.state IN ('starting','active','failed')
-      AND c.cancel_requested_at IS NULL
-      AND c.session_runtime_attempt_id=a.id
-      AND NOT c.session_stop_pending AND c.session_state IN ('failed','waiting','committed','stopped')
-    JOIN kabiro.ticket ticket ON ticket.id=c.ticket_id AND ticket.id=w.ticket_id
-      AND ticket.trashed_at IS NULL
-      AND ticket.requirement_approval_id=c.requirement_approval_id
-    JOIN kabiro.agent_turn original ON original.id=c.session_active_turn_id AND original.change_id=c.id
-      AND original.project_id=a.project_id AND original.ticket_id=ticket.id
-      AND original.created_by=a.created_by AND original.authority->>'mode'='build'
-      AND original.authority->>'requirementRevisionId'=ticket.approved_requirement_revision_id::text
-      AND original.state IN ('failed','completed','stopped')
-      AND original.coding_prompt_id IS NOT NULL
-      AND original.coding_runtime_attempt_id=a.id AND original.coding_session_id=c.opencode_session_id
-    JOIN kabiro.operation pause ON pause.kind='runtime.actor_rpc'
-      AND pause.scope_type='runtime_attempt' AND pause.scope_id=a.id::text
-      AND pause.idempotency_key='runtime.actor_rpc:'||a.id::text||':suspend:'||COALESCE(a.meta#>>'{checkpoint,uuid}','initial')
-      AND pause.payload->>'action'='suspend'
-      AND (pause.payload->>'actorUid')::uuid=a.actor_uid
-      AND (pause.payload->>'attemptedAt') IS NULL
-      AND pause.payload->>'originKey'=COALESCE(a.meta#>>'{checkpoint,uuid}','initial')
-      AND NULLIF(pause.payload->'originCheckpoint','null'::jsonb) IS NOT DISTINCT FROM NULLIF(a.meta->'checkpoint','null'::jsonb)
-      AND pause.payload->>'nativeVersion'=a.observation#>>'{metadata,version}'
-    JOIN kabiro.operation resumed ON resumed.kind='runtime.actor_rpc'
-      AND resumed.scope_type='runtime_attempt' AND resumed.scope_id=a.id::text
-      AND resumed.idempotency_key='runtime.actor_rpc:'||a.id::text||':resume:'||(pause.payload->>'originKey')
-      AND resumed.payload->>'action'='resume'
-      AND resumed.payload->>'originKey'=pause.payload->>'originKey'
-      AND (resumed.payload->>'actorUid')::uuid=a.actor_uid
-      AND (resumed.payload->>'attemptedAt') IS NOT NULL AND resumed.result->>'state'='ACTOR_STATE_RUNNING'
-    WHERE a.id=${attemptID} AND a.state='pausing'
-      AND a.stop_intended_at IS NULL AND a.actor_uid IS NOT NULL
-      AND (a.meta->>'createAttemptedAt') IS NOT NULL
-      AND NOT COALESCE((a.meta->>'createRejected')::boolean, false)
-      AND a.delete_intended_at IS NULL AND a.deleted_at IS NULL
-      AND a.observation#>>'{status,state}'='ACTOR_STATE_RUNNING'
-      AND NOT EXISTS(SELECT 1 FROM kabiro.runtime_attempt newer
-        WHERE newer.workspace_id=w.id AND newer.generation>a.generation)
-      AND NOT EXISTS(SELECT 1 FROM kabiro.agent_turn active WHERE active.change_id=c.id
-        AND active.state IN ('pending','dispatching','running','uncertain'))
-      AND NOT EXISTS(SELECT 1 FROM kabiro.change_commit_operation operation
-        WHERE operation.change_id=c.id AND operation.state NOT IN ('succeeded','failed'))`;
+  const [pause] = await drizzleTransaction(sql).execute<{ userID: string; projectID: string }>(
+    expression`
+      SELECT original.created_by AS "userID",a.project_id AS "projectID"
+      FROM kabiro.runtime_attempt a
+      JOIN kabiro.development_workspace w ON w.id=a.workspace_id AND w.project_id=a.project_id
+        AND w.kind='ticket' AND w.change_id=a.change_id
+      JOIN kabiro.change c ON c.id=w.change_id AND c.runtime_attempt_id=a.id
+        AND c.project_id=a.project_id AND c.state IN ('starting','active','failed')
+        AND c.cancel_requested_at IS NULL
+        AND c.session_runtime_attempt_id=a.id
+        AND NOT c.session_stop_pending AND c.session_state IN ('failed','waiting','committed','stopped')
+      JOIN kabiro.ticket ticket ON ticket.id=c.ticket_id AND ticket.id=w.ticket_id
+        AND ticket.trashed_at IS NULL
+        AND ticket.requirement_approval_id=c.requirement_approval_id
+      JOIN kabiro.agent_turn original ON original.id=c.session_active_turn_id AND original.change_id=c.id
+        AND original.project_id=a.project_id AND original.ticket_id=ticket.id
+        AND original.created_by=a.created_by AND original.authority->>'mode'='build'
+        AND original.authority->>'requirementRevisionId'=ticket.approved_requirement_revision_id::text
+        AND original.state IN ('failed','completed','stopped')
+        AND original.coding_prompt_id IS NOT NULL
+        AND original.coding_runtime_attempt_id=a.id AND original.coding_session_id=c.opencode_session_id
+      CROSS JOIN LATERAL (
+        SELECT
+          a.meta->'actorRpcs'->('suspend:'||COALESCE(a.meta#>>'{checkpoint,uuid}','initial')) AS pause,
+          a.meta->'actorRpcs'->('resume:'||COALESCE(a.meta#>>'{checkpoint,uuid}','initial')) AS resumed
+      ) rpc
+      WHERE a.id=${attemptID} AND a.state='pausing'
+        AND rpc.pause IS NOT NULL AND rpc.resumed IS NOT NULL
+        AND rpc.pause->>'action'='suspend'
+        AND (rpc.pause->>'actorUid')::uuid=a.actor_uid
+        AND (rpc.pause->>'attemptedAt') IS NULL
+        AND rpc.pause->>'originKey'=COALESCE(a.meta#>>'{checkpoint,uuid}','initial')
+        AND NULLIF(rpc.pause->'originCheckpoint','null'::jsonb) IS NOT DISTINCT FROM NULLIF(a.meta->'checkpoint','null'::jsonb)
+        AND rpc.pause->>'nativeVersion'=a.observation#>>'{metadata,version}'
+        AND rpc.resumed->>'action'='resume'
+        AND rpc.resumed->>'originKey'=rpc.pause->>'originKey'
+        AND (rpc.resumed->>'actorUid')::uuid=a.actor_uid
+        AND (rpc.resumed->>'attemptedAt') IS NOT NULL AND rpc.resumed->'outcome'->>'state'='ACTOR_STATE_RUNNING'
+        AND a.stop_intended_at IS NULL
+        AND ${liveNativeActorWhere(attemptAlias)}
+        AND a.observation#>>'{status,state}'='ACTOR_STATE_RUNNING'
+        AND ${latestWorkspaceAttemptWhere(attemptAlias, expression`w.id`)}
+        AND NOT EXISTS(SELECT 1 FROM kabiro.agent_turn active WHERE active.change_id=c.id
+          AND active.state IN ('pending','dispatching','running','uncertain'))`,
+  );
   if (pause) await projectAuthorityIn(sql, pause.userID, pause.projectID);
   return pause ?? null;
 }
@@ -179,24 +207,26 @@ export async function substrateRuntimePrincipalIn(
   attemptID: string,
   retainedSourceParent = false,
 ) {
-  const preparation = await retainedSourcePreparationIn(sql, attemptID);
-  if (preparation) return preparation.userID;
-  const [principal] = await sql<{ userID: string | null }[]>`
-    SELECT CASE WHEN w.kind='personal' THEN w.owner_user_id
-      WHEN c.writer_state='human' THEN c.writer_user_id
-      WHEN c.writer_state='agent' THEN turn.created_by END AS "userID"
+  const [principal] = await drizzleTransaction(sql).execute<{ userID: string | null }>(expression`
+    SELECT COALESCE(
+      CASE WHEN w.kind='personal' THEN w.owner_user_id END,
+      (SELECT turn.created_by FROM kabiro.agent_turn turn
+        WHERE turn.change_id=c.id AND turn.state IN ('pending','dispatching','running')
+        ORDER BY turn.created_at DESC LIMIT 1),
+      a.created_by,
+      c.created_by
+    ) AS "userID"
     FROM kabiro.runtime_attempt a JOIN kabiro.development_workspace w
       ON w.id=a.workspace_id AND w.project_id=a.project_id
         AND w.change_id IS NOT DISTINCT FROM a.change_id
     LEFT JOIN kabiro.change c ON c.id=w.change_id AND c.runtime_attempt_id=a.id
-    LEFT JOIN kabiro.agent_turn turn ON turn.id=(c.meta->>'writerTurnId')::uuid AND turn.change_id=c.id
     WHERE a.id=${attemptID} AND a.stop_intended_at IS NULL
        AND (a.state IN ('starting','ready') OR (${retainedSourceParent} AND a.state IN ('failed','pausing')
          AND w.kind='personal'
          AND a.actor_uid IS NOT NULL
          AND ((a.ready_at IS NULL AND a.failure IS NOT NULL)
            OR (a.state='pausing' AND a.ready_at IS NOT NULL))))
-      AND NOT EXISTS(SELECT 1 FROM kabiro.runtime_attempt n WHERE n.workspace_id=w.id AND n.generation>a.generation)`;
+      AND ${latestWorkspaceAttemptWhere(attemptAlias, expression`w.id`)}`);
   if (!principal?.userID)
     throw new CommandError("forbidden", "Current native execution principal is unavailable");
   return principal.userID;
@@ -212,7 +242,7 @@ export async function substrateRetainedSourceIn(
   workspaceID: string,
   attemptID: string,
 ) {
-  const [source] = await sql<{ projectID: string }[]>`
+  const [source] = await drizzleTransaction(sql).execute<{ projectID: string }>(expression`
     SELECT a.project_id AS "projectID"
     FROM kabiro.runtime_attempt a
     JOIN kabiro.development_workspace w ON w.id=a.workspace_id AND w.project_id=a.project_id
@@ -220,9 +250,7 @@ export async function substrateRetainedSourceIn(
     JOIN kabiro.substrate_provision provision ON provision.owner_id=w.id
       AND provision.kind='workspace' AND provision.generation=a.generation
     WHERE w.id=${workspaceID} AND a.id=${attemptID}
-      AND a.actor_uid IS NOT NULL AND (a.meta->>'createAttemptedAt') IS NOT NULL
-      AND NOT COALESCE((a.meta->>'createRejected')::boolean, false)
-      AND a.delete_intended_at IS NULL AND a.deleted_at IS NULL
+      AND ${liveNativeActorWhere(attemptAlias)}
       AND a.meta#>>'{checkpoint,actorUID}'=a.actor_uid::text
       AND a.meta#>>'{checkpoint,durableSnapshot,state}'='SNAPSHOT_STORAGE_STATE_COMPLETED'
       AND a.state IN ('paused','resuming','starting','ready')
@@ -232,13 +260,12 @@ export async function substrateRetainedSourceIn(
         WHERE c.id=w.change_id AND c.runtime_attempt_id=a.id AND c.project_id=a.project_id
           AND ticket.id=w.ticket_id AND ticket.trashed_at IS NULL
           AND (c.cancel_requested_at IS NULL OR c.state='delivered')))
-      AND NOT EXISTS(SELECT 1 FROM kabiro.runtime_attempt newer
-        WHERE newer.workspace_id=w.id AND newer.generation>a.generation)
+      AND ${latestWorkspaceAttemptWhere(attemptAlias, expression`w.id`)}
       AND NOT EXISTS(SELECT 1 FROM kabiro.agent_turn active WHERE active.change_id=a.change_id
         AND active.state IN ('pending','dispatching','running','uncertain'))
       AND NOT EXISTS(SELECT 1 FROM kabiro.change session
         WHERE session.session_runtime_attempt_id=a.id
-          AND (session.session_stop_pending OR session.session_state IN ('starting','working')))`;
+          AND (session.session_stop_pending OR session.session_state IN ('starting','working')))`);
   return source ?? null;
 }
 
@@ -270,8 +297,8 @@ export async function substrateWorkspaceGrantIn(
     return workspace;
   }
   if (!workspace.changeID) throw new CommandError("forbidden", "Ticket Workspace identity missing");
-  const writer = await lockChangeWriterIn(sql, workspace.changeID);
-  if (!writer.available) throw new CommandError("conflict", "Ticket execution is no longer active");
+  const locked = await lockChangeIn(sql, workspace.changeID);
+  if (!locked.available) throw new CommandError("conflict", "Ticket execution is no longer active");
   if (newExecution) {
     const [pendingStop] = await db
       .select({ changeID: change.id })
@@ -287,80 +314,51 @@ export async function substrateWorkspaceGrantIn(
     await workspaceAuthorityIn(sql, workspaceID, userID, true);
     return workspace;
   }
-  if (writer.state === "human") {
-    await workspaceWriteAuthorityIn(sql, workspaceID, userID);
+  const [activeTurn] = await sql<{ id: string; createdBy: string; ownerToken: string | null }[]>`
+    SELECT t.id,t.created_by AS "createdBy",t.owner_token AS "ownerToken"
+    FROM kabiro.agent_turn t
+    WHERE t.change_id=${workspace.changeID}
+      AND t.state IN ('pending','dispatching','running')
+    ORDER BY t.created_at DESC
+    LIMIT 1`;
+  if (activeTurn) {
+    await projectAuthorityIn(sql, userID, workspace.projectID);
+    if (
+      activeTurn.createdBy !== userID ||
+      (newExecution &&
+        (!activeTurn.ownerToken ||
+          !(await createAgentTurnStore(database).validateExecutionIn(
+            sql,
+            activeTurn.id,
+            activeTurn.ownerToken,
+          ))))
+    )
+      throw new CommandError("forbidden", "Ticket execution requires its current admitted turn");
     return workspace;
   }
-  await projectAuthorityIn(sql, userID, workspace.projectID);
-  if (writer.state === "agent-preparing" && writer.fenceAttemptID) {
-    const preparation = await retainedSourcePreparationIn(sql, writer.fenceAttemptID);
-    if (
-      preparation?.workspaceID === workspaceID &&
-      preparation.userID === userID &&
-      preparation.turnID === writer.turnID &&
-      preparation.epoch === writer.epoch &&
-      (await createAgentTurnStore(database).validateExecutionIn(
-        sql,
-        preparation.turnID,
-        preparation.ownerToken,
-      ))
-    )
-      return workspace;
-  }
-  const [turn] = await sql<{ id: string; ownerToken: string | null }[]>`
-    SELECT t.id,t.owner_token AS "ownerToken" FROM kabiro.agent_turn t
-    JOIN kabiro.change c ON c.id=t.change_id
-    JOIN kabiro.ticket ticket ON ticket.id=c.ticket_id
+  const [integration] = await db.execute<{ id: string }>(expression`
+    SELECT c.id FROM kabiro.change c
+    JOIN kabiro.ticket ticket ON ticket.id=c.ticket_id AND ticket.trashed_at IS NULL
       AND ticket.requirement_approval_id=c.requirement_approval_id
-    WHERE t.id=${writer.turnID} AND t.change_id=${workspace.changeID} AND t.created_by=${userID}
-      AND t.project_id=${workspace.projectID} AND t.ticket_id=c.ticket_id
-      AND t.authority->>'mode'='build'
-      AND t.authority->>'requirementRevisionId'=ticket.approved_requirement_revision_id::text
-      AND t.state IN ('pending','dispatching','running','completed')
-      AND NOT c.session_stop_pending`;
-  if (writer.state !== "agent" || !turn)
-    throw new CommandError("forbidden", "Current commissioned Ticket writer required");
-  if (
-    newExecution &&
-    (!turn.ownerToken ||
-      !(await createAgentTurnStore(database).validateExecutionIn(sql, turn.id, turn.ownerToken)))
-  ) {
-    // Delivery's existing Git owner can reopen the SAME retained runtime after
-    // inference completed. This is not a new Coding grant: require the exact
-    // pending integration, submitted parent, queue and completed current writer.
-    // Without an already confirmed Actor it cannot provision or adopt anything.
-    const [integration] = await sql`
-      SELECT operation.id FROM kabiro.change_commit_operation operation
-      JOIN kabiro.change c ON c.id=operation.change_id
-      JOIN kabiro.ticket ticket ON ticket.id=c.ticket_id AND ticket.trashed_at IS NULL
-        AND ticket.requirement_approval_id=c.requirement_approval_id
-      JOIN kabiro.agent_turn completed ON completed.id=c.session_active_turn_id
-      JOIN kabiro.runtime_attempt attempt ON attempt.id=c.runtime_attempt_id
-      JOIN kabiro.project project ON project.id=c.project_id
-        AND project.delivery_queue_change_id=c.id
-      WHERE c.id=${workspace.changeID} AND c.project_id=${workspace.projectID}
-        AND c.state='active' AND c.cancel_requested_at IS NULL
-        AND operation.source='integration' AND operation.state IN ('commit-intended','push-intended')
-        AND operation.created_by=${userID} AND (operation.meta->>'branchName')=c.branch_name
-        AND operation.runtime_attempt_id=attempt.id AND attempt.workspace_id=${workspaceID}
- AND attempt.stop_intended_at IS NULL
-        AND attempt.state IN ('starting','ready','paused','resuming')
-        AND attempt.actor_uid IS NOT NULL AND (attempt.meta->>'createAttemptedAt') IS NOT NULL
-        AND attempt.delete_intended_at IS NULL AND attempt.deleted_at IS NULL
-        AND NOT COALESCE((attempt.meta->>'createRejected')::boolean, false)
-        AND c.session_runtime_attempt_id=attempt.id AND c.session_state='committed' AND NOT c.session_stop_pending
-        AND completed.id=${turn.id} AND completed.change_id=c.id AND completed.state='completed'
-        AND (operation.meta->>'expectedParentSha')=(SELECT commit_sha FROM kabiro.change_commit_operation
-          WHERE change_id=c.id AND state='succeeded' ORDER BY sequence DESC LIMIT 1)
-        AND ticket.approved_requirement_revision_id=(SELECT id FROM kabiro.requirement_revision
-          WHERE ticket_id=ticket.id ORDER BY ordinal DESC LIMIT 1)
-        AND NOT EXISTS(SELECT 1 FROM kabiro.agent_turn active WHERE active.change_id=c.id
-          AND active.state IN ('pending','dispatching','running','uncertain'))
-        AND NOT EXISTS(SELECT 1 FROM kabiro.runtime_attempt newer
-          WHERE newer.workspace_id=${workspaceID} AND newer.generation>attempt.generation)`;
-    if (!integration)
-      throw new CommandError("forbidden", "Ticket execution requires its current admitted turn");
+    JOIN kabiro.runtime_attempt attempt ON attempt.id=c.runtime_attempt_id
+    JOIN kabiro.project project ON project.id=c.project_id
+      AND project.delivery_queue_change_id=c.id
+    WHERE c.id=${workspace.changeID} AND c.project_id=${workspace.projectID}
+      AND c.state='active' AND c.cancel_requested_at IS NULL
+      AND c.created_by=${userID} AND c.head_sha IS NOT NULL
+      AND attempt.workspace_id=${workspaceID}
+      AND attempt.stop_intended_at IS NULL
+      AND attempt.state IN ('starting','ready','paused','resuming')
+      AND ${liveNativeActorWhere(namedAttemptAlias)}
+      AND c.session_runtime_attempt_id=attempt.id AND c.session_state='committed' AND NOT c.session_stop_pending
+      AND ticket.approved_requirement_revision_id=(SELECT id FROM kabiro.requirement_revision
+        WHERE ticket_id=ticket.id ORDER BY ordinal DESC LIMIT 1)
+      AND ${latestWorkspaceAttemptWhere(namedAttemptAlias, workspaceID)}`);
+  if (integration) {
+    await projectAuthorityIn(sql, userID, workspace.projectID);
+    return workspace;
   }
+  await workspaceWriteAuthorityIn(sql, workspaceID, userID);
   return workspace;
 }
 
@@ -368,20 +366,9 @@ export async function substrateWorkspaceGrantIn(
 // basis never changes, but a new Ticket execution starts at its latest submission.
 export async function substrateWorkspaceRevisionIn(sql: DatabaseTransaction, workspaceID: string) {
   const db = drizzleTransaction(sql);
-  const submitted = db
-    .select({ revision: changeCommitOperation.commitSha })
-    .from(changeCommitOperation)
-    .where(
-      and(
-        eq(changeCommitOperation.changeId, developmentWorkspace.changeId),
-        eq(changeCommitOperation.state, "succeeded"),
-      ),
-    )
-    .orderBy(desc(changeCommitOperation.sequence))
-    .limit(1);
   const [workspace] = await db
     .select({
-      revision: expression<string>`COALESCE((${submitted}),${change.baseSha},${developmentWorkspace.sourceRevision})`,
+      revision: expression<string>`COALESCE(${change.headSha},${change.baseSha},${developmentWorkspace.sourceRevision})`,
     })
     .from(developmentWorkspace)
     .leftJoin(change, eq(change.id, developmentWorkspace.changeId))
@@ -395,9 +382,12 @@ export async function substrateWorkspaceSourceIn(
   sql: DatabaseTransaction,
   attemptID: string,
 ) {
-  const [scope] = await sql<
-    { workspaceID: string; repository: string; sourceOnlyStart: boolean; createdBy: string }[]
-  >`
+  const [scope] = await drizzleTransaction(sql).execute<{
+    workspaceID: string;
+    repository: string;
+    sourceOnlyStart: boolean;
+    createdBy: string;
+  }>(expression`
     SELECT w.id AS "workspaceID",project.repository_url AS repository,
       COALESCE((a.meta->>'sourceOnlyStart')::boolean, false) AS "sourceOnlyStart",
       a.created_by AS "createdBy"
@@ -409,10 +399,8 @@ export async function substrateWorkspaceSourceIn(
     WHERE a.id=${attemptID} AND a.state='starting' AND a.ready_at IS NULL AND a.stop_intended_at IS NULL
       AND provision.intent->>'repositoryURL'=project.repository_url
       AND provision.intent->>'revision'=a.revision AND provision.intent->>'branch'=w.source_branch
-      AND a.actor_uid IS NOT NULL AND (a.meta->>'createAttemptedAt') IS NOT NULL
-      AND NOT COALESCE((a.meta->>'createRejected')::boolean, false)
-      AND a.delete_intended_at IS NULL AND a.deleted_at IS NULL
-      AND NOT EXISTS(SELECT 1 FROM kabiro.runtime_attempt newer WHERE newer.workspace_id=w.id AND newer.generation>a.generation)`;
+      AND ${liveNativeActorWhere(attemptAlias)}
+      AND ${latestWorkspaceAttemptWhere(attemptAlias, expression`w.id`)}`);
   if (!scope) throw new CommandError("forbidden", "Current native Workspace Source grant required");
   if (scope.sourceOnlyStart) {
     await substrateWorkspaceGrantIn(database, sql, scope.workspaceID, scope.createdBy, true, true);
@@ -441,7 +429,6 @@ export async function nativeProjectEntryIn(
     new CommandError("forbidden", "Current native Project entry grant is unavailable");
   const db = drizzleTransaction(sql);
   const attempt = alias(runtimeAttempt, "attempt");
-  const newerAttempt = alias(runtimeAttempt, "newer");
   const [binding] = await db
     .select({
       projectID: attempt.projectId,
@@ -457,25 +444,10 @@ export async function nativeProjectEntryIn(
         eq(attempt.id, attemptID),
         inArray(attempt.state, ["starting", "ready"]),
         isNull(attempt.stopIntendedAt),
-        isNotNull(attempt.actorUid),
-        expression`(${attempt.meta}->>'createAttemptedAt') IS NOT NULL`,
-        expression`NOT COALESCE((${attempt.meta}->>'createRejected')::boolean, false)`,
-        isNull(attempt.deleteIntendedAt),
-        isNull(attempt.deletedAt),
-        notExists(
-          db
-            .select({ id: newerAttempt.id })
-            .from(newerAttempt)
-            .where(
-              and(
-                eq(newerAttempt.workspaceId, attempt.workspaceId),
-                gt(newerAttempt.generation, attempt.generation),
-              ),
-            ),
-        ),
+        liveNativeActorWhere(attempt),
+        latestWorkspaceAttemptWhere(attempt),
       ),
-    )
-    .for("share", { of: attempt });
+    );
   if (!binding) throw denied();
   const result = (projectTemplate: unknown): ProjectEntry => ({
     projectTemplate,
@@ -494,8 +466,7 @@ export async function nativeProjectEntryIn(
           eq(substrateProvision.kind, "workspace"),
           eq(substrateProvision.generation, binding.generation),
         ),
-      )
-      .for("share");
+      );
     if (!provision) throw denied();
     return result(provision.projectTemplate);
   }
@@ -526,8 +497,7 @@ export async function nativeProjectEntryIn(
               ),
           ),
         ),
-      )
-      .for("share", { of: provisionRow });
+      );
     if (!provision) throw denied();
     const principal = await substrateVerificationPrincipalIn(sql, attemptID);
     await substrateVerificationGrantIn(
@@ -568,8 +538,7 @@ export async function nativeProjectEntryIn(
               ),
           ),
         ),
-      )
-      .for("share", { of: provisionRow });
+      );
     if (!provision) throw denied();
     const principal = await substrateIsolatedPrincipalIn(sql, attemptID);
     await substrateIsolatedGrantIn(
@@ -690,7 +659,8 @@ export async function retireCrashedBootstrapAttempt<
   ): Promise<unknown>;
 }): Promise<boolean> {
   if (options.sourceOnly || options.deployment !== "fresh-workspaces") return false;
-  return withAdvisoryLock(options.database, `runtime:${options.workspaceID}`, async (sql) => {
+  return withRuntimeSingleflight(`runtime:${options.workspaceID}`, async () => {
+    const sql = options.database.client;
     const crashed = await loadCrashedBootstrapProvision({
       sql,
       deployment: options.deployment,
@@ -734,18 +704,26 @@ export async function advanceUnstartedPersonalWorkspaceRevision(input: {
     !input.readConfiguration
   )
     return { revision: input.revision };
-  const currentConfig = await input
-    .readConfiguration(input.repository, input.revision, input.actorTemplatePath)
-    .catch(() => null);
-  if (currentConfig?.actorTemplate) {
+  const currentConfig = await input.readConfiguration(
+    input.repository,
+    input.revision,
+    input.actorTemplatePath,
+  );
+  if (currentConfig.actorTemplate) {
     return { revision: input.revision, startup: currentConfig };
   }
-  const latestRevision = await resolveRepositoryRevision(input.repository, input.branch);
-  if (latestRevision === input.revision) return { revision: input.revision };
+  const latestRevision = await resolveRepositoryRevision(input.repository, input.branch).catch(
+    () => null,
+  );
+  if (!latestRevision || latestRevision === input.revision) {
+    return { revision: input.revision, startup: currentConfig };
+  }
   const latestConfig = await input
     .readConfiguration(input.repository, latestRevision, input.actorTemplatePath)
     .catch(() => null);
-  if (!latestConfig?.actorTemplate) return { revision: input.revision };
+  if (!latestConfig?.actorTemplate) {
+    return { revision: input.revision, startup: currentConfig };
+  }
   const updated = await input.sql.begin(async (tx) => {
     const db = drizzleTransaction(tx);
     const [existingAttempt] = await db
@@ -769,5 +747,5 @@ export async function advanceUnstartedPersonalWorkspaceRevision(input: {
   });
   return updated.length === 1
     ? { revision: latestRevision, startup: latestConfig }
-    : { revision: input.revision };
+    : { revision: input.revision, startup: currentConfig };
 }

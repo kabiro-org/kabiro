@@ -104,8 +104,7 @@ test("native Source forwarding uses current personal grants and the Source owner
       });
     expect((await source.forward(f.workspaceID, f.userID, "write", req())).status).toBe(200);
     expect(forwarded).toEqual([
-      { attemptID: f.attemptID, path: `/v1/workspaces/${f.workspaceID}/fence`, epoch: null },
-      { attemptID: f.attemptID, path: `/v1/workspaces/${f.workspaceID}/write`, epoch: "1" },
+      { attemptID: f.attemptID, path: `/v1/workspaces/${f.workspaceID}/write`, epoch: null },
     ]);
     const other = uid();
     await sql`INSERT INTO auth."user"(id,name,email) VALUES(${other},'Other native owner',${`${other}@kabiro.local`})`;
@@ -123,7 +122,7 @@ test("native Source forwarding uses current personal grants and the Source owner
     await lock`SELECT pg_advisory_unlock(hashtextextended(${`source:${f.workspaceID}`}, 0))`;
     held = false;
     expect(await observed).not.toBe("unexpectedly admitted");
-    expect(forwarded).toHaveLength(2);
+    expect(forwarded).toHaveLength(1);
     await sql`UPDATE kabiro.project_membership SET role='developer' WHERE project_id=${f.projectID} AND user_id=${f.userID}`;
     await sql`UPDATE kabiro.runtime_attempt SET state='pausing' WHERE id=${f.attemptID}`;
     const before = [...calls];
@@ -131,7 +130,7 @@ test("native Source forwarding uses current personal grants and the Source owner
       "Compute is changing state. Keep your editor buffer and retry after it settles.",
     );
     expect(calls).toEqual(before);
-    expect(forwarded).toHaveLength(2);
+    expect(forwarded).toHaveLength(1);
     expect([...(await sql`SELECT to_regclass('kabiro.workspace_source') AS source`)]).toEqual([
       { source: null },
     ]);

@@ -307,7 +307,7 @@ test("lane classification, database/build requirements, sharding, workers, batch
     "attachments-store conversation-persistence review-media schema-baseline postgres-baseline " +
     "project-registration-authority example-baseline " +
     "project-release-store mcp-library mcp-oauth mcp-cancellation agent-read agent-turn-store " +
-    "retained-stop-maintenance inbox usage-policy coding-budget workspace-sharing " +
+    "retained-stop-maintenance inbox usage-policy coding-budget " +
     "workspace-commands workspace-container-files developer-ide"
   ).split(" ");
   for (const n of noBuildNames) expect(integrationNeedsApplicationBuild(intPath(n)), n).toBe(false);

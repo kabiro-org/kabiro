@@ -5,6 +5,12 @@ import { createChangeEffect } from "../../app/realtime/reads";
 
 export type VncConnectionState = "connecting" | "connected" | "disconnected" | "failed";
 
+type VncStageState =
+  | { readonly status: "connecting"; readonly coldStarting: boolean }
+  | { readonly status: "connected" }
+  | { readonly status: "disconnected" }
+  | { readonly status: "failed"; readonly reason: "unavailable" | "ended" };
+
 /**
  * Lean, opinionated VNC surface powered by @novnc/novnc.
  * - Preview mode dynamically resizes the remote Xvnc display to match the pane
@@ -24,18 +30,32 @@ export function VncStage(props: {
   onCaptureFrame?: ((frame: Blob) => void) | undefined;
   onError?: ((message: string) => void) | undefined;
 }) {
-  const [status, setStatus] = createSignal<VncConnectionState>("connecting");
-  const [coldStarting, setColdStarting] = createSignal(false);
+  const [stage, setStage] = createSignal<VncStageState>({
+    status: "connecting",
+    coldStarting: false,
+  });
   const [localAttempt, setLocalAttempt] = createSignal(0);
-  const [disconnectReason, setDisconnectReason] = createSignal<"unavailable" | "ended">();
   const [container, setContainer] = createSignal<HTMLElement>();
   let rfb: RFB | undefined;
 
   const isReadOnly = () => props.mode === "qa-live";
   const effectiveAttempt = () => (props.connectAttempt ?? 0) + localAttempt();
-  const setStageStatus = (next: VncConnectionState) => {
-    setStatus(next);
-    props.onStatusChange?.(next);
+  const transition = (next: VncStageState) => {
+    setStage(next);
+    props.onStatusChange?.(next.status);
+  };
+  const coldStarting = () => {
+    const current = stage();
+    return current.status === "connecting" && current.coldStarting;
+  };
+  const disconnectMessage = () => {
+    const current = stage();
+    if (current.status === "failed") {
+      return current.reason === "unavailable"
+        ? t("workspace.vncConnectionUnavailable")
+        : t("workspace.vncConnectionEnded");
+    }
+    return t("workspace.vncDisconnected");
   };
 
   const disconnectCurrent = () => {
@@ -60,16 +80,22 @@ export function VncStage(props: {
     ({ url, active, readOnly, host }) => {
       disconnectCurrent();
       if (!active || !url || !host) {
-        setStageStatus("disconnected");
+        transition({ status: "disconnected" });
         return;
       }
 
-      setStageStatus("connecting");
-      setColdStarting(false);
-      setDisconnectReason(undefined);
+      transition({ status: "connecting", coldStarting: false });
       const coldTimer =
         !readOnly && typeof setTimeout === "function"
-          ? setTimeout(() => setColdStarting(true), 1_500)
+          ? setTimeout(
+              () =>
+                setStage((prev) =>
+                  prev.status === "connecting"
+                    ? { status: "connecting", coldStarting: true }
+                    : prev,
+                ),
+              1_500,
+            )
           : undefined;
 
       let instance: RFB;
@@ -77,8 +103,7 @@ export function VncStage(props: {
         instance = new RFB(host, url, { shared: true });
       } catch {
         clearTimeout(coldTimer);
-        setStageStatus("failed");
-        setDisconnectReason("unavailable");
+        transition({ status: "failed", reason: "unavailable" });
         return;
       }
 
@@ -94,16 +119,14 @@ export function VncStage(props: {
 
       const onConnect = () => {
         clearTimeout(coldTimer);
-        setColdStarting(false);
-        setStageStatus("connected");
-        setDisconnectReason(undefined);
+        transition({ status: "connected" });
       };
       const onDisconnect = (event: Event) => {
         clearTimeout(coldTimer);
-        setColdStarting(false);
         const detail = (event as CustomEvent<{ clean?: boolean }>).detail;
-        setStageStatus(detail?.clean ? "disconnected" : "failed");
-        if (!detail?.clean) setDisconnectReason("ended");
+        transition(
+          detail?.clean ? { status: "disconnected" } : { status: "failed", reason: "ended" },
+        );
       };
       instance.addEventListener("connect", onConnect);
       instance.addEventListener("disconnect", onDisconnect);
@@ -143,7 +166,7 @@ export function VncStage(props: {
           : "aspect-video max-h-[min(64vh,36rem)] rounded-md border border-line-subtle bg-panel group-[.is-fullscreen]/stage:aspect-auto group-[.is-fullscreen]/stage:flex-auto group-[.is-fullscreen]/stage:max-h-none group-[.is-fullscreen]/stage:rounded-none group-[.is-fullscreen]/stage:border-0"
       }`}
       data-vnc-mode={props.mode}
-      data-vnc-status={status()}
+      data-vnc-status={stage().status}
     >
       <section
         ref={(el) => setContainer(el)}
@@ -157,7 +180,7 @@ export function VncStage(props: {
         <div class="pointer-events-none absolute start-3 top-3 z-[4] flex items-center gap-2 px-2.5 py-1 rounded-full bg-popover/90 backdrop-blur-sm border border-line-subtle text-ink font-sans text-xs font-medium shadow-card">
           <span
             class={`inline-block size-2 rounded-full ${
-              status() === "connected" ? "bg-emerald-500 animate-pulse" : "bg-amber-500"
+              stage().status === "connected" ? "bg-emerald-500 animate-pulse" : "bg-amber-500"
             }`}
             aria-hidden="true"
           />
@@ -173,19 +196,13 @@ export function VncStage(props: {
         </Show>
       </Show>
 
-      <Show when={status() !== "connected"}>
+      <Show when={stage().status !== "connected"}>
         <div class="absolute inset-0 z-[3] flex flex-col items-center justify-center gap-3 p-6 text-center bg-panel/90 backdrop-blur-sm font-sans">
           <Show
-            when={status() === "connecting"}
+            when={stage().status === "connecting"}
             fallback={
               <>
-                <p class="m-0 text-sm font-medium text-ink">
-                  {disconnectReason() === "unavailable"
-                    ? t("workspace.vncConnectionUnavailable")
-                    : disconnectReason() === "ended"
-                      ? t("workspace.vncConnectionEnded")
-                      : t("workspace.vncDisconnected")}
-                </p>
+                <p class="m-0 text-sm font-medium text-ink">{disconnectMessage()}</p>
                 <button
                   type="button"
                   class="quiet-button"

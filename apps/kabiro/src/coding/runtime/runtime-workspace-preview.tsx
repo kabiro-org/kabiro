@@ -296,9 +296,12 @@ export function AttachedRuntimeFrame(props: {
     processState() === "failed" || processState() === "stopped" || startingProcess();
   const restoreUnknown = () =>
     props.attempt?.state === "resuming" && Boolean(props.attempt?.failure);
+  const [hasLoadedOnce, setHasLoadedOnce] = createSignal(false);
   const overlayActive = () =>
     previewSurface() === "browser" &&
-    (frameState().kind !== "loaded" || Boolean(props.reconnecting));
+    (Boolean(props.reconnecting) ||
+      frameState().kind === "failed" ||
+      (frameState().kind === "loading" && !hasLoadedOnce()));
   const [overlayMounted, setOverlayMounted] = createSignal(untrack(overlayActive));
 
   const postToFrame = (message: Record<string, unknown>, attemptID = props.attemptID) => {
@@ -317,7 +320,8 @@ export function AttachedRuntimeFrame(props: {
     if (!frame) return;
     if (resetBackoff) {
       attached = false;
-      retryDelay = 1000;
+      retryDelay = 2000;
+      autoFrameRetries = 0;
     }
     setFrameState((previous) => ({
       kind: "loading",
@@ -355,6 +359,7 @@ export function AttachedRuntimeFrame(props: {
       return;
     }
     if (current.kind === "failed" && current.documentFailed) return;
+    setHasLoadedOnce(true);
     setFrameState({
       kind: "loaded",
       appStatus: current.kind === "loaded" ? current.appStatus : undefined,
@@ -368,8 +373,9 @@ export function AttachedRuntimeFrame(props: {
     () => props.url,
     () => {
       attached = false;
-      retryDelay = 1000;
+      retryDelay = 2000;
       autoFrameRetries = 0;
+      setHasLoadedOnce(false);
       setRoutePath("/");
       setDraftPath("/");
       setEditingRoute(false);
@@ -379,6 +385,7 @@ export function AttachedRuntimeFrame(props: {
         reloadGeneration: previous.reloadGeneration,
       }));
     },
+    { defer: true },
   );
   createEffect(
     () => {
@@ -394,7 +401,7 @@ export function AttachedRuntimeFrame(props: {
           setFrameState((previous) =>
             previous.kind === "loading" ? { ...previous, delayed: true } : previous,
           ),
-        12_000,
+        35_000,
       );
       return () => clearTimeout(timer);
     },
@@ -420,11 +427,12 @@ export function AttachedRuntimeFrame(props: {
       reconnecting: props.reconnecting,
     }),
     (current) => {
-      if (!current.retryable || !current.active || current.reconnecting || autoFrameRetries >= 12)
+      // Bound auto-retries to genuine connection-refused errors without flooding slow dev SSR builds.
+      if (!current.retryable || !current.active || current.reconnecting || autoFrameRetries >= 5)
         return;
       const timer = setTimeout(() => {
         autoFrameRetries++;
-        retryDelay = Math.min(retryDelay * 2, 5_000);
+        retryDelay = Math.min(retryDelay * 2, 10_000);
         reload(false);
       }, retryDelay);
       return () => clearTimeout(timer);
@@ -457,6 +465,7 @@ export function AttachedRuntimeFrame(props: {
           return;
         }
         attached = true;
+        setHasLoadedOnce(true);
         setFrameState((previous) => ({
           kind: "loaded",
           appStatus: parsed.status,
@@ -683,6 +692,19 @@ export function AttachedRuntimeFrame(props: {
             : "false"
         }
       >
+        <Show
+          when={
+            previewSurface() === "browser" &&
+            (frameState().kind === "loading" || Boolean(props.reconnecting))
+          }
+        >
+          <div
+            class="pointer-events-none absolute inset-x-0 top-0 z-20 h-0.5 overflow-hidden bg-[color-mix(in_srgb,var(--color-river-deep)_18%,transparent)]"
+            aria-hidden="true"
+          >
+            <div class="h-full w-1/3 animate-pulse rounded-pill bg-river-deep" />
+          </div>
+        </Show>
         <Show when={previewSurface() === "desktop" && props.attemptID}>
           {(attemptID) => (
             <div class="relative flex-1 min-w-0 min-h-0 w-full h-full">
@@ -741,8 +763,18 @@ export function AttachedRuntimeFrame(props: {
           title={t("workspace.runtimeKabiroPreview")}
           data-runtime-attempt-id={props.attemptID}
           src={props.url}
-          inert={frameState().kind !== "loaded" || props.reconnecting}
-          aria-hidden={frameState().kind !== "loaded" || props.reconnecting ? "true" : undefined}
+          inert={
+            frameState().kind === "failed" ||
+            (!hasLoadedOnce() && frameState().kind !== "loaded") ||
+            props.reconnecting
+          }
+          aria-hidden={
+            frameState().kind === "failed" ||
+            (!hasLoadedOnce() && frameState().kind !== "loaded") ||
+            props.reconnecting
+              ? "true"
+              : undefined
+          }
           onLoad={handleFrameLoad}
           onError={() =>
             setFrameState((previous) => ({

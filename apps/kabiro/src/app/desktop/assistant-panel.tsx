@@ -1,10 +1,8 @@
 import { createSignal, Show } from "solid-js";
-import type { WriterView } from "../../agents/agent/contracts";
 import type {
   PersonalCodingSessionSummary,
   PersonalCodingSpace,
 } from "../../coding/workspace/contracts";
-import { ChangeWriterStatus } from "../../coding/workspace/writer-status";
 import { ticketReference } from "../../planning/projects/contracts";
 import { t } from "../i18n/client";
 import { createChangeEffect } from "../realtime/reads";
@@ -69,6 +67,17 @@ function ChatPanelHeader(props: {
   const threadTicketRef = () => {
     const id = threadTicketID();
     return id ? ticketReference(id) : undefined;
+  };
+  const isThreadTicketVisibleOnStage = () => {
+    const id = threadTicketID();
+    if (!id) return false;
+    if (props.model.chatDock() === "expanded") return false;
+    if (props.model.narrowViewport()) return false;
+    return props.model.workspaceView() === "ticket" && props.model.selectedTicketID() === id;
+  };
+  const activeCodingSpace = () => {
+    const current = target();
+    return current.kind === "coding" ? current.space : undefined;
   };
 
   const needsAttentionKind = (): "amber" | "ready" | undefined => {
@@ -209,9 +218,16 @@ function ChatPanelHeader(props: {
                     {t("desktop.codingAgent")}
                   </span>
                 </Show>
-                <span class="chat-header-back-ref font-mono text-xs text-river-deep">
+                <span class="chat-header-back-ref flex-none font-mono text-xs text-river-deep">
                   {threadTicketRef()}
                 </span>
+                <Show when={threadTicket()?.title}>
+                  {(title) => (
+                    <span class="min-w-0 max-w-[160px] truncate text-xs font-medium text-ink-muted">
+                      {title()}
+                    </span>
+                  )}
+                </Show>
               </Show>
 
               <Show when={triggerStatusDot()}>
@@ -232,15 +248,16 @@ function ChatPanelHeader(props: {
             </>
           }
         />
-      </div>
 
-      <div class="chat-header-right inline-flex items-center gap-1.5 min-w-0 flex-none">
-        <Show when={threadTicketID()}>
+        <Show
+          when={threadTicketID() && !isThreadTicketVisibleOnStage() ? threadTicketID() : undefined}
+        >
           {(id) => (
             <Button
               variant="pill"
               size="xs"
-              class="chat-header-spec-link text-ink-muted hover:text-ink"
+              class="chat-header-spec-link flex-none text-ink-muted hover:text-ink"
+              aria-label={t("desktop.openTicketAria", { ref: threadTicketRef() ?? "" })}
               data-tip={threadTicket()?.title ?? t("desktop.openTicketSpec")}
               data-tip-speed="quick"
               onClick={() => props.model.selectTicket(id())}
@@ -251,6 +268,30 @@ function ChatPanelHeader(props: {
           )}
         </Show>
 
+        <Show
+          when={
+            activeCodingSpace() && props.codingSessions.canCreateSession()
+              ? activeCodingSpace()
+              : undefined
+          }
+        >
+          {(space) => (
+            <Button
+              variant="icon"
+              size="xs"
+              class="chat-header-new-session flex-none text-ink-faint hover:text-ink"
+              aria-label={t("desktop.workspaceNewSession")}
+              data-tip={t("desktop.workspaceNewSession")}
+              data-tip-speed="quick"
+              onClick={() => props.codingSessions.onNewSession(space())}
+            >
+              <Icon name="plus" />
+            </Button>
+          )}
+        </Show>
+      </div>
+
+      <div class="chat-header-right inline-flex items-center gap-1.5 min-w-0 flex-none">
         <Show
           when={returnToStageLabel()}
           fallback={
@@ -318,7 +359,6 @@ export function AssistantPanel(props: {
   const { assistantPanelModel: model } = useDesktopWorkspace();
   const [switcherOpen, setSwitcherOpen] = createSignal(false);
   const [replyTarget, setReplyTarget] = createSignal<InterviewReplyTarget | undefined>(undefined);
-  const [writerView, setWriterView] = createSignal<WriterView | undefined>(undefined);
   const [codingControls, setCodingControls] = createSignal<
     PersonalCodingHeaderControls | undefined
   >(undefined);
@@ -380,12 +420,6 @@ export function AssistantPanel(props: {
     },
   };
 
-  const showWriterBar = () => {
-    const view = writerView();
-    if (!view) return false;
-    return !view.canWrite || view.state === "handoff";
-  };
-
   const target = () => model.chatTarget();
   const threadTicketID = () => model.assistantTicketID();
   const threadTicketRef = () => {
@@ -439,28 +473,6 @@ export function AssistantPanel(props: {
           else model.collapseChat();
         }}
       />
-
-      {/* Writer status bar: visible when ownership is contested, requested, or in handoff */}
-      <Show when={model.canDevelopProject() && ticketImplementationSelected()}>
-        <div
-          class={
-            showWriterBar()
-              ? "px-3.5 pt-2 border-b border-line-subtle bg-[color-mix(in_srgb,var(--material-chrome)_40%,transparent)]"
-              : "sr-only"
-          }
-          aria-hidden={showWriterBar() ? undefined : "true"}
-        >
-          <ChangeWriterStatus
-            projectID={model.selectedProjectID()}
-            changeID={model.threadChange()?.id}
-            active={model.agentOpen()}
-            onStatus={(changeID, view) => {
-              setWriterView(view);
-              model.setCodingWriter({ changeID, view });
-            }}
-          />
-        </div>
-      </Show>
 
       {/* Zone 2 & Zone 3: Personal Coding Agent OR Orchestrator/Ticket Stream + Composer */}
       <Show

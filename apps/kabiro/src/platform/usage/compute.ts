@@ -2,7 +2,7 @@ import type { TransactionSql } from "postgres";
 import type { createDatabase } from "#db/client";
 import { effectiveComputeReservation } from "#domain/usage";
 import { CommandError } from "../../shared/command-error";
-import { type ComputeResources, computeAllocationIn, lockUsageIn, policyIn } from "./policy";
+import { type ComputeResources, computeAllocationIn, policyIn } from "./policy";
 
 type SQL = ReturnType<typeof createDatabase>["client"] | TransactionSql;
 
@@ -22,7 +22,6 @@ export async function admitComputeIn(
 ) {
   if (Object.values(resources).some((value) => !Number.isSafeInteger(value) || value <= 0))
     throw new Error("Compute resource reservation must be positive finite integers");
-  await lockUsageIn(sql);
   await sql`SELECT pg_advisory_xact_lock(hashtextextended('kabiro-execution-capacity', 0))`;
   const policy = await policyIn(sql, projectID);
   const burstable = Boolean(options.burstable);

@@ -1,10 +1,6 @@
-import { and, eq, gt, sql as typedSQL } from "drizzle-orm";
+import { and, eq, sql as typedSQL } from "drizzle-orm";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
-import {
-  type LearningTrialStepRecord,
-  operation,
-  learningProposal as proposalTable,
-} from "#db/schema";
+import { type LearningTrialStepRecord, learningProposal as proposalTable } from "#db/schema";
 import {
   comparisonCases,
   comparisonPassed,
@@ -28,14 +24,57 @@ import {
   grantIn,
   type LearningDatabase,
   type LearningTargets,
+  type LearningTrialRecord,
   loadedIn,
-  parseCandidateRow,
   queryCandidateRows,
+  readProposalTrials,
 } from "./automation-candidates";
 import { reviewWork, workReviewInstructions } from "./judge";
 import { replayInstructions, replayPlanning } from "./replay";
-import { learningRejectionReason } from "./support";
+import { learningRejectionReason, makeApplicationRecord } from "./support";
 import { createLearningTargets, learningEditDigest } from "./targets";
+
+async function updateOwnedTrialIn<T>(
+  sql: DatabaseTransaction,
+  admitted: AdmittedTrial,
+  mutate: (
+    current: LearningTrialRecord,
+    meta: { nowIso: string; leaseExpiresAtIso: string; leaseValid: boolean },
+  ) => { next: LearningTrialRecord; result: T } | null,
+): Promise<T | null> {
+  const db = drizzleTransaction(sql);
+  const [row] = await db
+    .select({
+      trial: proposalTable.trial,
+      now: typedSQL<Date>`now()`,
+      leaseExpiresAt: typedSQL<Date>`now() + interval '2 minutes'`,
+      leaseValid: typedSQL<boolean>`coalesce((${proposalTable.trial}->${admitted.phase}->>'leaseExpiresAt')::timestamptz > now(), false)`,
+    })
+    .from(proposalTable)
+    .where(eq(proposalTable.id, admitted.proposalId))
+    .for("no key update");
+  const trials = readProposalTrials(row?.trial);
+  const current = trials[admitted.phase];
+  if (
+    !row ||
+    !current ||
+    current.id !== admitted.id ||
+    current.leaseOwner !== admitted.token ||
+    current.state !== "running"
+  )
+    return null;
+  const outcome = mutate(current, {
+    nowIso: new Date(row.now).toISOString(),
+    leaseExpiresAtIso: new Date(row.leaseExpiresAt).toISOString(),
+    leaseValid: row.leaseValid,
+  });
+  if (!outcome) return null;
+  await db
+    .update(proposalTable)
+    .set({ trial: { ...trials, [admitted.phase]: outcome.next } })
+    .where(eq(proposalTable.id, admitted.proposalId));
+  return outcome.result;
+}
 
 async function settleTrialOutcome(
   sql: DatabaseTransaction,
@@ -46,141 +85,97 @@ async function settleTrialOutcome(
   authorizeIn: (sql: DatabaseTransaction) => Promise<void>,
 ) {
   const db = drizzleTransaction(sql);
+  // Global lock order: account_access -> project_membership -> project -> learning_proposal.
+  // authorizeIn acquires authority/project locks first and then FOR NO KEY UPDATE on learning_proposal.
+  await authorizeIn(sql);
   const [locked] = await db
     .select({ id: proposalTable.id, application: proposalTable.application })
     .from(proposalTable)
     .where(eq(proposalTable.id, admitted.proposalId))
-    .for("update");
-  await authorizeIn(sql);
+    .for("no key update");
   let decision: "applied" | "reverted" | "kept" = "kept";
-  if (passed) {
-    if (admitted.phase === "adopt") {
-      const saved = await targets.apply(sql, {
-        edit: admitted.plan.edit,
-        userId: admitted.actorId,
-        projectId: admitted.projectId,
-        revisionId: crypto.randomUUID(),
-      });
-      await db
-        .update(proposalTable)
-        .set({
-          state: "applied",
-          decisionId: admitted.id,
-          decidedBy: admitted.actorId,
-          decidedAt: typedSQL`now()`,
-          application: {
-            id: crypto.randomUUID(),
-            proposalId: admitted.proposalId,
-            target: admitted.plan.edit.target,
-            editDigest: learningEditDigest(admitted.plan.edit),
-            activation: saved.activation,
-            appliedRevisionId: saved.revisionId,
-            appliedVersion: saved.version,
-            appliedBy: admitted.actorId,
-            comparisonId: admitted.id,
-            createdAt: new Date().toISOString(),
-            state: "applied",
-            revertedRevisionId: null,
-            revertedVersion: null,
-            revertedBy: null,
-            revertedComparisonId: null,
-            revertedAt: null,
-          },
-        })
-        .where(and(eq(proposalTable.id, admitted.proposalId), eq(proposalTable.state, "proposed")));
-      decision = "applied";
-    } else {
-      const saved = await targets.revert(sql, {
-        target: admitted.plan.edit.target,
-        appliedRevisionId: admitted.appliedRevisionId,
-        appliedVersion: admitted.appliedVersion,
-        activation: admitted.activation,
-        userId: admitted.actorId,
-        projectId: admitted.projectId,
-        revisionId: crypto.randomUUID(),
-      });
-      const currentApplication = locked?.application;
-      if (
-        currentApplication &&
-        currentApplication.id === admitted.applicationId &&
-        currentApplication.state === "applied"
-      ) {
-        await db
-          .update(proposalTable)
-          .set({
-            application: {
-              ...currentApplication,
-              state: "reverted",
-              revertedRevisionId: saved.revisionId,
-              revertedVersion: saved.version,
-              revertedBy: admitted.actorId,
-              revertedAt: new Date().toISOString(),
-              revertedComparisonId: admitted.id,
-            },
-          })
-          .where(
-            and(
-              eq(proposalTable.id, admitted.proposalId),
-              eq(
-                typedSQL<string>`${proposalTable.application}->>'id'`,
-                typedSQL`${admitted.applicationId}::text`,
-              ),
-              eq(typedSQL<string>`${proposalTable.application}->>'state'`, "applied"),
-            ),
-          );
-      }
-      decision = "reverted";
-    }
+  if (passed && admitted.phase === "adopt") {
+    const saved = await targets.apply(sql, {
+      edit: admitted.plan.edit,
+      userId: admitted.actorId,
+      projectId: admitted.projectId,
+      revisionId: crypto.randomUUID(),
+    });
+    const [applied] = await db
+      .update(proposalTable)
+      .set({
+        state: "applied",
+        decisionId: admitted.id,
+        decidedBy: admitted.actorId,
+        decidedAt: typedSQL`now()`,
+        application: makeApplicationRecord({
+          id: crypto.randomUUID(),
+          proposalId: admitted.proposalId,
+          target: admitted.plan.edit.target,
+          editDigest: learningEditDigest(admitted.plan.edit),
+          activation: saved.activation,
+          appliedRevisionId: saved.revisionId,
+          appliedVersion: saved.version,
+          appliedBy: admitted.actorId,
+          comparisonId: admitted.id,
+        }),
+      })
+      .where(and(eq(proposalTable.id, admitted.proposalId), eq(proposalTable.state, "proposed")))
+      .returning({ id: proposalTable.id });
+    if (!applied) throw new CommandError("conflict", "The proposal already has a decision");
+    decision = "applied";
+  } else if (passed && admitted.phase === "recover") {
+    const saved = await targets.revert(sql, {
+      target: admitted.plan.edit.target,
+      appliedRevisionId: admitted.appliedRevisionId,
+      appliedVersion: admitted.appliedVersion,
+      activation: admitted.activation,
+      userId: admitted.actorId,
+      projectId: admitted.projectId,
+      revisionId: crypto.randomUUID(),
+    });
+    const app = locked?.application;
+    if (!app || app.id !== admitted.applicationId || app.state !== "applied")
+      throw new CommandError("conflict", "Applied guidance changed");
+    const [reverted] = await db
+      .update(proposalTable)
+      .set({
+        application: {
+          ...app,
+          state: "reverted",
+          revertedRevisionId: saved.revisionId,
+          revertedVersion: saved.version,
+          revertedBy: admitted.actorId,
+          revertedAt: new Date().toISOString(),
+          revertedComparisonId: admitted.id,
+        },
+      })
+      .where(
+        and(
+          eq(proposalTable.id, admitted.proposalId),
+          eq(
+            typedSQL<string>`${proposalTable.application}->>'id'`,
+            typedSQL`${admitted.applicationId}::text`,
+          ),
+          eq(typedSQL<string>`${proposalTable.application}->>'state'`, "applied"),
+        ),
+      )
+      .returning({ id: proposalTable.id });
+    if (!reverted) throw new CommandError("conflict", "Applied guidance changed");
+    decision = "reverted";
   }
   const trialResult = { passed, decision, cases: grade.cases };
-  await db
-    .update(operation)
-    .set({
+  await updateOwnedTrialIn(sql, admitted, (current, { nowIso }) => ({
+    result: true,
+    next: {
+      ...current,
       state: "completed",
       result: trialResult,
-      payload: typedSQL`jsonb_set(${operation.payload}, '{result}', ${JSON.stringify(trialResult)}::jsonb, true)`,
-      completedAt: typedSQL`now()`,
-      updatedAt: typedSQL`now()`,
-    })
-    .where(
-      and(
-        eq(operation.id, admitted.id),
-        eq(operation.kind, "learning.trial"),
-        eq(operation.leaseOwner, admitted.token),
-        eq(operation.state, "running"),
-      ),
-    );
-}
-
-async function mutateTrialSteps(
-  sql: DatabaseTransaction,
-  trialId: string,
-  authorizeIn: (sql: DatabaseTransaction) => Promise<void>,
-  transform: (steps: LearningTrialStepRecord[]) => LearningTrialStepRecord[],
-) {
-  await authorizeIn(sql);
-  const db = drizzleTransaction(sql);
-  const [trial] = await db
-    .select({ payload: operation.payload })
-    .from(operation)
-    .where(and(eq(operation.id, trialId), eq(operation.kind, "learning.trial")))
-    .for("update");
-  if (!trial) throw new CommandError("conflict", "Comparison ownership expired");
-  const steps = (trial.payload["steps"] ?? []) as LearningTrialStepRecord[];
-  const nextSteps = transform(steps);
-  await db
-    .update(operation)
-    .set({
-      payload: typedSQL`jsonb_set(${operation.payload}, '{steps}', ${JSON.stringify(nextSteps)}::jsonb, true)`,
-      updatedAt: typedSQL`now()`,
-    })
-    .where(
-      and(
-        eq(operation.id, trialId),
-        eq(operation.kind, "learning.trial"),
-        eq(operation.state, "running"),
-      ),
-    );
+      completedAt: nowIso,
+      updatedAt: nowIso,
+      payload: { ...current.payload, result: trialResult },
+    },
+  }));
 }
 
 async function executeTrial(
@@ -192,34 +187,44 @@ async function executeTrial(
 ) {
   const controller = new AbortController();
   running.add(controller);
+
   const authorizeIn = async (sql: DatabaseTransaction) => {
     controller.signal.throwIfAborted();
     await grantIn(sql, admitted);
     await loadedIn(sql, targets, admitted, admitted.plan.edit, admitted.plan.activationVersion);
-    const [lease] = await drizzleTransaction(sql)
-      .update(operation)
-      .set({ leaseExpiresAt: typedSQL`now()+interval '2 minutes'`, updatedAt: typedSQL`now()` })
-      .where(
-        and(
-          eq(operation.id, admitted.id),
-          eq(operation.kind, "learning.trial"),
-          eq(operation.leaseOwner, admitted.token),
-          eq(operation.state, "running"),
-          gt(operation.leaseExpiresAt, typedSQL`now()`),
-        ),
-      )
-      .returning({ id: operation.id });
-    if (!lease) throw new CommandError("conflict", "Comparison ownership expired");
+    const ok = await updateOwnedTrialIn(sql, admitted, (current, meta) =>
+      meta.leaseValid
+        ? {
+            result: true,
+            next: { ...current, leaseExpiresAt: meta.leaseExpiresAtIso, updatedAt: meta.nowIso },
+          }
+        : null,
+    );
+    if (!ok) throw new CommandError("conflict", "Comparison ownership expired");
   };
   const authorize = () => database.client.begin(authorizeIn).then(() => {});
+  const mutateSteps = (fn: (steps: LearningTrialStepRecord[]) => LearningTrialStepRecord[]) =>
+    database.client.begin(async (sql) => {
+      await authorizeIn(sql);
+      const ok = await updateOwnedTrialIn(sql, admitted, (current, { nowIso }) => ({
+        result: true,
+        next: {
+          ...current,
+          updatedAt: nowIso,
+          payload: { ...current.payload, steps: fn(current.payload.steps ?? []) },
+        },
+      }));
+      if (!ok) throw new CommandError("conflict", "Comparison ownership expired");
+    });
+
   let renewal: Promise<unknown> | undefined;
   const renewalTimer = setInterval(() => {
-    if (renewal) return;
-    renewal = authorize()
-      .catch(() => controller.abort())
-      .finally(() => {
-        renewal = undefined;
-      });
+    if (!renewal)
+      renewal = authorize()
+        .catch(() => controller.abort())
+        .finally(() => {
+          renewal = undefined;
+        });
   }, 15_000);
   renewalTimer.unref();
 
@@ -231,32 +236,27 @@ async function executeTrial(
       signal: controller.signal,
       authorize,
     };
-
     async function step<T>(
       stage: number,
       input: unknown,
       run: (usage: ReturnType<typeof recordedMastraUsage>) => Promise<T>,
     ) {
-      // Save this exact request before each independent paid boundary, including
-      // the judge's actual response artifacts. No inferred retry after a crash.
-      await database.client.begin((sql) =>
-        mutateTrialSteps(sql, admitted.id, authorizeIn, (steps) => {
-          if (steps.some((existing) => existing.stage === stage))
-            throw new CommandError("conflict", "Comparison step already recorded");
-          return [
-            ...steps,
-            {
-              stage,
-              input,
-              inputDigest: digest(input),
-              state: "running",
-              result: null,
-              createdAt: new Date().toISOString(),
-              completedAt: null,
-            },
-          ];
-        }),
-      );
+      await mutateSteps((steps) => {
+        if (steps.some((s) => s.stage === stage))
+          throw new CommandError("conflict", "Comparison step already recorded");
+        return [
+          ...steps,
+          {
+            stage,
+            input,
+            inputDigest: digest(input),
+            state: "running",
+            result: null,
+            createdAt: new Date().toISOString(),
+            completedAt: null,
+          },
+        ];
+      });
       const result = await run(
         recordedMastraUsage(database, {
           id: `learning-trial:${admitted.id}:${stage}`,
@@ -267,23 +267,21 @@ async function executeTrial(
           model: common.modelId,
         }),
       );
-      await database.client.begin((sql) =>
-        mutateTrialSteps(sql, admitted.id, authorizeIn, (steps) => {
-          const completedAt = new Date().toISOString();
-          return steps.map((existing) =>
-            existing.stage === stage && existing.state === "running"
-              ? { ...existing, state: "completed", result, completedAt }
-              : existing,
-          );
-        }),
-      );
+      await mutateSteps((steps) => {
+        const completedAt = new Date().toISOString();
+        return steps.map((s) =>
+          s.stage === stage && s.state === "running"
+            ? { ...s, state: "completed", result, completedAt }
+            : s,
+        );
+      });
       return result;
     }
 
     const arms: ReplayAnswers[] = [];
     for (let arm = 0; arm < 2; arm++) {
-      const candidate = (arm === 0) === admitted.plan.candidateFirst;
-      const instructions = candidate ? admitted.plan.after : admitted.plan.before;
+      const instructions =
+        (arm === 0) === admitted.plan.candidateFirst ? admitted.plan.after : admitted.plan.before;
       arms.push(
         validateReplayAnswers(
           await step(
@@ -308,9 +306,17 @@ async function executeTrial(
       ),
       cases,
     );
-    const passed = comparisonPassed(admitted.plan, grade);
+    clearInterval(renewalTimer);
+    await renewal;
     await database.client.begin((sql) =>
-      settleTrialOutcome(sql, targets, admitted, passed, grade, authorizeIn),
+      settleTrialOutcome(
+        sql,
+        targets,
+        admitted,
+        comparisonPassed(admitted.plan, grade),
+        grade,
+        authorizeIn,
+      ),
     );
   } catch (cause) {
     const rejected = cause instanceof LearningResultRejected;
@@ -318,50 +324,32 @@ async function executeTrial(
       knownModelRejection(cause) || cause instanceof CommandError || rejected
         ? "failed"
         : "uncertain";
-    const abandonedStages = await database.client.begin(async (sql) => {
-      const db = drizzleTransaction(sql);
-      const [current] = await db
-        .select({ payload: operation.payload })
-        .from(operation)
-        .where(
-          and(
-            eq(operation.id, admitted.id),
-            eq(operation.kind, "learning.trial"),
-            eq(operation.state, "running"),
-            eq(operation.leaseOwner, admitted.token),
-          ),
-        )
-        .for("update");
-      if (!current) return [];
-      const { runningStages, nextSteps } = abandonRunningSteps(current.payload);
-      const reason =
-        cause instanceof CommandError
-          ? cause.message
-          : rejected
-            ? learningRejectionReason(
-                cause,
-                "The comparison grade did not match the replayed responses, so it was discarded. It will not be repeated automatically.",
-              )
-            : "The comparison did not finish. It will not be repeated automatically.";
-      await db
-        .update(operation)
-        .set({
-          state,
-          error: reason,
-          payload: typedSQL`${operation.payload} || jsonb_build_object('steps', ${JSON.stringify(nextSteps)}::jsonb, 'reason', ${reason}::text)`,
-          completedAt: typedSQL`now()`,
-          updatedAt: typedSQL`now()`,
-        })
-        .where(
-          and(
-            eq(operation.id, admitted.id),
-            eq(operation.kind, "learning.trial"),
-            eq(operation.state, "running"),
-            eq(operation.leaseOwner, admitted.token),
-          ),
-        );
-      return runningStages;
-    });
+    const reason =
+      cause instanceof CommandError
+        ? cause.message
+        : rejected
+          ? learningRejectionReason(
+              cause,
+              "The comparison grade did not match the replayed responses, so it was discarded. It will not be repeated automatically.",
+            )
+          : "The comparison did not finish. It will not be repeated automatically.";
+    const abandonedStages =
+      (await database.client.begin((sql) =>
+        updateOwnedTrialIn(sql, admitted, (current, { nowIso }) => {
+          const { runningStages, nextSteps } = abandonRunningSteps(current.payload);
+          return {
+            result: runningStages,
+            next: {
+              ...current,
+              state,
+              error: reason,
+              completedAt: nowIso,
+              updatedAt: nowIso,
+              payload: { ...current.payload, steps: nextSteps, reason },
+            },
+          };
+        }),
+      )) ?? [];
     for (const stage of abandonedStages)
       await createUsageJournal(database).abandon(`learning-trial:${admitted.id}:${stage}`);
   } finally {
@@ -376,8 +364,8 @@ export function createLearningAutomation(
   dependencies: AutomationDependencies,
 ) {
   const targets = createLearningTargets(database);
-  let closed = false;
   const running = new Set<AbortController>();
+  let closed = false;
   let cursor = "";
 
   return {
@@ -389,11 +377,9 @@ export function createLearningAutomation(
         cursor = "";
         return false;
       }
-      for (const rawRow of rows) {
-        cursor = rawRow.proposalId;
+      for (const row of rows) {
+        cursor = row.proposalId;
         if (closed) break;
-        const row = parseCandidateRow(rawRow);
-        if (!row) continue;
         try {
           const admitted = await admitTrial(database, targets, dependencies, row);
           if (admitted) {
