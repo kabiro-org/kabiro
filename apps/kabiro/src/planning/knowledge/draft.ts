@@ -65,8 +65,53 @@ export function wikiGenerationProgress(
     parts.push(
       t("knowledge.wikiProgressRunningFor", { elapsed: wikiElapsed(elapsedMilliseconds) }),
     );
-  parts.push(t("knowledge.wikiProgressEstimate"));
+  if (progress?.phase !== "done") parts.push(t("knowledge.wikiProgressEstimate"));
   return parts.join(" ");
+}
+
+const WIKI_GENERATION_FAILURE_KEYS = {
+  "A Wiki update overlaps human edits. That page was not overwritten. Review its text before retrying.":
+    "knowledge.wikiFailureHumanEditConflict",
+  "The Wiki result did not match its required format. Saved pages are retained; retry the update.":
+    "knowledge.wikiFailureStructuredFormat",
+  "The Wiki plan did not cover essential reader guidance. Saved pages are retained; retry the update.":
+    "knowledge.wikiFailureTopicCoverage",
+  "The Wiki topic plan contains invalid or repeated topics or references. Saved pages are retained; retry the update.":
+    "knowledge.wikiFailureTopicPlan",
+  "A Wiki draft did not pass source and quality checks. Saved pages are retained; retry the update.":
+    "knowledge.wikiFailureTopicQuality",
+  "Wiki research cited source it had not inspected. Saved pages are retained; retry the update.":
+    "knowledge.wikiFailureSourceEvidence",
+  "The Wiki update reached its configured model execution bounds. No additional provider request was started. Saved pages are retained.":
+    "knowledge.wikiFailureExecutionBounds",
+  "The Wiki provider could not complete its request because of a server error. Kabiro did not automatically repeat the request. Saved pages are retained.":
+    "knowledge.wikiFailureProviderServerError",
+  "The Wiki provider rejected its configured credentials. Check the model connection. Saved pages are retained.":
+    "knowledge.wikiFailureInvalidCredentials",
+  "The Wiki model is not available on the configured connection or access was refused. Saved pages are retained.":
+    "knowledge.wikiFailureModelDenied",
+  "The Wiki provider rate limit was reached. Saved pages are retained. Retry the update when capacity is available.":
+    "knowledge.wikiFailureRateLimited",
+  "The Wiki provider rejected the request for the configured model. Check the model connection and selected model. Saved pages are retained.":
+    "knowledge.wikiFailureUnsupportedRequest",
+  "Wiki model is unavailable. Check Project settings and retry.":
+    "knowledge.wikiFailureModelUnavailable",
+  "Wiki source could not be read at this revision. Saved pages are retained; retry the update.":
+    "knowledge.wikiFailureSourceRead",
+  "The Wiki model could not finish a supported update. Saved pages are retained; retry the update.":
+    "knowledge.wikiFailureUnsupportedUpdate",
+  "Wiki source changed during the update. Saved pages are retained; a fresh update will follow.":
+    "knowledge.wikiFailureSourceChanged",
+  "The Wiki update could not be saved. Current pages are retained; retry the update.":
+    "knowledge.wikiFailureSaveFailed",
+  "Wiki changed repeatedly during the update. Saved content is retained; retry when edits settle.":
+    "knowledge.wikiFailureRepeatedConflict",
+} as const;
+
+export function localizeWikiGenerationFailure(failure: string): string {
+  const key =
+    WIKI_GENERATION_FAILURE_KEYS[failure.trim() as keyof typeof WIKI_GENERATION_FAILURE_KEYS];
+  return key ? t(key) : failure;
 }
 
 export type PageSnapshot = { id: string; version: number; title: string; body: string };

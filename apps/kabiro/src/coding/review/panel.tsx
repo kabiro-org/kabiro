@@ -40,6 +40,7 @@ import type { RecordingStageHandle } from "./player-controls";
 export type ReviewRevisionAction = {
   count: number;
   disabled: boolean;
+  disabledReason?: string | undefined;
   sending: boolean;
   request(): void;
 };
@@ -110,10 +111,12 @@ function ReviewPanelHeader(props: {
                   },
             ),
             disabled: action.disabled,
-            title: formatPlural(action.count, {
-              one: "workspace.reviewReviseThreadsTitleOne",
-              other: "workspace.reviewReviseThreadsTitleOther",
-            }),
+            title:
+              action.disabledReason ??
+              formatPlural(action.count, {
+                one: "workspace.reviewReviseThreadsTitleOne",
+                other: "workspace.reviewReviseThreadsTitleOther",
+              }),
             primary: true,
             run: () => props.revision?.request(),
           },
@@ -480,6 +483,8 @@ export function ReviewPanel(props: {
       ? {
           count: pendingThreads().length,
           disabled: machine.isCommandLocked(commandState()) || view()?.canSendCorrections === false,
+          disabledReason:
+            view()?.canSendCorrections === false ? t("tickets.actionTipRevisionBusy") : undefined,
           sending: machine.isSendingRevision(commandState()),
           request: () => {
             void executeReviewCommand(commandContext, "send", {
@@ -500,17 +505,32 @@ export function ReviewPanel(props: {
     await refresh(true).catch(() => setError(t("workspace.reviewLoadFailed")));
   }
 
+  function focusActiveComposer() {
+    queueMicrotask(() => {
+      const textarea = surface?.querySelector<HTMLTextAreaElement>(
+        ".review-composer textarea:not(:disabled)",
+      );
+      if (!textarea) return;
+      textarea.closest(".review-composer")?.scrollIntoView({ block: "nearest" });
+      textarea.focus({ preventScroll: true });
+    });
+  }
+
   function addFeedback() {
     if (!canAddFeedback()) {
       setError(readOnly() ? t("workspace.reviewReadOnly") : t("workspace.reviewUnavailableReload"));
       return;
     }
     const hasBody = Boolean(draft().body.trim());
-    if (composerPhase().kind === "open" && hasBody) return;
+    if (composerPhase().kind === "open" && hasBody) {
+      focusActiveComposer();
+      return;
+    }
     if (!hasBody) setDraft((prev) => ({ ...prev, kind: "thread" }));
     setComposerPhase((prev) =>
       machine.openComposerAt(prev, calculateAddFeedbackPosition(surface?.clientWidth), hasBody),
     );
+    focusActiveComposer();
   }
 
   const actions = createMemo<ReviewActions | undefined>(() =>
@@ -608,7 +628,9 @@ export function ReviewPanel(props: {
         onReload={() => void reloadReview()}
         setComposerPhase={setComposerPhase}
         onSelectedScenario={setSelectedScenario}
-        onFocusFeedback={(item) => void focusFeedbackEntry(item, view(), stage, surface)}
+        onFocusFeedback={(item) =>
+          void focusFeedbackEntry(item, view(), stage, surface, () => setResolvedOpen(true))
+        }
         onError={setError}
         onStageReady={(handle) => {
           stage = handle;

@@ -61,6 +61,50 @@ function autoTransitionMilestoneLabel(
   return undefined;
 }
 
+export function buildProposalDraftMarkdown(
+  ticketDescription: string,
+  requirement: {
+    summary: string;
+    acceptanceCriteria: readonly string[];
+    nonGoals: readonly string[];
+  },
+): string {
+  const summaryParts = [ticketDescription.trim(), requirement.summary.trim()].filter(
+    (v, i, all) => v.length > 0 && all.indexOf(v) === i,
+  );
+  const bullets = (prefix: string, items: readonly string[]) =>
+    items
+      .map((item) =>
+        item
+          .trim()
+          .replace(/\r\n?/g, "\n")
+          .split("\n")
+          .map((line, i) => (i === 0 ? `${prefix}${line}` : `  ${line}`))
+          .join("\n"),
+      )
+      .filter(Boolean)
+      .join("\n");
+  return [
+    ...summaryParts,
+    `## Acceptance criteria\n\n${bullets("- [ ] ", requirement.acceptanceCriteria)}`,
+    ...(requirement.nonGoals.length
+      ? [`## Out of scope\n\n${bullets("- ", requirement.nonGoals)}`]
+      : []),
+  ]
+    .filter(Boolean)
+    .join("\n\n");
+}
+
+export function resolveProposalCreatedTicketID(
+  entry: Pick<ConversationView["entries"][number], "id" | "payload">,
+  ticketList: readonly { id: string }[],
+): string | undefined {
+  const payloadTicketId = entry.payload["ticketId"];
+  return typeof payloadTicketId === "string" && payloadTicketId.trim()
+    ? payloadTicketId
+    : ticketList.find((item) => item.id === entry.id)?.id;
+}
+
 function reviewRequirements(
   model: AssistantPanelModel,
   entry: ConversationView["entries"][number],
@@ -78,32 +122,21 @@ function reviewRequirements(
     model.setAgentOpen(false);
     return;
   }
-  const ticketID = model.assistantTicketID();
-  if (ticketID) {
-    model.selectTicket(ticketID);
+  const existingID =
+    model.assistantTicketID() ?? resolveProposalCreatedTicketID(entry, model.ticketList());
+  if (existingID) {
+    model.selectTicket(existingID);
     return;
   }
   const ticket = ticketProposalSchema.safeParse(entry.payload["ticket"]);
   const requirement = requirementContentInput.safeParse(entry.payload["requirement"]);
   if (!ticket.success || !requirement.success) return;
-  const description = [
-    ticket.data.description,
-    requirement.data.summary,
-    "## Acceptance criteria",
-    ...requirement.data.acceptanceCriteria.map((value) => `- [ ] ${value}`),
-    ...(requirement.data.nonGoals.length
-      ? ["## Out of scope", ...requirement.data.nonGoals.map((value) => `- ${value}`)]
-      : []),
-  ].join("\n\n");
+  const description = buildProposalDraftMarkdown(ticket.data.description, requirement.data);
   if (description.length > 10_000) {
     model.setError(t("desktop.proposalTooLongError"));
     return;
   }
-  model.openTicketDraft({
-    id: entry.id,
-    title: ticket.data.title,
-    description,
-  });
+  model.openTicketDraft({ id: entry.id, title: ticket.data.title, description });
 }
 
 function openCitation(
@@ -578,6 +611,10 @@ export function AssistantThread(props: {
                                     }
                                   : undefined
                               }
+                              createdTicketId={resolveProposalCreatedTicketID(
+                                entry(),
+                                props.model.ticketList(),
+                              )}
                               onReviewRequirements={() => reviewRequirements(props.model, entry())}
                               onCitation={(citation) => openCitation(props.model, citation)}
                             />

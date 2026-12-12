@@ -131,6 +131,9 @@ export const workspaceEn = {
   guideTestAndGeneratedCount: "{{ count }} test & generated",
   guideOpenCiLogsTip: "Open CI logs",
   guideViewCiLogs: "View CI logs",
+  guideOpenPullRequestTip: "Open pull request in Git",
+  guidePullRequest: "Pull Request",
+  guidePullRequestNumber: "PR #{{ number }}",
   guideAcceptanceCriteria: "Acceptance criteria",
   guideEvidence: "Evidence",
   guideFindingsHeading: "Findings ({{ count }})",
@@ -229,6 +232,20 @@ export const workspaceEn = {
   reviewLoadFailed: "Review could not load. Reload review to retry.",
   reviewReadOnly: "This review is read-only.",
   reviewSectionAria: "Visual review",
+  reviewEarlierSaveUnconfirmed:
+    "An earlier save is unconfirmed. Check the latest review, then retry the same saved request. No work starts automatically.",
+  reviewSavedRequestCorrupt:
+    "A saved review request could not be restored. Check the coding history before sending a new correction.",
+  reviewSaveFailedRetry: "Review could not save. Retry the same command.",
+  reviewOtherViewUnconfirmed:
+    "Another review view has an unconfirmed request. Check and retry it there before saving new feedback.",
+  reviewCheckUnconfirmedFirst:
+    "Check the unconfirmed request first. Only its explicit retry can send that saved request.",
+  reviewFeedbackSavedNotice: "Saved. No agent work has started.",
+  reviewRevisionRequestedNotice: "Revision requested. Threads stay open for your recheck.",
+  reviewSavedRefreshFailed:
+    "Saved, but the latest review could not load. Reload review to refresh it.",
+  reviewFrameSaveFailed: "Original frame could not save. Your comment is retained.",
   playerTimelineAria: "QA timeline",
   playerTimelineValue: "{{ current }} of {{ total }}",
   playerFeedbackMarkerAria: "QA feedback {{ index }} at {{ time }}",

@@ -86,8 +86,8 @@ export const workspaceDe: MatchingTranslations<typeof workspaceEn> = {
   runtimeWaitingFor: "Wartet seit {{ elapsed }}…",
   runtimeReloadView: "Ansicht neu laden",
   runtimeViewLogsInIde: "Logs in der IDE ansehen",
-  previewAppOnPort: "die App auf Port {{ port }}",
-  previewAppGeneric: "die App",
+  previewAppOnPort: "der App auf Port {{ port }}",
+  previewAppGeneric: "der App",
   previewProcessNotRunning: "Der App-Prozess läuft nicht.",
   previewProcessExited: "Der App-Prozess wurde mit Code {{ code }} beendet.",
   previewStillStarting: "Die Umgebung startet noch.",
@@ -136,6 +136,9 @@ export const workspaceDe: MatchingTranslations<typeof workspaceEn> = {
   guideTestAndGeneratedCount: "{{ count }} Test & generiert",
   guideOpenCiLogsTip: "CI-Logs öffnen",
   guideViewCiLogs: "CI-Logs ansehen",
+  guideOpenPullRequestTip: "Pull Request in Git öffnen",
+  guidePullRequest: "Pull Request",
+  guidePullRequestNumber: "PR #{{ number }}",
   guideAcceptanceCriteria: "Akzeptanzkriterien",
   guideEvidence: "Details",
   guideFindingsHeading: "Hinweise ({{ count }})",
@@ -237,6 +240,23 @@ export const workspaceDe: MatchingTranslations<typeof workspaceEn> = {
     "Review konnte nicht geladen werden. Lade es neu, um es noch einmal zu versuchen.",
   reviewReadOnly: "Dieses Review ist schreibgeschützt.",
   reviewSectionAria: "Visuelles Review",
+  reviewEarlierSaveUnconfirmed:
+    "Eine frühere Speicherung wurde nicht bestätigt. Prüfe das aktuelle Review und versuche genau diese Anfrage erneut. Es startet keine Arbeit automatisch.",
+  reviewSavedRequestCorrupt:
+    "Eine gespeicherte Review-Anfrage konnte nicht wiederhergestellt werden. Prüfe den Verlauf, bevor du eine neue Änderung anforderst.",
+  reviewSaveFailedRetry:
+    "Review konnte nicht gespeichert werden. Versuche denselben Vorgang erneut.",
+  reviewOtherViewUnconfirmed:
+    "In einer anderen Review-Ansicht gibt es eine unbestätigte Anfrage. Prüfe und wiederhole sie dort, bevor du neues Feedback speicherst.",
+  reviewCheckUnconfirmedFirst:
+    "Prüfe zuerst die unbestätigte Anfrage. Nur ihr gezielter erneuter Versuch kann sie absenden.",
+  reviewFeedbackSavedNotice: "Gespeichert. Es wurde noch keine Agent-Arbeit gestartet.",
+  reviewRevisionRequestedNotice:
+    "Änderungen angefordert. Die Threads bleiben für deine Nachprüfung offen.",
+  reviewSavedRefreshFailed:
+    "Gespeichert, aber das aktuelle Review konnte nicht geladen werden. Lade das Review neu.",
+  reviewFrameSaveFailed:
+    "Der ursprüngliche Frame konnte nicht gespeichert werden. Dein Kommentar bleibt erhalten.",
   playerTimelineAria: "QA-Zeitleiste",
   playerTimelineValue: "{{ current }} von {{ total }}",
   playerFeedbackMarkerAria: "QA-Feedback {{ index }} bei {{ time }}",

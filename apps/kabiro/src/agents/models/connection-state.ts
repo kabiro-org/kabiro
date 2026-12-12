@@ -8,6 +8,20 @@ import type {
 } from "#domain/models";
 import { type TranslationKey, t } from "../../app/i18n/client";
 import type { getModelConnections } from "../../platform/server-functions/models";
+import { plainErrorMessage } from "../../shared/command-error";
+
+const FRESH_AUTH_ERROR = "Sign in again before changing protected settings";
+
+export function isFreshAuthRequiredError(cause: unknown): boolean {
+  return cause instanceof Error && cause.message.includes(FRESH_AUTH_ERROR);
+}
+
+export function formatConnectionSaveError(cause: unknown): string {
+  if (isFreshAuthRequiredError(cause)) return t("settingsCore.reauthDescription");
+  return cause instanceof Error
+    ? plainErrorMessage(cause.message)
+    : t("settingsCore.modelsSaveConnectionFailed");
+}
 
 function endpointOrigin(endpoint: string | null | undefined) {
   if (!endpoint) return undefined;

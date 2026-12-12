@@ -66,7 +66,11 @@ function LearningSummaryStrip(props: {
             <dt>{t("knowledge.learningFlowObservedWork")}</dt>
             <dd>
               {formatNumber(props.observed)}
-              <small> · {formatNumber(props.reviewed)}</small>
+              <small>
+                {" "}
+                ·{" "}
+                {t("knowledge.learningFlowReviewedCount", { count: formatNumber(props.reviewed) })}
+              </small>
             </dd>
           </div>
           <div class="learning-flow-anchor">

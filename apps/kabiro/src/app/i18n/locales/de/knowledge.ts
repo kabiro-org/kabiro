@@ -15,12 +15,21 @@ export const knowledgeDe: MatchingTranslations<typeof knowledgeEn> = {
   wikiStorageUnavailable:
     "Der Browser-Speicher ist nicht verfügbar. Lass diese Seite geöffnet, bis sie gespeichert ist.",
   wikiSaveFailed: "Deine Änderungen konnten nicht gespeichert werden.",
+  wikiValidationTitleRequired: "Titel erforderlich, um zu speichern.",
+  wikiValidationBodyRequired: "Seiteninhalt erforderlich, um zu speichern.",
+  wikiValidationTitleAndBodyRequired: "Titel und Inhalt erforderlich, um zu speichern.",
 
   // Wiki page organization
   wikiPageUpdateFailed: "Seite konnte nicht aktualisiert werden.",
   wikiOrganizePage: "Wiki-Seite organisieren",
   wikiPageIcon: "Seiten-Symbol",
   wikiUseIcon: "Symbol {{ icon }} verwenden",
+  wikiIconKnowledge: "Buch",
+  wikiIconHome: "Startseite",
+  wikiIconTicket: "Dokument",
+  wikiIconIde: "Code",
+  wikiIconPreview: "Vorschau",
+  wikiIconSettings: "Einstellungen",
   wikiMovePage: "Seite verschieben",
   wikiParentPage: "Übergeordnete Seite",
   wikiRoot: "Wiki-Stammebene",
@@ -89,7 +98,6 @@ export const knowledgeDe: MatchingTranslations<typeof knowledgeEn> = {
   wikiLoading: "Wiki wird geladen…",
   wikiChoosePage: "Wähle eine Wiki-Seite zum Lesen aus.",
   wikiGenerating: "Das Projekt-Wiki wird erstellt.",
-  wikiNoPublishedPages: "Es wurden noch keine Wiki-Seiten veröffentlicht.",
   wikiGeneratePrompt: "Erstelle das Projekt-Wiki aus dem aktuellen Commit.",
   wikiCreateProject: "Projekt-Wiki erstellen",
   wikiElapsedUnderMinute: "weniger als einer Minute",
@@ -110,6 +118,42 @@ export const knowledgeDe: MatchingTranslations<typeof knowledgeEn> = {
   wikiProgressRunningFor: "Läuft seit {{ elapsed }}.",
   wikiProgressEstimate:
     "Eine vollständige Aktualisierung dauert ein paar Minuten. Bestehende Seiten bleiben lesbar.",
+  wikiFailureHumanEditConflict:
+    "Eine Wiki-Aktualisierung überschneidet sich mit manuellen Bearbeitungen. Diese Seite wurde nicht überschrieben. Prüfe ihren Text, bevor du es erneut versuchst.",
+  wikiFailureStructuredFormat:
+    "Das Wiki-Ergebnis entsprach nicht dem erforderlichen Format. Gespeicherte Seiten bleiben erhalten; wiederhole die Aktualisierung.",
+  wikiFailureTopicCoverage:
+    "Der Wiki-Plan deckte wichtige Themen für Lesende nicht ab. Gespeicherte Seiten bleiben erhalten; wiederhole die Aktualisierung.",
+  wikiFailureTopicPlan:
+    "Der Wiki-Themenplan enthält ungültige oder doppelte Themen oder Verweise. Gespeicherte Seiten bleiben erhalten; wiederhole die Aktualisierung.",
+  wikiFailureTopicQuality:
+    "Ein Wiki-Entwurf hat die Quellen- und Qualitätsprüfung nicht bestanden. Gespeicherte Seiten bleiben erhalten; wiederhole die Aktualisierung.",
+  wikiFailureSourceEvidence:
+    "Die Wiki-Recherche hat Quellen zitiert, die nicht gelesen wurden. Gespeicherte Seiten bleiben erhalten; wiederhole die Aktualisierung.",
+  wikiFailureExecutionBounds:
+    "Die Wiki-Aktualisierung hat die konfigurierten Ausführungsgrenzen des Modells erreicht. Es wurde keine weitere Anfrage gestartet. Gespeicherte Seiten bleiben erhalten.",
+  wikiFailureProviderServerError:
+    "Der Wiki-Anbieter konnte die Anfrage aufgrund eines Serverfehlers nicht abschließen. Kabiro hat die Anfrage nicht automatisch wiederholt. Gespeicherte Seiten bleiben erhalten.",
+  wikiFailureInvalidCredentials:
+    "Der Wiki-Anbieter hat die konfigurierten Zugangsdaten abgelehnt. Prüfe die Modellverbindung. Gespeicherte Seiten bleiben erhalten.",
+  wikiFailureModelDenied:
+    "Das Wiki-Modell ist über die konfigurierte Verbindung nicht verfügbar oder der Zugriff wurde verweigert. Gespeicherte Seiten bleiben erhalten.",
+  wikiFailureRateLimited:
+    "Das Anfragelimit des Wiki-Anbieters wurde erreicht. Gespeicherte Seiten bleiben erhalten. Wiederhole die Aktualisierung, sobald wieder Kapazität frei ist.",
+  wikiFailureUnsupportedRequest:
+    "Der Wiki-Anbieter hat die Anfrage für das konfigurierte Modell abgelehnt. Prüfe Modellverbindung und ausgewähltes Modell. Gespeicherte Seiten bleiben erhalten.",
+  wikiFailureModelUnavailable:
+    "Das Wiki-Modell ist nicht verfügbar. Prüfe die Projekteinstellungen und versuche es erneut.",
+  wikiFailureSourceRead:
+    "Die Wiki-Quellen konnten bei dieser Revision nicht gelesen werden. Gespeicherte Seiten bleiben erhalten; wiederhole die Aktualisierung.",
+  wikiFailureUnsupportedUpdate:
+    "Das Wiki-Modell konnte keine gültige Aktualisierung abschließen. Gespeicherte Seiten bleiben erhalten; wiederhole die Aktualisierung.",
+  wikiFailureSourceChanged:
+    "Die Wiki-Quellen haben sich während der Aktualisierung geändert. Gespeicherte Seiten bleiben erhalten; eine neue Aktualisierung folgt automatisch.",
+  wikiFailureSaveFailed:
+    "Die Wiki-Aktualisierung konnte nicht gespeichert werden. Aktuelle Seiten bleiben erhalten; wiederhole die Aktualisierung.",
+  wikiFailureRepeatedConflict:
+    "Das Wiki wurde während der Aktualisierung mehrfach geändert. Gespeicherte Inhalte bleiben erhalten; versuche es erneut, sobald die Bearbeitungen abgeschlossen sind.",
 
   // Wiki revision history
   wikiSelectedRevision: "Ausgewählte Wiki-Revision",
@@ -231,6 +275,9 @@ export const knowledgeDe: MatchingTranslations<typeof knowledgeEn> = {
   learningTargetCi: "Projekt-CI",
   learningTargetInstructions: "Repository-Anweisungen",
   learningTargetKabiroDefect: "Kabiro-Defekt",
+  learningFieldInstructions: "Anweisungen",
+  learningFieldDescription: "Beschreibung",
+  learningFieldBody: "Seiteninhalt",
   learningScopeKabiroWide: "Kabiro-weit",
   learningScopeKabiro: "Kabiro",
   learningScopePersonal: "Persönlich",
@@ -243,6 +290,30 @@ export const knowledgeDe: MatchingTranslations<typeof knowledgeEn> = {
   learningInsufficientEvidence: "Unzureichende Belege",
   learningUnknown: "Unbekannt",
   learningPlusUnknown: "+ unbekannt",
+  learningReviewStateRunning: "Läuft",
+  learningReviewStateCompleted: "Abgeschlossen",
+  learningReviewStateFailed: "Fehlgeschlagen",
+  learningReviewStateUncertain: "Unbestätigt",
+  learningOutcomeCompleted: "Abgeschlossen",
+  learningOutcomeFailed: "Fehlgeschlagen",
+  learningOutcomeInterrupted: "Unterbrochen",
+  learningActivityResearch: "Recherche",
+  learningActivityRequirements: "Anforderungen",
+  learningActivityCoding: "Coding",
+  learningActivityWiki: "Wiki",
+  learningActivitySetup: "Projekt-Setup",
+  learningActivityInput: "Projekt-Input",
+  learningActivityProjectMessage: "Projekt-Chat",
+  learningActivityProjectAnswer: "Projekt-Antwort",
+  learningActivityChangeStart: "Build-Start",
+  learningActivityChangePrompt: "Build-Auftrag",
+  learningActivityChangeRepair: "Build-Korrektur",
+  learningActivityChangeReview: "Änderungsprüfung",
+  learningEvidenceKindTask: "Aufgabe",
+  learningEvidenceKindOutcome: "Ergebnis",
+  learningEvidenceKindArtifact: "Artefakt",
+  learningEvidenceKindFeedback: "Feedback",
+  learningEvidenceKindConfiguration: "Konfiguration",
 
   // Learning dashboard
   learningWaitingStartsAt: "Startet bei 6 ausgewählten Fällen oder um {{ clock }}.",
@@ -343,6 +414,7 @@ export const knowledgeDe: MatchingTranslations<typeof knowledgeEn> = {
   // Learning summary strip
   learningFlowAria: "Übersicht des Lernverlaufs",
   learningFlowObservedWork: "Beobachtete Arbeit",
+  learningFlowReviewedCount: "{{ count }} geprüft",
   learningFlowNextBatch: "Nächster Batch",
   learningFlowPendingLabel: "Ausstehende Vorschläge",
   learningFlowReviewRunning: "Prüfung läuft",
@@ -405,10 +477,10 @@ export const knowledgeDe: MatchingTranslations<typeof knowledgeEn> = {
   learningReviewNow: "Jetzt prüfen",
   learningConfirmReviewNowAria: "Sofortige Prüfung bestätigen",
   learningReviewNowConfirmOne:
-    "{{ count }} ausgewählten Fall jetzt prüfen? Dies löst kostenpflichtige Aufrufe des Planungsmodells aus: {{ calls }}. Es nutzt das konfigurierte Planungsmodell nach Prüfung deiner aktuellen Berechtigung und der Pause-Einstellung, liest nur die gespeicherten Belege dieses Falls und wiederholt niemals einen Aufruf mit verlorenem Ergebnis.",
+    "{{ count }} ausgewählten Fall jetzt mit dem konfigurierten Planungsmodell prüfen ({{ calls }})? Liest nur gespeicherte Belege dieses Falls.",
   learningReviewNowConfirmOther:
-    "{{ count }} ausgewählte Fälle jetzt prüfen? Dies löst kostenpflichtige Aufrufe des Planungsmodells aus: {{ calls }}. Es nutzt das konfigurierte Planungsmodell nach Prüfung deiner aktuellen Berechtigung und der Pause-Einstellung, liest nur die gespeicherten Belege dieser Fälle und wiederholt niemals einen Aufruf mit verlorenem Ergebnis.",
-  learningStartPaidReview: "Kostenpflichtige Prüfung starten",
+    "{{ count }} ausgewählte Fälle jetzt mit dem konfigurierten Planungsmodell prüfen ({{ calls }})? Liest nur gespeicherte Belege dieser Fälle.",
+  learningStartPaidReview: "Prüfung starten",
 
   // Learning settings
   learningScopeTabProject: "Gemeinsame Projektarbeit",

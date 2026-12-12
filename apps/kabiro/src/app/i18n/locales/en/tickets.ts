@@ -459,4 +459,14 @@ export const ticketsEn = {
     "Send {{ count }} open thread back for changes. General notes and threads awaiting a recheck aren't included.",
   actionTipRequestRevisionOther:
     "Send {{ count }} open threads back for changes. General notes and threads awaiting a recheck aren't included.",
+  actionTipRevisionBusy:
+    "Wait for the current build or revision run to finish before requesting more changes.",
+  recoveryBuildFailed:
+    "The coding turn failed before finishing. Inspect the coding thread or open the IDE to continue.",
+  recoveryBuildStopped:
+    "The coding turn stopped before finishing. Send a follow-up in the coding thread or open the IDE to continue.",
+  recoveryChecksFailed:
+    "Automated checks failed on this version. Inspect the CI logs or open the IDE to fix them.",
+  recoveryReviewChangesRequested:
+    "Automated review requested changes before publishing. Inspect the findings below or open the IDE to address them.",
 } as const;

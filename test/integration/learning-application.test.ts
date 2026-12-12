@@ -318,6 +318,7 @@ test("a private owner can release an exact edit request without publishing its c
     expect(ticket?.description).toContain(before);
     expect(ticket?.description).toContain(after);
     expect(ticket?.description).toContain(v.revisionId);
+    expect(ticket?.description).not.toContain("AI work-review proposal");
     expect(ticket?.description).not.toContain(proposal.source.id);
     expect(ticket?.description).not.toContain("Owned fixture observed");
     expect(

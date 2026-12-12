@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { createRoot } from "solid-js";
+import { parseInitialRequirementMarkdown } from "#db/ticket-authoring";
 import type { TechnicalDesignContent } from "#domain/requirement";
 import type { TicketDocumentRevision } from "../../coding/change/contracts";
 import { filterDocumentBlocks } from "../editor/document-model";
@@ -456,7 +457,15 @@ describe("ticket workspace actions", () => {
       Partial<TicketWorkspaceProps>,
       boolean,
       boolean,
-      "retry-promotion" | "resume-checks" | "retry-review" | undefined,
+      (
+        | "retry-promotion"
+        | "resume-checks"
+        | "retry-review"
+        | "coding-failed"
+        | "checks-failed"
+        | "changes-requested"
+        | undefined
+      ),
     ]
   >([
     [
@@ -527,6 +536,96 @@ describe("ticket workspace actions", () => {
       false,
       false,
       "retry-review",
+    ],
+    [
+      "coding turn failure offers coding-failed recovery banner",
+      {
+        change: {
+          id: "c-1",
+          state: "active",
+          buildTurnState: "failed",
+          failure: "Model exited with error",
+          baseSha: "a".repeat(40),
+          branchName: "kabiro/t-1",
+        },
+      },
+      false,
+      false,
+      "coding-failed",
+    ],
+    [
+      "coding turn stopped offers coding-failed recovery banner",
+      {
+        change: {
+          id: "c-1",
+          state: "active",
+          buildTurnState: "stopped",
+          baseSha: "a".repeat(40),
+          branchName: "kabiro/t-1",
+        },
+      },
+      false,
+      false,
+      "coding-failed",
+    ],
+    [
+      "failed CI verification offers checks-failed recovery banner",
+      {
+        change: {
+          id: "c-1",
+          state: "active",
+          implementationState: "committed",
+          baseSha: "a".repeat(40),
+          branchName: "kabiro/t-1",
+        },
+        delivery: {
+          verificationState: "failed",
+          verificationSummary: "Unit tests failed",
+          actionRunUrl: "https://git.kabiro.test/org/repo/actions/runs/42",
+        },
+      },
+      false,
+      false,
+      "checks-failed",
+    ],
+    [
+      "review changes-requested offers changes-requested recovery banner",
+      {
+        change: {
+          id: "c-1",
+          state: "active",
+          implementationState: "committed",
+          baseSha: "a".repeat(40),
+          branchName: "kabiro/t-1",
+        },
+        delivery: {
+          verificationState: "succeeded",
+          reviewState: "changes-requested",
+          reviewSummary: "Missing error boundary on empty state",
+        },
+      },
+      false,
+      false,
+      "changes-requested",
+    ],
+    [
+      "suppressed during active correction turn",
+      {
+        change: {
+          id: "c-1",
+          state: "active",
+          implementationState: "committed",
+          baseSha: "a".repeat(40),
+          branchName: "kabiro/t-1",
+        },
+        delivery: {
+          verificationState: "failed",
+          correctionState: "running",
+        },
+      },
+      false,
+      false,
+      undefined,
     ],
     [
       "suppressed during active build",
@@ -1337,5 +1436,92 @@ describe("planning state, document notice, markdown, HTML citations, and state h
     const items = getTicketSlashItems();
     expect(items.every((item) => item.section === "ticket")).toBe(true);
     expect(filterDocumentBlocks(items, query).map((item) => item.id)).toEqual([...expectedIds]);
+  });
+
+  test.each([
+    [
+      "English sections with task checkboxes and out of scope",
+      "Export invoices as CSV.\n\n## Acceptance criteria\n\n- [ ] Exports UTF-8 CSV\n- [ ] Includes totals row\n\n## Out of scope\n\n- Excel formatting",
+      {
+        summary: "Export invoices as CSV.",
+        acceptanceCriteria: ["Exports UTF-8 CSV", "Includes totals row"],
+        nonGoals: ["Excel formatting"],
+      },
+    ],
+    [
+      "German headings with plain bullets",
+      "Rechnungen als CSV exportieren.\n\n## Akzeptanzkriterien\n- Exportiert UTF-8 CSV\n- Enthält Summenzeile\n\n## Nicht im Umfang\n- Excel-Export",
+      {
+        summary: "Rechnungen als CSV exportieren.",
+        acceptanceCriteria: ["Exportiert UTF-8 CSV", "Enthält Summenzeile"],
+        nonGoals: ["Excel-Export"],
+      },
+    ],
+    [
+      "standalone checkboxes without heading",
+      "Add keyboard shortcuts.\n\n- [ ] Cmd+K opens palette\n- [ ] Esc closes palette",
+      {
+        summary: "Add keyboard shortcuts.",
+        acceptanceCriteria: ["Cmd+K opens palette", "Esc closes palette"],
+        nonGoals: [],
+      },
+    ],
+    ["plain prose without criteria yields undefined", "Just an idea without criteria.", undefined],
+    [
+      "duplicate criteria safely yield undefined",
+      "Summary.\n\n## Acceptance criteria\n- Same\n- Same",
+      undefined,
+    ],
+  ])("parseInitialRequirementMarkdown: %s", (_label, markdown, expected) => {
+    expect(parseInitialRequirementMarkdown(markdown)?.requirement).toEqual(expected);
+  });
+
+  test.each([
+    [
+      "explicit disabledReason from canSendCorrections=false",
+      {
+        count: 2,
+        disabled: true,
+        disabledReason:
+          "Wait for the current build or revision run to finish before requesting more changes.",
+        sending: false,
+        request: noop,
+      },
+      "Wait for the current build or revision run to finish before requesting more changes.",
+    ],
+    [
+      "disabled without explicit reason falls back to busy tooltip",
+      { count: 1, disabled: true, sending: false, request: noop },
+      "Wait for the current build or revision run to finish before requesting more changes.",
+    ],
+    [
+      "enabled revision action shows standard thread tooltip",
+      { count: 1, disabled: false, sending: false, request: noop },
+      "Send 1 open thread back for changes. General notes and threads awaiting a recheck aren't included.",
+    ],
+  ])("buildRevisionAction tooltip: %s", (_label, revision, expectedTitle) => {
+    createRoot((dispose) => {
+      try {
+        const actions = makeActions(
+          {
+            change: {
+              id: "c-1",
+              state: "active",
+              implementationState: "committed",
+              baseSha: "a".repeat(40),
+              branchName: "kabiro/t-1",
+            },
+          },
+          {
+            reviewActions: () => ({ revision, addFeedback: noop, reload: noop }),
+          },
+        );
+        const button = actions.headerActions().find((item) => item.id === "revision");
+        expect(button?.disabled).toBe(revision.disabled);
+        expect(button?.title).toBe(expectedTitle);
+      } finally {
+        dispose();
+      }
+    });
   });
 });

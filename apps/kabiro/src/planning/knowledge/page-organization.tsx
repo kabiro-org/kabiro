@@ -8,6 +8,18 @@ import { plainErrorMessage } from "../../shared/command-error";
 import type { KnowledgePage, KnowledgePageOutline } from "./contracts";
 import type { PageMove } from "./page-tree";
 
+const ICON_LABEL_KEYS = {
+  knowledge: "knowledge.wikiIconKnowledge",
+  home: "knowledge.wikiIconHome",
+  ticket: "knowledge.wikiIconTicket",
+  ide: "knowledge.wikiIconIde",
+  preview: "knowledge.wikiIconPreview",
+  settings: "knowledge.wikiIconSettings",
+} as const satisfies Record<(typeof knowledgeIcons)[number], string>;
+
+const ORDER_BUTTON_CLASS =
+  "flex-1 rounded-sm border border-line-subtle bg-transparent px-2.5 py-1.5 text-sm text-ink transition-colors hover:bg-chrome-hover disabled:cursor-not-allowed disabled:opacity-45 disabled:hover:bg-transparent pointer-coarse:min-h-11 pointer-coarse:min-w-11";
+
 export function PageOrganization(props: {
   page: KnowledgePage;
   pages: KnowledgePageOutline[];
@@ -64,8 +76,8 @@ export function PageOrganization(props: {
               {(icon) => (
                 <button
                   type="button"
-                  class="rounded-sm p-2 aria-[pressed=true]:bg-accent aria-[pressed=true]:text-river-deep pointer-coarse:min-h-11 pointer-coarse:min-w-11"
-                  aria-label={t("knowledge.wikiUseIcon", { icon })}
+                  class="rounded-sm p-2 transition-colors hover:bg-chrome-hover aria-[pressed=true]:bg-accent aria-[pressed=true]:text-river-deep pointer-coarse:min-h-11 pointer-coarse:min-w-11"
+                  aria-label={t("knowledge.wikiUseIcon", { icon: t(ICON_LABEL_KEYS[icon]) })}
                   aria-pressed={props.page.icon === icon ? "true" : "false"}
                   disabled={pending()}
                   onClick={() => void change(() => props.onIcon(icon))}
@@ -96,10 +108,10 @@ export function PageOrganization(props: {
               }}
             />
           </div>
-          <div class="page-order-actions flex gap-1">
+          <div class="page-order-actions flex gap-1.5 px-2 pb-1">
             <button
               type="button"
-              class="rounded-sm p-2 pointer-coarse:min-h-11 pointer-coarse:min-w-11"
+              class={ORDER_BUTTON_CLASS}
               disabled={pending() || position() <= 0}
               onClick={() => reorder(-1)}
             >
@@ -107,8 +119,8 @@ export function PageOrganization(props: {
             </button>
             <button
               type="button"
-              class="rounded-sm p-2 pointer-coarse:min-h-11 pointer-coarse:min-w-11"
-              disabled={pending() || position() === siblings().length - 1}
+              class={ORDER_BUTTON_CLASS}
+              disabled={pending() || position() < 0 || position() >= siblings().length - 1}
               onClick={() => reorder(1)}
             >
               {t("knowledge.wikiMoveDown")}

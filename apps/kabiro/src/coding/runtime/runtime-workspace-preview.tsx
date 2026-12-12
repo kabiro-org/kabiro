@@ -24,9 +24,29 @@ export interface RuntimeReviewContext {
 
 type PreviewViewport = "desktop" | "tablet" | "mobile";
 type FrameState =
-  | { kind: "loading"; delayed: boolean; reloadGeneration: number }
+  | {
+      kind: "loading";
+      delayed: boolean;
+      reloadGeneration: number;
+      coldBootRetry?: number | undefined;
+      documentFailed?: boolean | undefined;
+    }
   | { kind: "loaded"; appStatus?: number | undefined; reloadGeneration: number }
   | { kind: "failed"; retryable: boolean; documentFailed: boolean; reloadGeneration: number };
+
+export function shouldKeepCalmColdBootLoading(input: {
+  hasLoadedOnce: boolean;
+  retryable: boolean;
+  autoFrameRetries: number;
+  process?: AppPreview["process"] | undefined;
+}): boolean {
+  return (
+    !input.hasLoadedOnce &&
+    input.retryable &&
+    input.autoFrameRetries < 3 &&
+    !appProcessCause(input.process)
+  );
+}
 type VncCapturePayload = {
   id: string;
   frame: Blob;
@@ -282,7 +302,14 @@ export function AttachedRuntimeFrame(props: {
 
   const isRetryable = () => {
     const current = frameState();
-    return current.kind === "failed" && current.retryable;
+    return (
+      (current.kind === "failed" && current.retryable) ||
+      (current.kind === "loading" && Boolean(current.coldBootRetry))
+    );
+  };
+  const coldBootRetryNonce = () => {
+    const current = frameState();
+    return current.kind === "loading" ? (current.coldBootRetry ?? 0) : 0;
   };
   const appStatus = () => {
     const current = frameState();
@@ -348,7 +375,11 @@ export function AttachedRuntimeFrame(props: {
   function handleFrameLoad() {
     if (!props.url || props.url === "about:blank") return;
     const current = frameState();
-    if (current.kind === "failed" && current.documentFailed) return;
+    if (
+      (current.kind === "failed" && current.documentFailed) ||
+      (current.kind === "loading" && current.documentFailed)
+    )
+      return;
     setHasLoadedOnce(true);
     setFrameState({
       kind: "loaded",
@@ -413,6 +444,7 @@ export function AttachedRuntimeFrame(props: {
   createChangeEffect(
     () => ({
       retryable: isRetryable(),
+      retryNonce: coldBootRetryNonce(),
       active: props.active !== false,
       reconnecting: props.reconnecting,
     }),
@@ -446,9 +478,27 @@ export function AttachedRuntimeFrame(props: {
           return;
         }
         if (parsed.kind === "failed") {
+          const retryable = !attached && parsed.retryable;
+          if (
+            shouldKeepCalmColdBootLoading({
+              hasLoadedOnce: untrack(hasLoadedOnce),
+              retryable,
+              autoFrameRetries,
+              process: props.app?.process,
+            })
+          ) {
+            setFrameState((previous) => ({
+              kind: "loading",
+              delayed: previous.kind === "loading" ? previous.delayed : false,
+              reloadGeneration: previous.reloadGeneration,
+              coldBootRetry: (previous.kind === "loading" ? (previous.coldBootRetry ?? 0) : 0) + 1,
+              documentFailed: true,
+            }));
+            return;
+          }
           setFrameState((previous) => ({
             kind: "failed",
-            retryable: !attached && parsed.retryable,
+            retryable,
             documentFailed: true,
             reloadGeneration: previous.reloadGeneration,
           }));

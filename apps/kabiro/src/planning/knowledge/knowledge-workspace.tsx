@@ -106,6 +106,16 @@ export function KnowledgeWorkspace(props: {
     const current = draft();
     return current ? draftDirty(current) : false;
   };
+  const validationHint = () => {
+    const current = draft();
+    if (!current || props.openDocument) return "";
+    const missingTitle = !current.title.trim();
+    const missingBody = !current.body.trim();
+    if (missingTitle && missingBody) return t("knowledge.wikiValidationTitleAndBodyRequired");
+    if (missingTitle) return t("knowledge.wikiValidationTitleRequired");
+    if (missingBody) return t("knowledge.wikiValidationBodyRequired");
+    return "";
+  };
   const [saveState, setSaveState] = createSignal<"idle" | "saving" | "saved" | "failed">("idle");
   const [saveError, setSaveError] = createSignal("");
   const [linkNotice, setLinkNotice] = createSignal("");
@@ -398,6 +408,8 @@ export function KnowledgeWorkspace(props: {
       props.openDocument ||
       submitted.conflict ||
       !draftDirty(submitted) ||
+      !submitted.title.trim() ||
+      !submitted.body.trim() ||
       submissions.has(key)
     )
       return;
@@ -514,13 +526,15 @@ export function KnowledgeWorkspace(props: {
               {navigationTitle()}
             </div>
           </Show>
-          <WorkspaceGenerationBanner
-            generation={props.generation}
-            loading={props.loading}
-            hasPublishedPages={hasPublishedPages()}
-            pending={props.pending}
-            onGenerate={props.onGenerate}
-          />
+          <Show when={hasPublishedPages() || Boolean(props.selectedPage || props.openDocument)}>
+            <WorkspaceGenerationBanner
+              generation={props.generation}
+              loading={props.loading}
+              hasPublishedPages={hasPublishedPages()}
+              pending={props.pending}
+              onGenerate={props.onGenerate}
+            />
+          </Show>
           <Show when={linkNotice()}>
             <p
               class="knowledge-link-notice m-0 px-4 pt-2 pb-0 text-sm text-ink-muted"
@@ -571,6 +585,7 @@ export function KnowledgeWorkspace(props: {
               repositoryURL={props.repositoryURL}
               draft={draft()}
               dirty={dirty()}
+              validationHint={validationHint()}
               saveState={saveState()}
               saveError={saveError()}
               leading={navigationTitle()}

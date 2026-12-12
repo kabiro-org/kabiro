@@ -69,6 +69,7 @@ describe("judge instructions", () => {
       "never treat an agent summary alone as proof",
       'Missing or truncated evidence means "unknown", never "supported".',
       "Propose nothing when work went well or evidence is thin.",
+      "primary language of the project and evidence",
     ])
       expect(workReviewInstructions).toContain(rule);
     expect(workReviewInstructions).not.toContain("calibration:");

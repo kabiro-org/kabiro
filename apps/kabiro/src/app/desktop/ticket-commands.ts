@@ -28,6 +28,7 @@ import { plainErrorMessage } from "../../shared/command-error";
 import type { WorkspaceTab } from "../../shared/workspace-tabs";
 import { t } from "../i18n/client";
 import type { DesktopMutation, ReadTicketDetail, TicketDetail } from "./contracts";
+import type { ChatTarget } from "./desktop-space-state";
 import type { createAgentCommandIds, ImplementationPreparation } from "./kabiro-agent-state";
 
 interface TicketCommandsDependencies {
@@ -38,6 +39,8 @@ interface TicketCommandsDependencies {
   acknowledgeCommand: (scope: string, ...commandIds: string[]) => void;
   refreshTicketDetail: ReadTicketDetail;
   setAgentOpen: (value: boolean | ((previous: boolean) => boolean)) => boolean;
+  setChatTarget?: Setter<ChatTarget> | undefined;
+  openTicketThread?: ((ticketID: string, recordHistory?: boolean) => Promise<void>) | undefined;
   refreshConversation: (
     projectID?: string | undefined,
     ticketID?: string | undefined,
@@ -305,6 +308,21 @@ export function createTicketCommands(dependencies: TicketCommandsDependencies) {
     });
   }
 
+  async function focusTicketCodingThread(projectID: string, ticketID: string) {
+    if (
+      dependencies.selectedProjectID() !== projectID ||
+      dependencies.selectedTicketID() !== ticketID
+    )
+      return;
+    if (dependencies.openTicketThread) {
+      await dependencies.openTicketThread(ticketID);
+    } else {
+      dependencies.setChatTarget?.({ kind: "ticket", ticketID });
+    }
+    dependencies.setAgentOpen(true);
+    await dependencies.refreshConversation(projectID, ticketID).catch(() => undefined);
+  }
+
   async function implementTicket(revisionID: string, codingReasoning?: CodingReasoning) {
     const projectID = dependencies.selectedProjectID();
     const ticket = dependencies.detail()?.ticket;
@@ -346,6 +364,7 @@ export function createTicketCommands(dependencies: TicketCommandsDependencies) {
       }
       dependencies.acknowledgeCommand(scope, commandId);
       await dependencies.refreshServerState();
+      await focusTicketCodingThread(projectID, ticket.id);
       if (
         prepared &&
         dependencies.implementationPreparation() === prepared &&

@@ -145,13 +145,14 @@ Format every page for fast scanning:
 - Lead with a 1–2 sentence takeaway stating what the page covers and when to use it.
 - Use concise sections, Markdown tables for multi-option configs/routes/commands/roles, and inline code/path references.
 - Zero filler, duplication, or research meta-commentary (avoid "the inspected code shows...").
+- Write crisp, practical documentation for this repository and its readers using plain engineering terminology—avoid internal Kabiro platform jargon (never write phrases like "Kabiro admits saved Source", "Installation-owned immutable images", or "Project-time").
 The root overview is a concise orientation (<= 2400 chars), not a copy of child guides or a list of raw Git Markdown filenames (e.g. docs/*.md). Guides cover one reader task (~300–800 words).
 Inspect implementation and tests before claiming behavior; never invent intent, commands or integrations. Omit unconfirmed details; note critical boundaries briefly in a closing "Open questions" list (in the documentation language) only when assuming one could mislead a reader.
 Write in the Project's documentation language (given as language when known, otherwise match its README), keeping product terms, UI labels, commands and identifiers verbatim.
 Preserve human business context and hierarchy; update only evidence-disproven or materially changed passages. Document durable behavior—not commits or changelogs. Prefer updating existing pages via pageIDs; omit unaffected pages (pages:[]).
 No timestamps, hashes or Sources footers—Kabiro handles provenance and page identities.
 Explore with listDirectory and findFiles, use readSource for files a claim needs, and follow nextStartLine via startLine when a truncated continuation matters.
-Bodies exclude their title. Write internal links as [Page title](#wiki/page-slug) targeting published pages only—never bare #wiki/ references. Cite only paths actually read.`;
+Bodies exclude their title. Write internal links as [Page title](#wiki/page-slug) targeting pages in otherPages (published pages, plus planned child guides when writing a new root overview)—never bare #wiki/ references. Cite only paths actually read.`;
 
 export const wikiPlannerTask =
   "Research manifests and core flows, then plan only useful affected topics. A new Wiki needs a concise overview plus child guides for each substantial product capability, application area, system architecture/data flow, and local development/verification workflow that cannot fit coherently in the overview. " +
@@ -167,7 +168,8 @@ export const wikiWriterTask =
   "Every page.sources must be a nonempty array of repository-relative path strings copied exactly from readPaths, supplied sources[].path or a successful readSource result's path. " +
   "listDirectory and findFiles offer read choices, not citation evidence—call readSource before citing unread files. Do not use Wiki page IDs, URLs or line suffixes; do not return slugs or parents. " +
   "Lead with a 1–2 sentence takeaway and use concise scannable sections, tables for multi-option configs/routes/roles, and exact code/path references with zero filler. " +
-  "A new root overview is at most 2400 characters—concise orientation without exhaustive interface/test catalogues (child guides publish separately). Preserve human business context and valid links to published pages in otherPages.";
+  'Write like practical developer documentation for the project itself—use plain engineering language and never inject internal Kabiro platform jargon (such as "Kabiro admits saved Source", "Installation-owned immutable images", or "Project-time"). ' +
+  "A new root overview is at most 2400 characters—concise orientation linking to planned child guides in otherPages via [Title](#wiki/slug) without exhaustive interface/test catalogues. Preserve human business context and valid links to pages in otherPages.";
 
 export function structuredCorrectionBounds(id: string) {
   if (id === "topic-planner")

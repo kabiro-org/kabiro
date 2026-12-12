@@ -1,4 +1,10 @@
 import { describe, expect, test } from "bun:test";
+import {
+  ensureI18nNamespaces,
+  loadLocaleDictionary,
+  setLocalePreference,
+  t,
+} from "../../app/i18n/client";
 import { jpegDimensions } from "./media";
 import { createReviewMediaRoutes, reviewRequestBody } from "./media-routes";
 import {
@@ -753,5 +759,79 @@ describe("media routes, HTTP upload bounds, playback, and change guide", () => {
     expect(filterReviewFindings(findings, "blocking")).toHaveLength(1);
     expect(filterReviewFindings(findings, "advisory")).toHaveLength(1);
     expect(filterReviewFindings(findings, "core")).toHaveLength(1);
+  });
+
+  test("focusFeedbackEntry opens resolved collapsible via callback and scrolls/focuses entry", async () => {
+    const moduleURL = new URL("./panel-commands.ts", import.meta.url).pathname;
+    const child = Bun.spawn(
+      [
+        process.execPath,
+        "--conditions=browser",
+        "--no-env-file",
+        "-e",
+        `
+        const mod = await import(${JSON.stringify(moduleURL)});
+        const run = async (state) => {
+          let opened = 0;
+          let scrolled = 0;
+          let focused = 0;
+          const entry = { scrollIntoView: () => { scrolled++; }, focus: () => { focused++; } };
+          const surface = { querySelector: (s) => (s === "#review-feedback-fb-1" ? entry : null) };
+          await mod.focusFeedbackEntry(
+            {
+              id: "fb-1",
+              kind: "thread",
+              state,
+              authorId: "u-1",
+              author: "Alex",
+              commitSha: "a".repeat(40),
+              createdAt: "2026-01-01T00:00:00.000Z",
+              version: 1,
+              messages: [],
+            },
+            undefined,
+            undefined,
+            surface,
+            () => { opened++; },
+          );
+          return { opened, scrolled, focused };
+        };
+        process.stdout.write(JSON.stringify({ resolved: await run("resolved"), open: await run("open") }));
+        `,
+      ],
+      { stdout: "pipe", stderr: "pipe" },
+    );
+    const [stdout, stderr, code] = await Promise.all([
+      new Response(child.stdout).text(),
+      new Response(child.stderr).text(),
+      child.exited,
+    ]);
+    expect({ code, stderr }).toEqual({ code: 0, stderr: "" });
+    expect(JSON.parse(stdout)).toEqual({
+      resolved: { opened: 1, scrolled: 1, focused: 1 },
+      open: { opened: 0, scrolled: 1, focused: 1 },
+    });
+  });
+
+  test("German workspace preview grammar uses dative 'von der App' and localizes review notices", async () => {
+    await loadLocaleDictionary("de");
+    await setLocalePreference("de");
+    await ensureI18nNamespaces("workspace");
+    try {
+      expect(
+        t("workspace.previewNoAnswer", {
+          app: t("workspace.previewAppOnPort", { port: 3000 }),
+        }),
+      ).toContain("von der App auf Port 3000");
+      expect(
+        t("workspace.previewNoAnswer", {
+          app: t("workspace.previewAppGeneric"),
+        }),
+      ).toContain("von der App.");
+      expect(t("workspace.reviewFeedbackSavedNotice")).toContain("Gespeichert");
+      expect(t("workspace.reviewRevisionRequestedNotice")).toContain("Änderungen angefordert");
+    } finally {
+      await setLocalePreference("en");
+    }
   });
 });

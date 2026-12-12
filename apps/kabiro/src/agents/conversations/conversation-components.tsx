@@ -199,19 +199,24 @@ export function ChangeAgentMessage(props: {
   );
 }
 
-function isGroupedActivityHidden(
+const COLLAPSIBLE_ERROR_TOOLS = new Set(["glob", "grep", "read", "list", "search"]);
+
+export function isGroupedActivityHidden(
   message: AgentMessage,
   total: number,
   expanded: boolean,
   stopped: boolean | undefined,
   opened: ReadonlySet<string>,
 ): boolean {
+  const toolName = message.activity?.name?.toLowerCase() ?? "";
+  const keepErroredVisible =
+    message.activity?.status === "error" && !COLLAPSIBLE_ERROR_TOOLS.has(toolName);
   return (
     total > 1 &&
     !expanded &&
     !activeActivity(message, stopped) &&
     activityStatus(message, stopped) !== "interrupted" &&
-    message.activity?.status !== "error" &&
+    !keepErroredVisible &&
     !opened.has(message.id)
   );
 }
@@ -307,6 +312,7 @@ export function ConversationEntryCard(props: {
     | undefined;
   onResume(): void;
   requirementVisible: boolean;
+  createdTicketId?: string | undefined;
   onReviewRequirements(): void;
   onCitation(citation: ConversationEntry["citations"][number]): void;
 }) {
@@ -351,6 +357,7 @@ export function ConversationEntryCard(props: {
           previousRequirement={props.previousRequirement}
           pending={props.pending}
           requirementVisible={props.requirementVisible}
+          createdTicketId={props.createdTicketId}
           onReviewRequirements={props.onReviewRequirements}
         />
       </Match>
@@ -523,6 +530,7 @@ function ConversationProposalCard(props: {
   previousRequirement?: SpecProposalSnapshot | undefined;
   pending: boolean;
   requirementVisible: boolean;
+  createdTicketId?: string | undefined;
   onReviewRequirements(): void;
 }) {
   const entry = props.entry;
@@ -530,7 +538,7 @@ function ConversationProposalCard(props: {
   const isEpic = Boolean(entry.payload["epicProposal"]);
   const actionLabel = () => {
     if (isEpic) return t("common.chatReviewEpic");
-    if (entry.payload["ticketId"]) return t("common.chatOpenSpec");
+    if (props.createdTicketId || entry.payload["ticketId"]) return t("common.chatOpenSpec");
     return t("common.chatReviewCreateTicket");
   };
   const visibleCriteria = () => preview()?.checklistItems.slice(0, 2) ?? [];

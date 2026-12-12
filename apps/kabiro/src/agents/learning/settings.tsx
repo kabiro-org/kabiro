@@ -104,6 +104,7 @@ export function LearningSettings(props: {
 
   const [busy, setBusy] = createSignal(false);
   const [actionError, setActionError] = createSignal("");
+  const [dismissedQueryError, setDismissedQueryError] = createSignal("");
   const [notice, setNotice] = createSignal("");
   let epoch = 0;
   let retry: { key: string; commandId: string } | undefined;
@@ -128,16 +129,24 @@ export function LearningSettings(props: {
       cause instanceof APIRequestError
         ? plainErrorMessage(cause.message)
         : t("knowledge.learningLoadFailed"),
-    onSuccess: () => setActionError(""),
+    onSuccess: () => {
+      setActionError("");
+      setDismissedQueryError("");
+    },
   });
   const view = query.data;
-  const error = () => actionError() || query.error();
+  const visibleQueryError = () => {
+    const current = query.error();
+    return current && current !== dismissedQueryError() ? current : "";
+  };
+  const error = () => actionError() || visibleQueryError();
 
   createChangeEffect(
     target,
     () => {
       epoch++;
       setActionError("");
+      setDismissedQueryError("");
       setNotice("");
       setBusy(false);
       retry = undefined;
@@ -147,7 +156,13 @@ export function LearningSettings(props: {
 
   function reload() {
     setActionError("");
+    setDismissedQueryError("");
     void query.reload();
+  }
+
+  function dismissError() {
+    if (actionError()) setActionError("");
+    else if (query.error()) setDismissedQueryError(query.error());
   }
 
   async function command(
@@ -161,6 +176,7 @@ export function LearningSettings(props: {
     const generation = epoch;
     setBusy(true);
     setActionError("");
+    setDismissedQueryError("");
     setNotice("");
     try {
       const value = await run(retry.commandId);
@@ -210,12 +226,22 @@ export function LearningSettings(props: {
         </div>
       </div>
       <Show when={error()}>
-        <p class="work-error leading-[var(--leading-body)] text-danger" role="alert">
-          {error()}{" "}
-          <button type="button" class="text-button" onClick={reload}>
-            {t("knowledge.learningRefreshObservations")}
-          </button>
-        </p>
+        <div
+          class="work-error flex flex-wrap items-center justify-between gap-2 rounded-sm border border-line-subtle px-3 py-2 text-sm leading-[var(--leading-body)] text-danger"
+          role="alert"
+        >
+          <span class="min-w-0 flex-1">{error()}</span>
+          <div class="flex flex-wrap items-center gap-3">
+            <button type="button" class="text-button" onClick={reload}>
+              {t("knowledge.learningRefreshObservations")}
+            </button>
+            <Show when={Boolean(actionError()) || Boolean(view())}>
+              <button type="button" class="text-button" onClick={dismissError}>
+                {t("common.dismiss")}
+              </button>
+            </Show>
+          </div>
+        </div>
       </Show>
       <Show when={notice()}>
         <p
@@ -228,7 +254,7 @@ export function LearningSettings(props: {
       <Show
         when={view()}
         fallback={
-          <Show when={!error()}>
+          <Show when={!query.error()}>
             <div class="grid gap-5">
               <SettingsCardSkeleton rows={3} label={t("knowledge.learningLoading")} />
               <SettingsCardSkeleton rows={2} />
@@ -239,7 +265,7 @@ export function LearningSettings(props: {
         {(current) => (
           <LearningDashboard
             view={current()}
-            busy={busy() || Boolean(error())}
+            busy={busy()}
             refreshBusy={busy() || query.loading()}
             onRefresh={reload}
             onOpenTicket={props.onOpenTicket}

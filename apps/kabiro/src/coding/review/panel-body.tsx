@@ -483,7 +483,10 @@ export function ReviewPanelBody(props: {
                       composer={props.composer}
                       setComposerPhase={props.setComposerPhase}
                       onSelectedScenario={props.onSelectedScenario}
-                      onFocusFeedback={props.onFocusFeedback}
+                      onFocusFeedback={(item) => {
+                        if (item.state === "resolved") props.onResolvedOpen(true);
+                        props.onFocusFeedback(item);
+                      }}
                       onError={props.onError}
                       onStageReady={props.onStageReady}
                       onRequestStageFullscreen={() => void toggleStageFullscreen()}

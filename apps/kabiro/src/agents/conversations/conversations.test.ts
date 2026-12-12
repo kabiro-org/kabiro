@@ -852,4 +852,49 @@ describe("conversation context archiving and capping", () => {
       active_turn_id: "turn-1",
     });
   });
+
+  test("isGroupedActivityHidden collapses errored exploratory search/read tools but keeps command/edit errors visible", async () => {
+    const cases = [
+      ["collapsed errored glob stays hidden", "glob", "error", 3, false, false, true],
+      ["collapsed errored grep stays hidden", "grep", "error", 3, false, false, true],
+      ["collapsed errored read stays hidden", "read", "error", 3, false, false, true],
+      ["collapsed errored list stays hidden", "list", "error", 3, false, false, true],
+      ["collapsed errored search stays hidden", "search", "error", 3, false, false, true],
+      ["collapsed errored shell stays visible", "shell", "error", 3, false, false, false],
+      ["collapsed errored edit stays visible", "edit", "error", 3, false, false, false],
+      ["expanded errored read becomes visible", "read", "error", 3, true, false, false],
+      ["single-item errored read stays visible", "read", "error", 1, false, false, false],
+      ["manually opened errored read stays visible", "read", "error", 3, false, true, false],
+    ] as const;
+    const moduleURL = new URL("./conversation-components.tsx", import.meta.url).pathname;
+    const child = Bun.spawn(
+      [
+        process.execPath,
+        "--conditions=browser",
+        "--no-env-file",
+        "-e",
+        `
+        import { mock } from "bun:test";
+        const solidWeb = await import("@solidjs/web");
+        mock.module("@solidjs/web/jsx-dev-runtime", () => ({ ...solidWeb, jsxDEV: () => null, Fragment: () => null }));
+        const mod = await import(${JSON.stringify(moduleURL)});
+        const input = JSON.parse(process.env.CASES);
+        const results = input.map(([, name, status, total, expanded, isOpened]) => {
+          const message = { id: "m-1", role: "tool", text: name + " call", at: 1, activity: { name, status } };
+          const opened = isOpened ? new Set([message.id]) : new Set();
+          return mod.isGroupedActivityHidden(message, total, expanded, false, opened);
+        });
+        process.stdout.write(JSON.stringify(results));
+        `,
+      ],
+      { stdout: "pipe", stderr: "pipe", env: { ...process.env, CASES: JSON.stringify(cases) } },
+    );
+    const [stdout, stderr, code] = await Promise.all([
+      new Response(child.stdout).text(),
+      new Response(child.stderr).text(),
+      child.exited,
+    ]);
+    expect({ code, stderr }).toEqual({ code: 0, stderr: "" });
+    expect(JSON.parse(stdout)).toEqual(cases.map((entry) => entry[6]));
+  });
 });

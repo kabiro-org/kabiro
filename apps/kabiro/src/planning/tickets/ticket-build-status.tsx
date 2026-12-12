@@ -183,10 +183,16 @@ export function TicketBuildStatusCard(props: {
 }
 
 export function TicketRecoveryAlert(props: { recovery: TicketRecoveryAction; pending: boolean }) {
+  const isRetryAction = () =>
+    props.recovery.kind === "retry-promotion" ||
+    props.recovery.kind === "resume-checks" ||
+    props.recovery.kind === "retry-review";
+
   return (
     <div
       class="ticket-recovery-alert mt-3 flex flex-wrap items-center justify-between gap-2.5 rounded-sm border border-line-danger/50 bg-danger-surface/60 px-3 py-2 text-xs text-ink"
       role="alert"
+      data-recovery-kind={props.recovery.kind}
     >
       <div class="flex min-w-0 flex-1 items-start gap-2">
         <span
@@ -197,10 +203,49 @@ export function TicketRecoveryAlert(props: { recovery: TicketRecoveryAction; pen
         </span>
         <p class="m-0 min-w-0 leading-[1.45] [overflow-wrap:anywhere]">{props.recovery.message}</p>
       </div>
-      <Button variant="quiet" size="xs" disabled={props.pending} onClick={props.recovery.run}>
-        <Icon name="refresh" />
-        <span>{props.recovery.actionLabel}</span>
-      </Button>
+      <Show
+        when={
+          (props.recovery.actionLabel && (props.recovery.href || props.recovery.run)) ||
+          (props.recovery.secondaryLabel && props.recovery.secondaryRun)
+        }
+      >
+        <div class="flex flex-none flex-wrap items-center gap-1.5">
+          <Show when={props.recovery.href && props.recovery.actionLabel}>
+            <a
+              class="quiet-button inline-flex min-h-7 items-center gap-1 rounded-xs border border-line-subtle bg-card px-2 py-1 text-xs font-medium text-ink no-underline hover:border-line-strong hover:bg-chrome-hover"
+              href={props.recovery.href}
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              <span>{props.recovery.actionLabel}</span>
+              <span aria-hidden="true">↗</span>
+            </a>
+          </Show>
+          <Show when={!props.recovery.href && props.recovery.run && props.recovery.actionLabel}>
+            <Button
+              variant="quiet"
+              size="xs"
+              disabled={props.pending}
+              onClick={() => props.recovery.run?.()}
+            >
+              <Show when={isRetryAction()}>
+                <Icon name="refresh" />
+              </Show>
+              <span>{props.recovery.actionLabel}</span>
+            </Button>
+          </Show>
+          <Show when={props.recovery.secondaryRun && props.recovery.secondaryLabel}>
+            <Button
+              variant="quiet"
+              size="xs"
+              disabled={props.pending}
+              onClick={() => props.recovery.secondaryRun?.()}
+            >
+              <span>{props.recovery.secondaryLabel}</span>
+            </Button>
+          </Show>
+        </div>
+      </Show>
     </div>
   );
 }

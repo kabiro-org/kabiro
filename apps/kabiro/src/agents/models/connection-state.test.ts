@@ -1,10 +1,13 @@
 import { expect, test } from "bun:test";
 import type { ModelConnectionView } from "#domain/models";
+import { t } from "../../app/i18n/client";
 import {
   type Catalogue,
   connectionLabel,
   describeRoleAccessStatus,
+  formatConnectionSaveError,
   isConnectionFormLocked,
+  isFreshAuthRequiredError,
   isProbingRole,
   nextPendingAdoption,
   nextPendingCheck,
@@ -103,4 +106,52 @@ test("connectionLabel, lock state, probing role, and role access status", () => 
 
   const updated = upsertCatalogueConnection(catalogue, { ...sample, version: 4 });
   expect(updated?.connections.map((c) => c.version)).toEqual([4]);
+
+  const readyRole: Catalogue["roles"][number] = {
+    role: "planning",
+    active: { connectionID: sample.connectionID, version: 3, modelId: "gpt-6" },
+    check: {
+      commandID: "00000000-0000-4000-8000-000000000001",
+      state: "finished",
+      result: {
+        status: "ready",
+        modelId: "gpt-6",
+        toolCall: true,
+        structuredOutput: true,
+        limits: { requests: null, tokens: null, remainingRequests: null, remainingTokens: null },
+      },
+    },
+  };
+  expect(
+    describeRoleAccessStatus({
+      checking: false,
+      active: readyRole,
+      deploymentConfigured: false,
+      endpoint: null,
+    }),
+  ).toBe(t("settingsCore.modelsStatusChecked"));
+});
+
+test.each([
+  {
+    name: "maps backend fresh-auth error to localized reauthDescription",
+    cause: new Error("Sign in again before changing protected settings"),
+    freshRequired: true,
+    expected: t("settingsCore.reauthDescription"),
+  },
+  {
+    name: "preserves ordinary Error messages via plainErrorMessage",
+    cause: new Error("Model endpoint must use HTTPS"),
+    freshRequired: false,
+    expected: "Model endpoint must use HTTPS",
+  },
+  {
+    name: "falls back to localized generic connection save error for non-Error causes",
+    cause: "unexpected",
+    freshRequired: false,
+    expected: t("settingsCore.modelsSaveConnectionFailed"),
+  },
+])("connection save error formatting: $name", ({ cause, freshRequired, expected }) => {
+  expect(isFreshAuthRequiredError(cause)).toBe(freshRequired);
+  expect(formatConnectionSaveError(cause)).toBe(expected);
 });

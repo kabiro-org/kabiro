@@ -94,11 +94,9 @@ function restoreScopeState(options: {
       const saved = restored.command.input;
       draft = { ...draft, body: saved.body, kind: saved.kind };
     }
-    error =
-      "An earlier save is unconfirmed. Check the latest review, then retry the same saved request. No work starts automatically.";
+    error = t("workspace.reviewEarlierSaveUnconfirmed");
   } else if (restored.status === "corrupt") {
-    error =
-      "A saved review request could not be restored. Check the coding history before sending a new correction.";
+    error = t("workspace.reviewSavedRequestCorrupt");
   }
 
   return { draft, composerPhase, selectedScenario, commandState, error };
@@ -168,7 +166,7 @@ export function mountReviewScope(options: {
     if (options.tracker.isCurrent(scopeEpoch))
       options.setBanner((prev) => ({
         ...prev,
-        error: "Review could not load. Reload review to retry.",
+        error: t("workspace.reviewLoadFailed"),
       }));
   });
   const changed = (event: Event) => {
@@ -231,7 +229,7 @@ function handleReviewCommandError(
     error:
       cause instanceof Error
         ? plainErrorMessage(cause.message)
-        : "Review could not save. Retry the same command.",
+        : t("workspace.reviewSaveFailedRetry"),
   }));
 }
 
@@ -247,15 +245,11 @@ export async function executeReviewCommand(
   const setNotice = (notice: string) => ctx.setBanner((prev) => ({ ...prev, notice }));
 
   if (hasConflictingStoredCommand(key, existing)) {
-    setError(
-      "Another review view has an unconfirmed request. Check and retry it there before saving new feedback.",
-    );
+    setError(t("workspace.reviewOtherViewUnconfirmed"));
     return false;
   }
   if (existing && !matchesPendingCommand(existing, action, input)) {
-    setError(
-      "Check the unconfirmed request first. Only its explicit retry can send that saved request.",
-    );
+    setError(t("workspace.reviewCheckUnconfirmedFirst"));
     return false;
   }
   if (!ctx.tracker.beginFlight()) return false;
@@ -276,13 +270,12 @@ export async function executeReviewCommand(
       ctx.setDraft((prev) => ({ ...prev, body: "", kind: "thread" }));
       ctx.setComposerPhase((prev) => resetComposerAfterSave(prev, ctx.compact()));
       ctx.onCaptureCleared();
-      setNotice("Saved. No agent work has started.");
+      setNotice(t("workspace.reviewFeedbackSavedNotice"));
     } else if (current.action === "send") {
-      setNotice("Revision requested. Threads stay open for your recheck.");
+      setNotice(t("workspace.reviewRevisionRequestedNotice"));
     }
     await ctx.refresh(true).catch(() => {
-      if (ctx.tracker.isCurrent(epoch))
-        setError("Saved, but the latest review could not load. Reload review to refresh it.");
+      if (ctx.tracker.isCurrent(epoch)) setError(t("workspace.reviewSavedRefreshFailed"));
     });
     window.dispatchEvent(new CustomEvent("kabiro-review-changed", { detail: changeID }));
     return true;
@@ -333,7 +326,7 @@ async function prepareCapturedAnnotation(
         error:
           cause instanceof Error
             ? plainErrorMessage(cause.message)
-            : "Original frame could not save. Your comment is retained.",
+            : t("workspace.reviewFrameSaveFailed"),
       }));
     return { ok: false };
   } finally {
@@ -371,6 +364,7 @@ export async function focusFeedbackEntry(
   view: VisualReview | undefined,
   stage: RecordingStageHandle | undefined,
   surface: HTMLElement | undefined,
+  onOpenResolved?: () => void,
 ) {
   stage?.pause();
   await stage?.exitFullscreen();
@@ -379,9 +373,15 @@ export async function focusFeedbackEntry(
     stage?.pause();
     stage?.seek(annotation.timestampMs / 1000);
   }
+  if (item.state === "resolved") {
+    onOpenResolved?.();
+    await new Promise<void>((resolve) =>
+      typeof requestAnimationFrame === "function"
+        ? requestAnimationFrame(() => resolve())
+        : queueMicrotask(resolve),
+    );
+  }
   const entry = surface?.querySelector<HTMLElement>(`#review-feedback-${item.id}`);
-  const fold = entry?.closest<HTMLDetailsElement>(".review-resolved");
-  if (fold) fold.open = true;
   entry?.scrollIntoView({ block: "nearest" });
   entry?.focus({ preventScroll: true });
 }

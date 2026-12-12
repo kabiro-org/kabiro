@@ -145,10 +145,11 @@ test("role selection probes models, adopts settings atomically, fences supersede
         confirmInference: true,
       });
       await entered.promise;
+      const fastCommandID = uid();
       expect(
         (
           await select({
-            commandID: uid(),
+            commandID: fastCommandID,
             settingsVersion: 0,
             connectionID: connection.connectionID,
             version: 1,
@@ -164,12 +165,24 @@ test("role selection probes models, adopts settings atomically, fences supersede
         expect.objectContaining({
           role: "planning",
           active: { connectionID: connection.connectionID, version: 1, modelId: "fast-model" },
+          check: {
+            commandID: fastCommandID,
+            state: "finished",
+            result: {
+              status: "ready",
+              modelId: "fast-model",
+              toolCall: true,
+              structuredOutput: true,
+              limits: emptyLimits,
+            },
+          },
         }),
       );
 
       // Build role adopts model + OpenAI reasoning effort; unsupported probes leave settings unchanged.
+      const buildCommandID = uid();
       const adoptedBuild = await select({
-        commandID: uid(),
+        commandID: buildCommandID,
         settingsVersion: 1,
         connectionID: connection.connectionID,
         version: 1,
@@ -195,6 +208,23 @@ test("role selection probes models, adopts settings atomically, fences supersede
         confirmInference: true,
       });
       expect(await settings.get()).toEqual(current);
+      expect(await controller.roles(manager)).toContainEqual(
+        expect.objectContaining({
+          role: "build",
+          active: { connectionID: connection.connectionID, version: 1, modelId: "owned-sol" },
+          check: {
+            commandID: buildCommandID,
+            state: "finished",
+            result: {
+              status: "ready",
+              modelId: "owned-sol",
+              toolCall: true,
+              structuredOutput: true,
+              limits: emptyLimits,
+            },
+          },
+        }),
+      );
 
       // Stale settingsVersion is rejected before probing.
       const callsBefore = observed.length;

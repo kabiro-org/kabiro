@@ -322,6 +322,7 @@ export const settingsCoreEn = {
   modelsRolePermissionsTitle: "{{ role }} permissions",
   modelsAllowPersonalOverrides: "Allow personal overrides",
   modelsPermittedModels: "Permitted models",
+  modelsFilterPlaceholder: "Filter models…",
   modelsResetRoleRules: "Reset {{ role }} rules to Kabiro defaults",
   modelsOverridePolicyTitle: "Override policy",
   modelsOverridePolicyDescription:
@@ -574,7 +575,7 @@ export const settingsCoreEn = {
   usageComputeTierHint:
     "Preview and QA desktops automatically step up to 4 GiB if a heavy page runs out of memory.",
   usageComputeTierSmall: "Lean",
-  usageComputeTierSmallSpec: "1.5 vCPU · 3 GiB",
+  usageComputeTierSmallSpec: "1 vCPU · 1.5 GiB",
   usageComputeTierSmallDesc: "Web apps, APIs, and everyday tickets.",
   usageComputeTierMedium: "Standard",
   usageComputeTierMediumSpec: "2.5 vCPU · 6 GiB",

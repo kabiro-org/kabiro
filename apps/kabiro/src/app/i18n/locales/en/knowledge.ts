@@ -9,12 +9,21 @@ export const knowledgeEn = {
   wikiHistoryLoadFailed: "History could not be loaded. Close and try again.",
   wikiStorageUnavailable: "Browser storage is unavailable. Keep this page open until it saves.",
   wikiSaveFailed: "Your changes could not be saved.",
+  wikiValidationTitleRequired: "Add a title to save.",
+  wikiValidationBodyRequired: "Add page content to save.",
+  wikiValidationTitleAndBodyRequired: "Add a title and content to save.",
 
   // Wiki page organization
   wikiPageUpdateFailed: "Page could not be updated.",
   wikiOrganizePage: "Organize Wiki page",
   wikiPageIcon: "Page icon",
   wikiUseIcon: "Use {{ icon }} icon",
+  wikiIconKnowledge: "Book",
+  wikiIconHome: "Home",
+  wikiIconTicket: "Document",
+  wikiIconIde: "Code",
+  wikiIconPreview: "Preview",
+  wikiIconSettings: "Settings",
   wikiMovePage: "Move page",
   wikiParentPage: "Parent page",
   wikiRoot: "Wiki root",
@@ -80,7 +89,6 @@ export const knowledgeEn = {
   wikiLoading: "Loading Wiki…",
   wikiChoosePage: "Choose a Wiki page to read.",
   wikiGenerating: "Project Wiki is being generated.",
-  wikiNoPublishedPages: "No Wiki pages have been published yet.",
   wikiGeneratePrompt: "Generate Project Wiki from the current commit.",
   wikiCreateProject: "Create Project Wiki",
   wikiElapsedUnderMinute: "under a minute",
@@ -99,6 +107,41 @@ export const knowledgeEn = {
   wikiProgressPagesOther: "{{ count }} pages published so far.",
   wikiProgressRunningFor: "Running for {{ elapsed }}.",
   wikiProgressEstimate: "A full update takes a few minutes. Existing pages stay readable.",
+  wikiFailureHumanEditConflict:
+    "A Wiki update overlaps human edits. That page was not overwritten. Review its text before retrying.",
+  wikiFailureStructuredFormat:
+    "The Wiki result did not match its required format. Saved pages are retained; retry the update.",
+  wikiFailureTopicCoverage:
+    "The Wiki plan did not cover essential reader guidance. Saved pages are retained; retry the update.",
+  wikiFailureTopicPlan:
+    "The Wiki topic plan contains invalid or repeated topics or references. Saved pages are retained; retry the update.",
+  wikiFailureTopicQuality:
+    "A Wiki draft did not pass source and quality checks. Saved pages are retained; retry the update.",
+  wikiFailureSourceEvidence:
+    "Wiki research cited source it had not inspected. Saved pages are retained; retry the update.",
+  wikiFailureExecutionBounds:
+    "The Wiki update reached its configured model execution bounds. No additional provider request was started. Saved pages are retained.",
+  wikiFailureProviderServerError:
+    "The Wiki provider could not complete its request because of a server error. Kabiro did not automatically repeat the request. Saved pages are retained.",
+  wikiFailureInvalidCredentials:
+    "The Wiki provider rejected its configured credentials. Check the model connection. Saved pages are retained.",
+  wikiFailureModelDenied:
+    "The Wiki model is not available on the configured connection or access was refused. Saved pages are retained.",
+  wikiFailureRateLimited:
+    "The Wiki provider rate limit was reached. Saved pages are retained. Retry the update when capacity is available.",
+  wikiFailureUnsupportedRequest:
+    "The Wiki provider rejected the request for the configured model. Check the model connection and selected model. Saved pages are retained.",
+  wikiFailureModelUnavailable: "Wiki model is unavailable. Check Project settings and retry.",
+  wikiFailureSourceRead:
+    "Wiki source could not be read at this revision. Saved pages are retained; retry the update.",
+  wikiFailureUnsupportedUpdate:
+    "The Wiki model could not finish a supported update. Saved pages are retained; retry the update.",
+  wikiFailureSourceChanged:
+    "Wiki source changed during the update. Saved pages are retained; a fresh update will follow.",
+  wikiFailureSaveFailed:
+    "The Wiki update could not be saved. Current pages are retained; retry the update.",
+  wikiFailureRepeatedConflict:
+    "Wiki changed repeatedly during the update. Saved content is retained; retry when edits settle.",
 
   // Wiki revision history
   wikiSelectedRevision: "Selected knowledge revision",
@@ -211,6 +254,9 @@ export const knowledgeEn = {
   learningTargetCi: "Project CI",
   learningTargetInstructions: "Repository instructions",
   learningTargetKabiroDefect: "Kabiro defect",
+  learningFieldInstructions: "Instructions",
+  learningFieldDescription: "Description",
+  learningFieldBody: "Page content",
   learningScopeKabiroWide: "Kabiro-wide",
   learningScopeKabiro: "Kabiro",
   learningScopePersonal: "Personal",
@@ -223,6 +269,30 @@ export const knowledgeEn = {
   learningInsufficientEvidence: "Insufficient evidence",
   learningUnknown: "Unknown",
   learningPlusUnknown: "+ unknown",
+  learningReviewStateRunning: "Running",
+  learningReviewStateCompleted: "Completed",
+  learningReviewStateFailed: "Failed",
+  learningReviewStateUncertain: "Unconfirmed",
+  learningOutcomeCompleted: "Completed",
+  learningOutcomeFailed: "Failed",
+  learningOutcomeInterrupted: "Interrupted",
+  learningActivityResearch: "Research",
+  learningActivityRequirements: "Requirements",
+  learningActivityCoding: "Coding",
+  learningActivityWiki: "Wiki",
+  learningActivitySetup: "Project setup",
+  learningActivityInput: "Project Input",
+  learningActivityProjectMessage: "Project chat",
+  learningActivityProjectAnswer: "Project reply",
+  learningActivityChangeStart: "Build start",
+  learningActivityChangePrompt: "Build prompt",
+  learningActivityChangeRepair: "Build repair",
+  learningActivityChangeReview: "Change review",
+  learningEvidenceKindTask: "Task",
+  learningEvidenceKindOutcome: "Outcome",
+  learningEvidenceKindArtifact: "Artifact",
+  learningEvidenceKindFeedback: "Feedback",
+  learningEvidenceKindConfiguration: "Configuration",
 
   // Learning dashboard
   learningWaitingStartsAt: "Starts at 6 selected cases or {{ clock }}.",
@@ -318,6 +388,7 @@ export const knowledgeEn = {
   // Learning summary strip
   learningFlowAria: "Learning history overview",
   learningFlowObservedWork: "Observed work",
+  learningFlowReviewedCount: "{{ count }} reviewed",
   learningFlowNextBatch: "Next batch",
   learningFlowPendingLabel: "Pending proposals",
   learningFlowReviewRunning: "Review running",
@@ -379,10 +450,10 @@ export const knowledgeEn = {
   learningReviewNow: "Review now",
   learningConfirmReviewNowAria: "Confirm review now",
   learningReviewNowConfirmOne:
-    "Review {{ count }} selected case now? This makes paid Planning-model calls: {{ calls }}. It uses the configured Planning model after checking your current authority and the pause setting, reads only the retained evidence of this case, and never repeats a call whose outcome is lost.",
+    "Review {{ count }} selected case now using the configured Planning model ({{ calls }})? Reads only retained evidence from this case.",
   learningReviewNowConfirmOther:
-    "Review {{ count }} selected cases now? This makes paid Planning-model calls: {{ calls }}. It uses the configured Planning model after checking your current authority and the pause setting, reads only the retained evidence of these cases, and never repeats a call whose outcome is lost.",
-  learningStartPaidReview: "Start paid review",
+    "Review {{ count }} selected cases now using the configured Planning model ({{ calls }})? Reads only retained evidence from these cases.",
+  learningStartPaidReview: "Run review",
 
   // Learning settings
   learningScopeTabProject: "Shared Project work",

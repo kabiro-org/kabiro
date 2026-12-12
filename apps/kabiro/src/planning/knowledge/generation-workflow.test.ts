@@ -798,7 +798,7 @@ test.each([
 // 5. Structured output recovery & new-topic normalization
 
 const RECOVERY_CASES =
-  "truncated-json minimal-json-final always-invalid empty-repaired stray-identity-dropped footer-and-planned-link parentless-guide-under-overview".split(
+  "truncated-json minimal-json-final always-invalid empty-repaired stray-identity-dropped footer-and-planned-link failed-child-unlinked parentless-guide-under-overview".split(
     " ",
   );
 
@@ -809,13 +809,20 @@ test.each(RECOVERY_CASES)(
     const topics =
       kind === "footer-and-planned-link"
         ? [topic("overview", paths, null), topic("setup", paths, "overview")]
-        : kind === "parentless-guide-under-overview"
-          ? [topic("overview", paths, null), topic("guide", paths, null)]
-          : [topic("overview", paths, null)];
+        : kind === "failed-child-unlinked"
+          ? [
+              topic("overview", paths, null),
+              topic("setup", paths, "overview"),
+              topic("broken", paths, "overview"),
+            ]
+          : kind === "parentless-guide-under-overview"
+            ? [topic("overview", paths, null), topic("guide", paths, null)]
+            : [topic("overview", paths, null)];
     const res = await runRaw({
       topics,
       reply: (e) => {
         if (e.role !== "writer") return undefined;
+        const slug = ((e.prompt.input ?? e.prompt)["topic"] as { slug: string }).slug;
         if (kind === "truncated-json")
           return e.index === 0
             ? { raw: '{"pages":[{"body":"Stops mid', finish: "length" }
@@ -833,9 +840,22 @@ test.each(RECOVERY_CASES)(
           };
         if (kind === "footer-and-planned-link")
           return {
-            output: page("See [Setup](#wiki/setup) next.\n\n## Sources\n\n- src/file-0.ts", paths),
+            output: page(
+              slug === "overview"
+                ? "See [Setup](#wiki/setup) and [Ghost](#wiki/ghost) next.\n\n## Sources\n\n- src/file-0.ts"
+                : "Setup steps.",
+              paths,
+            ),
           };
-        const slug = ((e.prompt.input ?? e.prompt)["topic"] as { slug: string }).slug;
+        if (kind === "failed-child-unlinked") {
+          if (slug === "overview")
+            return {
+              output: page("Read [Setup](#wiki/setup) and [Broken](#wiki/broken).", paths),
+            };
+          if (slug === "broken")
+            return { output: { pages: [{ body: "Bad link #wiki/overview", sources: [] }] } };
+          return { output: page("Setup steps.", paths) };
+        }
         return { output: page(slug === "guide" ? "Long guide. ".repeat(200) : "Short.", paths) };
       },
     });
@@ -843,6 +863,12 @@ test.each(RECOVERY_CASES)(
     if (kind === "always-invalid") {
       expect(errMsg(res.error)).toContain("Structured output validation failed");
       expect(writers).toHaveLength(3);
+      return;
+    }
+    if (kind === "failed-child-unlinked") {
+      expect(errMsg(res.error)).toContain("Wiki topic failed bounded quality checks");
+      const overview = res.pages.find((entry) => entry.slug === "overview");
+      expect(overview?.body).toBe("Read [Setup](#wiki/setup) and Broken.");
       return;
     }
     expect(res.error).toBeUndefined();
@@ -860,7 +886,10 @@ test.each(RECOVERY_CASES)(
       expect(writers).toHaveLength(1);
       expect(res.published[0]).toMatchObject({ slug: "overview", title: "Title overview" });
     } else if (kind === "footer-and-planned-link")
-      expect([writers.length, res.published[0]?.body]).toEqual([2, "See Setup next."]);
+      expect([writers.length, res.published[0]?.body]).toEqual([
+        2,
+        "See [Setup](#wiki/setup) and Ghost next.",
+      ]);
     else
       expect(res.published.map((e) => [e.slug, e.parentSlug])).toEqual([
         ["overview", null],

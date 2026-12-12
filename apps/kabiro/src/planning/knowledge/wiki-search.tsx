@@ -161,7 +161,7 @@ export function WikiSearch(props: {
                   class="wiki-search-result flex w-full gap-2 rounded-xs px-3 py-2 text-left hover:bg-accent focus-visible:bg-accent"
                   onClick={() => props.onSelect(result)}
                 >
-                  <Icon name={result.kind === "page" ? "knowledge" : "ticket"} />
+                  <Icon name={result.kind === "page" ? "knowledge" : "code"} />
                   <span class="min-w-0">
                     <strong class="text-sm font-medium">{result.title}</strong>
                     <small class="mt-1 block text-xs text-ink-muted">

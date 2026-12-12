@@ -343,6 +343,7 @@ export const settingsCoreDe: MatchingTranslations<typeof settingsCoreEn> = {
   modelsRolePermissionsTitle: "{{ role }}-Berechtigungen",
   modelsAllowPersonalOverrides: "Persönliche Überschreibungen erlauben",
   modelsPermittedModels: "Zulässige Modelle",
+  modelsFilterPlaceholder: "Modelle filtern…",
   modelsResetRoleRules: "{{ role }}-Regeln auf Kabiro-Standards zurücksetzen",
   modelsOverridePolicyTitle: "Überschreibungsrichtlinie",
   modelsOverridePolicyDescription:
@@ -612,7 +613,7 @@ export const settingsCoreDe: MatchingTranslations<typeof settingsCoreEn> = {
   usageComputeTierHint:
     "Vorschau- und QA-Desktops skalieren bei Speicherengpass automatisch bis 4 GiB hoch.",
   usageComputeTierSmall: "Kompakt",
-  usageComputeTierSmallSpec: "1,5 vCPU · 3 GiB",
+  usageComputeTierSmallSpec: "1 vCPU · 1,5 GiB",
   usageComputeTierSmallDesc: "Web-Apps, APIs und alltägliche Tickets.",
   usageComputeTierMedium: "Standard",
   usageComputeTierMediumSpec: "2,5 vCPU · 6 GiB",

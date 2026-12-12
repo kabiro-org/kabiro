@@ -311,6 +311,14 @@ async function persistRoleSelectionIn(
       return;
     }
   }
+  const roleSettings = {
+    modelId: input.modelId,
+    check: {
+      commandID: input.commandID,
+      state: "finished" as const,
+      result,
+    },
+  };
   await db
     .insert(modelSettings)
     .values({
@@ -319,7 +327,7 @@ async function persistRoleSelectionIn(
       version: 1,
       connectionId: input.connectionID,
       connectionVersion: input.version,
-      settings: { modelId: input.modelId },
+      settings: roleSettings,
       updatedBy: userID,
     })
     .onConflictDoUpdate({
@@ -327,7 +335,7 @@ async function persistRoleSelectionIn(
       set: {
         connectionId: input.connectionID,
         connectionVersion: input.version,
-        settings: { modelId: input.modelId },
+        settings: roleSettings,
         version: expression`${modelSettings.version} + 1`,
         updatedBy: userID,
         updatedAt: expression`now()`,
@@ -463,6 +471,7 @@ export function createModelConnections(
             connectionID: modelSettings.connectionId,
             version: modelSettings.connectionVersion,
             modelId: expression<string>`${modelSettings.settings}->>'modelId'`,
+            settings: modelSettings.settings,
           })
           .from(modelSettings)
           .where(eq(modelSettings.scopeType, "role_connection"));
@@ -477,7 +486,14 @@ export function createModelConnections(
                   modelId: activeRow.modelId,
                 }
               : null;
-          return modelRoleConnectionView.parse({ role, active, check: null });
+          const parsedCheck = modelRoleConnectionView.shape.check.safeParse(
+            activeRow?.settings?.["check"] ?? null,
+          );
+          return modelRoleConnectionView.parse({
+            role,
+            active,
+            check: parsedCheck.success ? parsedCheck.data : null,
+          });
         });
       });
     },

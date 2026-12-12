@@ -365,3 +365,59 @@ test.each([false, true])(
   },
   60_000,
 );
+
+test.each([
+  [
+    "ready English spec creates linked requirement and document revision ordinal 1",
+    "ready" as const,
+    "Export invoices.\n\n## Acceptance criteria\n\n- [ ] Exports CSV\n- [ ] Includes totals\n\n## Out of scope\n\n- PDF",
+    1,
+    1,
+  ],
+  [
+    "ready German spec creates linked requirement and document revision ordinal 1",
+    "ready" as const,
+    "Rechnungen exportieren.\n\n## Akzeptanzkriterien\n- Exportiert CSV\n\n## Nicht im Umfang\n- PDF",
+    1,
+    1,
+  ],
+  [
+    "inbox idea with criteria does not prematurely create spec revisions",
+    "inbox" as const,
+    "Rough idea.\n\n## Acceptance criteria\n- [ ] Something",
+    0,
+    0,
+  ],
+])(
+  "createPlanningTicketIn: %s",
+  async (_label, state, description, expectedReqs, expectedDocs) => {
+    await withDocDb(async ({ db, owned }) => {
+      const id = uid();
+      await db.client.begin((sql) =>
+        createPlanningTicketIn(drizzleTransaction(sql), owned.userID, {
+          id,
+          projectId: owned.projectID,
+          title: "Spec creation check",
+          description,
+          state,
+        }),
+      );
+      const reqs = await db.client<Array<{ id: string; ordinal: number }>>`
+        SELECT id, ordinal FROM kabiro.ticket_revision WHERE ticket_id=${id} AND kind='requirement'`;
+      const docs = await db.client<
+        Array<{ id: string; ordinal: number; requirementRevisionId: string | null }>
+      >`
+        SELECT id, ordinal, requirement_revision_id AS "requirementRevisionId"
+        FROM kabiro.ticket_revision WHERE ticket_id=${id} AND kind='document'`;
+      expect(reqs).toHaveLength(expectedReqs);
+      expect(docs).toHaveLength(expectedDocs);
+      if (expectedReqs > 0) {
+        expect(reqs[0]?.ordinal).toBe(1);
+        expect(docs[0]?.ordinal).toBe(1);
+        expect(docs[0]?.id).not.toBe(reqs[0]?.id);
+        expect(docs[0]?.requirementRevisionId).toBe(reqs[0]?.id);
+      }
+    });
+  },
+  60_000,
+);

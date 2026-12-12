@@ -6,6 +6,7 @@ import { notifyInvalidation, ticketInvalidationEvents } from "#db/invalidation";
 import { type TicketFollowUpSource, ticket, ticketRevision } from "#db/schema";
 import { attachmentIDs } from "#domain/conversation";
 import { requirementDigest } from "#domain/digests";
+import { canonicalRequirementContent, requirementContentInput } from "#domain/requirement";
 import { createTicketInput } from "#domain/ticket";
 
 // Server-side product authoring. The caller owns the transaction and authorization.
@@ -190,6 +191,149 @@ export async function insertInitialTicketIn(
   return created;
 }
 
+const ACCEPTANCE_HEADING =
+  /^#{1,3}\s+(?:acceptance\s+criteri(?:a|on)|akzeptanzkriteri(?:en|um))\s*$/i;
+const NON_GOAL_HEADING =
+  /^#{1,3}\s+(?:out\s+of\s+scope|non[-\s]?goals?|exclusions?|nicht\s+im\s+umfang|außerhalb\s+des\s+umfangs|abgrenzung)\s*$/i;
+const ANY_SECTION_HEADING = /^#{1,3}\s+/;
+const EMPTY_LIST_MARKER = /^(?:[-*+]|\d+[.)]|[-*+]\s+\[[ xX]\]|\[[ xX]\])$/;
+const LIST_ITEM_PREFIX = /^(?:[-*+]\s+\[[ xX]\](?:\s+|$)|[-*+]\s+|\d+[.)]\s+|\[[ xX]\](?:\s+|$))/;
+const LIST_LINE_START = /^(?:[-*+]|\d+[.)]|\[[ xX]\])(?:\s|$)/;
+const INDENTED_CONTINUATION = /^(?:[ ]{2,}|\t)\S/;
+const CHECKBOX_ITEM = /^[-*+]\s+\[[ xX]\]\s+(.+)$/;
+
+function normalizeRequirementLineItem(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed || EMPTY_LIST_MARKER.test(trimmed)) return "";
+  const stripped = trimmed.replace(LIST_ITEM_PREFIX, "").trim();
+  return !stripped || EMPTY_LIST_MARKER.test(stripped) ? "" : stripped;
+}
+
+type RequirementParseState = {
+  section: "summary" | "acceptance" | "non-goals";
+  sawAcceptanceHeading: boolean;
+  sawList: boolean;
+  sawBlankAfterList: boolean;
+  summaryLines: string[];
+  acceptanceCriteria: string[];
+  nonGoals: string[];
+};
+
+function appendSummaryParagraphLine(summaryLines: string[], rawLine: string) {
+  if (summaryLines.length > 0 && summaryLines.at(-1)?.trim() !== "") summaryLines.push("");
+  summaryLines.push(rawLine);
+}
+
+function setRequirementSection(
+  state: RequirementParseState,
+  next: RequirementParseState["section"],
+) {
+  state.section = next;
+  state.sawList = false;
+  state.sawBlankAfterList = false;
+}
+
+function consumeRequirementSectionLine(
+  state: RequirementParseState,
+  rawLine: string,
+  trimmed: string,
+) {
+  if (!trimmed) {
+    if (state.sawList) state.sawBlankAfterList = true;
+    return;
+  }
+  const isList = LIST_LINE_START.test(trimmed);
+  if (!isList && state.sawBlankAfterList) {
+    setRequirementSection(state, "summary");
+    appendSummaryParagraphLine(state.summaryLines, rawLine);
+    return;
+  }
+  const target = state.section === "acceptance" ? state.acceptanceCriteria : state.nonGoals;
+  if (
+    !isList &&
+    state.sawList &&
+    !state.sawBlankAfterList &&
+    INDENTED_CONTINUATION.test(rawLine) &&
+    target.length > 0
+  ) {
+    target[target.length - 1] = `${target[target.length - 1]}\n${trimmed}`;
+    return;
+  }
+  if (isList) {
+    state.sawList = true;
+    state.sawBlankAfterList = false;
+  }
+  const item = normalizeRequirementLineItem(rawLine);
+  if (item) target.push(item);
+}
+
+function extractStandaloneCheckboxes(summaryLines: readonly string[]) {
+  const remaining: string[] = [];
+  const criteria: string[] = [];
+  for (const line of summaryLines) {
+    const match = CHECKBOX_ITEM.exec(line.trim());
+    const normalized = match?.[1] ? normalizeRequirementLineItem(match[1]) : "";
+    if (normalized) criteria.push(normalized);
+    else remaining.push(line);
+  }
+  return criteria.length > 0 && remaining.join("\n").trim().length > 0
+    ? { summaryLines: remaining, criteria }
+    : undefined;
+}
+
+export function parseInitialRequirementMarkdown(markdown: string) {
+  const state: RequirementParseState = {
+    section: "summary",
+    sawAcceptanceHeading: false,
+    sawList: false,
+    sawBlankAfterList: false,
+    summaryLines: [],
+    acceptanceCriteria: [],
+    nonGoals: [],
+  };
+
+  for (const rawLine of markdown.replace(/\r\n?/g, "\n").split("\n")) {
+    const trimmed = rawLine.trim();
+    if (ACCEPTANCE_HEADING.test(trimmed)) {
+      setRequirementSection(state, "acceptance");
+      state.sawAcceptanceHeading = true;
+    } else if (NON_GOAL_HEADING.test(trimmed)) {
+      setRequirementSection(state, "non-goals");
+    } else if (state.section !== "summary" && ANY_SECTION_HEADING.test(trimmed)) {
+      setRequirementSection(state, "summary");
+      appendSummaryParagraphLine(state.summaryLines, rawLine);
+    } else if (state.section === "summary") {
+      state.summaryLines.push(rawLine);
+    } else {
+      consumeRequirementSectionLine(state, rawLine, trimmed);
+    }
+  }
+
+  let effectiveSummaryLines = state.summaryLines;
+  if (!state.sawAcceptanceHeading) {
+    const standalone = extractStandaloneCheckboxes(state.summaryLines);
+    if (standalone) {
+      state.acceptanceCriteria.push(...standalone.criteria);
+      effectiveSummaryLines = standalone.summaryLines;
+    }
+  }
+
+  const parsed = requirementContentInput.safeParse({
+    summary: effectiveSummaryLines.join("\n").trim(),
+    acceptanceCriteria: state.acceptanceCriteria,
+    nonGoals: state.nonGoals,
+  });
+  if (!parsed.success) return undefined;
+  try {
+    return {
+      requirement: parsed.data,
+      canonicalContent: canonicalRequirementContent(parsed.data),
+    };
+  } catch {
+    return undefined;
+  }
+}
+
 /** The authoritative create command shared by planning sync and Kabiro MCP. */
 export async function createPlanningTicketIn(
   db: Pick<Database, "insert" | "select" | "execute">,
@@ -211,11 +355,35 @@ export async function createPlanningTicketIn(
   );
   if (!access[0]?.allowed) throw new Error("Project not found");
   const state = input.state ?? "inbox";
+  const initialRequirement =
+    state === "ready" && input.description.trim()
+      ? parseInitialRequirementMarkdown(input.description)
+      : undefined;
+  const authoring = initialRequirement
+    ? {
+        requirement: {
+          id: crypto.randomUUID(),
+          canonicalContent: initialRequirement.canonicalContent,
+        },
+        document: {
+          id: crypto.randomUUID(),
+          inputDigest: requirementDigest(
+            JSON.stringify({
+              title: input.title,
+              description: input.description,
+              canonicalContent: initialRequirement.canonicalContent,
+            }),
+          ),
+          authorKind: "human" as const,
+        },
+      }
+    : undefined;
   const created = await insertInitialTicketIn(db, {
     ...input,
     state,
     createdBy: userID,
     ignoreExisting: true,
+    ...(authoring ? { authoring } : {}),
   });
   if (!created.length) {
     const previous = await db

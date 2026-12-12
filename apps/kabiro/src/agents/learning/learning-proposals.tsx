@@ -13,7 +13,6 @@ const waitingDate = (value: string) =>
     day: "numeric",
     hour: "numeric",
     minute: "2-digit",
-    timeZone: "UTC",
   });
 
 function ReviewNow(props: {
@@ -35,7 +34,7 @@ function ReviewNow(props: {
           {props.view.reviewRunning
             ? t("knowledge.learningReviewRunning")
             : t("knowledge.learningReviewRequestedStatus", {
-                clock: `${waitingDate(props.view.reviewRequestedAt ?? "")} UTC`,
+                clock: waitingDate(props.view.reviewRequestedAt ?? ""),
               })}
         </p>
       }
@@ -124,6 +123,32 @@ function editEffectNote(kind: string): string {
   return t("knowledge.learningEditEffectInput");
 }
 
+export function targetKindLabel(kind: string): string {
+  switch (kind) {
+    case "skill":
+      return t("knowledge.learningTargetSkill");
+    case "knowledge":
+      return t("knowledge.learningTargetKnowledge");
+    case "input":
+      return t("knowledge.learningTargetInput");
+    default:
+      return kind;
+  }
+}
+
+function targetFieldLabel(field: string): string {
+  switch (field) {
+    case "instructions":
+      return t("knowledge.learningFieldInstructions");
+    case "description":
+      return t("knowledge.learningFieldDescription");
+    case "body":
+      return t("knowledge.learningFieldBody");
+    default:
+      return field;
+  }
+}
+
 function targetLabel(target: LearningView["proposals"][number]["content"]["target"]): string {
   switch (target) {
     case "skill":
@@ -145,7 +170,7 @@ function targetLabel(target: LearningView["proposals"][number]["content"]["targe
 
 function waitingClock(since: string): string {
   const due = Date.parse(since) + learningBatchAgeMs;
-  const clock = `${waitingDate(new Date(due).toISOString())} UTC`;
+  const clock = waitingDate(new Date(due).toISOString());
   return due > Date.now()
     ? t("knowledge.learningWaitingStartsAt", { clock })
     : t("knowledge.learningWaitingPassed", { clock });
@@ -251,7 +276,7 @@ function LearningEditPreview(props: {
   return (
     <Show when={props.proposal.content.edit}>
       {(edit) => (
-        <div class="work-edit-preview min-w-0 [&>button]:my-3">
+        <div class="work-edit-preview min-w-0">
           <button type="button" class="quiet-button" onClick={() => setOpen(true)}>
             {t("knowledge.learningReviewExactEdit")}
           </button>
@@ -265,8 +290,8 @@ function LearningEditPreview(props: {
             <p class="work-note m-0 max-w-[72ch] text-xs leading-[var(--leading-body)] text-ink-muted">
               {t("knowledge.learningEditMeta", {
                 scope: targetScopeLabel(props.proposal.targetScope),
-                kind: edit().target.kind,
-                field: edit().target.field,
+                kind: targetKindLabel(edit().target.kind),
+                field: targetFieldLabel(edit().target.field),
                 version: edit().target.version,
               })}
             </p>
@@ -464,7 +489,7 @@ export function PendingProposalsCard(props: {
                     </span>
                   </div>
                   <p>{proposal.content.change}</p>
-                  <div class="work-proposal-actions flex flex-wrap gap-3">
+                  <div class="work-proposal-actions flex flex-wrap items-center gap-3">
                     <Show
                       when={
                         proposal.content.edit &&

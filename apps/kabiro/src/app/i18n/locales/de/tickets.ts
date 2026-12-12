@@ -471,4 +471,14 @@ export const ticketsDe: MatchingTranslations<typeof ticketsEn> = {
     "{{ count }} offenen Thread zur Überarbeitung senden. Allgemeine Notizen und Threads in Nachprüfung werden nicht mitgesendet.",
   actionTipRequestRevisionOther:
     "{{ count }} offene Threads zur Überarbeitung senden. Allgemeine Notizen und Threads in Nachprüfung werden nicht mitgesendet.",
+  actionTipRevisionBusy:
+    "Warte, bis der laufende Build oder die aktuelle Überarbeitung abgeschlossen ist, bevor du weitere Änderungen anforderst.",
+  recoveryBuildFailed:
+    "Der Coding-Durchlauf ist vorzeitig fehlgeschlagen. Prüfe den Coding-Thread oder öffne die IDE zum Fortfahren.",
+  recoveryBuildStopped:
+    "Der Coding-Durchlauf wurde vorzeitig gestoppt. Sende eine Nachricht im Coding-Thread oder öffne die IDE zum Fortfahren.",
+  recoveryChecksFailed:
+    "Automatisierte Prüfungen sind für diese Version fehlgeschlagen. Öffne die CI-Logs oder die IDE zur Behebung.",
+  recoveryReviewChangesRequested:
+    "Das automatische Review fordert Änderungen vor dem Veröffentlichen an. Prüfe die Hinweise unten oder öffne die IDE.",
 };

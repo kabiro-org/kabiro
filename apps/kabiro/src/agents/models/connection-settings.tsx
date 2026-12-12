@@ -16,6 +16,7 @@ import { createChangeEffect, createLiveQuery } from "../../app/realtime/reads";
 import { Input } from "../../app/ui/input";
 import { ChoiceSelect } from "../../app/ui/select";
 import { SettingsCard, SettingsCardSkeleton } from "../../app/ui/settings-controls";
+import { FreshAuthentication } from "../../platform/access/fresh-authentication";
 import {
   adoptDeploymentModelConnection,
   getModelConnection,
@@ -32,8 +33,10 @@ import {
   type ConnectionFormState,
   connectionLabel,
   describeRoleAccessStatus,
+  formatConnectionSaveError,
   initialRoleDraft,
   isConnectionFormLocked,
+  isFreshAuthRequiredError,
   isProbingRole,
   type ModelRole,
   modelProbeExplanation,
@@ -88,8 +91,11 @@ function ModelConnectionCredentials(props: {
   active?: boolean;
   data: Catalogue;
   form: ConnectionFormState;
+  fresh: boolean;
+  reauthKey: number;
   saveError?: string;
   disabled: boolean;
+  onFresh(fresh: boolean): void;
   onAdd(): void;
   onEdit(connection: ModelConnectionView): void;
   onCancel(): void;
@@ -162,97 +168,106 @@ function ModelConnectionCredentials(props: {
 
       <Show when={props.active !== false ? activeForm() : undefined}>
         {(form) => (
-          <form
-            class="model-credential-form grid grid-cols-[minmax(0,1fr)] gap-3 mt-3 rounded-md border border-line-subtle bg-[color-mix(in_srgb,var(--material-panel)_42%,transparent)] p-4"
-            onSubmit={props.onSubmit}
-          >
-            <div class="flex items-baseline justify-between gap-2">
-              <strong class="text-sm font-semibold text-ink">
-                {form().target
-                  ? t("settingsCore.modelsUpdateConnectionKeyTitle")
-                  : t("settingsCore.modelsAddConnection")}
-              </strong>
-              <Show when={form().target}>
-                {(entry) => (
-                  <small class="text-xs text-ink-muted">
-                    {t("settingsCore.modelsReplacingKeyNote", {
-                      connection: connectionLabel(entry()),
-                    })}
-                  </small>
-                )}
-              </Show>
-            </div>
-            <div class="grid grid-cols-[minmax(9rem,0.45fr)_minmax(0,1fr)] gap-3 max-[640px]:grid-cols-1">
-              <ModelField for="connection-provider" label={t("settingsCore.modelsProviderLabel")}>
-                <ChoiceSelect
-                  id="connection-provider"
-                  class="w-full"
-                  value={form().provider}
-                  disabled={locked() || Boolean(form().target)}
-                  options={props.data.providers.map((entry) => ({
-                    value: entry.provider,
-                    label: entry.label,
-                  }))}
-                  onChange={(value) => props.onPatch({ provider: modelProvider.parse(value) })}
-                />
-              </ModelField>
-              <ModelField for="connection-key" label={t("settingsCore.modelsApiKeyLabel")}>
-                <Input
-                  id="connection-key"
-                  class="w-full"
-                  type="password"
-                  autocomplete="new-password"
-                  spellcheck={false}
-                  value={form().apiKey}
-                  disabled={locked()}
-                  placeholder={
-                    form().target
-                      ? t("settingsCore.modelsReplacementKeyPlaceholder")
-                      : t("settingsCore.modelsApiKeyPlaceholder")
-                  }
-                  onValueChange={(apiKey) => props.onPatch({ apiKey })}
-                />
-              </ModelField>
-            </div>
-            <ModelField for="connection-endpoint" label={t("settingsCore.modelsEndpointLabel")}>
-              <Input
-                id="connection-endpoint"
-                class="w-full"
-                type="url"
-                value={form().endpoint}
-                disabled={locked()}
-                placeholder={t("settingsCore.modelsEndpointPlaceholder")}
-                onValueChange={(endpoint) => props.onPatch({ endpoint })}
-              />
-              <small class="text-xs text-ink-muted">{t("settingsCore.modelsEndpointHint")}</small>
-            </ModelField>
-            <Show when={props.saveError}>
-              <p role="alert" class="model-settings-error m-0 text-sm text-danger">
-                {props.saveError}
-              </p>
+          <div class="mt-3 grid gap-3 [&>.access-reauth]:rounded-md [&>.access-reauth]:border [&>.access-reauth]:border-line-subtle [&>.access-reauth]:bg-[color-mix(in_srgb,var(--material-panel)_42%,transparent)] [&>.access-reauth]:p-4">
+            <Show when={props.reauthKey} keyed>
+              {(_key) => (
+                <FreshAuthentication active={props.active !== false} onFresh={props.onFresh} />
+              )}
             </Show>
-            <footer class="model-settings-actions flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-line-subtle">
-              <button
-                type="button"
-                class="quiet-button"
-                disabled={props.form.kind === "saving"}
-                onClick={props.onCancel}
-              >
-                {t("common.cancel")}
-              </button>
-              <button
-                type="submit"
-                class="primary-button"
-                disabled={props.disabled || (!form().apiKey.trim() && !form().pendingSave)}
-              >
-                {form().kind === "saving"
-                  ? t("common.saving")
-                  : form().pendingSave
-                    ? t("settingsCore.modelsRetrySameSave")
-                    : t("settingsCore.modelsSaveConnection")}
-              </button>
-            </footer>
-          </form>
+            <form
+              class="model-credential-form grid grid-cols-[minmax(0,1fr)] gap-3 rounded-md border border-line-subtle bg-[color-mix(in_srgb,var(--material-panel)_42%,transparent)] p-4"
+              onSubmit={props.onSubmit}
+            >
+              <div class="flex items-baseline justify-between gap-2">
+                <strong class="text-sm font-semibold text-ink">
+                  {form().target
+                    ? t("settingsCore.modelsUpdateConnectionKeyTitle")
+                    : t("settingsCore.modelsAddConnection")}
+                </strong>
+                <Show when={form().target}>
+                  {(entry) => (
+                    <small class="text-xs text-ink-muted">
+                      {t("settingsCore.modelsReplacingKeyNote", {
+                        connection: connectionLabel(entry()),
+                      })}
+                    </small>
+                  )}
+                </Show>
+              </div>
+              <div class="grid grid-cols-[minmax(9rem,0.45fr)_minmax(0,1fr)] gap-3 max-[640px]:grid-cols-1">
+                <ModelField for="connection-provider" label={t("settingsCore.modelsProviderLabel")}>
+                  <ChoiceSelect
+                    id="connection-provider"
+                    class="w-full"
+                    value={form().provider}
+                    disabled={locked() || Boolean(form().target)}
+                    options={props.data.providers.map((entry) => ({
+                      value: entry.provider,
+                      label: entry.label,
+                    }))}
+                    onChange={(value) => props.onPatch({ provider: modelProvider.parse(value) })}
+                  />
+                </ModelField>
+                <ModelField for="connection-key" label={t("settingsCore.modelsApiKeyLabel")}>
+                  <Input
+                    id="connection-key"
+                    class="w-full"
+                    type="password"
+                    autocomplete="new-password"
+                    spellcheck={false}
+                    value={form().apiKey}
+                    disabled={locked()}
+                    placeholder={
+                      form().target
+                        ? t("settingsCore.modelsReplacementKeyPlaceholder")
+                        : t("settingsCore.modelsApiKeyPlaceholder")
+                    }
+                    onValueChange={(apiKey) => props.onPatch({ apiKey })}
+                  />
+                </ModelField>
+              </div>
+              <ModelField for="connection-endpoint" label={t("settingsCore.modelsEndpointLabel")}>
+                <Input
+                  id="connection-endpoint"
+                  class="w-full"
+                  type="url"
+                  value={form().endpoint}
+                  disabled={locked()}
+                  placeholder={t("settingsCore.modelsEndpointPlaceholder")}
+                  onValueChange={(endpoint) => props.onPatch({ endpoint })}
+                />
+                <small class="text-xs text-ink-muted">{t("settingsCore.modelsEndpointHint")}</small>
+              </ModelField>
+              <Show when={props.saveError}>
+                <p role="alert" class="model-settings-error m-0 text-sm text-danger">
+                  {props.saveError}
+                </p>
+              </Show>
+              <footer class="model-settings-actions flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-line-subtle">
+                <button
+                  type="button"
+                  class="quiet-button"
+                  disabled={props.form.kind === "saving"}
+                  onClick={props.onCancel}
+                >
+                  {t("common.cancel")}
+                </button>
+                <button
+                  type="submit"
+                  class="primary-button"
+                  disabled={
+                    props.disabled || !props.fresh || (!form().apiKey.trim() && !form().pendingSave)
+                  }
+                >
+                  {form().kind === "saving"
+                    ? t("common.saving")
+                    : form().pendingSave
+                      ? t("settingsCore.modelsRetrySameSave")
+                      : t("settingsCore.modelsSaveConnection")}
+                </button>
+              </footer>
+            </form>
+          </div>
         )}
       </Show>
     </SettingsCard>
@@ -279,6 +294,9 @@ export function ModelConnectionSettings(props: {
   const [form, setForm] = createSignal<ConnectionFormState>({ kind: "viewing", saved: false });
   const [probe, setProbe] = createSignal<ProbeActivity>({ kind: "idle" });
   const [actionError, setActionError] = createSignal("");
+  const [fresh, setFresh] = createSignal(true);
+  const [reauthKey, setReauthKey] = createSignal(1);
+  const [needsFreshAuth, setNeedsFreshAuth] = createSignal(false);
   const [resetDrafts, setResetDrafts] = createSignal(0);
   let disposed = false;
 
@@ -333,7 +351,17 @@ export function ModelConnectionSettings(props: {
 
   function beginEdit(target?: ModelConnectionView) {
     setForm(startEditingConnection(target));
+    setFresh(true);
+    setNeedsFreshAuth(false);
     setActionError("");
+  }
+
+  function handleFresh(nextFresh: boolean) {
+    setFresh(nextFresh);
+    if (nextFresh && needsFreshAuth()) {
+      setNeedsFreshAuth(false);
+      setActionError("");
+    }
   }
 
   async function saveConnection(event: SubmitEvent) {
@@ -349,6 +377,7 @@ export function ModelConnectionSettings(props: {
       apiKey: current.apiKey,
     };
     setActionError("");
+    setNeedsFreshAuth(false);
     updateForm({ ...current, kind: "saving", pendingSave: write });
     try {
       await serverCall(saveModelConnection({ data: [write] }));
@@ -360,11 +389,12 @@ export function ModelConnectionSettings(props: {
       if (disposed) return;
       const unlock = await shouldUnlockFailedSave(cause, write);
       if (disposed) return;
-      setActionError(
-        cause instanceof Error
-          ? plainErrorMessage(cause.message)
-          : t("settingsCore.modelsSaveConnectionFailed"),
-      );
+      if (isFreshAuthRequiredError(cause)) {
+        setFresh(false);
+        setNeedsFreshAuth(true);
+        setReauthKey((value) => value + 1);
+      }
+      setActionError(formatConnectionSaveError(cause));
       updateForm({ ...current, kind: "editing", pendingSave: unlock ? undefined : write });
     }
   }
@@ -474,12 +504,16 @@ export function ModelConnectionSettings(props: {
               active={props.active !== false}
               data={current().data}
               form={form()}
+              fresh={fresh()}
+              reauthKey={reauthKey()}
               saveError={form().kind !== "viewing" ? error() : ""}
               disabled={disabled()}
+              onFresh={handleFresh}
               onAdd={() => beginEdit()}
               onEdit={(entry) => beginEdit(entry)}
               onCancel={() => {
                 setActionError("");
+                setNeedsFreshAuth(false);
                 setForm({ kind: "viewing", saved: false });
               }}
               onPatch={patchEditingForm}
@@ -615,6 +649,8 @@ function ModelRoleSettingsCard(props: {
     }));
   }
 
+  const isAccessReady = () => !props.checking && active()?.check?.result?.status === "ready";
+
   const accessStatus = () =>
     describeRoleAccessStatus({
       checking: props.checking,
@@ -635,7 +671,9 @@ function ModelRoleSettingsCard(props: {
             ? t("settingsCore.modelsRoleCodingDescription")
             : t("settingsCore.modelsRolePlanningDescription")}
         </p>
-        <small class="text-xs text-ink-muted">{accessStatus()}</small>
+        <small class={`text-xs ${isAccessReady() ? "font-medium text-success" : "text-ink-muted"}`}>
+          {accessStatus()}
+        </small>
       </header>
       <form class="grid grid-cols-[minmax(0,1fr)] gap-3" onSubmit={(event) => void save(event)}>
         <div

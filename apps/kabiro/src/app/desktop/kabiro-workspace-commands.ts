@@ -313,6 +313,7 @@ export function createKabiroWorkspaceCommands(dependencies: KabiroWorkspaceComma
     agentCommandIds: agentState.agentCommandIds,
     acknowledgeCommand: agentState.acknowledgeCommand,
     setAgentOpen: windowState.setAgentOpen,
+    openTicketThread: spaceActions.openTicketThread,
     canDevelopProject,
     setSelectedEpicID: planning.setSelectedEpicID,
     closeWorkspaceTab: workspaceActions.closeWorkspaceTab,

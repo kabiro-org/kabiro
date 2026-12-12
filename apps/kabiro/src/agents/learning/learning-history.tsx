@@ -2,9 +2,101 @@ import { createSignal, For, Show } from "solid-js";
 import type { LearningView } from "#domain/learning";
 import { formatDateTime, formatNumber, formatPlural, t } from "../../app/i18n/client";
 import { SettingsDialog } from "../../app/ui/settings-dialog";
+import { targetKindLabel } from "./learning-proposals";
 
 type Application = LearningView["applications"][number];
 type Review = LearningView["reviews"][number];
+
+function reviewStateLabel(state: string): string {
+  switch (state) {
+    case "running":
+      return t("knowledge.learningReviewStateRunning");
+    case "completed":
+      return t("knowledge.learningReviewStateCompleted");
+    case "failed":
+      return t("knowledge.learningReviewStateFailed");
+    case "uncertain":
+      return t("knowledge.learningReviewStateUncertain");
+    default:
+      return state;
+  }
+}
+
+function activityLabel(activity: string): string {
+  switch (activity) {
+    case "research":
+      return t("knowledge.learningActivityResearch");
+    case "requirements":
+      return t("knowledge.learningActivityRequirements");
+    case "coding":
+      return t("knowledge.learningActivityCoding");
+    case "wiki":
+      return t("knowledge.learningActivityWiki");
+    case "setup":
+      return t("knowledge.learningActivitySetup");
+    case "input":
+      return t("knowledge.learningActivityInput");
+    case "project-message":
+      return t("knowledge.learningActivityProjectMessage");
+    case "project-answer":
+      return t("knowledge.learningActivityProjectAnswer");
+    case "change-start":
+      return t("knowledge.learningActivityChangeStart");
+    case "change-prompt":
+      return t("knowledge.learningActivityChangePrompt");
+    case "change-repair":
+      return t("knowledge.learningActivityChangeRepair");
+    case "change-review":
+      return t("knowledge.learningActivityChangeReview");
+    default:
+      return activity;
+  }
+}
+
+function outcomeLabel(outcome: string): string {
+  switch (outcome) {
+    case "completed":
+      return t("knowledge.learningOutcomeCompleted");
+    case "failed":
+      return t("knowledge.learningOutcomeFailed");
+    case "interrupted":
+      return t("knowledge.learningOutcomeInterrupted");
+    case "unknown":
+      return t("knowledge.learningUnknown");
+    default:
+      return outcome;
+  }
+}
+
+function fulfillmentLabel(fulfillment: string | undefined): string {
+  switch (fulfillment) {
+    case "supported":
+      return t("knowledge.learningSupported");
+    case "problem":
+      return t("knowledge.learningProblem");
+    case "unknown":
+      return t("knowledge.learningInsufficientEvidence");
+    default:
+      return t("knowledge.learningNotReviewed");
+  }
+}
+
+function evidenceKindLabel(kind: string): string {
+  switch (kind) {
+    case "task":
+      return t("knowledge.learningEvidenceKindTask");
+    case "outcome":
+      return t("knowledge.learningEvidenceKindOutcome");
+    case "artifact":
+      return t("knowledge.learningEvidenceKindArtifact");
+    case "feedback":
+      return t("knowledge.learningEvidenceKindFeedback");
+    case "configuration":
+      return t("knowledge.learningEvidenceKindConfiguration");
+    default:
+      return kind;
+  }
+}
 
 const WORK_NOTE_CLASS =
   "work-note m-0 max-w-[72ch] text-xs leading-[var(--leading-body)] text-ink-muted";
@@ -58,7 +150,7 @@ function AppliedImprovements(props: {
                           : application.targetScope === "project"
                             ? t("knowledge.learningScopeProject")
                             : t("knowledge.learningScopeExact"),
-                    kind: application.target.kind,
+                    kind: targetKindLabel(application.target.kind),
                     label: application.targetLabel ?? t("knowledge.learningResourceLabel"),
                     version: application.appliedVersion,
                     date: formatDateTime(application.createdAt),
@@ -72,7 +164,7 @@ function AppliedImprovements(props: {
                     problems: formatNumber(application.subsequent.problems),
                   })}
                 </p>
-                <div class="work-proposal-actions flex flex-wrap gap-3">
+                <div class="work-proposal-actions flex flex-wrap items-center gap-3">
                   <button
                     type="button"
                     class="quiet-button"
@@ -156,8 +248,8 @@ function AppliedImprovements(props: {
                       {(use) => (
                         <article class={WORK_EVIDENCE_CASE_CLASS}>
                           <h5>
-                            {use.source.activity} ·{" "}
-                            {use.verdict?.fulfillment ?? t("knowledge.learningNotReviewed")} ·{" "}
+                            {activityLabel(use.source.activity)} ·{" "}
+                            {fulfillmentLabel(use.verdict?.fulfillment)} ·{" "}
                             <code>{use.source.id}</code>
                           </h5>
                           <p>{use.verdict?.explanation ?? t("knowledge.learningNoVerdictYet")}</p>
@@ -170,7 +262,7 @@ function AppliedImprovements(props: {
                             {(source) => (
                               <section>
                                 <p class={WORK_NOTE_CLASS}>
-                                  {source.kind} · {source.id}
+                                  {evidenceKindLabel(source.kind)} · {source.id}
                                   {source.truncated ? ` · ${t("knowledge.learningExcerpt")}` : ""}
                                 </p>
                                 <pre>{source.body}</pre>
@@ -267,7 +359,8 @@ export function LearningEvidenceDetails(props: {
                       )}
                     </strong>
                     <small>
-                      {review.state} · {review.modelId} · {formatDateTime(review.createdAt)}
+                      {reviewStateLabel(review.state)} · {review.modelId} ·{" "}
+                      {formatDateTime(review.createdAt)}
                     </small>
                   </div>
                   <div class="settings-row-control">
@@ -300,14 +393,8 @@ export function LearningEvidenceDetails(props: {
                   {(result) => (
                     <div class="work-case-result my-3 [&_p]:mb-2 [&_p]:leading-[var(--leading-body)]">
                       <p>
-                        <strong>
-                          {result.fulfillment === "supported"
-                            ? t("knowledge.learningSupported")
-                            : result.fulfillment === "problem"
-                              ? t("knowledge.learningProblem")
-                              : t("knowledge.learningInsufficientEvidence")}
-                        </strong>{" "}
-                        · {result.explanation}
+                        <strong>{fulfillmentLabel(result.fulfillment)}</strong> ·{" "}
+                        {result.explanation}
                       </p>
                       <p class={WORK_NOTE_CLASS}>
                         {result.verification === "supported"
@@ -328,7 +415,7 @@ export function LearningEvidenceDetails(props: {
                       id={`work-case-${review().id}-${caseIndex()}`}
                     >
                       <h5>
-                        {item.activity} · {item.outcome}
+                        {activityLabel(item.activity)} · {outcomeLabel(item.outcome)}
                       </h5>
                       <code>{item.id}</code>
                       <For each={item.evidence}>
@@ -338,7 +425,7 @@ export function LearningEvidenceDetails(props: {
                             id={`work-evidence-${review().id}-${caseIndex()}-${evidenceIndex()}`}
                           >
                             <p class={WORK_NOTE_CLASS}>
-                              {evidence.kind} · {evidence.id}
+                              {evidenceKindLabel(evidence.kind)} · {evidence.id}
                               {evidence.truncated ? ` · ${t("knowledge.learningShortened")}` : ""}
                             </p>
                             <pre>{evidence.body}</pre>

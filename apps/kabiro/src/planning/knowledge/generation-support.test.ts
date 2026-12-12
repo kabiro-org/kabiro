@@ -2,8 +2,13 @@ import { expect, spyOn, test } from "bun:test";
 import { z } from "zod";
 import { documentationLanguage } from "#domain/knowledge";
 import { ModelExecutionBoundError } from "../../agents/models/execution-policy";
+import {
+  ensureI18nNamespaces,
+  loadLocaleDictionary,
+  setLocalePreference,
+} from "../../app/i18n/client";
 import { knowledgeGenerationSchema } from "./contracts";
-import { wikiElapsed, wikiGenerationProgress } from "./draft";
+import { localizeWikiGenerationFailure, wikiElapsed, wikiGenerationProgress } from "./draft";
 import { generateWiki } from "./generation-agent";
 import {
   describeStructuredFailure,
@@ -17,7 +22,7 @@ import {
   WikiTopicQualityError,
   wikiGenerationFailureMessage,
 } from "./generation-failure";
-import { createWikiMetrics } from "./generation-prompts";
+import { createWikiMetrics, wikiInstructions, wikiWriterTask } from "./generation-prompts";
 import {
   documentedReaderAreas,
   factTokens,
@@ -120,7 +125,7 @@ test("metrics, page tidying, wikiLinkIssues, documentedReaderAreas, and wordingO
   );
 });
 
-test("excerpts, snippets, language detection, and generation progress format cleanly", () => {
+test("excerpts, snippets, language detection, and generation progress format cleanly", async () => {
   const small = { path: "a.ts", content: "const a = 1;" };
   expect(sourceExcerpt(small, 100)).toBe(small);
   const long = {
@@ -210,11 +215,34 @@ test("excerpts, snippets, language detection, and generation progress format cle
       progress: { phase: "publishing", topicsTotal: 4, topicsDone: 4, currentTopic: null },
     }),
   ).toContain("guide 4 of 4");
+  const finishing = prog({
+    state: "running",
+    progress: { phase: "done", topicsTotal: 4, topicsDone: 4, currentTopic: null },
+  });
+  expect(finishing).toContain("Wrapping up the update.");
+  expect(finishing).not.toContain("takes a few minutes");
   expect([wikiElapsed(59_000), wikiElapsed(60_000), wikiElapsed(5 * 60_000 + 59_000)]).toEqual([
     "under a minute",
     "1 minute",
     "5 minutes",
   ]);
+  expect(wikiInstructions).toContain("plain engineering terminology");
+  expect(wikiWriterTask).toContain("practical developer documentation");
+  await loadLocaleDictionary("de");
+  await setLocalePreference("de");
+  await ensureI18nNamespaces("knowledge");
+  try {
+    expect(
+      localizeWikiGenerationFailure(
+        "The Wiki provider rate limit was reached. Saved pages are retained. Retry the update when capacity is available.",
+      ),
+    ).toContain("Anfragelimit");
+    expect(localizeWikiGenerationFailure("Custom unmapped failure")).toBe(
+      "Custom unmapped failure",
+    );
+  } finally {
+    await setLocalePreference("en");
+  }
   expect(
     knowledgeGenerationSchema.parse({ id, state: "running", progress: null }).progress,
   ).toBeUndefined();

@@ -74,7 +74,7 @@ function PermittedModelPicker(props: {
           <Input
             type="text"
             class="h-7.5 w-full rounded-sm border border-line-subtle bg-card px-2.5 text-xs text-ink placeholder:text-ink-faint focus:border-line-accent focus:outline-none"
-            placeholder="Filter models…"
+            placeholder={t("settingsCore.modelsFilterPlaceholder")}
             value={query()}
             onValueChange={setQuery}
           />

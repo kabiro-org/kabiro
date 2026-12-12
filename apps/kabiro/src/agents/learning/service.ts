@@ -257,7 +257,7 @@ async function createProposalTicket(
     );
   const ticketId: string = crypto.randomUUID();
   const editNote = content.edit
-    ? `\n\nExact Settings edit request. Review it in the owning settings; this is not a repository implementation task.\nTarget ${JSON.stringify(content.edit.target)}\n\nBefore\n${content.edit.before}\n\nAfter\n${content.edit.after}`
+    ? `\n\n### Settings edit\nReview and apply in the owning settings (not a repository code change).\nTarget: \`${JSON.stringify(content.edit.target)}\`\n\n#### Before\n${content.edit.before}\n\n#### After\n${content.edit.after}`
     : "";
   const canonical = canonicalRequirementContent({
     summary: content.change,
@@ -271,7 +271,7 @@ async function createProposalTicket(
     id: ticketId,
     projectId: proposal.projectId,
     title: content.title,
-    description: `AI work-review proposal. No implementation or Delivery is approved.\n\n${content.change}\n\nExpected effect\n${content.expectedEffect}\n\nValidation\n${content.validation}${editNote}`,
+    description: `${content.change}\n\n### Expected effect\n${content.expectedEffect}\n\n### Validation\n${content.validation}${editNote}`,
     state: "ready",
     createdBy: userId,
     authoring: {

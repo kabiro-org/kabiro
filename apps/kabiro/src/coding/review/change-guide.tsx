@@ -89,6 +89,8 @@ export function ChangeGuide(props: {
         d.verificationSummary ||
         d.reviewState ||
         d.verificationState ||
+        d.actionRunUrl ||
+        d.pullRequestUrl ||
         (d.reviewFindings?.length ?? 0) > 0 ||
         (d.reviewCriteria?.length ?? 0) > 0,
     );
@@ -165,15 +167,10 @@ export function ChangeGuide(props: {
               </Show>
             </CollapsibleTrigger>
             <div class="change-guide-row-end inline-flex items-center gap-2 flex-none">
-              <Show
-                when={
-                  delivery().verificationState === "failed" &&
-                  forgejoSsoURL(delivery().actionRunUrl)
-                }
-              >
+              <Show when={forgejoSsoURL(delivery().actionRunUrl)}>
                 {(url) => (
                   <a
-                    class="change-guide-pr-link flex-none inline-flex items-center gap-1 px-1.5 py-0.5 rounded-xs text-ink-muted font-mono text-xs font-medium leading-[1.2] no-underline whitespace-nowrap hover:bg-accent hover:text-river-deep"
+                    class="change-guide-ci-link flex-none inline-flex items-center gap-1 px-1.5 py-0.5 rounded-xs text-ink-muted font-mono text-xs font-medium leading-[1.2] no-underline whitespace-nowrap hover:bg-accent hover:text-river-deep"
                     href={url()}
                     target="_blank"
                     rel="noopener noreferrer"
@@ -181,6 +178,27 @@ export function ChangeGuide(props: {
                     data-tip-speed="quick"
                   >
                     <span>{t("workspace.guideViewCiLogs")}</span>
+                    <span aria-hidden="true">↗</span>
+                  </a>
+                )}
+              </Show>
+              <Show when={forgejoSsoURL(delivery().pullRequestUrl)}>
+                {(url) => (
+                  <a
+                    class="change-guide-pr-link flex-none inline-flex items-center gap-1 px-1.5 py-0.5 rounded-xs text-ink-muted font-mono text-xs font-medium leading-[1.2] no-underline whitespace-nowrap hover:bg-accent hover:text-river-deep"
+                    href={url()}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    data-tip={t("workspace.guideOpenPullRequestTip")}
+                    data-tip-speed="quick"
+                  >
+                    <span>
+                      {delivery().pullRequestNumber
+                        ? t("workspace.guidePullRequestNumber", {
+                            number: delivery().pullRequestNumber,
+                          })
+                        : t("workspace.guidePullRequest")}
+                    </span>
                     <span aria-hidden="true">↗</span>
                   </a>
                 )}

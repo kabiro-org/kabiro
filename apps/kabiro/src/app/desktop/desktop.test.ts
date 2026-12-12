@@ -1825,4 +1825,96 @@ describe("desktop localStorage persistence", () => {
       completedReceipts: [],
     });
   });
+
+  test("proposal draft markdown, createdTicketId resolution, and calm preview cold-boot helpers", async () => {
+    const assistantURL = new URL("./assistant-thread.tsx", import.meta.url).pathname;
+    const previewURL = new URL(
+      "../../coding/runtime/runtime-workspace-preview.tsx",
+      import.meta.url,
+    ).pathname;
+    const authoringURL = new URL(
+      "../../../../../packages/db/src/ticket-authoring.ts",
+      import.meta.url,
+    ).pathname;
+    const child = Bun.spawn(
+      [
+        process.execPath,
+        "--conditions=browser",
+        "--no-env-file",
+        "-e",
+        `
+        import { mock } from "bun:test";
+        const solidWeb = await import("@solidjs/web");
+        mock.module("@solidjs/web/jsx-dev-runtime", () => ({ ...solidWeb, jsxDEV: () => null, Fragment: () => null }));
+        const assistant = await import(${JSON.stringify(assistantURL)});
+        const preview = await import(${JSON.stringify(previewURL)});
+        const authoring = await import(${JSON.stringify(authoringURL)});
+        const markdown = assistant.buildProposalDraftMarkdown("Add CSV export", {
+          summary: "Add CSV export",
+          acceptanceCriteria: ["Downloads UTF-8 CSV", "Includes header row"],
+          nonGoals: ["PDF export"],
+        });
+        const parsed = authoring.parseInitialRequirementMarkdown(markdown);
+        const createdFromPayload = assistant.resolveProposalCreatedTicketID(
+          { id: "entry-1", payload: { ticketId: "ticket-99" } },
+          [],
+        );
+        const createdFromBoard = assistant.resolveProposalCreatedTicketID(
+          { id: "entry-2", payload: {} },
+          [{ id: "entry-2" }],
+        );
+        const notCreated = assistant.resolveProposalCreatedTicketID(
+          { id: "entry-3", payload: {} },
+          [{ id: "other" }],
+        );
+        const coldBootResults = [
+          preview.shouldKeepCalmColdBootLoading({ hasLoadedOnce: false, retryable: true, autoFrameRetries: 0 }),
+          preview.shouldKeepCalmColdBootLoading({ hasLoadedOnce: false, retryable: true, autoFrameRetries: 2 }),
+          preview.shouldKeepCalmColdBootLoading({ hasLoadedOnce: false, retryable: true, autoFrameRetries: 3 }),
+          preview.shouldKeepCalmColdBootLoading({ hasLoadedOnce: true, retryable: true, autoFrameRetries: 0 }),
+          preview.shouldKeepCalmColdBootLoading({ hasLoadedOnce: false, retryable: false, autoFrameRetries: 0 }),
+          preview.shouldKeepCalmColdBootLoading({
+            hasLoadedOnce: false,
+            retryable: true,
+            autoFrameRetries: 0,
+            process: { state: "failed", exitCode: 1 },
+          }),
+        ];
+        process.stdout.write(JSON.stringify({
+          markdown,
+          parsedRequirement: parsed?.requirement,
+          createdFromPayload,
+          createdFromBoard,
+          notCreated,
+          coldBootResults,
+        }));
+        `,
+      ],
+      { stdout: "pipe", stderr: "pipe" },
+    );
+    const [stdout, stderr, code] = await Promise.all([
+      new Response(child.stdout).text(),
+      new Response(child.stderr).text(),
+      child.exited,
+    ]);
+    expect({ code, stderr }).toEqual({ code: 0, stderr: "" });
+    const result = JSON.parse(stdout) as {
+      markdown: string;
+      parsedRequirement: { summary: string; acceptanceCriteria: string[]; nonGoals: string[] };
+      createdFromPayload: string;
+      createdFromBoard: string;
+      notCreated: string | undefined;
+      coldBootResults: boolean[];
+    };
+    expect(result.markdown).not.toContain("Add CSV export\n\nAdd CSV export");
+    expect(result.parsedRequirement).toEqual({
+      summary: "Add CSV export",
+      acceptanceCriteria: ["Downloads UTF-8 CSV", "Includes header row"],
+      nonGoals: ["PDF export"],
+    });
+    expect(result.createdFromPayload).toBe("ticket-99");
+    expect(result.createdFromBoard).toBe("entry-2");
+    expect(result.notCreated).toBeUndefined();
+    expect(result.coldBootResults).toEqual([true, true, false, false, false, false]);
+  });
 });

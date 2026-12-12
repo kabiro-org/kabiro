@@ -365,7 +365,7 @@ export function KnowledgeTree(props: {
                 aria-label={document.path}
                 onClick={() => props.onOpenDocument(document.path)}
               >
-                <Icon name="ticket" />
+                <Icon name="code" />
                 <span>
                   {document.title}
                   <Show when={props.search}>

@@ -5,6 +5,7 @@ import type { AgentTodoItem } from "../../agents/agent/contracts";
 import { type TranslationKey, t } from "../../app/i18n/client";
 import type { TechnicalDesignRevision } from "../../coding/change/contracts";
 import { plainFailureMessage } from "../../shared/command-error";
+import { forgejoSsoURL } from "../../shared/source-review";
 import type { TicketWorkspaceProps } from "./ticket-workspace-types";
 
 const PENDING_VERIFICATION_STATES = new Set(["pending", "runner-starting"]);
@@ -417,10 +418,19 @@ export type BuildStatusView = {
 };
 
 export type TicketRecoveryAction = {
-  kind: "retry-promotion" | "resume-checks" | "retry-review";
+  kind:
+    | "retry-promotion"
+    | "resume-checks"
+    | "retry-review"
+    | "coding-failed"
+    | "checks-failed"
+    | "changes-requested";
   message: string;
-  actionLabel: string;
-  run: () => void;
+  actionLabel?: string | undefined;
+  run?: (() => void) | undefined;
+  href?: string | undefined;
+  secondaryLabel?: string | undefined;
+  secondaryRun?: (() => void) | undefined;
 };
 
 const BUILD_PHASES: ReadonlyArray<{ id: BuildPhaseId; labelKey: TranslationKey }> = [
@@ -558,6 +568,144 @@ export function resolveBuildStatus(options: {
   };
 }
 
+function resolvePromotionRecovery(
+  workspace: TicketWorkspaceProps,
+  change: NonNullable<TicketWorkspaceProps["change"]>,
+  delivery: TicketWorkspaceProps["delivery"],
+): TicketRecoveryAction | undefined {
+  if (
+    !workspace.canDevelop ||
+    !workspace.onRetryPromotion ||
+    change.state !== "delivering" ||
+    delivery?.mergeState !== "succeeded" ||
+    delivery.promotionState !== "failed" ||
+    !delivery.promotionId
+  )
+    return undefined;
+  return {
+    kind: "retry-promotion",
+    message: delivery.promotionFailure
+      ? plainFailureMessage(delivery.promotionFailure)
+      : t("tickets.checksMainPreviewNeedsAttention"),
+    actionLabel: t("tickets.actionRetryMainPreview"),
+    run: () => workspace.onRetryPromotion?.(change.id),
+  };
+}
+
+function resolveChecksResumeRecovery(
+  workspace: TicketWorkspaceProps,
+  change: NonNullable<TicketWorkspaceProps["change"]>,
+  delivery: TicketWorkspaceProps["delivery"],
+): TicketRecoveryAction | undefined {
+  if (!workspace.canDevelop || !workspace.onResumeChecks) return undefined;
+  if (!delivery?.checksStopId && !delivery?.checksRetryAttemptId) return undefined;
+  return {
+    kind: "resume-checks",
+    message: delivery.checksStopId
+      ? t("tickets.checksDetailPaused")
+      : delivery.verificationPreparationFailure
+        ? plainFailureMessage(delivery.verificationPreparationFailure)
+        : t("tickets.checksEnvFailed"),
+    actionLabel: delivery.checksStopId
+      ? t("tickets.actionResumeChecks")
+      : t("tickets.actionRetryChecks"),
+    run: () => workspace.onResumeChecks?.(change.id),
+  };
+}
+
+function resolveReviewRetryRecovery(
+  workspace: TicketWorkspaceProps,
+  change: NonNullable<TicketWorkspaceProps["change"]>,
+  delivery: TicketWorkspaceProps["delivery"],
+  canDeliver: boolean,
+): TicketRecoveryAction | undefined {
+  const canRetryReview =
+    change.state === "active" ||
+    ((change.state === "starting" || change.state === "failed") &&
+      (change.runtimeState === "stopped" || change.runtimeState === "failed"));
+  if (
+    canDeliver ||
+    !workspace.onRetryReview ||
+    !canRetryReview ||
+    !RETRY_REVIEW_STATES.has(delivery?.reviewState ?? "")
+  )
+    return undefined;
+  return {
+    kind: "retry-review",
+    message:
+      delivery?.reviewState === "incomplete"
+        ? t("tickets.checksAutoReviewIncomplete")
+        : t("tickets.checksAutoReviewInterrupted"),
+    actionLabel: t("tickets.actionRetryReview"),
+    run: () => workspace.onRetryReview?.(change.id),
+  };
+}
+
+function resolveStalledChangeRecovery(
+  workspace: TicketWorkspaceProps,
+  change: NonNullable<TicketWorkspaceProps["change"]>,
+  delivery: TicketWorkspaceProps["delivery"],
+  canDeliver: boolean,
+): TicketRecoveryAction | undefined {
+  if (TERMINAL_CHANGE_STATES.has(change.state) || isActiveTurnState(delivery?.correctionState)) {
+    return undefined;
+  }
+  const ideAction =
+    workspace.canDevelop && workspace.onOpenIDE
+      ? { actionLabel: t("tickets.actionOpenIDE"), run: () => workspace.onOpenIDE() }
+      : {};
+  const codingStopped =
+    change.buildTurnState === "stopped" || change.implementationState === "stopped";
+  const codingFailed =
+    codingStopped ||
+    change.state === "failed" ||
+    change.buildTurnState === "failed" ||
+    change.buildTurnState === "uncertain" ||
+    change.implementationState === "failed";
+  if (codingFailed) {
+    return {
+      kind: "coding-failed",
+      message: change.failure
+        ? plainFailureMessage(change.failure)
+        : codingStopped
+          ? t("tickets.recoveryBuildStopped")
+          : t("tickets.recoveryBuildFailed"),
+      ...ideAction,
+    };
+  }
+  if (delivery?.verificationState === "failed") {
+    const ciLogsUrl = forgejoSsoURL(delivery.actionRunUrl);
+    return {
+      kind: "checks-failed",
+      message: delivery.verificationSummary
+        ? plainFailureMessage(delivery.verificationSummary)
+        : t("tickets.recoveryChecksFailed"),
+      ...(ciLogsUrl
+        ? {
+            actionLabel: t("tickets.checksViewCiLogs"),
+            href: ciLogsUrl,
+            ...(workspace.canDevelop && workspace.onOpenIDE
+              ? {
+                  secondaryLabel: t("tickets.actionOpenIDE"),
+                  secondaryRun: () => workspace.onOpenIDE(),
+                }
+              : {}),
+          }
+        : ideAction),
+    };
+  }
+  if (!canDeliver && delivery?.reviewState === "changes-requested") {
+    return {
+      kind: "changes-requested",
+      message: delivery.reviewSummary
+        ? plainFailureMessage(delivery.reviewSummary)
+        : t("tickets.recoveryReviewChangesRequested"),
+      ...ideAction,
+    };
+  }
+  return undefined;
+}
+
 export function resolveTicketRecoveryAction(options: {
   workspace: TicketWorkspaceProps;
   implementationBusy: boolean;
@@ -565,67 +713,16 @@ export function resolveTicketRecoveryAction(options: {
 }): TicketRecoveryAction | undefined {
   const { workspace, implementationBusy, canDeliver } = options;
   const change = workspace.change;
-  const delivery = workspace.delivery;
   if (workspace.current.ticket.trashedAt || !change) return undefined;
-
-  if (
-    workspace.canDevelop &&
-    workspace.onRetryPromotion &&
-    change.state === "delivering" &&
-    delivery?.mergeState === "succeeded" &&
-    delivery.promotionState === "failed" &&
-    delivery.promotionId
-  ) {
-    return {
-      kind: "retry-promotion",
-      message: delivery.promotionFailure
-        ? plainFailureMessage(delivery.promotionFailure)
-        : t("tickets.checksMainPreviewNeedsAttention"),
-      actionLabel: t("tickets.actionRetryMainPreview"),
-      run: () => workspace.onRetryPromotion?.(change.id),
-    };
-  }
-  if (
-    workspace.canDevelop &&
-    workspace.onResumeChecks &&
-    !implementationBusy &&
-    (delivery?.checksStopId || delivery?.checksRetryAttemptId)
-  ) {
-    return {
-      kind: "resume-checks",
-      message: delivery.checksStopId
-        ? t("tickets.checksDetailPaused")
-        : delivery.verificationPreparationFailure
-          ? plainFailureMessage(delivery.verificationPreparationFailure)
-          : t("tickets.checksEnvFailed"),
-      actionLabel: delivery.checksStopId
-        ? t("tickets.actionResumeChecks")
-        : t("tickets.actionRetryChecks"),
-      run: () => workspace.onResumeChecks?.(change.id),
-    };
-  }
-  const canRetryReview =
-    change.state === "active" ||
-    ((change.state === "starting" || change.state === "failed") &&
-      (change.runtimeState === "stopped" || change.runtimeState === "failed"));
-  if (
-    !canDeliver &&
-    !implementationBusy &&
-    workspace.onRetryReview &&
-    canRetryReview &&
-    RETRY_REVIEW_STATES.has(delivery?.reviewState ?? "")
-  ) {
-    return {
-      kind: "retry-review",
-      message:
-        delivery?.reviewState === "incomplete"
-          ? t("tickets.checksAutoReviewIncomplete")
-          : t("tickets.checksAutoReviewInterrupted"),
-      actionLabel: t("tickets.actionRetryReview"),
-      run: () => workspace.onRetryReview?.(change.id),
-    };
-  }
-  return undefined;
+  const delivery = workspace.delivery;
+  const promotion = resolvePromotionRecovery(workspace, change, delivery);
+  if (promotion) return promotion;
+  if (implementationBusy) return undefined;
+  return (
+    resolveChecksResumeRecovery(workspace, change, delivery) ??
+    resolveReviewRetryRecovery(workspace, change, delivery, canDeliver) ??
+    resolveStalledChangeRecovery(workspace, change, delivery, canDeliver)
+  );
 }
 
 type CheckDetailsInput = TicketWorkspaceProps["delivery"];

@@ -31,6 +31,7 @@ How to report findings and proposals:
 - Findings are real, observed problems with a specific fixable root cause (missing or wrong Skill guidance, stale Wiki doc, weak or missing eval/test check, unclear Input instructions, or a Kabiro defect) — never praise.
 - Batch repeated causes into one crisp proposal. Prefer fixing or simplifying existing guidance over adding new rules. Propose nothing when work went well or evidence is thin.
 - Every proposal must name one concrete change, its expected benefit, and a practical validation check. Never propose weakening security, approvals, or protected Verification gates.
+- Keep explanations, findings, and proposals brief, plain, and directly actionable, written in the primary language of the project and evidence (keeping code, identifiers, and commands verbatim).
 - When a case includes editable targets, you may attach one small exact before/after edit copying the target's exact id, revisionId, version, and field, with a unique before passage from the provided text. Otherwise set edit to null.
 - Return cases as an object keyed by every supplied case alias (c0, c1, ...) exactly once. Cite only outer evidence aliases (e0, e1, ...) from that case; use evidenceIds: [] when evidence is missing.
 Rubric: ${learningRubric}.`;

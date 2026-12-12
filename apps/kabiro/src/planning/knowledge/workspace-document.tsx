@@ -153,6 +153,7 @@ export function WorkspaceDocument(props: {
   repositoryURL: string;
   draft?: KnowledgeDraft | undefined;
   dirty: boolean;
+  validationHint?: string | undefined;
   saveState: "idle" | "saving" | "saved" | "failed";
   saveError: string;
   leading: JSX.Element;
@@ -231,7 +232,7 @@ export function WorkspaceDocument(props: {
           class="knowledge-title-row workspace-heading-title flex min-w-0 items-start gap-2 max-[761px]:data-[long=true]:basis-full [&>svg]:mt-0.5 [&>svg]:size-6! [&>svg]:flex-none"
           data-long={(props.openDocument?.title ?? draftTitle()).length > 20 ? "true" : undefined}
         >
-          <Show when={!props.openDocument && props.selectedPage} fallback={<Icon name="ticket" />}>
+          <Show when={!props.openDocument && props.selectedPage} fallback={<Icon name="code" />}>
             {(page) => (
               <PageOrganization
                 page={page()}
@@ -384,9 +385,22 @@ export function WorkspaceDocument(props: {
         </WorkspaceActionBar>
         <Show when={!props.openDocument}>
           <div class="workspace-heading-meta knowledge-heading-meta mt-1 flex flex-wrap items-center gap-x-2 gap-y-1.5">
-            <SaveFeedback
-              state={resolveSaveFeedbackState(props.saveState, props.saveError, props.dirty)}
-            />
+            <Show
+              when={!props.validationHint}
+              fallback={
+                <span
+                  class="knowledge-validation-hint text-sm leading-[1.35] text-ink-muted"
+                  role="status"
+                  aria-live="polite"
+                >
+                  {props.validationHint}
+                </span>
+              }
+            >
+              <SaveFeedback
+                state={resolveSaveFeedbackState(props.saveState, props.saveError, props.dirty)}
+              />
+            </Show>
           </div>
         </Show>
       </header>

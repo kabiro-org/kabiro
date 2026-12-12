@@ -171,14 +171,22 @@ function buildRevisionAction(ctx: HeaderActionContext): TicketHeaderAction | und
   if (ctx.ticket.trashedAt || !revision) return undefined;
   const verb = revision.sending ? "Requesting revision…" : "Request revision";
   const noun = revision.count === 1 ? "Thread" : "Threads";
+  const defaultTitle =
+    revision.count === 1
+      ? t("tickets.actionTipRequestRevisionOne", { count: revision.count })
+      : t("tickets.actionTipRequestRevisionOther", { count: revision.count });
+  const title = revision.disabledReason
+    ? revision.disabledReason
+    : revision.disabled && !revision.sending
+      ? t("tickets.actionTipRevisionBusy")
+      : ctx.props.pending
+        ? t("tickets.actionReasonFinishing")
+        : defaultTitle;
   return {
     id: "revision",
     label: `${verb} · ${revision.count} ${noun}`,
     disabled: ctx.props.pending || revision.disabled,
-    title:
-      revision.count === 1
-        ? t("tickets.actionTipRequestRevisionOne", { count: revision.count })
-        : t("tickets.actionTipRequestRevisionOther", { count: revision.count }),
+    title,
     run: revision.request,
   };
 }
