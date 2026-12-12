@@ -215,9 +215,7 @@ describe("Agents Studio security hardening", () => {
                     };
                   }
                   return {
-                    orderBy: () => ({
-                      limit: async () => [],
-                    }),
+                    limit: async () => [{ environments: {} }],
                   };
                 },
               }),

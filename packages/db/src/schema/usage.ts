@@ -1,20 +1,27 @@
 import { sql } from "drizzle-orm";
 import {
-  bigint,
   check,
   foreignKey,
   index,
   jsonb,
   type PgTableExtraConfigValue,
-  primaryKey,
   text,
   timestamp,
   uuid,
 } from "drizzle-orm/pg-core";
-import type { ExecutionPolicy, UsageCounters, UsagePurpose, UsageRate } from "#domain/usage";
+import type { UsageCounters, UsagePurpose, UsageRate } from "#domain/usage";
 import { authUser } from "./auth";
 import { kabiroSchema } from "./namespaces";
 import { project } from "./projects";
+
+export type UsageOperationEntryRecord = {
+  source: "step" | "title" | "compaction" | "unobserved";
+  outcome: "completed" | "failed" | "interrupted" | "unknown";
+  counters: UsageCounters;
+  nanoUsd: string | null;
+  knownNanoUsd: string;
+  occurredAt: string;
+};
 
 export const usageOperation = kabiroSchema.table(
   "usage_operation",
@@ -29,6 +36,10 @@ export const usageOperation = kabiroSchema.table(
     rate: jsonb("rate").$type<UsageRate>(),
     replayCursors: jsonb("replay_cursors")
       .$type<Record<string, { sequence: number; startSequence: number }>>()
+      .default({})
+      .notNull(),
+    entries: jsonb("entries")
+      .$type<Record<string, UsageOperationEntryRecord>>()
       .default({})
       .notNull(),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
@@ -62,58 +73,6 @@ export const usageOperation = kabiroSchema.table(
     check(
       "usage_operation_purpose_check",
       sql`${table.purpose} = ANY (ARRAY['coding'::text, 'research'::text, 'requirements'::text, 'wiki'::text, 'setup'::text, 'probe'::text, 'learning'::text])`,
-    ),
-  ],
-);
-
-export const executionPolicy = kabiroSchema.table(
-  "execution_policy",
-  {
-    scope: text("scope").primaryKey().notNull(),
-    version: bigint("version", { mode: "number" }).notNull(),
-    policy: jsonb("policy").$type<ExecutionPolicy>().notNull(),
-    timezone: text("timezone"),
-    updatedBy: uuid("updated_by").notNull(),
-    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
-  },
-  (table): PgTableExtraConfigValue[] => [
-    foreignKey({
-      columns: [table.updatedBy],
-      foreignColumns: [authUser.id],
-      name: "execution_policy_updated_by_fkey",
-    }),
-  ],
-);
-
-export const usageEntry = kabiroSchema.table(
-  "usage_entry",
-  {
-    operationId: text("operation_id").notNull(),
-    eventId: text("event_id").notNull(),
-    source: text("source").$type<"step" | "title" | "compaction" | "unobserved">().notNull(),
-    outcome: text("outcome").$type<"completed" | "failed" | "interrupted" | "unknown">().notNull(),
-    counters: jsonb("counters").$type<UsageCounters>().notNull(),
-    nanoUsd: bigint("nano_usd", { mode: "bigint" }),
-    knownNanoUsd: bigint("known_nano_usd", { mode: "bigint" }).notNull(),
-    occurredAt: timestamp("occurred_at", { withTimezone: true }).notNull(),
-  },
-  (table): PgTableExtraConfigValue[] => [
-    index("usage_entry_time_idx").using("btree", table.occurredAt.asc().nullsLast()),
-    foreignKey({
-      columns: [table.operationId],
-      foreignColumns: [usageOperation.id],
-      name: "usage_entry_operation_id_fkey",
-    }).onDelete("cascade"),
-    primaryKey({ columns: [table.operationId, table.eventId], name: "usage_entry_pkey" }),
-    check("usage_entry_known_nano_usd_check", sql`${table.knownNanoUsd} >= 0`),
-    check("usage_entry_nano_usd_check", sql`${table.nanoUsd} >= 0`),
-    check(
-      "usage_entry_outcome_check",
-      sql`${table.outcome} = ANY (ARRAY['completed'::text, 'failed'::text, 'interrupted'::text, 'unknown'::text])`,
-    ),
-    check(
-      "usage_entry_source_check",
-      sql`${table.source} = ANY (ARRAY['step'::text, 'title'::text, 'compaction'::text, 'unobserved'::text])`,
     ),
   ],
 );

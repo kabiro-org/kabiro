@@ -1,8 +1,8 @@
 import { createSign } from "node:crypto";
 import type { ServerWebSocket } from "bun";
-import { and, desc, eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import type { createDatabase, DatabaseTransaction } from "#db/client";
-import { projectAgent, projectEnvironment } from "#db/schema";
+import { project, projectAgent } from "#db/schema";
 import { normalizeProjectAgentCapabilities } from "#domain/project-agents";
 import { projectAccessIn } from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";
@@ -159,23 +159,18 @@ async function readProjectEnvMap(
 ): Promise<Record<string, string>> {
   const env: Record<string, string> = {};
   if (!deps.environmentSecrets?.configured) return env;
-  const rows = await deps.database.db
-    .select({
-      secretKey: projectEnvironment.secretKey,
-      environment: projectEnvironment.environment,
-    })
-    .from(projectEnvironment)
-    .where(eq(projectEnvironment.projectId, projectID))
-    .orderBy(desc(projectEnvironment.updatedAt))
-    .limit(4);
-
-  const ordered = [
-    ...rows.filter((r) => r.environment === "development"),
-    ...rows.filter((r) => r.environment !== "development"),
-  ];
-  for (const row of ordered) {
-    if (!row.secretKey) continue;
-    const stored = await deps.environmentSecrets.read(row.secretKey).catch(() => undefined);
+  const [row] = await deps.database.db
+    .select({ environments: project.environments })
+    .from(project)
+    .where(eq(project.id, projectID))
+    .limit(1);
+  const environments = row?.environments ?? {};
+  const ordered = [environments.development, environments["main-preview"]].filter(
+    (entry): entry is NonNullable<typeof entry> => Boolean(entry?.secretKey),
+  );
+  for (const entry of ordered) {
+    if (!entry.secretKey) continue;
+    const stored = await deps.environmentSecrets.read(entry.secretKey).catch(() => undefined);
     for (const variable of stored?.bundle.variables ?? []) {
       if (variable.name && typeof variable.value === "string" && !(variable.name in env)) {
         env[variable.name] = variable.value;

@@ -15,12 +15,13 @@ import {
   agentTurn,
   change,
   developmentWorkspace,
-  modelConnectionVersion,
+  modelSettings,
   project as projectModel,
   runtimeAttempt,
   substrateProvision,
   ticket as ticketModel,
 } from "#db/schema";
+import type { ModelProvider } from "#domain/models";
 import {
   runtimeBuildBrowserToken,
   runtimeIdentity,
@@ -167,17 +168,18 @@ async function agentConfiguration(
     ? await database.db
         .select({
           modelID: query<string | null>`${agentTurn.authority}->>'modelId'`,
-          provider: modelConnectionVersion.provider,
+          provider: query<ModelProvider | null>`${modelSettings.settings}->>'provider'`,
           reasoningEffort: query<
             "medium" | "high" | "xhigh" | "max" | null
           >`${agentTurn.authority}->>'codingReasoning'`,
         })
         .from(agentTurn)
         .leftJoin(
-          modelConnectionVersion,
+          modelSettings,
           and(
-            query`${modelConnectionVersion.connectionId}::text=${agentTurn.authority}->'modelConnection'->>'connectionID'`,
-            query`${modelConnectionVersion.version}::text=${agentTurn.authority}->'modelConnection'->>'version'`,
+            eq(modelSettings.scopeType, "connection"),
+            query`${modelSettings.connectionId}::text=${agentTurn.authority}->'modelConnection'->>'connectionID'`,
+            query`${modelSettings.connectionVersion}::text=${agentTurn.authority}->'modelConnection'->>'version'`,
           ),
         )
         .where(eq(agentTurn.changeId, changeID))

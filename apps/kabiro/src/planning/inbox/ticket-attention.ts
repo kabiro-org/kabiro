@@ -13,7 +13,6 @@ import {
   reviewMessage,
   ticket,
   ticketConversation,
-  ticketFollower,
 } from "#db/schema";
 import type { AttentionMember } from "#domain/ticket";
 import { projectAuthorityIn } from "../../platform/access/authority";
@@ -73,12 +72,7 @@ export async function responsibleMembersIn(
   return new Map(rows.map((row) => [`${row.projectId}:${row.id}`, row]));
 }
 
-export async function ticketsIn(
-  transaction: DatabaseTransaction,
-  userID: string,
-  projects: string[],
-): Promise<InboxTicket[]> {
-  const db = drizzleTransaction(transaction);
+export function ticketFollowingExpression(db: InboxTransactionDB, userID: string) {
   const participated = or(
     eq(ticket.createdBy, userID),
     eq(ticket.responsibleUserId, userID),
@@ -110,6 +104,15 @@ export async function ticketsIn(
         .where(and(eq(change.ticketId, ticket.id), eq(reviewMessage.authorId, userID))),
     ),
   );
+  return sql<boolean>`coalesce((${ticket.followerOverrides}->>${userID}::text)::boolean, ${participated}, false)`;
+}
+
+export async function ticketsIn(
+  transaction: DatabaseTransaction,
+  userID: string,
+  projects: string[],
+): Promise<InboxTicket[]> {
+  const db = drizzleTransaction(transaction);
   return db
     .select({
       id: ticket.id,
@@ -117,13 +120,9 @@ export async function ticketsIn(
       title: ticket.title,
       state: ticket.state,
       responsibleId: ticket.responsibleUserId,
-      following: sql<boolean>`coalesce(${ticketFollower.following}, ${participated}, false)`,
+      following: ticketFollowingExpression(db, userID),
     })
     .from(ticket)
-    .leftJoin(
-      ticketFollower,
-      and(eq(ticketFollower.ticketId, ticket.id), eq(ticketFollower.userId, userID)),
-    )
     .where(
       and(
         inArray(ticket.projectId, projects),
@@ -188,19 +187,11 @@ async function setTicketFollowIn(
   following: boolean,
 ) {
   await db
-    .insert(ticketFollower)
-    .values({
-      ticketId: ticketID,
-      userId: userID,
-      following,
+    .update(ticket)
+    .set({
+      followerOverrides: sql`jsonb_set(${ticket.followerOverrides}, ARRAY[${userID}::text], to_jsonb(${following}::boolean), true)`,
     })
-    .onConflictDoUpdate({
-      target: [ticketFollower.ticketId, ticketFollower.userId],
-      set: {
-        following,
-        updatedAt: sql`now()`,
-      },
-    });
+    .where(eq(ticket.id, ticketID));
 }
 
 export async function updateResponsibilityIn(

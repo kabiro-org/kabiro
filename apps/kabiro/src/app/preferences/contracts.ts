@@ -7,7 +7,7 @@ export const uiPreferenceSchema = z.object({
 
 export type UIPreference = z.infer<typeof uiPreferenceSchema>;
 
-export const orchestratorReceiptSchema = z
+const orchestratorReceiptSchema = z
   .object({
     id: z.string().trim().min(1).max(200),
     ticketId: z.uuid().nullable().optional(),

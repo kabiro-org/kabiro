@@ -244,7 +244,6 @@ export async function wireServerServices({
       sshKeys: runtime.userSSHKeys,
       sshGateway: runtime.workspaceSSHGateway,
       bootstrap: bootstrapService,
-      desktopState: platform.desktopStateController,
       setup: setupService,
       skills: platform.skillService,
       mcp: createMCPService(platform.mcpConnections),

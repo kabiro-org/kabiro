@@ -39,17 +39,7 @@ test("personal backgrounds save every catalog choice and reject unknown keys in 
       createdBy: userID,
     });
     for (const key of desktopBackgroundKeys) {
-      await database.db
-        .insert(schema.userDesktopState)
-        .values({
-          userId: userID,
-          projectId: projectID,
-          desktopBackgroundKey: key,
-        })
-        .onConflictDoUpdate({
-          target: [schema.userDesktopState.userId, schema.userDesktopState.projectId],
-          set: { desktopBackgroundKey: key, updatedAt: new Date() },
-        });
+      await preferences.set(userID, key);
       expect(await preferences.get(userID)).toEqual({ desktopBackgroundKey: key });
     }
     for (const invalid of ["custom-theme", "https://example.invalid/artwork.jpg"]) {
@@ -64,12 +54,12 @@ test("personal backgrounds save every catalog choice and reject unknown keys in 
       });
       await expect(
         Promise.resolve().then(
-          () => database.client`UPDATE kabiro.user_desktop_state
-            SET desktop_background_key=${invalid} WHERE user_id=${userID} AND project_id=${projectID}`,
+          () => database.client`UPDATE kabiro.account_access
+            SET desktop_background_key=${invalid} WHERE user_id=${userID}`,
         ),
       ).rejects.toMatchObject({
         code: "23514",
-        constraint_name: "user_desktop_state_desktop_background_key_check",
+        constraint_name: "account_access_desktop_background_key_check",
       });
     }
   } finally {
@@ -225,9 +215,14 @@ for (const kind of ["staging", "publication", "verification"] as const)
         const manifest = {
           variables: [{ name: "PRIVATE_VALUE", runtime: true, verification: false }],
         };
-        await tx`INSERT INTO kabiro.project_environment
-          (project_id,environment,version,manifest,secret_key)
-          VALUES(${projectID},${environment},7,${tx.json(manifest)},${secretKey})`;
+        await tx`UPDATE kabiro.project
+          SET environments = jsonb_set(
+            environments,
+            ARRAY[${environment}::text],
+            ${tx.json({ version: 7, manifest, secretKey, updatedBy: actorID, updatedAt: new Date().toISOString() })}::jsonb,
+            true
+          )
+          WHERE id=${projectID}`;
         if (kind === "staging") {
           await tx`UPDATE kabiro.project
             SET staging_preview=${tx.json({ state: "pending", revision, runtimeAttemptId: null })}
@@ -444,20 +439,31 @@ test("a fresh coordination pool retains native JSON objects in its first typed t
       await db
         .insert(schema.authUser)
         .values({ id, name: "Coordination", email: `${id}@test.invalid` });
-      await db.insert(schema.executionPolicy).values({
-        scope: "kabiro",
-        version: 1,
-        policy,
-        timezone: "UTC",
-        updatedBy: id,
-      });
+      await db
+        .insert(schema.installationSetting)
+        .values({
+          key: "execution_policy",
+          state: "ready",
+          payload: { version: 1, policy, timezone: "UTC", updatedBy: id },
+          updatedBy: id,
+        })
+        .onConflictDoUpdate({
+          target: schema.installationSetting.key,
+          set: {
+            state: "ready",
+            payload: { version: 1, policy, timezone: "UTC", updatedBy: id },
+            updatedBy: id,
+          },
+        });
       const [native] = await transaction<{ kind: string; policy: unknown }[]>`
-        SELECT jsonb_typeof(policy) AS kind,policy FROM kabiro.execution_policy`;
+        SELECT jsonb_typeof(payload->'policy') AS kind, payload->'policy' AS policy
+        FROM kabiro.installation_setting WHERE key = 'execution_policy'`;
       expect(native).toEqual({ kind: "object", policy });
       const [typed] = await db
-        .select({ policy: schema.executionPolicy.policy })
-        .from(schema.executionPolicy);
-      expect(typed?.policy).toEqual(policy);
+        .select({ payload: schema.installationSetting.payload })
+        .from(schema.installationSetting)
+        .where(eq(schema.installationSetting.key, "execution_policy"));
+      expect(typed?.payload["policy"]).toEqual(policy);
     });
   } finally {
     await connection.end({ timeout: 2 });

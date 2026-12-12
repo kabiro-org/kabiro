@@ -179,7 +179,7 @@ test("only active Project managers can change a shared background and unrelated 
     expect(shared).toBe("keelmen-by-moonlight");
     expect(other).toBe("seaport-at-sunrise");
     expect(
-      await database.client`SELECT * FROM kabiro.user_desktop_state WHERE desktop_background_key IS NOT NULL`,
+      await database.client`SELECT user_id, desktop_background_key FROM kabiro.account_access WHERE desktop_background_key IS NOT NULL`,
     ).toHaveLength(0);
   });
 });
@@ -198,12 +198,12 @@ test("new Projects receive catalogue backgrounds without changing identities or 
     ] as const)
       await database.client`INSERT INTO kabiro.project(id,slug,name,repository_url,default_branch,actor_template_path,created_by)
         VALUES(${id},${`existing-${id}`},'Existing Project','https://example.invalid/existing.git','main','.kabiro/actor-template.json',${user})`;
-    await database.client`INSERT INTO kabiro.user_desktop_state(user_id,project_id,desktop_background_key) VALUES(${creator},${projectId},'the-harvesters')`;
+    await database.client`UPDATE kabiro.account_access SET desktop_background_key='the-harvesters' WHERE user_id=${creator}`;
     const before = await database.client<
       { project: { id: string; created_by: string } }[]
     >`SELECT to_jsonb(project) AS project FROM kabiro.project project ORDER BY id`;
     const preferences =
-      await database.client`SELECT * FROM kabiro.user_desktop_state WHERE desktop_background_key IS NOT NULL`;
+      await database.client`SELECT user_id, desktop_background_key FROM kabiro.account_access WHERE desktop_background_key IS NOT NULL ORDER BY user_id`;
     const backgrounds: string[] = [];
     for (const id of [projectId, otherProjectId]) {
       const [row] = await database.client<
@@ -224,7 +224,7 @@ test("new Projects receive catalogue backgrounds without changing identities or 
       await database.client`SELECT to_jsonb(project) AS project FROM kabiro.project project ORDER BY id`,
     ).toEqual(before);
     expect(
-      await database.client`SELECT * FROM kabiro.user_desktop_state WHERE desktop_background_key IS NOT NULL`,
+      await database.client`SELECT user_id, desktop_background_key FROM kabiro.account_access WHERE desktop_background_key IS NOT NULL ORDER BY user_id`,
     ).toEqual(preferences);
   }, 1);
 });

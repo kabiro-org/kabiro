@@ -2,7 +2,7 @@ import { createHmac, timingSafeEqual } from "node:crypto";
 import { and, asc, desc, eq, sql as expression, isNull, lt } from "drizzle-orm";
 import type { z } from "zod";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
-import { modelConnectionVersion, modelSettings, usageOperation } from "#db/schema";
+import { modelSettings, usageOperation } from "#db/schema";
 import {
   type CodingReasoning,
   type ModelConnectionReference,
@@ -112,18 +112,19 @@ async function readCurrentConnectionVersion(
 ) {
   const query = drizzleTransaction(sql)
     .select({
-      version: modelConnectionVersion.version,
-      provider: modelConnectionVersion.provider,
-      endpoint: modelConnectionVersion.endpoint,
-      secretKey: modelConnectionVersion.secretKey,
-      createdBy: modelConnectionVersion.createdBy,
+      version: modelSettings.connectionVersion,
+      provider: expression<ModelProvider>`${modelSettings.settings}->>'provider'`,
+      endpoint: expression<string>`${modelSettings.settings}->>'endpoint'`,
+      secretKey: expression<string>`${modelSettings.settings}->>'secretKey'`,
+      createdBy: modelSettings.updatedBy,
     })
-    .from(modelConnectionVersion)
-    .where(eq(modelConnectionVersion.connectionId, id))
-    .orderBy(desc(modelConnectionVersion.version))
+    .from(modelSettings)
+    .where(and(eq(modelSettings.scopeType, "connection"), eq(modelSettings.connectionId, id)))
+    .orderBy(desc(modelSettings.connectionVersion))
     .limit(1);
   const [row] = lock ? await query.for(lock) : await query;
-  return row;
+  if (!row || row.version === null) return undefined;
+  return { ...row, version: row.version };
 }
 
 function toConnectionView(
@@ -193,18 +194,20 @@ async function saveModelConnection(params: {
   await database.client.begin(async (sql) => {
     const db = drizzleTransaction(sql);
     await assertConnectionWritable(sql, userID, input, "update");
+    const nextVersion = input.version + 1;
     const [inserted] = await db
-      .insert(modelConnectionVersion)
+      .insert(modelSettings)
       .values({
+        scopeType: "connection",
+        scopeKey: `${input.connectionID}:${nextVersion}`,
         connectionId: input.connectionID,
-        version: input.version + 1,
-        provider: input.provider,
-        endpoint,
-        secretKey,
-        createdBy: userID,
+        connectionVersion: nextVersion,
+        version: nextVersion,
+        settings: { provider: input.provider, endpoint, secretKey },
+        updatedBy: userID,
       })
       .onConflictDoNothing()
-      .returning({ version: modelConnectionVersion.version });
+      .returning({ version: modelSettings.connectionVersion });
     if (!inserted) throw connectionConflict();
   });
   return getView(input.connectionID, userID);
@@ -409,19 +412,21 @@ export function createModelConnections(
   async function resolve(connectionID: string, version: number): Promise<ResolvedModelConnection> {
     const [row] = await database.db
       .select({
-        version: modelConnectionVersion.version,
-        provider: modelConnectionVersion.provider,
-        endpoint: modelConnectionVersion.endpoint,
-        secretKey: modelConnectionVersion.secretKey,
+        version: modelSettings.connectionVersion,
+        provider: expression<ModelProvider>`${modelSettings.settings}->>'provider'`,
+        endpoint: expression<string>`${modelSettings.settings}->>'endpoint'`,
+        secretKey: expression<string>`${modelSettings.settings}->>'secretKey'`,
       })
-      .from(modelConnectionVersion)
+      .from(modelSettings)
       .where(
         and(
-          eq(modelConnectionVersion.connectionId, connectionID),
-          eq(modelConnectionVersion.version, version),
+          eq(modelSettings.scopeType, "connection"),
+          eq(modelSettings.connectionId, connectionID),
+          eq(modelSettings.connectionVersion, version),
         ),
       );
-    if (!row) throw new CommandError("unavailable", "The admitted model connection is unavailable");
+    if (!row || row.version === null || !row.provider || !row.endpoint || !row.secretKey)
+      throw new CommandError("unavailable", "The admitted model connection is unavailable");
     validateModelEndpoint({ provider: row.provider, endpoint: row.endpoint }, endpointOrigins);
     const stored = await secrets.read(row.secretKey);
     if (
@@ -498,10 +503,26 @@ export function createModelConnections(
       return database.client.begin(async (sql) => {
         await requireSystemManagerIn(sql, userID);
         const rows = await drizzleTransaction(sql)
-          .selectDistinctOn([modelConnectionVersion.connectionId])
-          .from(modelConnectionVersion)
-          .orderBy(asc(modelConnectionVersion.connectionId), desc(modelConnectionVersion.version));
-        return rows.map((row) => toConnectionView(row.connectionId, row));
+          .selectDistinctOn([modelSettings.connectionId], {
+            connectionId: modelSettings.connectionId,
+            version: modelSettings.connectionVersion,
+            provider: expression<ModelProvider>`${modelSettings.settings}->>'provider'`,
+            endpoint: expression<string | null>`${modelSettings.settings}->>'endpoint'`,
+          })
+          .from(modelSettings)
+          .where(eq(modelSettings.scopeType, "connection"))
+          .orderBy(asc(modelSettings.connectionId), desc(modelSettings.connectionVersion));
+        return rows.flatMap((row) =>
+          row.connectionId && row.version !== null
+            ? [
+                toConnectionView(row.connectionId, {
+                  version: row.version,
+                  provider: row.provider,
+                  endpoint: row.endpoint,
+                }),
+              ]
+            : [],
+        );
       });
     },
     save: (userID: string, value: ModelConnectionWrite) =>

@@ -119,20 +119,26 @@ test("end-to-end Orchestrator UX: single composer, decoupled threads, DB state p
   );
   await expect(page.locator(".agent-panel textarea:visible")).toHaveCount(1);
 
-  // 5. DB persistence across full reload (kabiro.user_desktop_state)
-  const db = database;
+  // 5. Browser localStorage persistence across full reload (kabiro:desktop-state:<userId>:<projectId>)
   await expect
-    .poll(async () => {
-      const [row] = await db.client<
-        { chat_open: boolean; active_thread_ticket_id: string | null }[]
-      >`
-        SELECT chat_open, active_thread_ticket_id
-        FROM kabiro.user_desktop_state
-        WHERE user_id = ${userID} AND project_id = ${projectID}
-      `;
-      return row ?? null;
-    })
-    .toEqual({ chat_open: true, active_thread_ticket_id: questionTicketID });
+    .poll(() =>
+      page.evaluate(
+        ([uid, pid]) => {
+          const raw = localStorage.getItem(`kabiro:desktop-state:${uid}:${pid}`);
+          if (!raw) return null;
+          const parsed = JSON.parse(raw) as {
+            chatOpen?: boolean;
+            activeThreadTicketId?: string | null;
+          };
+          return {
+            chatOpen: parsed.chatOpen ?? null,
+            activeThreadTicketId: parsed.activeThreadTicketId ?? null,
+          };
+        },
+        [userID, projectID] as const,
+      ),
+    )
+    .toEqual({ chatOpen: true, activeThreadTicketId: questionTicketID });
 
   await page.reload();
   await expect(page.locator(".stage-pane-chat")).toBeVisible();

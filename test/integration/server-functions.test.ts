@@ -102,8 +102,8 @@ test("production Server Functions use real sessions, durable exact saves and no 
     expect(oldDeployment.status).toBe(404);
     expect(oldDeployment.headers.get("x-server-function-unknown")).toBe("true");
     const [saved] = await database.client<Array<{ version: number; amount: number }>>`
-      SELECT version::int AS version,(policy->>'codingUSD')::int AS amount
-      FROM kabiro.execution_policy WHERE scope='kabiro'`;
+      SELECT (payload->>'version')::int AS version,(payload->'policy'->>'codingUSD')::int AS amount
+      FROM kabiro.installation_setting WHERE key='execution_policy'`;
     expect(saved).toEqual({ version: 1, amount: 7 });
     expect(
       (
@@ -138,7 +138,7 @@ test("production Server Functions use real sessions, durable exact saves and no 
     await browserExpect(usage.getByRole("alert")).toContainText("Sign in again");
     expect(
       (
-        await database.client`SELECT version::int AS version FROM kabiro.execution_policy WHERE scope='kabiro'`
+        await database.client`SELECT (payload->>'version')::int AS version FROM kabiro.installation_setting WHERE key='execution_policy'`
       )[0]?.["version"],
     ).toBe(1);
     await database.client`UPDATE auth.session SET authenticated_at=now()`;
@@ -146,8 +146,8 @@ test("production Server Functions use real sessions, durable exact saves and no 
     await owned.start();
     expect(await decodeResponse(await repeat())).toMatchObject({ ok: false, status: 409 });
     const [afterRestart] = await database.client<Array<{ version: number; amount: number }>>`
-      SELECT version::int AS version,(policy->>'codingUSD')::int AS amount
-      FROM kabiro.execution_policy WHERE scope='kabiro'`;
+      SELECT (payload->>'version')::int AS version,(payload->'policy'->>'codingUSD')::int AS amount
+      FROM kabiro.installation_setting WHERE key='execution_policy'`;
     expect(afterRestart).toEqual({ version: 1, amount: 7 });
     expect(errors).toEqual([]);
     expect(assets.some((path) => path.includes("/document-engine-"))).toBe(false);

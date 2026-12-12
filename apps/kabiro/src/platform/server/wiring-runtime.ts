@@ -20,7 +20,6 @@ import { createOpenBaoModelSecrets } from "../../agents/models/secrets";
 import { projectResearchTools } from "../../agents/orchestrator/research-service";
 import { createSkillController, createSkillService } from "../../agents/skills/controller";
 import { createUIPreferenceController } from "../../app/preferences/controller";
-import { createDesktopStateController } from "../../app/preferences/desktop-state";
 import { createEnvironmentController } from "../../coding/environments/controller";
 import { createOpenBaoEnvironmentSecrets } from "../../coding/environments/openbao";
 import { createRuntimeEnvironmentEndpoint } from "../../coding/environments/runtime";
@@ -125,7 +124,6 @@ export async function wirePlatform({
     : undefined;
 
   const uiPreferenceController = createUIPreferenceController(database);
-  const desktopStateController = createDesktopStateController(database, accessController);
   const modelSettingsController = createModelSettingsController(database);
   const modelConnections = createModelConnections(
     database,
@@ -173,7 +171,6 @@ export async function wirePlatform({
     forgeClient,
     forgeAccess,
     uiPreferenceController,
-    desktopStateController,
     modelSettingsController,
     modelConnections,
     modelService,

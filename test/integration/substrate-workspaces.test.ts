@@ -35,6 +35,7 @@ import type { RuntimeAttemptView } from "../../apps/kabiro/src/coding/runtime/ty
 import { createPersonalCoding } from "../../apps/kabiro/src/coding/workspace/personal-coding";
 import { createWorkspaceSourceController } from "../../apps/kabiro/src/coding/workspace/source-controller";
 import { computeAllocationIn } from "../../apps/kabiro/src/platform/usage/api";
+import { createUsagePolicy } from "../../apps/kabiro/src/platform/usage/policy";
 import { envForgejoClient } from "../fixtures/forge";
 import {
   nativeProjectBootstrap,
@@ -247,7 +248,7 @@ test("Workspace bootstrap carries installation registry CA without changing Proj
     await writeFile(registryCAFile, registryCA);
     await withEnv({ KABIRO_REGISTRY_CA_FILE: registryCAFile }, async () => {
       const envBefore = await f.database
-        .client`SELECT * FROM kabiro.project_environment WHERE project_id=${f.projectID}`;
+        .client`SELECT environments FROM kabiro.project WHERE id=${f.projectID}`;
       await writeFile(registryCAFile, `${registryCA}-----BEGIN PRIVATE KEY-----\nowned-invalid`);
       await expect(f.controller().start(f.projectID, f.userID)).rejects.toThrow(
         "public certificates only",
@@ -263,8 +264,7 @@ test("Workspace bootstrap carries installation registry CA without changing Proj
         `${kabiroCA.trimEnd()}\n${registryCA}`,
       );
       expect(
-        await f.database
-          .client`SELECT * FROM kabiro.project_environment WHERE project_id=${f.projectID}`,
+        await f.database.client`SELECT environments FROM kabiro.project WHERE id=${f.projectID}`,
       ).toEqual(envBefore);
     });
   } finally {
@@ -375,11 +375,21 @@ test(
         await sql`INSERT INTO auth."user"(id,name,email) VALUES(${other},'Dev',${`${other}@kabiro.local`})`;
         await sql`INSERT INTO kabiro.project(id,name,slug,repository_url,default_branch,actor_template_path,created_by) VALUES(${otherProjectID},'Second',${`second-${otherProjectID}`},${`file://${repo}`},'main','.kabiro/actor-template.json',${other})`;
         await sql`INSERT INTO kabiro.project_membership(project_id,user_id,role,updated_by) VALUES(${otherProjectID},${other},'developer',${other})`;
-        await sql`INSERT INTO kabiro.execution_policy(scope,version,policy,updated_by) VALUES('kabiro',1,${JSON.stringify({ ...defaultExecutionPolicy(), cpuMilli: 2999, memoryMiB: 5632 })}::jsonb,${f.userID}) ON CONFLICT(scope) DO UPDATE SET policy=EXCLUDED.policy`;
+        await sql`UPDATE kabiro.account_access SET administrator_since=COALESCE(administrator_since,now()) WHERE user_id=${f.userID}`;
+        const usagePolicy = createUsagePolicy(f.database);
+        await usagePolicy.set(f.userID, null, {
+          commandID: uid(),
+          version: 0,
+          policy: { ...defaultExecutionPolicy(), cpuMilli: 2999, memoryMiB: 5632 },
+        });
         await expect(controller().start(otherProjectID, other)).rejects.toMatchObject({
           code: "conflict",
         });
-        await sql`UPDATE kabiro.execution_policy SET policy=${JSON.stringify({ ...defaultExecutionPolicy(), cpuMilli: 3000, memoryMiB: 5632 })}::jsonb WHERE scope='kabiro'`;
+        await usagePolicy.set(f.userID, null, {
+          commandID: uid(),
+          version: 1,
+          policy: { ...defaultExecutionPolicy(), cpuMilli: 3000, memoryMiB: 5632 },
+        });
         extraAttemptID = (await controller().start(otherProjectID, other))?.id;
         expect(extraAttemptID).toBeDefined();
         expect(await computeAllocationIn(sql, null)).toEqual({

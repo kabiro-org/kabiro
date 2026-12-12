@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { and, desc, eq, sql as query } from "drizzle-orm";
 import { z } from "zod";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
-import { projectEnvironment, runtimeAttempt, substrateProvision } from "#db/schema";
+import { project, runtimeAttempt, substrateProvision } from "#db/schema";
 import { runtimeConnectorTokens, runtimeProjectEntryToken } from "#domain/runtime";
 import type { SystemContract } from "#domain/system-contract";
 import {
@@ -777,15 +777,11 @@ export async function readProjectEnvironmentIn(
   environmentName: "development" | "main-preview",
 ) {
   const [row] = await drizzleTransaction(sql)
-    .select({ version: projectEnvironment.version, secretKey: projectEnvironment.secretKey })
-    .from(projectEnvironment)
-    .where(
-      and(
-        eq(projectEnvironment.projectId, projectID),
-        eq(projectEnvironment.environment, environmentName),
-      ),
-    );
-  return row ? { version: Number(row.version), secretKey: row.secretKey ?? null } : undefined;
+    .select({ environments: project.environments })
+    .from(project)
+    .where(eq(project.id, projectID));
+  const env = row?.environments?.[environmentName];
+  return env ? { version: Number(env.version), secretKey: env.secretKey ?? null } : undefined;
 }
 
 export function renderBoundSubstrateTemplate(options: {

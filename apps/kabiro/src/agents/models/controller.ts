@@ -1,7 +1,8 @@
 import { and, sql as drizzleSQL, eq } from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
 import type { z } from "zod";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
-import { modelConnectionVersion, modelSettings } from "#db/schema";
+import { modelSettings } from "#db/schema";
 import {
   approvedModelCatalogue,
   codingReasoningInput,
@@ -160,19 +161,21 @@ export function createModelSettingsController(
     client: DatabaseTransaction | typeof database.client = database.client,
   ): Promise<ModelSettingsView> {
     const db = client === database.client ? database.db : drizzleTransaction(client);
+    const connectionSettings = alias(modelSettings, "connection_settings");
     const connections = await db
       .select({
         role: modelSettings.scopeKey,
-        provider: modelConnectionVersion.provider,
+        provider: drizzleSQL<string>`${connectionSettings.settings}->>'provider'`,
         modelId: drizzleSQL<string>`${modelSettings.settings}->>'modelId'`,
-        endpoint: modelConnectionVersion.endpoint,
+        endpoint: drizzleSQL<string>`${connectionSettings.settings}->>'endpoint'`,
       })
       .from(modelSettings)
       .innerJoin(
-        modelConnectionVersion,
+        connectionSettings,
         and(
-          eq(modelConnectionVersion.connectionId, modelSettings.connectionId),
-          eq(modelConnectionVersion.version, modelSettings.connectionVersion),
+          eq(connectionSettings.scopeType, "connection"),
+          eq(connectionSettings.connectionId, modelSettings.connectionId),
+          eq(connectionSettings.connectionVersion, modelSettings.connectionVersion),
         ),
       )
       .where(eq(modelSettings.scopeType, "role_connection"));

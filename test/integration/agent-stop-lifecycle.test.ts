@@ -58,7 +58,7 @@ describe("Agent Stop lifecycle", () => {
         const [usage] = await owned.database.client<
           { counters: unknown; nano_usd: string | null }[]
         >`
-          SELECT counters,nano_usd::text FROM kabiro.usage_entry WHERE operation_id=${opID}`;
+          SELECT e.value->'counters' AS counters,e.value->>'nanoUsd' AS nano_usd FROM kabiro.usage_operation op, jsonb_each(op.entries) e WHERE op.id=${opID}`;
         expect(op).toEqual({ outcome: "interrupted", settled: true });
         expect(usage).toEqual({ counters: unknownCounters(), nano_usd: null });
       } finally {

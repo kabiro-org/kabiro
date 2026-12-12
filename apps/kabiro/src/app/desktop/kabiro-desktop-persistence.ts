@@ -2,14 +2,19 @@ import type { Setter, SourceAccessor } from "solid-js";
 import { createEffect, createSignal, onCleanup, untrack } from "solid-js";
 import type { StudioFocus } from "#domain/conversation";
 import { retryPersonalWorkspaceStart } from "../../coding/workspace/ide-handshake";
-import { getDesktopState, saveDesktopState } from "../../platform/server-functions/desktop";
 import { serverCall } from "../../platform/server-functions/result";
 import { startPersonalWorkspace } from "../../platform/server-functions/runtime";
-import type { PersistedReceipt } from "../preferences/contracts";
+import {
+  type DesktopState,
+  desktopStateSchema,
+  type PersistedReceipt,
+} from "../preferences/contracts";
 import { createChangeEffect } from "../realtime/reads";
 import type { ChatTarget } from "./desktop-space-state";
 import type { createDesktopLifecycleGuard, createKabiroWindowState } from "./kabiro-window-state";
 import type { createDesktopReads } from "./reads";
+
+export type { DesktopState, PersistedReceipt } from "../preferences/contracts";
 
 const personalWorkspaceListeners = new Set<(projectID: string, workspaceID: string) => void>();
 const inFlightPersonalStarts = new Map<
@@ -180,6 +185,7 @@ export function appendCompletedReceipt(
 }
 
 export interface KabiroDesktopPersistenceDependencies {
+  userID: string;
   selectedProjectID: SourceAccessor<string | undefined>;
   chatTarget: SourceAccessor<ChatTarget>;
   setChatTarget: Setter<ChatTarget>;
@@ -188,6 +194,54 @@ export interface KabiroDesktopPersistenceDependencies {
   windowState: ReturnType<typeof createKabiroWindowState>;
   reads: ReturnType<typeof createDesktopReads>;
   lifecycle: ReturnType<typeof createDesktopLifecycleGuard>;
+}
+
+const defaultDesktopState: DesktopState = {
+  chatOpen: false,
+  activeThreadTicketId: null,
+  completedReceipts: [],
+};
+
+export function desktopStateStorageKey(userID: string, projectID: string): string {
+  return `kabiro:desktop-state:${userID}:${projectID}`;
+}
+
+export function readStoredDesktopState(userID: string, projectID: string): DesktopState {
+  try {
+    const storage = globalThis.localStorage;
+    if (!storage) return defaultDesktopState;
+    const raw = storage.getItem(desktopStateStorageKey(userID, projectID));
+    if (!raw) return defaultDesktopState;
+    const parsed = desktopStateSchema.safeParse(JSON.parse(raw));
+    return parsed.success ? parsed.data : defaultDesktopState;
+  } catch {
+    return defaultDesktopState;
+  }
+}
+
+export function writeStoredDesktopState(
+  userID: string,
+  projectID: string,
+  state: DesktopState,
+): void {
+  try {
+    const storage = globalThis.localStorage;
+    if (!storage) return;
+    const payload: DesktopState = {
+      chatOpen: state.chatOpen,
+      activeThreadTicketId: state.activeThreadTicketId,
+      completedReceipts: state.completedReceipts.slice(0, 12).map((entry) => ({
+        id: entry.id,
+        ticketId: entry.ticketId ?? null,
+        ref: entry.ref ?? null,
+        label: entry.label,
+        completedAt: entry.completedAt,
+      })),
+    };
+    storage.setItem(desktopStateStorageKey(userID, projectID), JSON.stringify(payload));
+  } catch {
+    // Ignore storage quota, private-mode, or SSR errors.
+  }
 }
 
 function persistedTicketID(target: ChatTarget): string | null {
@@ -217,10 +271,11 @@ function applyHydratedDesktopChatState(options: {
 }
 
 /**
- * Persists and hydrates per-project Desktop & Orchestrator state in PostgreSQL.
+ * Persists and hydrates per-project Desktop & Orchestrator state in browser localStorage.
  */
 export function bindKabiroDesktopPersistence(dependencies: KabiroDesktopPersistenceDependencies) {
   const {
+    userID,
     selectedProjectID,
     chatTarget,
     setChatTarget,
@@ -232,21 +287,11 @@ export function bindKabiroDesktopPersistence(dependencies: KabiroDesktopPersiste
   } = dependencies;
 
   const [hydratedDesktopProjectID, setHydratedDesktopProjectID] = createSignal<string>();
-  let desktopHydrationGeneration = 0;
   let lastSavedDesktopSignature = "";
-  let desktopSaveTimer: ReturnType<typeof setTimeout> | undefined;
-
-  onCleanup(() => {
-    if (desktopSaveTimer) clearTimeout(desktopSaveTimer);
-  });
 
   createEffect(
     () => selectedProjectID(),
     (projectID) => {
-      if (desktopSaveTimer) {
-        clearTimeout(desktopSaveTimer);
-        desktopSaveTimer = undefined;
-      }
       setHydratedDesktopProjectID(undefined);
       lastSavedDesktopSignature = "";
       if (!projectID) {
@@ -254,47 +299,23 @@ export function bindKabiroDesktopPersistence(dependencies: KabiroDesktopPersiste
         setChatTarget({ kind: "orchestrator" });
         return;
       }
-      const generation = ++desktopHydrationGeneration;
-      const initialChatDock = untrack(windowState.chatDock);
-      const initialTarget = untrack(chatTarget);
-      void serverCall(getDesktopState({ data: [projectID] }))
-        .then((saved) => {
-          if (
-            lifecycle.disposed ||
-            generation !== desktopHydrationGeneration ||
-            untrack(selectedProjectID) !== projectID
-          )
-            return;
-          setCompletedReceipts(saved.completedReceipts);
-          const userAlreadyInteracted =
-            untrack(windowState.chatDock) !== initialChatDock ||
-            untrack(chatTarget) !== initialTarget;
-          if (!userAlreadyInteracted) {
-            applyHydratedDesktopChatState({
-              projectID,
-              saved,
-              setChatTarget,
-              windowState,
-              reads,
-            });
-          }
-          lastSavedDesktopSignature = JSON.stringify({
-            projectID,
-            chatOpen: saved.chatOpen,
-            activeThreadTicketId: saved.activeThreadTicketId,
-            completedReceipts: saved.completedReceipts,
-          });
-          setHydratedDesktopProjectID(projectID);
-        })
-        .catch(() => {
-          if (
-            !lifecycle.disposed &&
-            generation === desktopHydrationGeneration &&
-            untrack(selectedProjectID) === projectID
-          ) {
-            setHydratedDesktopProjectID(projectID);
-          }
-        });
+      if (lifecycle.disposed) return;
+      const saved = readStoredDesktopState(userID, projectID);
+      setCompletedReceipts(saved.completedReceipts);
+      applyHydratedDesktopChatState({
+        projectID,
+        saved,
+        setChatTarget,
+        windowState,
+        reads,
+      });
+      lastSavedDesktopSignature = JSON.stringify({
+        projectID,
+        chatOpen: saved.chatOpen,
+        activeThreadTicketId: saved.activeThreadTicketId,
+        completedReceipts: saved.completedReceipts,
+      });
+      setHydratedDesktopProjectID(projectID);
     },
   );
 
@@ -307,21 +328,16 @@ export function bindKabiroDesktopPersistence(dependencies: KabiroDesktopPersiste
       receipts: completedReceipts(),
     }),
     ({ projectID, hydrated, chatOpen: nextChatOpen, activeThreadTicketId, receipts }) => {
-      if (!projectID || hydrated !== projectID) return;
-      const payload = {
+      if (lifecycle.disposed || !projectID || hydrated !== projectID) return;
+      const payload: DesktopState = {
         chatOpen: nextChatOpen,
         activeThreadTicketId,
         completedReceipts: receipts,
       };
       const signature = JSON.stringify({ projectID, ...payload });
       if (signature === lastSavedDesktopSignature) return;
-      if (desktopSaveTimer) clearTimeout(desktopSaveTimer);
-      desktopSaveTimer = setTimeout(() => {
-        desktopSaveTimer = undefined;
-        if (lifecycle.disposed || untrack(selectedProjectID) !== projectID) return;
-        lastSavedDesktopSignature = signature;
-        void serverCall(saveDesktopState({ data: [projectID, payload] })).catch(() => undefined);
-      }, 220);
+      lastSavedDesktopSignature = signature;
+      writeStoredDesktopState(userID, projectID, payload);
     },
   );
 }

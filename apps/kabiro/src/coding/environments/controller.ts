@@ -1,6 +1,6 @@
-import { and, eq, sql as expression } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
-import { projectEnvironment } from "#db/schema";
+import { type ProjectEnvironmentsMap, project } from "#db/schema";
 import {
   type EnvironmentBundle,
   environmentManifest,
@@ -37,23 +37,15 @@ export function createEnvironmentController(
     environment: ProjectEnvironment,
   ): Promise<SettingsRow> {
     const [row] = await drizzleTransaction(sql)
-      .select({
-        version: projectEnvironment.version,
-        manifest: projectEnvironment.manifest,
-        secretKey: projectEnvironment.secretKey,
-      })
-      .from(projectEnvironment)
-      .where(
-        and(
-          eq(projectEnvironment.projectId, projectID),
-          eq(projectEnvironment.environment, environment),
-        ),
-      );
-    if (!row) return { version: 0, manifest: { variables: [] }, secretKey: null };
+      .select({ environments: project.environments })
+      .from(project)
+      .where(eq(project.id, projectID));
+    const entry = row?.environments?.[environment];
+    if (!entry) return { version: 0, manifest: { variables: [] }, secretKey: null };
     return {
-      version: Number(row.version),
-      manifest: environmentManifest.parse(row.manifest),
-      secretKey: row.secretKey ?? null,
+      version: Number(entry.version),
+      manifest: environmentManifest.parse(entry.manifest),
+      secretKey: entry.secretKey ?? null,
     };
   }
 
@@ -134,49 +126,28 @@ export function createEnvironmentController(
     const updated = await database.client.begin(async (sql) => {
       await projectAuthorityIn(sql, userID, projectID, true);
       const db = drizzleTransaction(sql);
-      if (input.version === 0) {
-        const [row] = await db
-          .insert(projectEnvironment)
-          .values({
-            projectId: projectID,
-            environment,
-            version: nextVersion,
-            manifest,
-            secretKey,
-            updatedBy: userID,
-          })
-          .onConflictDoUpdate({
-            target: [projectEnvironment.projectId, projectEnvironment.environment],
-            set: {
-              version: nextVersion,
-              manifest,
-              secretKey,
-              updatedBy: userID,
-              updatedAt: expression`now()`,
-            },
-            where: eq(projectEnvironment.version, 0),
-          })
-          .returning({ version: projectEnvironment.version });
-        return row;
-      }
       const [row] = await db
-        .update(projectEnvironment)
-        .set({
-          version: nextVersion,
-          manifest,
-          secretKey,
-          updatedBy: userID,
-          updatedAt: expression`now()`,
-        })
-        .where(
-          and(
-            eq(projectEnvironment.projectId, projectID),
-            eq(projectEnvironment.environment, environment),
-            eq(projectEnvironment.version, input.version),
-          ),
-        )
-        .returning({ version: projectEnvironment.version });
-      return row;
+        .select({ environments: project.environments })
+        .from(project)
+        .where(eq(project.id, projectID))
+        .for("update");
+      if (!row) return undefined;
+      const environments: ProjectEnvironmentsMap = { ...(row.environments ?? {}) };
+      const existingVersion = Number(environments[environment]?.version ?? 0);
+      if (existingVersion !== input.version) return undefined;
+      environments[environment] = {
+        version: nextVersion,
+        manifest,
+        secretKey,
+        updatedBy: userID,
+        updatedAt: new Date().toISOString(),
+      };
+      const [saved] = await db
+        .update(project)
+        .set({ environments })
+        .where(eq(project.id, projectID))
+        .returning({ id: project.id });
+      return saved ? { version: nextVersion } : undefined;
     });
     if (!updated) throw conflict();
     return get(projectID, userID, environment);

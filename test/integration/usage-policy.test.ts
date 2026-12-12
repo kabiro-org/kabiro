@@ -36,8 +36,8 @@ test("calendar reset excludes expired unknowns and concurrent threshold requests
   await withDb(async (database) => {
     const first = await fixture(undefined, undefined, database);
     const second = await fixture(undefined, undefined, database);
-    await database.client`INSERT INTO kabiro.execution_policy(scope,version,policy,timezone,updated_by)
-      VALUES('kabiro',1,${JSON.stringify({ ...defaultExecutionPolicy(), codingUSD: 1 })}::jsonb,'Europe/Berlin',${first.userID})`;
+    await database.client`INSERT INTO kabiro.installation_setting(key,state,payload,updated_by)
+      VALUES('execution_policy','ready',${JSON.stringify({ version: 1, policy: { ...defaultExecutionPolicy(), codingUSD: 1 }, timezone: "Europe/Berlin", updatedBy: first.userID, updatedAt: new Date().toISOString() })}::jsonb,${first.userID})`;
     await database.client`INSERT INTO kabiro.usage_operation(id,project_id,user_id,purpose,engine,provider,model,created_at,settled_at,outcome)
       VALUES('owned:expired',${first.projectID},${first.userID},'coding','opencode','owned','exact',
         date_trunc('month',now() AT TIME ZONE 'Europe/Berlin') AT TIME ZONE 'Europe/Berlin'-interval '1 second',now(),'unknown')`;
@@ -95,7 +95,7 @@ test("calendar reset excludes expired unknowns and concurrent threshold requests
     });
     await journal.settle("owned:unknown", "unknown");
     expect((await read()).reason).toBe("coding-budget-used");
-    await database.client`UPDATE kabiro.execution_policy SET policy=${JSON.stringify(defaultExecutionPolicy())}::jsonb WHERE scope='kabiro'`;
+    await database.client`UPDATE kabiro.installation_setting SET payload=jsonb_set(payload,'{policy}',${JSON.stringify(defaultExecutionPolicy())}::jsonb) WHERE key='execution_policy'`;
     const updated = await read();
     expect(updated.allowed).toBe(true);
     expect(updated.reason).toBeNull();
@@ -311,7 +311,7 @@ describe("usage journal", () => {
           await nested.begin({ ...operation, id: "owned:rolled-back" });
           await nested.record("owned:rolled-back", observation);
           expect(
-            await transaction`SELECT event_id FROM kabiro.usage_entry WHERE operation_id='owned:rolled-back'`,
+            await transaction`SELECT e.key AS event_id FROM kabiro.usage_operation op, jsonb_each(op.entries) e WHERE op.id='owned:rolled-back'`,
           ).toHaveLength(1);
           throw new Error("Owned usage rollback");
         }),
@@ -326,7 +326,7 @@ describe("usage journal", () => {
         ),
       );
       const [total] =
-        await database.client`SELECT count(*)::integer AS count,sum(nano_usd)::text AS cost FROM kabiro.usage_entry`;
+        await database.client`SELECT count(*)::integer AS count,sum((e.value->>'nanoUsd')::bigint)::text AS cost FROM kabiro.usage_operation op, jsonb_each(op.entries) e`;
       expect(total).toEqual({ count: 1, cost: "729000" });
       expect(await journal.cursor(operation.id, "session")).toBe(10);
       await journal.record(operation.id, observation, { sessionID: "session", sequence: 2 });
@@ -352,7 +352,7 @@ describe("usage journal", () => {
       await journal.record(operation.id, { ...observation, eventID: "step:2" });
       const [second] = await database.client<
         Array<{ cost: string }>
-      >`SELECT nano_usd::text AS cost FROM kabiro.usage_entry WHERE event_id='step:2'`;
+      >`SELECT e.value->>'nanoUsd' AS cost FROM kabiro.usage_operation op, jsonb_each(op.entries) e WHERE e.key='step:2'`;
       expect(second?.cost).toBe("729000");
       await journal.record(operation.id, {
         ...observation,
@@ -360,8 +360,8 @@ describe("usage journal", () => {
         occurredAt: "2026-10-11T12:00:00.123456Z",
       });
       const [precise] = await database.client<{ micros: string }[]>`
-        SELECT to_char(occurred_at AT TIME ZONE 'UTC','US') AS micros
-        FROM kabiro.usage_entry WHERE operation_id=${operation.id} AND event_id='step:precise'`;
+        SELECT to_char((e.value->>'occurredAt')::timestamptz AT TIME ZONE 'UTC','US') AS micros
+        FROM kabiro.usage_operation op, jsonb_each(op.entries) e WHERE op.id=${operation.id} AND e.key='step:precise'`;
       expect(precise?.micros).toBe("123456");
       await journal.advance(operation.id, "session", 1);
       expect(await journal.cursor(operation.id, "session")).toBe(10);
@@ -388,15 +388,15 @@ describe("usage journal", () => {
       await journal.settle("owned:long-lived", "completed");
       expect(await journal.prune(pruneAfter)).toHaveLength(0);
       expect([
-        ...(await database.client`SELECT event_id FROM kabiro.usage_entry WHERE operation_id='owned:long-lived'`),
+        ...(await database.client`SELECT e.key AS event_id FROM kabiro.usage_operation op, jsonb_each(op.entries) e WHERE op.id='owned:long-lived'`),
       ]).toEqual([{ event_id: "recent" }]);
       await journal.abandon("owned:long-lived");
       await expect(journal.record("unadmitted", observation)).rejects.toThrow(
         "admitted before observation",
       );
-      expect(JSON.stringify(await database.client`SELECT * FROM kabiro.usage_entry`)).not.toContain(
-        "prompt",
-      );
+      expect(
+        JSON.stringify(await database.client`SELECT entries FROM kabiro.usage_operation`),
+      ).not.toContain("prompt");
     } finally {
       await database.client.end({ timeout: 2 });
       await owned.dispose();

@@ -115,7 +115,7 @@ test("recorded usage keeps native microsecond operation ordering, inclusive curs
     const journal = createUsageJournal(owned.database);
     expect(await journal.cursor(initialID, owned.sessionID)).toBe(10);
     const read = () => owned.database.client<{ event: string }[]>`
-      SELECT event_id AS event FROM kabiro.usage_entry WHERE operation_id=${initialID} ORDER BY event_id`;
+      SELECT e.key AS event FROM kabiro.usage_operation op, jsonb_each(op.entries) e WHERE op.id=${initialID} ORDER BY e.key`;
     expect([...(await read())]).toEqual([
       { event: "owned-consumption-10" },
       { event: "owned-consumption-6" },
@@ -127,8 +127,8 @@ test("recorded usage keeps native microsecond operation ordering, inclusive curs
     await recorder.settle(owned.initial.id, "interrupted");
     await recorder.markUnavailable(owned.attemptID);
     const unknown = await owned.database.client<{ id: string; event: string; counters: unknown }[]>`
-      SELECT operation_id AS id,event_id AS event,counters FROM kabiro.usage_entry
-      WHERE event_id IN ('unobserved','storage-unavailable') ORDER BY operation_id,event_id`;
+      SELECT op.id AS id,e.key AS event,e.value->'counters' AS counters FROM kabiro.usage_operation op, jsonb_each(op.entries) e
+      WHERE e.key IN ('unobserved','storage-unavailable') ORDER BY op.id,e.key`;
     expect(unknown).toHaveLength(3);
     expect(
       unknown.every((entry) =>
@@ -143,8 +143,9 @@ test("recorded usage keeps native microsecond operation ordering, inclusive curs
     ).toEqual([initialID, nextID].sort());
     await recorder.markUnavailable(owned.attemptID);
     expect(
-      await owned.database.client`SELECT event_id FROM kabiro.usage_entry
-      WHERE event_id='storage-unavailable'`,
+      await owned.database
+        .client`SELECT e.key AS event_id FROM kabiro.usage_operation op, jsonb_each(op.entries) e
+      WHERE e.key='storage-unavailable'`,
     ).toHaveLength(2);
     expect(owned.requests()).toBe(0);
   } finally {
@@ -235,8 +236,8 @@ test("pinned native OpenCode durable log exposes fresh per-step consumption and 
     const read = () => database.client<
       Array<{ event_id: string; counters: unknown; nano_usd: string }>
     >`
-      SELECT event_id, counters, nano_usd FROM kabiro.usage_entry
-      WHERE operation_id=${operationID} ORDER BY event_id`;
+      SELECT e.key AS event_id, e.value->'counters' AS counters, e.value->>'nanoUsd' AS nano_usd FROM kabiro.usage_operation op, jsonb_each(op.entries) e
+      WHERE op.id=${operationID} ORDER BY e.key`;
     const before = await observe(read, (entries) => entries.length === events.length);
     expect(before).toHaveLength(events.length);
     expect(before.every((entry) => entry.nano_usd === "125000")).toBe(true);
@@ -320,7 +321,7 @@ test("pinned native OpenCode durable log exposes fresh per-step consumption and 
     await secondDrain();
     expect(await read()).toEqual(before);
     const second =
-      await database.client`SELECT event_id FROM kabiro.usage_entry WHERE operation_id=${secondID}`;
+      await database.client`SELECT e.key AS event_id FROM kabiro.usage_operation op, jsonb_each(op.entries) e WHERE op.id=${secondID}`;
     expect(second.length).toBe((await fixture.control()).providerRequests - calls);
     const fork = await fixture.client.session.fork({
       sessionID: id,
@@ -353,7 +354,7 @@ test("pinned native OpenCode durable log exposes fresh per-step consumption and 
     await secondDrain();
     expect(
       (
-        await database.client`SELECT source FROM kabiro.usage_entry WHERE operation_id=${secondID}`
+        await database.client`SELECT e.value->>'source' AS source FROM kabiro.usage_operation op, jsonb_each(op.entries) e WHERE op.id=${secondID}`
       ).some((row) => row["source"] === "compaction"),
     ).toBe(true);
     await fixture.control("/child", "POST");
@@ -400,7 +401,7 @@ test("pinned native OpenCode durable log exposes fresh per-step consumption and 
         const entries = [
           ...(await database.client<
             { event_id: string; input: number }[]
-          >`SELECT event_id,(counters->>'input')::int AS input FROM kabiro.usage_entry WHERE operation_id=${secondID} ORDER BY event_id`),
+          >`SELECT e.key AS event_id,(e.value->'counters'->>'input')::int AS input FROM kabiro.usage_operation op, jsonb_each(op.entries) e WHERE op.id=${secondID} ORDER BY e.key`),
         ];
         return { entries, requests: (await fixture.control()).providerRequests };
       },
@@ -417,7 +418,7 @@ test("pinned native OpenCode durable log exposes fresh per-step consumption and 
     expect((await fixture.control()).providerRequests - beforeChild).toBeGreaterThanOrEqual(3);
     await childDrain();
     expect([
-      ...(await database.client`SELECT event_id,(counters->>'input')::int AS input FROM kabiro.usage_entry WHERE operation_id=${secondID} ORDER BY event_id`),
+      ...(await database.client`SELECT e.key AS event_id,(e.value->'counters'->>'input')::int AS input FROM kabiro.usage_operation op, jsonb_each(op.entries) e WHERE op.id=${secondID} ORDER BY e.key`),
     ]).toEqual(combined);
   } finally {
     await fixture.dispose();
@@ -527,7 +528,7 @@ test("native failed steps distinguish local allowance denial from unknown provid
     await createRecordedOpenCodeUsage(database).settle(turnID, "interrupted");
     const read = async () => [
       ...(await database.client`
-      SELECT source,counters FROM kabiro.usage_entry WHERE operation_id=${`turn:${turnID}`} ORDER BY event_id`),
+      SELECT e.value->>'source' AS source,e.value->'counters' AS counters FROM kabiro.usage_operation op, jsonb_each(op.entries) e WHERE op.id=${`turn:${turnID}`} ORDER BY e.key`),
     ];
     const interrupted = await read();
     expect(interrupted.length).toBeGreaterThan(0);
@@ -588,8 +589,8 @@ test("native Coding journals one retained Session across turns and auxiliary com
     );
     const turn = await owned.turn(commandID);
     if (!turn) throw new Error("Owned native turn missing");
-    await database.client`INSERT INTO kabiro.execution_policy(scope,version,policy,timezone,updated_by)
-      VALUES('kabiro',1,${JSON.stringify({ ...defaultExecutionPolicy(), codingUSD: 0 })}::jsonb,'UTC',${owned.userID})`;
+    await database.client`INSERT INTO kabiro.installation_setting(key,state,payload,updated_by)
+      VALUES('execution_policy','ready',${JSON.stringify({ version: 1, policy: { ...defaultExecutionPolicy(), codingUSD: 0 }, timezone: "UTC", updatedBy: owned.userID, updatedAt: new Date().toISOString() })}::jsonb,${owned.userID})`;
     await native.control("/deny", "POST");
     await native.control("/release", "POST");
     await observe(
@@ -597,7 +598,7 @@ test("native Coding journals one retained Session across turns and auxiliary com
       (value) => value?.state === "failed",
     );
     const read = async () => [
-      ...(await database.client`SELECT event_id,source,counters FROM kabiro.usage_entry WHERE operation_id=${`turn:${turn.id}`} ORDER BY event_id`),
+      ...(await database.client`SELECT e.key AS event_id,e.value->>'source' AS source,e.value->'counters' AS counters FROM kabiro.usage_operation op, jsonb_each(op.entries) e WHERE op.id=${`turn:${turn.id}`} ORDER BY e.key`),
     ];
     await observe(
       async () =>
@@ -616,7 +617,7 @@ test("native Coding journals one retained Session across turns and auxiliary com
     await expect(
       controller.prompt(owned.changeID, "Continue work", owned.userID, crypto.randomUUID()),
     ).rejects.toMatchObject({ code: "conflict" });
-    await database.client`UPDATE kabiro.execution_policy SET policy=${JSON.stringify(defaultExecutionPolicy())}::jsonb WHERE scope='kabiro'`;
+    await database.client`UPDATE kabiro.installation_setting SET payload=jsonb_set(payload,'{policy}',${JSON.stringify(defaultExecutionPolicy())}::jsonb) WHERE key='execution_policy'`;
     await native.control("/clear", "POST");
     await native.control("/hold", "POST");
     expect((await native.control()).providerRequests).toBe(calls);
@@ -648,7 +649,7 @@ test("native Coding journals one retained Session across turns and auxiliary com
     );
     const followUpEntries = await observe(
       async () =>
-        database.client`SELECT event_id FROM kabiro.usage_entry WHERE operation_id=${`turn:${followUp?.id}`}`,
+        database.client`SELECT e.key AS event_id FROM kabiro.usage_operation op, jsonb_each(op.entries) e WHERE op.id=${`turn:${followUp?.id}`}`,
       (entries) => entries.length > 0,
       "Follow-up native usage did not settle",
     );
@@ -682,9 +683,8 @@ test("native Coding journals one retained Session across turns and auxiliary com
     );
     const nativeCalls = (await native.control()).providerRequests;
     const consumption = async () => [
-      ...(await database.client`SELECT entry.event_id,entry.source,entry.counters FROM kabiro.usage_entry entry
-        JOIN kabiro.usage_operation operation ON operation.id=entry.operation_id
-        WHERE operation.project_id=${owned.projectID} ORDER BY entry.event_id`),
+      ...(await database.client`SELECT entry.key AS event_id,entry.value->>'source' AS source,entry.value->'counters' AS counters FROM kabiro.usage_operation operation, jsonb_each(operation.entries) entry
+        WHERE operation.project_id=${owned.projectID} ORDER BY entry.key`),
     ];
     // The pinned engine proves actual replay, auxiliary events and attribution.
     // usage-cleanup.test.ts separately proves this recorder is called before

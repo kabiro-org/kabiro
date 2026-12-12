@@ -3,10 +3,10 @@ import { z } from "zod";
 import { drizzleTransaction } from "#db/client";
 import {
   monitoringHook,
+  project,
   projectAgent,
   projectAgentEval,
   projectAgentRun,
-  projectEnvironment,
 } from "#db/schema";
 import {
   normalizeProjectAgentCapabilities,
@@ -116,14 +116,14 @@ async function listConfiguredEnvKeys(
   database: ProjectAgentsControllerDependencies["database"],
   projectID: string,
 ): Promise<string[]> {
-  const rows = await database.db
-    .select({ manifest: projectEnvironment.manifest })
-    .from(projectEnvironment)
-    .where(eq(projectEnvironment.projectId, projectID))
-    .limit(8);
+  const [row] = await database.db
+    .select({ environments: project.environments })
+    .from(project)
+    .where(eq(project.id, projectID))
+    .limit(1);
   const keys = new Set<string>();
-  for (const row of rows) {
-    const manifest = row.manifest as { variables?: Array<{ name?: unknown }> } | null;
+  for (const entry of Object.values(row?.environments ?? {})) {
+    const manifest = entry?.manifest as { variables?: Array<{ name?: unknown }> } | null;
     for (const variable of manifest?.variables ?? []) {
       if (typeof variable?.name === "string" && variable.name.trim()) {
         keys.add(variable.name.trim());

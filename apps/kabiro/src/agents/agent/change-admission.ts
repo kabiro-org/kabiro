@@ -7,7 +7,7 @@ import {
   change,
   conversationContext,
   knowledgePage,
-  modelConnectionVersion,
+  modelSettings,
   requirementRevision,
   runtimeAttempt,
   ticket,
@@ -22,7 +22,7 @@ import {
   changeAgentRepairInput,
   changeAgentStartInput,
 } from "#domain/agent-execution";
-import type { CodingReasoning, ModelConnectionReference } from "#domain/models";
+import type { CodingReasoning, ModelConnectionReference, ModelProvider } from "#domain/models";
 import { requireDeliveredPrerequisites } from "../../coding/change/api";
 import { attachmentContextIn } from "../../planning/attachments/api";
 import { searchExpression } from "../../planning/knowledge/api";
@@ -286,16 +286,19 @@ async function resolveModelConfigIn(
   const [connRow] =
     needsProvider && modelConnection
       ? await db
-          .select({ provider: modelConnectionVersion.provider })
-          .from(modelConnectionVersion)
+          .select({
+            provider: query<ModelProvider | null>`${modelSettings.settings}->>'provider'`,
+          })
+          .from(modelSettings)
           .where(
             and(
-              eq(modelConnectionVersion.connectionId, modelConnection.connectionID),
-              eq(modelConnectionVersion.version, modelConnection.version),
+              eq(modelSettings.scopeType, "connection"),
+              eq(modelSettings.connectionId, modelConnection.connectionID),
+              eq(modelSettings.connectionVersion, modelConnection.version),
             ),
           )
       : [];
-  const connectionProvider = connRow?.provider;
+  const connectionProvider = connRow?.provider ?? undefined;
   validateCodingReasoning(input, connectionProvider);
   if (budget.allowed && budget.effective.codingUSD !== null) {
     const rate = await createContractRates(database).get(

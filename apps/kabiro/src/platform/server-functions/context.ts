@@ -7,7 +7,6 @@ import type { createSkillService } from "../../agents/skills/api";
 import type { createProjectAgentsController } from "../../agents/studio/controller";
 import type { Bootstrap } from "../../app/bootstrap/contracts";
 import type { createBootstrapService } from "../../app/bootstrap/service";
-import type { createDesktopStateController } from "../../app/preferences/desktop-state";
 import type { createTicketService } from "../../coding/change/service";
 import type { createDeliveryService } from "../../coding/delivery/controller";
 import type { createEnvironmentController } from "../../coding/environments/controller";
@@ -42,7 +41,6 @@ export type KabiroServices = {
   environments: Pick<ReturnType<typeof createEnvironmentController>, "get" | "discard" | "save">;
   access: ReturnType<typeof createAccessService>;
   bootstrap: ReturnType<typeof createBootstrapService>;
-  desktopState: ReturnType<typeof createDesktopStateController>;
   setup: ReturnType<typeof createSetupService>;
   skills: ReturnType<typeof createSkillService>;
   mcp: ReturnType<typeof createMCPService>;

@@ -1,7 +1,8 @@
 import { and, asc, desc, eq, gt, isNotNull, isNull, ne, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import type { createDatabase } from "#db/client";
-import { agentTurn, modelConnectionVersion, usageOperation } from "#db/schema";
+import { agentTurn, modelSettings, usageOperation } from "#db/schema";
+import type { ModelProvider } from "#domain/models";
 import { unknownCounters } from "#domain/usage";
 import type { createOpenCodeClient } from "../../agents/agent/api";
 import { createContractRates } from "./contract-rates";
@@ -102,14 +103,17 @@ export function createRecordedOpenCodeUsage(database: Database) {
         .select({
           projectID: agentTurn.projectId,
           createdBy: agentTurn.createdBy,
-          provider: modelConnectionVersion.provider,
+          provider: sql<ModelProvider | null>`${modelSettings.settings}->>'provider'`,
           model: sql<string>`${agentTurn.authority}->>'modelId'`,
         })
         .from(agentTurn)
         .leftJoin(
-          modelConnectionVersion,
-          sql`${modelConnectionVersion.connectionId}=(${agentTurn.authority}->'modelConnection'->>'connectionID')::uuid
-            AND ${modelConnectionVersion.version}=(${agentTurn.authority}->'modelConnection'->>'version')::bigint`,
+          modelSettings,
+          and(
+            eq(modelSettings.scopeType, "connection"),
+            sql`${modelSettings.connectionId}=(${agentTurn.authority}->'modelConnection'->>'connectionID')::uuid
+              AND ${modelSettings.connectionVersion}=(${agentTurn.authority}->'modelConnection'->>'version')::bigint`,
+          ),
         )
         .where(eq(agentTurn.id, turnID));
       if (!turn) throw new Error("Usage needs an admitted Build turn");

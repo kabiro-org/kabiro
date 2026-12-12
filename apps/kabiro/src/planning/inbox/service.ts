@@ -1,4 +1,4 @@
-import { and, desc, eq, exists, inArray, isNotNull, isNull, ne, or, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, isNotNull, isNull, ne, sql } from "drizzle-orm";
 import type { z } from "zod";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import {
@@ -17,7 +17,6 @@ import {
   reviewMessage,
   ticket,
   ticketConversation,
-  ticketFollower,
   ticketRevision,
   verification,
 } from "#db/schema";
@@ -46,6 +45,7 @@ import {
   peopleIn,
   readTicketAttentionIn,
   responsibleMembersIn,
+  ticketFollowingExpression,
   ticketsIn,
   updateFollowIn,
   updateResponsibilityIn,
@@ -294,46 +294,11 @@ async function isFollowingSingleTicket(
   userID: string,
   ticketId: string,
 ): Promise<boolean> {
-  const participated = or(
-    eq(ticket.createdBy, userID),
-    eq(ticket.responsibleUserId, userID),
-    exists(
-      db
-        .select({ id: agentTurn.id })
-        .from(agentTurn)
-        .where(and(eq(agentTurn.ticketId, ticket.id), eq(agentTurn.createdBy, userID))),
-    ),
-    exists(
-      db
-        .select({ id: conversationEntry.id })
-        .from(conversationEntry)
-        .innerJoin(ticketConversation, eq(ticketConversation.id, conversationEntry.conversationId))
-        .where(
-          and(
-            eq(ticketConversation.ticketId, ticket.id),
-            eq(conversationEntry.createdBy, userID),
-            eq(conversationEntry.actor, "user"),
-          ),
-        ),
-    ),
-    exists(
-      db
-        .select({ id: reviewMessage.id })
-        .from(reviewMessage)
-        .innerJoin(reviewFeedback, eq(reviewFeedback.id, reviewMessage.feedbackId))
-        .innerJoin(change, eq(change.id, reviewFeedback.changeId))
-        .where(and(eq(change.ticketId, ticket.id), eq(reviewMessage.authorId, userID))),
-    ),
-  );
   const [row] = await db
     .select({
-      following: sql<boolean>`coalesce(${ticketFollower.following}, ${participated}, false)`,
+      following: ticketFollowingExpression(db, userID),
     })
     .from(ticket)
-    .leftJoin(
-      ticketFollower,
-      and(eq(ticketFollower.ticketId, ticket.id), eq(ticketFollower.userId, userID)),
-    )
     .where(eq(ticket.id, ticketId));
   return Boolean(row?.following);
 }

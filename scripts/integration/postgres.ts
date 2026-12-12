@@ -71,27 +71,29 @@ try {
       )
     `;
     await transaction`
-      INSERT INTO kabiro.user_desktop_state(user_id, project_id, desktop_background_key)
-      VALUES
-        (${userID}, ${projectID}, 'the-harvesters'),
-        (${otherUserID}, ${projectID}, 'vesuvius-from-portici')
-      ON CONFLICT (user_id, project_id) DO UPDATE SET
-        desktop_background_key = EXCLUDED.desktop_background_key,
+      UPDATE kabiro.account_access
+      SET desktop_background_key = 'the-harvesters',
         updated_at = now()
+      WHERE user_id = ${userID}
     `;
     await transaction`
-      UPDATE kabiro.user_desktop_state
+      UPDATE kabiro.account_access
+      SET desktop_background_key = 'vesuvius-from-portici',
+        updated_at = now()
+      WHERE user_id = ${otherUserID}
+    `;
+    await transaction`
+      UPDATE kabiro.account_access
       SET desktop_background_key = 'seaport-at-sunrise',
         updated_at = now()
-      WHERE user_id = ${userID} AND project_id = ${projectID}
+      WHERE user_id = ${userID}
     `;
     const preferences = await transaction<Array<{ userID: string; desktopBackgroundKey: string }>>`
       SELECT
         user_id AS "userID",
         desktop_background_key AS "desktopBackgroundKey"
-      FROM kabiro.user_desktop_state
-      WHERE project_id = ${projectID}
-        AND user_id IN (${userID}, ${otherUserID})
+      FROM kabiro.account_access
+      WHERE user_id IN (${userID}, ${otherUserID})
       ORDER BY user_id
     `;
     const otherPreference = preferences.find((preference) => preference.userID === otherUserID);

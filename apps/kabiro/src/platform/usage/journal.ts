@@ -1,9 +1,9 @@
 import type { LLMStepResult } from "@mastra/core/stream";
 import type { SessionLogOutput } from "@opencode/client";
-import { and, eq, exists, sql as expression, isNotNull, isNull, lt, notExists } from "drizzle-orm";
+import { and, eq, sql as expression, isNotNull, isNull, lt } from "drizzle-orm";
 import { z } from "zod";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
-import { usageEntry, usageOperation } from "#db/schema";
+import { type UsageOperationEntryRecord, usageOperation } from "#db/schema";
 import {
   estimateUsage,
   type UsageCounters,
@@ -130,47 +130,39 @@ export function createUsageJournal(database: Database) {
     await database.client.begin(async (sql) => {
       const db = drizzleTransaction(sql);
       const [row] = await db
-        .select({ rate: usageOperation.rate })
+        .select({ rate: usageOperation.rate, entries: usageOperation.entries })
         .from(usageOperation)
         .where(eq(usageOperation.id, operationID))
         .for("update");
       if (!row) throw new Error("Usage must be admitted before observation");
-      const estimate = estimateUsage(value.counters, row.rate ? usageRate.parse(row.rate) : null);
-      const inserted = await db
-        .insert(usageEntry)
-        .values({
-          operationId: operationID,
-          eventId: value.eventID,
-          source: value.source,
-          outcome: value.outcome,
-          counters: value.counters,
-          nanoUsd: estimate.nanoUSD === null ? null : BigInt(estimate.nanoUSD),
-          knownNanoUsd: BigInt(estimate.knownNanoUSD),
-          occurredAt: expression`${value.occurredAt}::timestamptz`,
-        })
-        .onConflictDoNothing()
-        .returning({ eventId: usageEntry.eventId });
-      if (!inserted.length) {
-        const [existing] = await db
-          .select({
-            source: usageEntry.source,
-            outcome: usageEntry.outcome,
-            counters: usageEntry.counters,
-            occurredAt: usageEntry.occurredAt,
-          })
-          .from(usageEntry)
-          .where(
-            and(eq(usageEntry.operationId, operationID), eq(usageEntry.eventId, value.eventID)),
-          );
+      const existing = Object.hasOwn(row.entries, value.eventID)
+        ? row.entries[value.eventID]
+        : undefined;
+      if (existing) {
         if (
-          !existing ||
           existing.source !== value.source ||
           existing.outcome !== value.outcome ||
           JSON.stringify(usageCounters.parse(existing.counters)) !==
             JSON.stringify(value.counters) ||
-          existing.occurredAt.getTime() !== Date.parse(value.occurredAt)
+          Date.parse(existing.occurredAt) !== Date.parse(value.occurredAt)
         )
           throw new Error("Usage event replay changed observation");
+      } else {
+        const estimate = estimateUsage(value.counters, row.rate ? usageRate.parse(row.rate) : null);
+        const recordValue: UsageOperationEntryRecord = {
+          source: value.source,
+          outcome: value.outcome,
+          counters: value.counters,
+          nanoUsd: estimate.nanoUSD === null ? null : String(estimate.nanoUSD),
+          knownNanoUsd: String(estimate.knownNanoUSD),
+          occurredAt: value.occurredAt,
+        };
+        await db
+          .update(usageOperation)
+          .set({
+            entries: expression`jsonb_set(${usageOperation.entries}, ARRAY[${value.eventID}]::text[], ${JSON.stringify(recordValue)}::jsonb, true)`,
+          })
+          .where(eq(usageOperation.id, operationID));
       }
       if (cursor) await advanceIn(db, operationID, cursor.sessionID, cursor.sequence);
     });
@@ -224,36 +216,36 @@ export function createUsageJournal(database: Database) {
             and(
               isNotNull(usageOperation.settledAt),
               lt(usageOperation.createdAt, cutoff),
-              notExists(
-                db
-                  .select({ eventId: usageEntry.eventId })
-                  .from(usageEntry)
-                  .where(
-                    and(
-                      eq(usageEntry.operationId, usageOperation.id),
-                      expression`${usageEntry.occurredAt} >= ${cutoff}`,
-                    ),
-                  ),
-              ),
+              expression`NOT EXISTS (
+                SELECT 1
+                FROM jsonb_each(${usageOperation.entries}) AS e(key, value)
+                WHERE (e.value->>'occurredAt')::timestamptz >= ${cutoff}
+              )`,
             ),
           )
           .returning({ id: usageOperation.id });
-        await db.delete(usageEntry).where(
-          and(
-            lt(usageEntry.occurredAt, cutoff),
-            exists(
-              db
-                .select({ id: usageOperation.id })
-                .from(usageOperation)
-                .where(
-                  and(
-                    eq(usageOperation.id, usageEntry.operationId),
-                    isNotNull(usageOperation.settledAt),
-                  ),
-                ),
+        await db
+          .update(usageOperation)
+          .set({
+            entries: expression`COALESCE(
+              (
+                SELECT jsonb_object_agg(e.key, e.value)
+                FROM jsonb_each(${usageOperation.entries}) AS e(key, value)
+                WHERE (e.value->>'occurredAt')::timestamptz >= ${cutoff}
+              ),
+              '{}'::jsonb
+            )`,
+          })
+          .where(
+            and(
+              isNotNull(usageOperation.settledAt),
+              expression`EXISTS (
+                SELECT 1
+                FROM jsonb_each(${usageOperation.entries}) AS e(key, value)
+                WHERE (e.value->>'occurredAt')::timestamptz < ${cutoff}
+              )`,
             ),
-          ),
-        );
+          );
         return removed;
       });
     },

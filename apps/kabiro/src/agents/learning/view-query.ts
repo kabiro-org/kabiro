@@ -4,13 +4,11 @@ import {
   count,
   desc,
   eq,
-  exists,
   gte,
   inArray,
   isNotNull,
   isNull,
   ne,
-  not,
   notInArray,
   type SQL,
   sql as typedSQL,
@@ -22,7 +20,6 @@ import {
   learningReview,
   project,
   learningProposal as proposalRecord,
-  usageEntry,
   usageOperation,
 } from "#db/schema";
 import { learningProposal, learningTarget, learningView } from "#domain/learning";
@@ -126,20 +123,14 @@ async function loadDailyMetrics(
 ) {
   const start = typedSQL`((now() AT TIME ZONE 'UTC')::date-27) AT TIME ZONE 'UTC'`;
   const opDay = typedSQL<string>`(${usageOperation.settledAt} AT TIME ZONE 'UTC')::date`;
-  const costDay = typedSQL<string>`(${usageEntry.occurredAt} AT TIME ZONE 'UTC')::date`;
+  const entryOccurredAt = typedSQL`(entry.value->>'occurredAt')::timestamptz`;
+  const costDay = typedSQL<string>`(${entryOccurredAt} AT TIME ZONE 'UTC')::date`;
   const caseDay = typedSQL<string>`(${caseRecord.settledAt} AT TIME ZONE 'UTC')::date`;
   const scope = and(
     projectId ? eq(usageOperation.projectId, projectId) : undefined,
     permitted.ownUsage ? eq(usageOperation.userId, userId) : undefined,
   );
-  const noEntry = not(
-    exists(
-      db
-        .select({ id: usageEntry.eventId })
-        .from(usageEntry)
-        .where(eq(usageEntry.operationId, usageOperation.id)),
-    ),
-  );
+  const noEntry = typedSQL`${usageOperation.entries} = '{}'::jsonb`;
   const d = db
     .$with("dates")
     .as(
@@ -178,12 +169,17 @@ async function loadDailyMetrics(
     db
       .select({
         day: costDay.as("day"),
-        cost: typedSQL<string>`sum(${usageEntry.knownNanoUsd})::text`.as("cost"),
-        incomplete: typedSQL<boolean>`bool_or(${usageEntry.nanoUsd} IS NULL)`.as("incomplete"),
+        cost: typedSQL<string>`sum((entry.value->>'knownNanoUsd')::bigint)::text`.as("cost"),
+        incomplete: typedSQL<boolean>`bool_or((entry.value->>'nanoUsd') IS NULL)`.as("incomplete"),
       })
-      .from(usageEntry)
-      .innerJoin(usageOperation, eq(usageOperation.id, usageEntry.operationId))
-      .where(and(gte(usageEntry.occurredAt, start), scope, ne(usageOperation.purpose, "probe")))
+      .from(usageOperation)
+      .innerJoin(
+        typedSQL`LATERAL jsonb_each(${usageOperation.entries}) AS entry(event_id, value)`,
+        typedSQL`true`,
+      )
+      .where(
+        and(typedSQL`${entryOccurredAt} >= ${start}`, scope, ne(usageOperation.purpose, "probe")),
+      )
       .groupBy(costDay),
   );
   const v = db.$with("covered").as(

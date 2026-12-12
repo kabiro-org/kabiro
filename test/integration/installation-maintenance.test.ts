@@ -204,7 +204,7 @@ for (const observed of [false, true]) {
         SELECT outcome FROM kabiro.usage_operation WHERE id=${operationID}`;
       expect(operation?.outcome).toBe(observed ? "interrupted" : "unknown");
       const entries = await database.client<{ event_id: string; outcome: string }[]>`
-        SELECT event_id,outcome FROM kabiro.usage_entry WHERE operation_id=${operationID}`;
+        SELECT e.key AS event_id,e.value->>'outcome' AS outcome FROM kabiro.usage_operation op, jsonb_each(op.entries) e WHERE op.id=${operationID}`;
       expect([...entries]).toEqual([
         {
           event_id: observed ? "unobserved" : "recovery:unobserved",

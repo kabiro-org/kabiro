@@ -1653,3 +1653,177 @@ describe("flat thread-switcher coding sessions and coding composer mode", () => 
     },
   );
 });
+
+describe("desktop localStorage persistence", () => {
+  const userID = "00000000-0000-4000-8000-000000000001";
+  const projectID = "00000000-0000-4000-8000-000000000002";
+  const ticketID = "00000000-0000-4000-8000-000000000003";
+
+  const readCases = [
+    [
+      "missing key falls back to default state",
+      undefined,
+      { chatOpen: false, activeThreadTicketId: null, completedReceipts: [] },
+    ],
+    [
+      "corrupt JSON falls back to default state",
+      "{not-json",
+      { chatOpen: false, activeThreadTicketId: null, completedReceipts: [] },
+    ],
+    [
+      "invalid schema payload falls back to default state",
+      JSON.stringify({
+        chatOpen: "yes",
+        activeThreadTicketId: "not-a-uuid",
+        completedReceipts: [],
+      }),
+      { chatOpen: false, activeThreadTicketId: null, completedReceipts: [] },
+    ],
+    [
+      "valid persisted state hydrates cleanly",
+      JSON.stringify({
+        chatOpen: true,
+        activeThreadTicketId: ticketID,
+        completedReceipts: [
+          {
+            id: "r1",
+            ticketId: ticketID,
+            ref: "TCK-1",
+            label: "Done",
+            completedAt: "2026-12-12T00:00:00.000Z",
+          },
+        ],
+      }),
+      {
+        chatOpen: true,
+        activeThreadTicketId: ticketID,
+        completedReceipts: [
+          {
+            id: "r1",
+            ticketId: ticketID,
+            ref: "TCK-1",
+            label: "Done",
+            completedAt: "2026-12-12T00:00:00.000Z",
+          },
+        ],
+      },
+    ],
+  ] as const;
+
+  let evaluated:
+    | Promise<{
+        key: string;
+        reads: unknown[];
+        writtenCount: number;
+        writtenChatOpen: boolean;
+        writtenTicketId: string | null;
+        errorFallback: unknown;
+      }>
+    | undefined;
+
+  function loadPersistenceResults() {
+    if (!evaluated) {
+      const moduleURL = new URL("./kabiro-desktop-persistence.ts", import.meta.url).pathname;
+      const payload = JSON.stringify({
+        userID,
+        projectID,
+        ticketID,
+        rawInputs: readCases.map(([, raw]) => raw ?? null),
+      });
+      evaluated = (async () => {
+        const child = Bun.spawn(
+          [
+            process.execPath,
+            "--conditions=browser",
+            "--no-env-file",
+            "-e",
+            `
+            const mod = await import(${JSON.stringify(moduleURL)});
+            const input = JSON.parse(process.env.PERSIST_TEST_INPUT);
+            const store = new Map();
+            let throwMode = false;
+            Object.defineProperty(globalThis, "localStorage", {
+              configurable: true,
+              value: {
+                getItem(k) {
+                  if (throwMode) throw new Error("blocked");
+                  return store.has(k) ? store.get(k) : null;
+                },
+                setItem(k, v) {
+                  if (throwMode) throw new Error("quota");
+                  store.set(k, v);
+                },
+              },
+            });
+            const key = mod.desktopStateStorageKey(input.userID, input.projectID);
+            const reads = input.rawInputs.map((raw) => {
+              store.clear();
+              if (raw !== null) store.set(key, raw);
+              return mod.readStoredDesktopState(input.userID, input.projectID);
+            });
+            store.clear();
+            const receipts = Array.from({ length: 15 }, (_, index) => ({
+              id: "receipt-" + index,
+              ticketId: input.ticketID,
+              ref: "TCK-" + index,
+              label: "Receipt " + index,
+              completedAt: "2026-12-12T00:00:00.000Z",
+            }));
+            mod.writeStoredDesktopState(input.userID, input.projectID, {
+              chatOpen: true,
+              activeThreadTicketId: input.ticketID,
+              completedReceipts: receipts,
+            });
+            const roundTrip = mod.readStoredDesktopState(input.userID, input.projectID);
+            throwMode = true;
+            mod.writeStoredDesktopState(input.userID, input.projectID, {
+              chatOpen: false,
+              activeThreadTicketId: null,
+              completedReceipts: [],
+            });
+            const errorFallback = mod.readStoredDesktopState(input.userID, input.projectID);
+            process.stdout.write(JSON.stringify({
+              key,
+              reads,
+              writtenCount: roundTrip.completedReceipts.length,
+              writtenChatOpen: roundTrip.chatOpen,
+              writtenTicketId: roundTrip.activeThreadTicketId,
+              errorFallback,
+            }));
+            `,
+          ],
+          { stdout: "pipe", stderr: "pipe", env: { ...process.env, PERSIST_TEST_INPUT: payload } },
+        );
+        const [stdout, stderr, code] = await Promise.all([
+          new Response(child.stdout).text(),
+          new Response(child.stderr).text(),
+          child.exited,
+        ]);
+        expect({ code, stderr }).toEqual({ code: 0, stderr: "" });
+        return JSON.parse(stdout);
+      })();
+    }
+    return evaluated;
+  }
+
+  test.each(readCases.map(([label, _raw, expected], index) => [label, index, expected] as const))(
+    "readStoredDesktopState: %s",
+    async (_label, index, expected) => {
+      const results = await loadPersistenceResults();
+      expect(results.key).toBe(`kabiro:desktop-state:${userID}:${projectID}`);
+      expect(results.reads[index]).toEqual(expected);
+    },
+  );
+
+  test("writeStoredDesktopState caps receipts at 12 and tolerates storage errors", async () => {
+    const results = await loadPersistenceResults();
+    expect(results.writtenChatOpen).toBe(true);
+    expect(results.writtenTicketId).toBe(ticketID);
+    expect(results.writtenCount).toBe(12);
+    expect(results.errorFallback).toEqual({
+      chatOpen: false,
+      activeThreadTicketId: null,
+      completedReceipts: [],
+    });
+  });
+});

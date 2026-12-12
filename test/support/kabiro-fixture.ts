@@ -82,7 +82,6 @@ export async function deleteKabiroProject(
            OR (kind IN ('tickets.responsibility_event','tickets.follow_up') AND scope_type='ticket' AND scope_id IN (SELECT id::text FROM kabiro.ticket WHERE project_id=${projectID}))
            OR (scope_type='workspace' AND scope_id IN (SELECT id::text FROM kabiro.development_workspace WHERE project_id=${projectID}))`;
       await transaction`UPDATE kabiro.account_access SET setup_draft = NULL WHERE setup_draft->>'projectID'=${projectID}`;
-      await transaction`DELETE FROM kabiro.execution_policy WHERE scope=${projectID}`;
       await transaction`UPDATE kabiro.ticket_conversation SET active_coding_context_id=NULL WHERE project_id=${projectID}`;
       await transaction`DELETE FROM kabiro.conversation_context WHERE conversation_id IN
         (SELECT id FROM kabiro.ticket_conversation WHERE project_id=${projectID})`;
@@ -122,7 +121,6 @@ export async function deleteKabiroProject(
         DELETE FROM kabiro.requirement_revision
         WHERE ticket_id IN (SELECT id FROM kabiro.ticket WHERE project_id = ${projectID})
       `;
-      await transaction`DELETE FROM kabiro.ticket_follower WHERE ticket_id IN (SELECT id FROM kabiro.ticket WHERE project_id = ${projectID})`;
       await transaction`DELETE FROM kabiro.ticket_dependency WHERE project_id = ${projectID}`;
       await transaction`DELETE FROM kabiro.ticket WHERE project_id = ${projectID}`;
       await transaction`DELETE FROM kabiro.epic WHERE project_id = ${projectID}`;

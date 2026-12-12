@@ -1,12 +1,6 @@
 import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 import type { createDatabase } from "#db/client";
-import {
-  agentTurn,
-  change,
-  libraryRevision,
-  modelConnectionVersion,
-  ticketConversation,
-} from "#db/schema";
+import { agentTurn, change, libraryRevision, modelSettings, ticketConversation } from "#db/schema";
 import { agentTurnAuthorityInput } from "#domain/agent-execution";
 import { turnObservationInput } from "#domain/conversation";
 import { type TurnUsage, turnUsageInput, unavailableTurnUsage } from "#domain/usage";
@@ -74,18 +68,19 @@ export async function readTurnObservation(database: Database, target: Target) {
       loadedSkillRevisionIds: sql<
         string[]
       >`COALESCE(${agentTurn.meta}->'loadedSkillRevisionIds', '[]'::jsonb)`,
-      provider: modelConnectionVersion.provider,
+      provider: sql<string | null>`${modelSettings.settings}->>'provider'`,
     })
     .from(agentTurn)
     .leftJoin(
-      modelConnectionVersion,
+      modelSettings,
       and(
+        eq(modelSettings.scopeType, "connection"),
         eq(
-          sql`${modelConnectionVersion.connectionId}::text`,
+          sql`${modelSettings.connectionId}::text`,
           sql`${agentTurn.authority}#>>'{modelConnection,connectionID}'`,
         ),
         eq(
-          sql`${modelConnectionVersion.version}::text`,
+          sql`${modelSettings.connectionVersion}::text`,
           sql`${agentTurn.authority}#>>'{modelConnection,version}'`,
         ),
       ),

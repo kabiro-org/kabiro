@@ -2,7 +2,7 @@ import { createHash, timingSafeEqual } from "node:crypto";
 import { and, eq, sql as expression, inArray, isNull } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
-import { projectEnvironment, runtimeAttempt } from "#db/schema";
+import { project, runtimeAttempt } from "#db/schema";
 import {
   type EnvironmentBundle,
   environmentManifest,
@@ -107,20 +107,13 @@ export async function freezeRuntimeEnvironment(
       ),
     );
   if (!attempt) throw new Error("Runtime Environment selection requires active create intent");
-  const [current] = attempt.publication
+  const [projectRow] = attempt.publication
     ? []
     : await db
-        .select({
-          version: projectEnvironment.version,
-          secretKey: projectEnvironment.secretKey,
-        })
-        .from(projectEnvironment)
-        .where(
-          and(
-            eq(projectEnvironment.projectId, attempt.projectID),
-            eq(projectEnvironment.environment, attempt.environment),
-          ),
-        );
+        .select({ environments: project.environments })
+        .from(project)
+        .where(eq(project.id, attempt.projectID));
+  const current = projectRow?.environments?.[attempt.environment];
   const currentVersion = current ? Number(current.version) : 0;
   const currentSecretKey = current?.secretKey ?? null;
   const nextIntent = {
@@ -352,18 +345,11 @@ async function loadVerifiedEnvironmentBundle(
     }
     if (!sameHexDigest(stored.fingerprint, expectedFingerprint)) return null;
   }
-  const [envRow] = await db
-    .select({
-      secretKey: projectEnvironment.secretKey,
-      manifest: projectEnvironment.manifest,
-    })
-    .from(projectEnvironment)
-    .where(
-      and(
-        eq(projectEnvironment.projectId, projectID),
-        eq(projectEnvironment.environment, environment),
-      ),
-    );
+  const [projectRow] = await db
+    .select({ environments: project.environments })
+    .from(project)
+    .where(eq(project.id, projectID));
+  const envRow = projectRow?.environments?.[environment];
   if (!envRow) return null;
   if (envRow.secretKey === secretKey) {
     const expectedMetadata = environmentManifest.safeParse(envRow.manifest);

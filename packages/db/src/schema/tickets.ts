@@ -209,6 +209,10 @@ export const ticket = kabiroSchema.table(
     approvedTechnicalDesignRevisionId: uuid("approved_technical_design_revision_id"),
     requirementApprovedBy: uuid("requirement_approved_by"),
     requirementApprovedAt: timestamp("requirement_approved_at", { withTimezone: true }),
+    followerOverrides: jsonb("follower_overrides")
+      .$type<Record<string, boolean>>()
+      .default({})
+      .notNull(),
   },
   (table): PgTableExtraConfigValue[] => [
     index("ticket_epic_idx").using(
@@ -339,30 +343,6 @@ export const ticketDependency = kabiroSchema.table(
       name: "ticket_dependency_pkey",
     }),
     check("ticket_dependency_check", sql`${table.ticketId} <> ${table.prerequisiteId}`),
-  ],
-);
-
-export const ticketFollower = kabiroSchema.table(
-  "ticket_follower",
-  {
-    ticketId: uuid("ticket_id").notNull(),
-    userId: uuid("user_id").notNull(),
-    following: boolean("following").notNull(),
-    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
-  },
-  (table): PgTableExtraConfigValue[] => [
-    primaryKey({ columns: [table.ticketId, table.userId], name: "ticket_follower_pkey" }),
-    index("ticket_follower_user_idx").using("btree", table.userId.asc().nullsLast()),
-    foreignKey({
-      columns: [table.ticketId],
-      foreignColumns: [ticket.id],
-      name: "ticket_follower_ticket_id_fkey",
-    }).onDelete("cascade"),
-    foreignKey({
-      columns: [table.userId],
-      foreignColumns: [authUser.id],
-      name: "ticket_follower_user_id_fkey",
-    }).onDelete("cascade"),
   ],
 );
 

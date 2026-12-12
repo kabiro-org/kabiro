@@ -333,6 +333,7 @@ function KabiroWorkspace(props: KabiroDesktopProps) {
   });
 
   bindKabiroDesktopPersistence({
+    userID,
     selectedProjectID: state.selectedProjectID,
     chatTarget: state.chatTarget,
     setChatTarget: state.setChatTarget,

@@ -66,11 +66,10 @@ test("provider connections enforce System Manager authority, mask secrets, valid
     const saved = await controller.save(manager, input);
     expect(saved).toMatchObject({ version: 1, configured: true, provider: "anthropic" });
     expect(JSON.stringify(saved)).not.toContain("secret-first-key");
-    expect(
-      JSON.stringify(
-        await database.client`SELECT row_to_json(row) AS data FROM kabiro.model_connection_version row WHERE connection_id=${connectionID}`,
-      ),
-    ).not.toContain("secret-first-key");
+    const persisted =
+      await database.client`SELECT row_to_json(row) AS data FROM kabiro.model_settings row WHERE scope_type='connection' AND connection_id=${connectionID}`;
+    expect(persisted).toHaveLength(1);
+    expect(JSON.stringify(persisted)).not.toContain("secret-first-key");
 
     // Concurrent updates at version 1 admit exactly one; both historical versions resolve with HMAC check.
     const next = { ...input, version: 1, commandID: uid(), apiKey: "secret-second-key" };

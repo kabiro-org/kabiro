@@ -133,9 +133,22 @@ test("read invalidations are atomic, content-free, scoped to current membership 
     ).toEqual([]);
     clear();
 
-    // Personal follow notifies only the follower's inbox.
-    await database.client`INSERT INTO kabiro.ticket_follower(ticket_id,user_id,following)
-      VALUES(${ticket},${user},true)`;
+    // Ticket follower override updates emit inbox + ticket invalidations.
+    await database.client`UPDATE kabiro.ticket
+      SET follower_overrides = jsonb_set(follower_overrides, ARRAY[${user}::text], to_jsonb(true), true)
+      WHERE id = ${ticket}`;
+    expect(await waitForEvent(userEvents, (event) => event.scope === "inbox")).toBeDefined();
+    expect(
+      await waitForEvent(
+        userEvents,
+        (event) => event.scope === "ticket" && event.resourceId === ticket,
+      ),
+    ).toBeDefined();
+    clear();
+
+    // Personal inbox receipt notifies only that user's inbox.
+    await database.client`INSERT INTO kabiro.inbox_receipt(user_id,item_id,seen_event_id,archived)
+      VALUES(${user},${`ticket:${ticket}`},'evt-1',false)`;
     expect(await waitForEvent(userEvents, (event) => event.scope === "inbox")).toBeDefined();
     await Bun.sleep(100);
     expect(colleagueEvents.filter((event) => event.scope === "inbox")).toEqual([]);

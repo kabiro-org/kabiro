@@ -1,9 +1,16 @@
-import { and, eq, isNotNull, or, sql as query } from "drizzle-orm";
+import { and, eq, isNotNull, sql as query } from "drizzle-orm";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
-import { accountAccess, executionPolicy as policyTable, usageOperation } from "#db/schema";
+import {
+  accountAccess,
+  installationSetting,
+  type ProjectExecutionPolicyRecord,
+  project as projectTable,
+  usageOperation,
+} from "#db/schema";
 import {
   codingDecision,
   defaultExecutionPolicy,
+  type ExecutionPolicy,
   effectiveExecutionPolicy,
   executionPolicy,
   executionPolicyCommand,
@@ -11,6 +18,16 @@ import {
 } from "#domain/usage";
 import { CommandError } from "../../shared/command-error";
 import { projectAuthorityIn, requireActiveAccountIn } from "../access/authority";
+
+const EXECUTION_POLICY_SETTING_KEY = "execution_policy";
+
+type GlobalExecutionPolicyPayload = {
+  version: number;
+  policy: ExecutionPolicy;
+  timezone: string;
+  updatedBy: string;
+  updatedAt: string;
+};
 
 export type ComputeResources = { cpuMilli: number; memoryMiB: number };
 export type ComputeAllocation = ComputeResources & { sandboxes: number };
@@ -58,25 +75,33 @@ export async function computeAllocationIn(sql: SQL, projectID: string | null) {
 }
 
 export async function policyIn(sql: SQL, projectID: string | null) {
-  const rows = await drizzleTransaction(sql)
-    .select({
-      scope: policyTable.scope,
-      version: policyTable.version,
-      policy: policyTable.policy,
-      timezone: policyTable.timezone,
-    })
-    .from(policyTable)
-    .where(or(eq(policyTable.scope, "kabiro"), eq(policyTable.scope, projectID ?? query`NULL`)));
-  const kabiro = rows.find((row) => row.scope === "kabiro");
-  const project = rows.find((row) => row.scope === projectID);
-  const kabiroPolicy = kabiro ? executionPolicy.parse(kabiro.policy) : defaultExecutionPolicy();
-  const projectPolicy = project ? executionPolicy.parse(project.policy) : null;
+  const db = drizzleTransaction(sql);
+  const [kabiroRow] = await db
+    .select({ payload: installationSetting.payload })
+    .from(installationSetting)
+    .where(eq(installationSetting.key, EXECUTION_POLICY_SETTING_KEY));
+  const [projectRow] = projectID
+    ? await db
+        .select({ executionPolicy: projectTable.executionPolicy })
+        .from(projectTable)
+        .where(eq(projectTable.id, projectID))
+    : [];
+  const kabiroPayload = kabiroRow?.payload as Partial<GlobalExecutionPolicyPayload> | undefined;
+  const projectRecord = projectRow?.executionPolicy ?? null;
+  const kabiroPolicy = kabiroPayload?.policy
+    ? executionPolicy.parse(kabiroPayload.policy)
+    : defaultExecutionPolicy();
+  const projectPolicy = projectRecord ? executionPolicy.parse(projectRecord.policy) : null;
+  const timezone =
+    typeof kabiroPayload?.timezone === "string" && kabiroPayload.timezone.length > 0
+      ? kabiroPayload.timezone
+      : "UTC";
   return {
     kabiro: kabiroPolicy,
     project: projectPolicy,
     effective: effectiveExecutionPolicy(kabiroPolicy, projectPolicy),
-    timezone: kabiro?.timezone ?? "UTC",
-    version: Number(projectID ? (project?.version ?? 0) : (kabiro?.version ?? 0)),
+    timezone,
+    version: Number(projectID ? (projectRecord?.version ?? 0) : (kabiroPayload?.version ?? 0)),
   };
 }
 
@@ -95,14 +120,16 @@ async function queryCodingUsageIn(sql: SQL, projectID: string | null, timezone: 
         (date_trunc('month',now() AT TIME ZONE ${timezone})+interval '1 month') AT TIME ZONE ${timezone} AS ends
     ),
     rows AS (
-      SELECT operation.id, operation.project_id, entry.known_nano_usd,
+      SELECT operation.id, operation.project_id,
+        (entry.value->>'knownNanoUsd')::bigint AS known_nano_usd,
         ((operation.rate IS NULL AND operation.created_at>=period.starts)
-          OR (entry.event_id IS NOT NULL AND entry.nano_usd IS NULL)
+          OR (entry.event_id IS NOT NULL AND (entry.value->>'nanoUsd') IS NULL)
           OR (entry.event_id IS NULL AND operation.settled_at IS NOT NULL AND operation.created_at>=period.starts)) AS is_unknown
       FROM period
       LEFT JOIN kabiro.usage_operation operation ON operation.purpose='coding'
-      LEFT JOIN kabiro.usage_entry entry ON entry.operation_id=operation.id
-        AND entry.occurred_at>=period.starts AND entry.occurred_at<period.ends
+      LEFT JOIN LATERAL jsonb_each(operation.entries) AS entry(event_id, value)
+        ON (entry.value->>'occurredAt')::timestamptz>=period.starts
+        AND (entry.value->>'occurredAt')::timestamptz<period.ends
       WHERE operation.id IS NULL OR entry.event_id IS NOT NULL OR operation.created_at>=period.starts
     )
     SELECT coalesce(sum(known_nano_usd),0)::text AS "kabiroCost",
@@ -168,6 +195,62 @@ export async function codingBudgetIn(
   return buildCodingBudget(policy, usage, projectID);
 }
 
+async function persistExecutionPolicyIn(
+  db: ReturnType<typeof drizzleTransaction>,
+  input: {
+    projectID: string | null;
+    actorID: string;
+    expectedVersion: number;
+    policy: ExecutionPolicy;
+    timezone: string;
+  },
+) {
+  const updatedAt = new Date().toISOString();
+  if (input.projectID) {
+    const record: ProjectExecutionPolicyRecord = {
+      version: input.expectedVersion + 1,
+      policy: input.policy,
+      updatedBy: input.actorID,
+      updatedAt,
+    };
+    const [updated] = await db
+      .update(projectTable)
+      .set({ executionPolicy: record, updatedAt: query`now()` })
+      .where(
+        and(
+          eq(projectTable.id, input.projectID),
+          query`COALESCE((${projectTable.executionPolicy}->>'version')::int, 0) = ${input.expectedVersion}`,
+        ),
+      )
+      .returning({ id: projectTable.id });
+    if (!updated)
+      throw new CommandError("conflict", "Usage settings changed; reload before saving");
+    return;
+  }
+  const payload: GlobalExecutionPolicyPayload = {
+    version: input.expectedVersion + 1,
+    policy: input.policy,
+    timezone: input.timezone,
+    updatedBy: input.actorID,
+    updatedAt,
+  };
+  const [updated] = await db
+    .insert(installationSetting)
+    .values({
+      key: EXECUTION_POLICY_SETTING_KEY,
+      state: "ready",
+      payload,
+      updatedBy: input.actorID,
+    })
+    .onConflictDoUpdate({
+      target: installationSetting.key,
+      set: { state: "ready", payload, updatedBy: input.actorID, updatedAt: query`now()` },
+      where: query`COALESCE((${installationSetting.payload}->>'version')::int, 0) = ${input.expectedVersion}`,
+    })
+    .returning({ key: installationSetting.key });
+  if (!updated) throw new CommandError("conflict", "Usage settings changed; reload before saving");
+}
+
 export function createUsagePolicy(database: ReturnType<typeof createDatabase>) {
   async function authorize(
     sql: DatabaseTransaction,
@@ -212,24 +295,31 @@ export function createUsagePolicy(database: ReturnType<typeof createDatabase>) {
         >`
           WITH period AS (SELECT date_trunc('month',now() AT TIME ZONE ${policy.timezone}) AT TIME ZONE ${policy.timezone} AS starts)
           SELECT operation.provider,operation.model,operation.purpose,
-            coalesce(sum(entry.known_nano_usd),0)::text AS "knownNanoUSD",
-            coalesce(bool_or(entry.nano_usd IS NULL),false) AS incomplete,
+            coalesce(sum((entry.value->>'knownNanoUsd')::bigint),0)::text AS "knownNanoUSD",
+            coalesce(bool_or((entry.value->>'nanoUsd') IS NULL),false) AS incomplete,
             count(entry.event_id)::int AS steps,
-            coalesce(sum((entry.counters->>'input')::numeric),0)::text AS input,
-            coalesce(sum((entry.counters->>'output')::numeric),0)::text AS output,
-            coalesce(sum((entry.counters->>'cacheRead')::numeric),0)::text AS "cacheRead",
-            coalesce(sum((entry.counters->>'cacheWrite')::numeric),0)::text AS "cacheWrite"
-          FROM kabiro.usage_operation operation CROSS JOIN period LEFT JOIN kabiro.usage_entry entry ON entry.operation_id=operation.id
-            AND entry.occurred_at>=period.starts AND entry.occurred_at<now()
+            coalesce(sum((entry.value->'counters'->>'input')::numeric),0)::text AS input,
+            coalesce(sum((entry.value->'counters'->>'output')::numeric),0)::text AS output,
+            coalesce(sum((entry.value->'counters'->>'cacheRead')::numeric),0)::text AS "cacheRead",
+            coalesce(sum((entry.value->'counters'->>'cacheWrite')::numeric),0)::text AS "cacheWrite"
+          FROM kabiro.usage_operation operation
+          CROSS JOIN period
+          LEFT JOIN LATERAL jsonb_each(operation.entries) AS entry(event_id, value)
+            ON (entry.value->>'occurredAt')::timestamptz>=period.starts
+            AND (entry.value->>'occurredAt')::timestamptz<now()
           WHERE (entry.event_id IS NOT NULL OR operation.created_at>=period.starts)
             AND (${projectID}::uuid IS NULL OR operation.project_id=${projectID})
             AND (${rights.manager} OR operation.user_id=${actorID})
           GROUP BY operation.provider,operation.model,operation.purpose ORDER BY operation.purpose,operation.provider,operation.model`,
         database.client<Array<{ knownNanoUSD: string; incomplete: boolean }>>`
           WITH period AS (SELECT date_trunc('month',now() AT TIME ZONE ${policy.timezone}) AT TIME ZONE ${policy.timezone} AS starts)
-          SELECT coalesce(sum(entry.known_nano_usd),0)::text AS "knownNanoUSD",coalesce(bool_or(entry.nano_usd IS NULL),false) AS incomplete
-          FROM kabiro.usage_operation operation CROSS JOIN period LEFT JOIN kabiro.usage_entry entry ON entry.operation_id=operation.id
-            AND entry.occurred_at>=period.starts AND entry.occurred_at<now()
+          SELECT coalesce(sum((entry.value->>'knownNanoUsd')::bigint),0)::text AS "knownNanoUSD",
+            coalesce(bool_or((entry.value->>'nanoUsd') IS NULL),false) AS incomplete
+          FROM kabiro.usage_operation operation
+          CROSS JOIN period
+          LEFT JOIN LATERAL jsonb_each(operation.entries) AS entry(event_id, value)
+            ON (entry.value->>'occurredAt')::timestamptz>=period.starts
+            AND (entry.value->>'occurredAt')::timestamptz<now()
           WHERE operation.purpose<>'coding' AND (${projectID}::uuid IS NULL OR operation.project_id=${projectID})
             AND (entry.event_id IS NOT NULL OR operation.created_at>=period.starts)`,
         computeAllocationIn(database.client, projectID),
@@ -277,29 +367,13 @@ export function createUsagePolicy(database: ReturnType<typeof createDatabase>) {
               "The installation timezone is fixed once Coding usage exists",
             );
         }
-        const [updated] = await db
-          .insert(policyTable)
-          .values({
-            scope: projectID ?? "kabiro",
-            version: current.version + 1,
-            policy: input.policy,
-            timezone,
-            updatedBy: actorID,
-          })
-          .onConflictDoUpdate({
-            target: policyTable.scope,
-            set: {
-              version: current.version + 1,
-              policy: input.policy,
-              timezone,
-              updatedBy: actorID,
-              updatedAt: query`now()`,
-            },
-            where: eq(policyTable.version, current.version),
-          })
-          .returning({ version: policyTable.version });
-        if (!updated)
-          throw new CommandError("conflict", "Usage settings changed; reload before saving");
+        await persistExecutionPolicyIn(db, {
+          projectID,
+          actorID,
+          expectedVersion: current.version,
+          policy: input.policy,
+          timezone: timezone ?? current.timezone,
+        });
         return policyIn(sql, projectID);
       });
     },

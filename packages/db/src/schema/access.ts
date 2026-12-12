@@ -1,5 +1,6 @@
 import { sql } from "drizzle-orm";
 import {
+  check,
   foreignKey,
   index,
   jsonb,
@@ -9,6 +10,7 @@ import {
   unique,
   uuid,
 } from "drizzle-orm/pg-core";
+import type { DesktopBackgroundKey } from "#domain/interface";
 import { authUser } from "./auth";
 import { kabiroSchema } from "./namespaces";
 
@@ -58,9 +60,14 @@ export const accountAccess = kabiroSchema.table(
       .$type<AccountExternalIdentityRecord[]>()
       .default([])
       .notNull(),
+    desktopBackgroundKey: text("desktop_background_key").$type<DesktopBackgroundKey>(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
   },
   (table): PgTableExtraConfigValue[] => [
+    check(
+      "account_access_desktop_background_key_check",
+      sql`(${table.desktopBackgroundKey} IS NULL) OR (${table.desktopBackgroundKey} = ANY (ARRAY['seaport-at-sunrise'::text, 'the-harvesters'::text, 'vesuvius-from-portici'::text, 'gulf-of-marseille'::text, 'grand-canal-venice'::text, 'keelmen-by-moonlight'::text]))`,
+    ),
     index("account_access_administrator_idx")
       .using("btree", table.userId.asc().nullsLast())
       .where(sql`${table.administratorSince} IS NOT NULL`),

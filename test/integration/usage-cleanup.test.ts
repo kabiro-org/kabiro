@@ -103,7 +103,7 @@ test.each([
       ).toBe(true);
       hasLateConsumption = true;
       const read = async () => [
-        ...(await database.client`SELECT event_id,source,counters FROM kabiro.usage_entry WHERE operation_id=${`turn:${turn.id}`} ORDER BY event_id`),
+        ...(await database.client`SELECT e.key AS event_id,e.value->>'source' AS source,e.value->'counters' AS counters FROM kabiro.usage_operation op, jsonb_each(op.entries) e WHERE op.id=${`turn:${turn.id}`} ORDER BY e.key`),
       ];
       let entriesAtDeletion: Awaited<ReturnType<typeof read>> = [];
       f.beforeCall(async (method) => {

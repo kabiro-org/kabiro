@@ -86,8 +86,8 @@ test("environment controller enforces scope, masks secrets, preserves masked val
     expect((await controller.get(projectID, manager, "main-preview")).variables).toEqual([]);
     expect(
       JSON.stringify(
-        await database.client`SELECT row_to_json(row) AS value FROM kabiro.project_environment row
-          WHERE project_id=${projectID}`,
+        await database.client`SELECT environments AS value FROM kabiro.project
+          WHERE id=${projectID}`,
       ),
     ).not.toContain("secret-runtime-value");
 
@@ -111,9 +111,9 @@ test("environment controller enforces scope, masks secrets, preserves masked val
     expect(concurrent.filter((i) => i.status === "fulfilled")).toHaveLength(1);
     expect(concurrent.filter((i) => i.status === "rejected")).toHaveLength(1);
     expect((await controller.get(projectID, manager, "development")).version).toBe(2);
-    const [committed] = await database.client<Array<{ secretKey: string }>>`
-      SELECT secret_key AS "secretKey" FROM kabiro.project_environment
-      WHERE project_id=${projectID} AND environment='development'`;
+    const [committed] = await database.client<Array<{ secretKey: string | null }>>`
+      SELECT environments->'development'->>'secretKey' AS "secretKey" FROM kabiro.project
+      WHERE id=${projectID}`;
     const winner = fixtureValue(
       committed?.secretKey ? stored.get(committed.secretKey) : undefined,
       "winner secret",

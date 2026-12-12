@@ -1,6 +1,5 @@
 import { sql } from "drizzle-orm";
 import {
-  bigint,
   boolean,
   check,
   foreignKey,
@@ -14,8 +13,28 @@ import {
   uuid,
 } from "drizzle-orm/pg-core";
 import type { DesktopBackgroundKey } from "#domain/interface";
+import type { ExecutionPolicy } from "#domain/usage";
 import { authUser } from "./auth";
 import { kabiroSchema } from "./namespaces";
+
+export type ProjectExecutionPolicyRecord = {
+  version: number;
+  policy: ExecutionPolicy;
+  updatedBy: string;
+  updatedAt: string;
+};
+
+export type ProjectEnvironmentRecord = {
+  version: number;
+  manifest: Record<string, unknown>;
+  secretKey: string | null;
+  updatedBy: string | null;
+  updatedAt: string;
+};
+
+export type ProjectEnvironmentsMap = Partial<
+  Record<"development" | "main-preview", ProjectEnvironmentRecord>
+>;
 
 export type ProjectStagingPreview = {
   state: "pending" | "attached";
@@ -92,6 +111,8 @@ export const project = kabiroSchema.table(
       .$type<ReleaseAccessGrantRecord[]>()
       .default([])
       .notNull(),
+    executionPolicy: jsonb("execution_policy").$type<ProjectExecutionPolicyRecord | null>(),
+    environments: jsonb("environments").$type<ProjectEnvironmentsMap>().default({}).notNull(),
   },
   (table): PgTableExtraConfigValue[] => [
     foreignKey({
@@ -147,42 +168,6 @@ export const projectMembership = kabiroSchema.table(
     check(
       "project_membership_role_check",
       sql`${table.role} = ANY (ARRAY['product-contributor'::text, 'developer'::text])`,
-    ),
-  ],
-);
-
-export const projectEnvironment = kabiroSchema.table(
-  "project_environment",
-  {
-    projectId: uuid("project_id").notNull(),
-    environment: text("environment").$type<"development" | "main-preview">().notNull(),
-    version: bigint("version", { mode: "number" }).default(0).notNull(),
-    manifest: jsonb("manifest")
-      .$type<Record<string, unknown>>()
-      .default({ variables: [] })
-      .notNull(),
-    secretKey: text("secret_key"),
-    updatedBy: uuid("updated_by"),
-    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
-  },
-  (table): PgTableExtraConfigValue[] => [
-    primaryKey({
-      columns: [table.projectId, table.environment],
-      name: "project_environment_pkey",
-    }),
-    foreignKey({
-      columns: [table.projectId],
-      foreignColumns: [project.id],
-      name: "project_environment_project_id_fkey",
-    }).onDelete("cascade"),
-    foreignKey({
-      columns: [table.updatedBy],
-      foreignColumns: [authUser.id],
-      name: "project_environment_updated_by_fkey",
-    }),
-    check(
-      "project_environment_environment_check",
-      sql`${table.environment} = ANY (ARRAY['development'::text, 'main-preview'::text])`,
     ),
   ],
 );

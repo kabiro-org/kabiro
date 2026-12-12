@@ -968,7 +968,7 @@ test("the same authenticated Project command replays before and after completion
       },
     ]);
     const usage = await o.db
-      .client`SELECT op.purpose,op.outcome,e.counters,e.source FROM kabiro.usage_operation op JOIN kabiro.usage_entry e ON e.operation_id=op.id WHERE op.project_id=${o.pid}`;
+      .client`SELECT op.purpose,op.outcome,e.value->'counters' AS counters,e.value->>'source' AS source FROM kabiro.usage_operation op, jsonb_each(op.entries) e WHERE op.project_id=${o.pid}`;
     expect(usage).toHaveLength(1);
     expect(usage[0]).toMatchObject({
       purpose: "requirements",

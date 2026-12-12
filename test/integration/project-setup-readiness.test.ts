@@ -162,8 +162,7 @@ describe("project setup readiness", () => {
       expect(JSON.stringify(rows)).not.toContain("private diagnostics");
       expect(stored.size).toBe(2);
 
-      const persisted =
-        await db.client`SELECT row_to_json(s) FROM kabiro.project_environment s WHERE project_id=${pid}`;
+      const persisted = await db.client`SELECT environments FROM kabiro.project WHERE id=${pid}`;
       for (const e of stored.values())
         for (const v of e.bundle.variables)
           expect(JSON.stringify(persisted)).not.toContain(v.value);
