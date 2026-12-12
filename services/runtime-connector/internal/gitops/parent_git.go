@@ -1,13 +1,11 @@
 package gitops
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"strings"
 	"syscall"
 
@@ -16,8 +14,8 @@ import (
 	"kabiro.dev/services/runtime-connector/internal/repositoryurl"
 )
 
-// The Dev Container user can write the repository's config, hooks, attributes
-// and fsmonitor settings, so every Git process the privileged Parent starts uses
+// Project users can write the repository's config, hooks, attributes and
+// fsmonitor settings, so every Git process the privileged Parent starts uses
 // this shared hardening. -c values override repository config for the same key.
 var hardenedGitConfig = []string{
 	"-c", "core.hooksPath=/dev/null",
@@ -91,10 +89,7 @@ func WorkspaceGitCommand(ctx context.Context, workspace string, arguments ...str
 		}
 		return command
 	}
-	// Parent Git owns writes, but the canonical Source and non-root Dev Container
-	// must still read its resulting refs and objects. Keep the Parent's private
-	// bootstrap umask; scope this mode to Git's own metadata only.
-	return HardenedGitCommand(ctx, workspace, []string{"-c", "core.sharedRepository=0644"}, arguments...)
+	return HardenedGitCommand(ctx, workspace, nil, arguments...)
 }
 
 func gitOutputWithEnv(ctx context.Context, workspace string, environment []string, arguments ...string) (string, error) {
@@ -173,13 +168,6 @@ func PrepareCommit(ctx context.Context, workspace string, message protocol.Messa
 		_, mergeError := GitOutput(ctx, workspace,
 			"-c", "user.name="+message.AuthorName, "-c", "user.email="+message.AuthorEmail,
 			"merge", "--no-ff", "--no-commit", message.MergeParentSHA)
-		// Conflicts also materialize files that the retained implementer must
-		// be able to read and resolve in its normal development identity.
-		if ctx.Value(nativeCommitGitKey{}) != true {
-			if err := EnsureTrackedWorkspaceOwnership(ctx, workspace); err != nil {
-				return "", err
-			}
-		}
 		if mergeError != nil {
 			unmerged, observationErr := GitOutput(ctx, workspace, "ls-files", "--unmerged")
 			if observationErr == nil && unmerged != "" {
@@ -317,80 +305,4 @@ func PushCommit(ctx context.Context, workspace string, message protocol.Message)
 		return "", errors.New("pushed commit was not observed on the remote branch")
 	}
 	return remoteFields[0], nil
-}
-
-func CheckoutProject(ctx context.Context, assignment protocol.Assignment) error {
-	if _, err := os.Stat(assignment.WorkspaceFolder); err == nil {
-		ctx, cancel := context.WithTimeout(ctx, procutil.GitOperationTimeout)
-		defer cancel()
-		if _, gitErr := os.Stat(filepath.Join(assignment.WorkspaceFolder, ".git")); gitErr != nil {
-			return errors.New("workspace folder exists but is not the assigned Git checkout")
-		}
-		repositoryIdentity, identityErr := HardenedGitCommand(
-			ctx, assignment.WorkspaceFolder, nil,
-			"config", "--get", "kabiro.repositoryIdentity",
-		).Output()
-		if identityErr != nil || strings.TrimSpace(string(repositoryIdentity)) != assignment.RepositoryIdentity {
-			return errors.New("workspace folder exists but its repository identity does not match the assignment")
-		}
-		var originErr error
-		if assignment.NativeActorUID() != "" {
-			// The verified native checkout belongs to the development user. A
-			// root Git config rewrite would create metadata its fenced Source
-			// service cannot preserve. This fixed operation needs no network.
-			_, originErr = PersonalGitCommand(ctx, assignment.WorkspaceFolder,
-				"remote", "set-url", "origin", assignment.RepositoryURL)
-		} else {
-			originErr = WorkspaceGitCommand(ctx, assignment.WorkspaceFolder,
-				"remote", "set-url", "origin", assignment.RepositoryURL).Run()
-		}
-		if originErr != nil {
-			return errors.New("Workspace Git origin could not be refreshed")
-		}
-		if assignment.PreserveWorkspace {
-			if err := EnsureSharedGitReadable(assignment.WorkspaceFolder); err != nil {
-				return err
-			}
-			return EnsureTrackedWorkspaceOwnership(ctx, assignment.WorkspaceFolder)
-		}
-		head, headErr := WorkspaceGitCommand(
-			ctx, assignment.WorkspaceFolder, "rev-parse", "HEAD",
-		).Output()
-		if headErr != nil || strings.TrimSpace(string(head)) != assignment.Revision {
-			return errors.New("workspace folder does not contain the assigned revision")
-		}
-		status, statusErr := WorkspaceGitCommand(
-			ctx, assignment.WorkspaceFolder, "status", "--porcelain",
-		).Output()
-		if statusErr != nil || len(bytes.TrimSpace(status)) != 0 {
-			return errors.New("workspace folder is not a clean checkout")
-		}
-		return EnsureSharedGitReadable(assignment.WorkspaceFolder)
-	} else if !os.IsNotExist(err) {
-		return fmt.Errorf("inspect workspace folder: %w", err)
-	}
-	if assignment.PreserveWorkspace {
-		return errors.New("canonical Workspace source is not initialized")
-	}
-	if err := os.MkdirAll(filepath.Dir(assignment.WorkspaceFolder), 0755); err != nil {
-		return fmt.Errorf("create workspace parent: %w", err)
-	}
-	ctx, cancel := context.WithTimeout(ctx, procutil.GitCloneTimeout)
-	defer cancel()
-	command := HardenedGitCommand(ctx, "", nil, "clone", "--no-checkout", "--", assignment.RepositoryURL, assignment.WorkspaceFolder)
-	if err := command.Run(); err != nil {
-		return errors.New("Project repository checkout failed; check repository access and connectivity")
-	}
-	if err := HardenedGitCommand(ctx, assignment.WorkspaceFolder, nil, "checkout", "--detach", assignment.Revision).Run(); err != nil {
-		return errors.New("Assigned Project revision could not be checked out")
-	}
-	if output, err := HardenedGitCommand(
-		ctx, assignment.WorkspaceFolder, nil, "config", "kabiro.repositoryIdentity", assignment.RepositoryIdentity,
-	).CombinedOutput(); err != nil {
-		return fmt.Errorf("record workspace repository identity: %w: %s", err, output)
-	}
-	if output, err := procutil.OwnedCommand(ctx, "chown", "-R", "1000:1000", assignment.WorkspaceFolder).CombinedOutput(); err != nil {
-		return fmt.Errorf("assign Project checkout ownership: %w: %s", err, output)
-	}
-	return nil
 }

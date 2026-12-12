@@ -34,6 +34,7 @@ import {
   runProcessAction,
 } from "./controller-views";
 import type { RuntimeHub } from "./hub";
+import { preemptIdleAttemptForCapacity, registerRuntimeIdlePreempter } from "./idle";
 import { createSubstrateIsolated } from "./substrate-isolated";
 import { createSubstrateVerification } from "./substrate-verification";
 import {
@@ -442,7 +443,7 @@ export function createRuntimeController(
     (await execution(id)).recover(),
   );
 
-  return {
+  const controller = {
     reconcileStops,
     async recoverAttempt(attemptID: string) {
       await (await execution(attemptID)).recover();
@@ -575,4 +576,8 @@ export function createRuntimeController(
     },
     status: observer.status,
   };
+  registerRuntimeIdlePreempter(hub, (excludeAttemptID) =>
+    preemptIdleAttemptForCapacity(database, controller, excludeAttemptID, { hub }),
+  );
+  return controller;
 }

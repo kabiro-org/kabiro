@@ -71,6 +71,7 @@ type ChangeView = {
   approvedRequirementRevisionId?: string | undefined;
   state: string;
   baseSha: string;
+  headSha?: string | null | undefined;
   branchName: string;
   runtimeState?: string | undefined;
   verificationState?: string | undefined;

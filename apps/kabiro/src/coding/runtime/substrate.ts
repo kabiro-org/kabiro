@@ -30,11 +30,11 @@ import {
   nativeActor,
   nativeSnapshot,
   type SubstrateCall,
-  SubstrateRPCError,
 } from "#runtime-kubernetes/substrate-control";
 import type { CodingRuntimeShutdown } from "../../agents/agent/api";
 import { CommandError } from "../../shared/command-error";
 import type { RuntimeHub } from "./hub";
+import { isResourceExhaustedError, resumeWithIdlePreemption } from "./idle";
 import { trackNativeOperation } from "./native-lock";
 import {
   boundNativeCreateRejected,
@@ -486,28 +486,27 @@ async function dispatchResumeRPC(
   userID: string | null,
   sourceOnly: boolean | "start",
 ) {
+  const canWait = Boolean((ctx.verificationID || ctx.workspaceID) && userID);
   try {
-    await ctx.call("ResumeActor", { actor: ctx.ref });
+    await resumeWithIdlePreemption(
+      () => ctx.call("ResumeActor", { actor: ctx.ref }),
+      ctx.attemptID,
+      canWait,
+      ctx.hub,
+    );
   } catch (cause) {
-    if (
-      (ctx.verificationID || ctx.workspaceID) &&
-      userID &&
-      cause instanceof SubstrateRPCError &&
-      cause.code === "ResourceExhausted"
-    ) {
-      const waiting = await recordCapacityWaitOnExhausted(ctx, sql, userID, sourceOnly);
-      if (waiting && ctx.workspaceID)
+    if (canWait && userID && isResourceExhaustedError(cause)) {
+      if ((await recordCapacityWaitOnExhausted(ctx, sql, userID, sourceOnly)) && ctx.workspaceID)
         throw new CommandError(
           "unavailable",
-          "Waiting for available compute capacity — no worker has room for this Workspace yet. Your files are safe; retry shortly.",
+          "Waiting for available compute capacity — will start automatically when a slot frees up.",
         );
     }
     try {
       const value = await getActor(ctx);
       const parsed = value ? nativeActor.safeParse(value) : null;
       if (parsed?.success && parsed.data.status.state === "ACTOR_STATE_CRASHED") {
-        const observedAfterError = await observe(ctx, sql, await binding(ctx, sql));
-        await recordCrashedAttemptIn(ctx, sql, observedAfterError);
+        await recordCrashedAttemptIn(ctx, sql, await observe(ctx, sql, await binding(ctx, sql)));
       }
     } catch {
       // Preserve the original ResumeActor error if re-observation fails.

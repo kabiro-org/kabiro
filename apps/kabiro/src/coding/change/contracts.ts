@@ -101,6 +101,7 @@ export const changeSchema = z.object({
   approvedRequirementRevisionId: optionalString,
   branchName: z.string(),
   baseSha: z.string(),
+  headSha: optionalString,
   state: z.string(),
   version: z.coerce.number().int().positive().optional(),
   branchState: z.string(),

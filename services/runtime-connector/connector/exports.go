@@ -78,8 +78,9 @@ const (
 	maxResponseBytes         = protocol.MaxResponseBytes
 	maxAppAuthorizationBytes = protocol.MaxAppAuthorizationBytes
 
-	channelReadinessTimeout   = procutil.ChannelReadinessTimeout
-	orderedRequestTimeout     = procutil.OrderedRequestTimeout
+	channelReadinessTimeout      = procutil.ChannelReadinessTimeout
+	channelReadinessPollInterval = procutil.ChannelReadinessPollInterval
+	orderedRequestTimeout        = procutil.OrderedRequestTimeout
 	controlHandshakeTimeout   = procutil.ControlHandshakeTimeout
 	controlReconnectMin       = procutil.ControlReconnectMin
 	controlReconnectMax       = procutil.ControlReconnectMax
@@ -211,10 +212,6 @@ func hardenedGitCommand(ctx context.Context, workspace string, config []string, 
 	return gitops.HardenedGitCommand(ctx, workspace, config, arguments...)
 }
 
-func workspaceGitCommand(ctx context.Context, workspace string, arguments ...string) *exec.Cmd {
-	return gitops.WorkspaceGitCommand(ctx, workspace, arguments...)
-}
-
 func gitOutput(ctx context.Context, workspace string, arguments ...string) (string, error) {
 	return gitops.GitOutput(ctx, workspace, arguments...)
 }
@@ -227,24 +224,8 @@ func pushCommit(ctx context.Context, workspace string, message Message) (string,
 	return gitops.PushCommit(ctx, workspace, message)
 }
 
-func checkoutProject(ctx context.Context, assignment Assignment) error {
-	return gitops.CheckoutProject(ctx, assignment)
-}
-
 func personalGit(ctx context.Context, assignment Assignment, message Message) (string, error) {
 	return gitops.PersonalGit(ctx, assignment, message)
-}
-
-func personalGitCommand(ctx context.Context, workspace string, args ...string) (string, error) {
-	return gitops.PersonalGitCommand(ctx, workspace, args...)
-}
-
-func ensureTrackedWorkspaceOwnership(ctx context.Context, workspace string) error {
-	return gitops.EnsureTrackedWorkspaceOwnership(ctx, workspace)
-}
-
-func validCommitSHA(value string) bool {
-	return gitops.ValidCommitSHA(value)
 }
 
 func decodeBrowserInspectionRequest(message Message, assignment Assignment) (browserRuntimeRequest, string, error) {

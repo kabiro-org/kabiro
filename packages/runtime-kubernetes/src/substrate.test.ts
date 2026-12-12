@@ -3,7 +3,6 @@ import example from "../../../test/fixtures/native-project/actor-template.json";
 import {
   closePersistentSubstrateBridges,
   createPersistentSubstrateControl,
-  createSubstrateControl,
   nativeActor,
   nativeSnapshot,
   SubstrateRPCError,
@@ -90,36 +89,14 @@ describe("Substrate control and snapshot schemas", () => {
     for (const bad of invalid) expect(nativeSnapshot.safeParse(bad).success).toBe(false);
   });
 
-  test("one-shot bridge enforces timeouts/env and persistent bridge multiplexes RPCs over --serve", async () => {
-    let opts: { timeout?: number; env?: Record<string, string | undefined> } | undefined;
-    const s1 = spyOn(Bun, "spawn").mockImplementation((...args: unknown[]) => {
-      opts = args[1] as typeof opts;
-      return {
-        stdout: new Response("{}").body,
-        stderr: new Response("").body,
-        exited: Promise.resolve(0),
-      } as ReturnType<typeof Bun.spawn>;
-    });
+  test("persistent bridge enforces minimal env and multiplexes RPCs over --serve", async () => {
     const baseCfg = {
-      bridge: "/owned/bridge",
+      bridge: "/owned/persistent-bridge",
       endpoint: "127.0.0.1:1",
       serverName: "api.ate-system.svc" as const,
       caFile: "/owned/ca",
       tokenFile: "/owned/token",
     };
-    try {
-      const call = createSubstrateControl(baseCfg);
-      for (const m of "ResumeActor SuspendActor GetActor CreateActor DeleteActor".split(" ")) {
-        await call(m, {});
-        expect(opts?.timeout).toBe(
-          m === "ResumeActor" || m === "SuspendActor" ? 20 * 60_000 : 185_000,
-        );
-        expect(Object.keys(opts?.env ?? {})).toEqual(["PATH"]);
-      }
-    } finally {
-      s1.mockRestore();
-    }
-
     let ctrl: ReadableStreamDefaultController<Uint8Array> | undefined;
     let exitRes: ((code: number) => void) | undefined;
     const written: string[] = [];
@@ -160,10 +137,7 @@ describe("Substrate control and snapshot schemas", () => {
       } as unknown as ReturnType<typeof Bun.spawn>;
     });
     try {
-      const call = createPersistentSubstrateControl({
-        ...baseCfg,
-        bridge: "/owned/persistent-bridge",
-      });
+      const call = createPersistentSubstrateControl(baseCfg);
       expect(
         await Promise.all([call("GetActor", { a: 1 }), call("GetAtespace", { b: 2 })]),
       ).toEqual([{ method: "GetActor" }, { method: "GetAtespace" }]);

@@ -9,6 +9,9 @@ const (
 	// ChannelReadinessTimeout is one shared window for every declared channel to
 	// answer its health path after the child starts its processes.
 	ChannelReadinessTimeout = 420 * time.Second
+	// ChannelReadinessPollInterval bounds the retry delay between local loopback
+	// readiness probes after the immediate initial check.
+	ChannelReadinessPollInterval = 100 * time.Millisecond
 
 	// OrderedRequestTimeout bounds observation of an ordered Agent request before
 	// response headers. It does not bound model execution.
@@ -20,8 +23,6 @@ const (
 	// GitRemoteTimeout bounds Git operations that talk to the forge (integration
 	// fetch and push).
 	GitRemoteTimeout = 3 * time.Minute
-	// GitCloneTimeout bounds the initial Project checkout.
-	GitCloneTimeout = 10 * time.Minute
 
 	// BrowserOpenTimeout covers a cold Chrome launch plus navigation.
 	// BrowserCallTimeout bounds every other fixed browser tool call.

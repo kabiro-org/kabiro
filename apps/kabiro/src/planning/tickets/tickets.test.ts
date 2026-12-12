@@ -37,6 +37,7 @@ import {
   technicalDesignStale,
 } from "./ticket-section-state";
 import {
+  canShowReviewFeedback,
   createTicketWorkspaceActions,
   selectPrimaryHeaderActionId,
 } from "./ticket-workspace-actions";
@@ -1524,4 +1525,141 @@ describe("planning state, document notice, markdown, HTML citations, and state h
       }
     });
   });
+
+  test.each([
+    [
+      "hidden during initial cold boot when headSha is null and no review/feedback exists",
+      {
+        change: {
+          id: "c-boot",
+          state: "starting",
+          baseSha: "a".repeat(40),
+          headSha: null,
+          branchName: "kabiro/t-1",
+          implementationState: "starting",
+          buildTurnState: "pending",
+        },
+      },
+      undefined,
+      false,
+    ],
+    [
+      "hidden during first build before any commit exists when headSha is undefined",
+      {
+        change: {
+          id: "c-first-build",
+          state: "active",
+          baseSha: "a".repeat(40),
+          branchName: "kabiro/t-1",
+          implementationState: "working",
+          buildTurnState: "running",
+        },
+      },
+      undefined,
+      false,
+    ],
+    [
+      "visible once change.headSha is set after first commit",
+      {
+        change: {
+          id: "c-committed",
+          state: "active",
+          baseSha: "a".repeat(40),
+          headSha: "b".repeat(40),
+          branchName: "kabiro/t-1",
+          implementationState: "committed",
+        },
+      },
+      undefined,
+      true,
+    ],
+    [
+      "visible when headSha is null if an existing open review thread exists",
+      {
+        change: {
+          id: "c-thread",
+          state: "active",
+          baseSha: "a".repeat(40),
+          headSha: null,
+          branchName: "kabiro/t-1",
+          implementationState: "working",
+        },
+        delivery: { openReviewThreads: 1 },
+      },
+      undefined,
+      true,
+    ],
+    [
+      "visible when headSha is null if an existing review state is recorded",
+      {
+        change: {
+          id: "c-review",
+          state: "active",
+          baseSha: "a".repeat(40),
+          headSha: null,
+          branchName: "kabiro/t-1",
+        },
+        delivery: { reviewState: "passed" },
+      },
+      undefined,
+      true,
+    ],
+    [
+      "visible when headSha is null if deep-linked to an existing feedback thread",
+      {
+        change: {
+          id: "c-feedback-link",
+          state: "active",
+          baseSha: "a".repeat(40),
+          headSha: null,
+          branchName: "kabiro/t-1",
+        },
+        feedbackID: "fb-1",
+      },
+      undefined,
+      true,
+    ],
+    [
+      "visible when headSha is null if reviewActions reports open revision threads",
+      {
+        change: {
+          id: "c-rev-thread",
+          state: "active",
+          baseSha: "a".repeat(40),
+          headSha: null,
+          branchName: "kabiro/t-1",
+        },
+      },
+      { count: 1, disabled: false, sending: false, request: noop },
+      true,
+    ],
+  ] as const)(
+    "feedback action & review panel gating: %s",
+    (_label, propOverrides, revision, expectedVisible) => {
+      createRoot((dispose) => {
+        try {
+          const actions = makeActions(propOverrides, {
+            reviewActions: () => ({
+              revision,
+              addFeedback: noop,
+              reload: noop,
+            }),
+          });
+          expect(actions.headerActions().some((item) => item.id === "feedback")).toBe(
+            expectedVisible,
+          );
+          expect(
+            canShowReviewFeedback({
+              change: propOverrides.change,
+              delivery: "delivery" in propOverrides ? propOverrides.delivery : undefined,
+              feedbackID: "feedbackID" in propOverrides ? propOverrides.feedbackID : undefined,
+              hasRevisionThreads: Boolean(revision),
+            }),
+          ).toBe(expectedVisible);
+        } finally {
+          dispose();
+        }
+      });
+    },
+  );
 });

@@ -2,10 +2,7 @@ package main
 
 import (
 	"context"
-	"encoding/json"
-	"flag"
 	"fmt"
-	"io"
 	"os"
 	"os/signal"
 	"syscall"
@@ -23,14 +20,15 @@ func takeConnectorToken() string {
 }
 
 func main() {
-	inheritedToken := takeConnectorToken()
+	_ = takeConnectorToken()
 	if err := connector.ProtectProcess(); err != nil {
 		fail("protect Connector process: " + err.Error())
 	}
 	if len(os.Args) < 2 {
-		fail("usage: kabiro-runtime-connector <native entrypoint|child>")
+		fail("usage: kabiro-runtime-connector <native-parent|native-project|native-source|ssh-gateway>")
 	}
-	if os.Args[1] == "native-project" {
+	switch os.Args[1] {
+	case "native-project":
 		if len(os.Args) != 2 {
 			fail("native Project entry accepts only its Kabiro configuration")
 		}
@@ -39,25 +37,19 @@ func main() {
 		if err := connector.RunSubstrateProject(ctx); err != nil {
 			fail(err.Error())
 		}
-		return
-	}
-	if os.Args[1] == "native-parent" {
+	case "native-parent":
 		ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 		defer cancel()
 		if err := connector.RunSubstrateParent(ctx); err != nil {
 			fail(err.Error())
 		}
-		return
-	}
-	if os.Args[1] == "native-source" {
+	case "native-source":
 		ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 		defer cancel()
 		if err := connector.RunSubstrateSource(ctx); err != nil {
 			fail(err.Error())
 		}
-		return
-	}
-	if os.Args[1] == "ssh-gateway" {
+	case "ssh-gateway":
 		if len(os.Args) != 2 {
 			fail("ssh-gateway accepts only its fixed stdin configuration")
 		}
@@ -66,59 +58,8 @@ func main() {
 		if err := connector.RunSSHGateway(ctx, os.Stdin, os.Stdout); err != nil {
 			fail(err.Error())
 		}
-		return
-	}
-	if os.Args[1] != "child" {
-		fail("mode must be a native entrypoint or child")
-	}
-	flags := flag.NewFlagSet(os.Args[1], flag.ExitOnError)
-	assignmentPath := flags.String("assignment", "", "path to the runtime assignment")
-	tokenPath := flags.String("token-file", "", "path to a short-lived Kabiro connector token")
-	tokenStdin := flags.Bool("token-stdin", false, "read a short-lived Kabiro connector token from stdin")
-	if err := flags.Parse(os.Args[2:]); err != nil {
-		fail(err.Error())
-	}
-	if *assignmentPath == "" {
-		fail("--assignment is required")
-	}
-	assignment, err := connector.ReadAssignment(*assignmentPath)
-	if err != nil {
-		fail(err.Error())
-	}
-	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	defer cancel()
-	token := inheritedToken
-	if *tokenPath != "" {
-		content, readErr := os.ReadFile(*tokenPath)
-		if readErr != nil {
-			fail("read connector token: " + readErr.Error())
-		}
-		token = string(content)
-		if removeErr := os.Remove(*tokenPath); removeErr != nil {
-			fail("remove connector token: " + removeErr.Error())
-		}
-	}
-	if *tokenStdin {
-		content, readErr := io.ReadAll(io.LimitReader(os.Stdin, 2*1024*1024+1))
-		if readErr != nil {
-			fail("read connector token: " + readErr.Error())
-		}
-		var credentials struct {
-			Token       string            `json:"token"`
-			Environment map[string]string `json:"environment"`
-		}
-		if len(content) > 2*1024*1024 || json.Unmarshal(content, &credentials) != nil || credentials.Token == "" {
-			fail("Invalid Connector child credentials")
-		}
-		if err := connector.ValidateRuntimeValues(credentials.Environment); err != nil {
-			fail(err.Error())
-		}
-		token = credentials.Token
-		assignment.RuntimeEnvironment = credentials.Environment
-	}
-	err = connector.RunChild(ctx, assignment, token)
-	if err != nil {
-		fail(err.Error())
+	default:
+		fail("mode must be a native entrypoint or ssh-gateway")
 	}
 }
 

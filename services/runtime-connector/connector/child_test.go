@@ -1024,6 +1024,23 @@ func readinessResponse(r *http.Request, status int) *http.Response {
 	return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader("private health body")), Header: make(http.Header), Request: r}
 }
 
+func TestAppReadinessProbesImmediatelyAndRetriesEvery100ms(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		started, attempts := time.Now(), 0
+		a := validAssignment()
+		a.Channels = []Channel{{Name: "app", Kind: "app", Target: "http://app.invalid", HealthPath: "/health"}}
+		client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			attempts++
+			if time.Since(started) < 50*time.Millisecond {
+				return nil, errors.New("connection refused")
+			}
+			return readinessResponse(r, http.StatusOK), nil
+		})}
+		must(t, waitForChannelsWithClient(context.Background(), a, nil, client))
+		checkf(t, time.Since(started) == 100*time.Millisecond && attempts == 2, "elapsed=%v attempts=%d", time.Since(started), attempts)
+	})
+}
+
 func TestAppReadinessDoesNotExhaustItsBudgetOnFastConnectionRefusals(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		started, attempts := time.Now(), 0

@@ -379,11 +379,3 @@ func TestIntegrationRejectsDirtySourceAndUnadmittedMerge(t *testing.T) {
 		t.Fatalf("accepted unadmitted merge: %v", err)
 	}
 }
-
-func TestDevelopmentComputeCannotInitializeMissingCanonicalSource(t *testing.T) {
-	t.Setenv("PATH", t.TempDir())
-	err := CheckoutProject(context.Background(), protocol.Assignment{WorkspaceFolder: filepath.Join(t.TempDir(), "project"), PreserveWorkspace: true, RepositoryURL: "https://example.invalid/owned.git"})
-	if err == nil || err.Error() != "canonical Workspace source is not initialized" {
-		t.Fatalf("missing source must fail before any clone: %v", err)
-	}
-}

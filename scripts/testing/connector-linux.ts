@@ -1,6 +1,6 @@
 import { resolve } from "node:path";
-import { runCommand } from "#runtime-kubernetes/command";
 import upstream from "../../upstream.json";
+import { runCommand } from "../kubernetes/command";
 
 // The host check cannot cover *_linux.go on macOS. Build/race/vet the same source
 // on Linux with a digest-pinned Go image containing its native C compiler.

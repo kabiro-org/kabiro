@@ -5,15 +5,10 @@ import { resolve } from "node:path";
 import { z } from "zod";
 import { createDatabase } from "#db/client";
 import { runMigrations } from "#db/migrate";
-import { runCommand } from "#runtime-kubernetes/command";
-import { kubernetesCommand } from "#runtime-kubernetes/config";
 import {
-  inClusterKubernetesRequest,
-  isInClusterKubernetes,
-  runtimeVolumeClaimSpec,
-  serviceAccountConfiguration,
-} from "#runtime-kubernetes/kubernetes-api";
-import { createSubstrateControl, SubstrateRPCError } from "#runtime-kubernetes/substrate-control";
+  createPersistentSubstrateControl,
+  SubstrateRPCError,
+} from "#runtime-kubernetes/substrate-control";
 import { nativeRuntimeArchitecture } from "#runtime-kubernetes/substrate-profile";
 import { finishInstallationMaintenance } from "../../apps/kabiro/src/platform/installation/maintenance";
 import { requireObjectStorage } from "../../apps/kabiro/src/platform/storage/bootstrap";
@@ -28,6 +23,14 @@ import {
 } from "../kabiro/native-installation";
 import { bootstrapOpenBao } from "../kabiro/openbao-bootstrap";
 import { waitForKabiro } from "../kabiro/readiness";
+import { runCommand } from "./command";
+import { kubernetesCommand } from "./config";
+import {
+  inClusterKubernetesRequest,
+  isInClusterKubernetes,
+  runtimeVolumeClaimSpec,
+  serviceAccountConfiguration,
+} from "./kubernetes-api";
 
 export async function verifyStateStorageWritable(stateDirectory: string): Promise<void> {
   const probePath = resolve(stateDirectory, `.storage-probe-${crypto.randomUUID()}`);
@@ -324,7 +327,7 @@ async function startKubernetesInstallation() {
   const atespaceTask = (async () => {
     if (!nativeConfiguration.atespace) return;
     const atespace = nativeConfiguration.atespace;
-    const editor = createSubstrateControl(nativeConfiguration.connection);
+    const editor = createPersistentSubstrateControl(nativeConfiguration.connection);
     const exists = await editor("GetAtespace", { atespace: { name: atespace } })
       .then(() => true)
       .catch((cause: unknown) => {
@@ -333,7 +336,7 @@ async function startKubernetesInstallation() {
       });
     if (!exists) {
       console.log(`Bootstrapping installation Substrate Atespace "${atespace}"`);
-      const owner = createSubstrateControl(nativeConfiguration.provisioner);
+      const owner = createPersistentSubstrateControl(nativeConfiguration.provisioner);
       await owner("CreateAtespace", { atespace: { metadata: { name: atespace } } }).catch(
         (cause: unknown) => {
           if (!(cause instanceof SubstrateRPCError && cause.code === "AlreadyExists")) throw cause;

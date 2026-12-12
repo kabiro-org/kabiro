@@ -4,7 +4,7 @@ import { createChangeEffect } from "../../app/realtime/reads";
 import type { ReviewActions } from "../../coding/review/panel";
 import { TicketDocumentHeader } from "./ticket-document-header";
 import { documentChangedSinceImplementation } from "./ticket-section-state";
-import { createTicketWorkspaceActions } from "./ticket-workspace-actions";
+import { canShowReviewFeedback, createTicketWorkspaceActions } from "./ticket-workspace-actions";
 import { createTicketDraft } from "./ticket-workspace-draft";
 import {
   TicketHistoricalDocument,
@@ -39,7 +39,17 @@ function TicketDocument(props: TicketWorkspaceProps) {
   const [reviewActionSource, setReviewActionSource] =
     createSignal<() => ReviewActions | undefined>();
   const reviewActions = () => reviewActionSource()?.();
-  const hasReviewView = () => Boolean(props.change && props.userID);
+  const hasReviewView = () =>
+    Boolean(
+      props.userID &&
+        canShowReviewFeedback({
+          change: props.change,
+          delivery: props.delivery,
+          feedbackID: props.feedbackID,
+          openReviewThreads: openReviewThreads(),
+          hasRevisionThreads: Boolean(reviewActions()?.revision),
+        }),
+    );
   createChangeEffect(
     () => [props.current.ticket.id, props.change?.id] as const,
     () => {
@@ -186,7 +196,7 @@ function TicketDocument(props: TicketWorkspaceProps) {
             }}
           />
           <article
-            class={`ticket-document ticket-planning-document relative mx-auto w-[min(var(--document-width),100%)] px-[var(--document-padding-inline)] pt-4 pb-[var(--document-tail-space)] outline-none [&[hidden]]:hidden max-[760px]:px-4 max-[760px]:pt-4 max-[760px]:pb-8 [&_.markdown-body_a]:text-river-deep [&_.markdown-body_a]:underline-offset-4${props.change ? " has-review" : ""}`}
+            class={`ticket-document ticket-planning-document relative mx-auto w-[min(var(--document-width),100%)] px-[var(--document-padding-inline)] pt-4 pb-[var(--document-tail-space)] outline-none [&[hidden]]:hidden max-[760px]:px-4 max-[760px]:pt-4 max-[760px]:pb-8 [&_.markdown-body_a]:text-river-deep [&_.markdown-body_a]:underline-offset-4${hasReviewView() ? " has-review" : ""}`}
             hidden={Boolean(historicalRevision())}
             aria-label={
               draft.proposal()
@@ -255,6 +265,7 @@ function TicketDocument(props: TicketWorkspaceProps) {
                 />
                 <TicketReviewSection
                   workspace={props}
+                  show={hasReviewView()}
                   onThreadCount={setOpenReviewThreads}
                   onActions={(read) => setReviewActionSource(() => read)}
                 />

@@ -6,7 +6,7 @@ import { pathToFileURL } from "node:url";
 import { z } from "zod";
 import { hashConnectorToken } from "#domain/runtime";
 import {
-  createSubstrateControl,
+  createPersistentSubstrateControl,
   nativeRuntime,
   nativeSnapshot,
   SubstrateRPCError,
@@ -280,8 +280,8 @@ test("owned native Substrate adapter gRPC/Connector registration/Suspend/Resume/
       templateSHA256: substrateTemplateSHA256(actualTemplate),
       runtime: live.runtime,
     });
-    const rpc = createSubstrateControl(f.config.connection);
-    const wrongAudience = createSubstrateControl({
+    const rpc = createPersistentSubstrateControl(f.config.connection);
+    const wrongAudience = createPersistentSubstrateControl({
       ...f.config.connection,
       tokenFile: live.wrongAudienceFile,
     });

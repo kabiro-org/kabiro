@@ -2,8 +2,8 @@ import { expect, test } from "bun:test";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { runCommand } from "#runtime-kubernetes/command";
 import { requirePublishedRuntimeArtifacts } from "../../scripts/kabiro/artifacts";
+import { runCommand } from "../../scripts/kubernetes/command";
 import upstream from "../../upstream.json";
 
 test("packaged browser worker initializes the pinned MCP with its restricted tool configuration", async () => {

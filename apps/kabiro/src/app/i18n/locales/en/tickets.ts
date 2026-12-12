@@ -188,7 +188,7 @@ export const ticketsEn = {
   proposalStaleNotice:
     "This ticket was updated. Your current text is safe — refine again for a fresh proposal.",
   computeWaitNotice:
-    "Waiting for a free workspace slot. The build will start automatically as soon as capacity opens up — you can still edit files in the meantime.",
+    "Waiting for available compute capacity — will start automatically when a slot frees up.",
   followUpTo: "Follow-up to {{ title }}",
   docUpdatedSinceImpl: "Spec updated since build started",
   dismissDocUpdate: "Dismiss notice",
@@ -241,7 +241,8 @@ export const ticketsEn = {
   buildPhaseCode: "Code",
   buildPhaseChecks: "Checks",
   buildPhaseReview: "Review",
-  buildActivityComputeWait: "Waiting for a free workspace slot…",
+  buildActivityComputeWait:
+    "Waiting for available compute capacity — will start automatically when a slot frees up.",
   buildActivityPreparingWorkspace: "Preparing branch and workspace…",
   buildActivityStartingWorkspace: "Starting isolated workspace…",
   buildActivityDispatchingAgent: "Handing off spec to coding agent…",

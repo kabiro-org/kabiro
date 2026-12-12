@@ -47,6 +47,34 @@ export function shouldKeepCalmColdBootLoading(input: {
     !appProcessCause(input.process)
   );
 }
+
+export function isPreviewAppReady(input: {
+  app?: (Pick<AppPreview, "state" | "process"> & { ready?: boolean | undefined }) | undefined;
+  attempt?: Partial<Pick<RuntimeAttempt, "appReadyAt">> | undefined;
+  appChannel?: string | undefined;
+}): boolean {
+  const channel = input.appChannel ?? "app";
+  return Boolean(
+    input.app?.ready === true ||
+      input.app?.process?.state === "running" ||
+      input.attempt?.appReadyAt?.[channel],
+  );
+}
+
+export function shouldInstantReloadOnAppReady(input: {
+  ready: boolean;
+  previouslyReady: boolean | undefined;
+  active: boolean;
+  reconnecting: boolean;
+  hasLoadedOnce: boolean;
+  frameKind: FrameState["kind"];
+  retryable: boolean;
+}): boolean {
+  if (!input.ready || input.previouslyReady !== false || !input.active || input.reconnecting)
+    return false;
+  if (input.frameKind === "loaded" && input.hasLoadedOnce) return false;
+  return !input.hasLoadedOnce || input.retryable || input.frameKind === "failed";
+}
 type VncCapturePayload = {
   id: string;
   frame: Blob;
@@ -272,8 +300,11 @@ export function AttachedRuntimeFrame(props: {
   title: string;
   attemptID: string | undefined;
   appChannel?: string | undefined;
-  attempt?: Pick<RuntimeAttempt, "state" | "failure" | "computeWait"> | undefined;
-  app?: AppPreview | undefined;
+  attempt?:
+    | (Pick<RuntimeAttempt, "state" | "failure" | "computeWait"> &
+        Partial<Pick<RuntimeAttempt, "appReadyAt">>)
+    | undefined;
+  app?: (AppPreview & { ready?: boolean | undefined }) | undefined;
   url: string;
   reconnecting?: boolean;
   active?: boolean | undefined;
@@ -297,8 +328,16 @@ export function AttachedRuntimeFrame(props: {
   let attached = false;
   let retryDelay = 1000;
   let autoFrameRetries = 0;
+  let retryTimer: ReturnType<typeof setTimeout> | undefined;
   let frame: HTMLIFrameElement | undefined;
   let captureVncFrame: (() => Promise<void>) | undefined;
+
+  function clearPendingRetryTimer() {
+    if (retryTimer !== undefined) {
+      clearTimeout(retryTimer);
+      retryTimer = undefined;
+    }
+  }
 
   const isRetryable = () => {
     const current = frameState();
@@ -347,6 +386,7 @@ export function AttachedRuntimeFrame(props: {
     postToFrame({ type: "kabiro-preview-navigate", action, ...(path ? { path } : {}) });
 
   function reload(resetBackoff = true) {
+    clearPendingRetryTimer();
     if (!frame) return;
     if (resetBackoff) {
       attached = false;
@@ -427,6 +467,33 @@ export function AttachedRuntimeFrame(props: {
       return () => clearTimeout(timer);
     },
   );
+  const appReady = () =>
+    isPreviewAppReady({
+      app: props.app,
+      attempt: props.attempt,
+      appChannel: props.appChannel,
+    });
+  createChangeEffect(
+    () => ({ url: props.url, ready: appReady() }),
+    (current, previous) => {
+      const previouslyReady = previous?.url === current.url ? previous.ready : undefined;
+      if (
+        shouldInstantReloadOnAppReady({
+          ready: current.ready,
+          previouslyReady,
+          active: props.active !== false,
+          reconnecting: Boolean(props.reconnecting),
+          hasLoadedOnce: untrack(hasLoadedOnce),
+          frameKind: untrack(frameState).kind,
+          retryable: untrack(isRetryable),
+        })
+      ) {
+        clearPendingRetryTimer();
+        autoFrameRetries = 0;
+        reload(false);
+      }
+    },
+  );
   createEffect(
     () => props.attempt?.state,
     (attemptState, previousState) => {
@@ -449,15 +516,17 @@ export function AttachedRuntimeFrame(props: {
       reconnecting: props.reconnecting,
     }),
     (current) => {
+      clearPendingRetryTimer();
       // Bound auto-retries to genuine connection-refused errors without flooding slow dev SSR builds.
       if (!current.retryable || !current.active || current.reconnecting || autoFrameRetries >= 5)
         return;
-      const timer = setTimeout(() => {
+      retryTimer = setTimeout(() => {
+        retryTimer = undefined;
         autoFrameRetries++;
         retryDelay = Math.min(retryDelay * 2, 10_000);
         reload(false);
       }, retryDelay);
-      return () => clearTimeout(timer);
+      return clearPendingRetryTimer;
     },
   );
   createChangeEffect(

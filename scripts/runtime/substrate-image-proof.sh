@@ -49,7 +49,7 @@ docker run --rm --network=none --read-only --cap-drop=ALL --user 1000:1000 \
       status=$?
     fi
     test "$status" = 1
-    test "$output" = "mode must be a native entrypoint or child"
+    test "$output" = "mode must be a native entrypoint or ssh-gateway"
     test ! -S /var/run/docker.sock
   '
 printf '{"nativeActorImagePackages":true,"platform":"%s","nativeActorLifecycle":false}\n' "$platform"

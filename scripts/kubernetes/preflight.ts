@@ -6,9 +6,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { isDeepStrictEqual, parseArgs } from "node:util";
 import { z } from "zod";
-import { runCommand, runEnvironmentCommand } from "#runtime-kubernetes/command";
-import { kubernetesCommand, kubernetesConnectionEnvironment } from "#runtime-kubernetes/config";
-import { serviceAccountConfiguration } from "#runtime-kubernetes/kubernetes-api";
 import {
   type NativeArchitecture,
   nativeArchitecture,
@@ -18,6 +15,9 @@ import {
 import { substrateResourceReservation } from "../../apps/kabiro/src/coding/runtime/substrate-resources";
 import pins from "../../deploy/substrate/pins.json";
 import { requireNativeForgeOrigin, requireNativeInstallation } from "../kabiro/native-installation";
+import { runCommand, runEnvironmentCommand } from "./command";
+import { kubernetesCommand, kubernetesConnectionEnvironment } from "./config";
+import { serviceAccountConfiguration } from "./kubernetes-api";
 
 export type Kubectl = (
   args: readonly string[],

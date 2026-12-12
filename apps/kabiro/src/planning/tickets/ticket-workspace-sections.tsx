@@ -11,6 +11,7 @@ import { DocumentEditor } from "../editor/markdown-editor";
 import { AcceptanceCriteriaList, OutOfScopeList } from "./requirement-criteria";
 import { TechnicalDesignSections } from "./ticket-planning";
 import { resolveTicketSaveError } from "./ticket-section-state";
+import { canShowReviewFeedback } from "./ticket-workspace-actions";
 import type { TicketDraftController } from "./ticket-workspace-draft";
 import { getTicketSlashItems } from "./ticket-workspace-slash";
 import {
@@ -241,13 +242,21 @@ export function TicketSaveErrorBanner(props: { draft: TicketDraftController }) {
 
 export function TicketReviewSection(props: {
   workspace: TicketWorkspaceProps;
+  show?: boolean | undefined;
   onThreadCount: (count: number) => void;
   onActions: (read: Accessor<ReviewActions | undefined> | undefined) => void;
 }) {
+  const showReview = () =>
+    props.show ??
+    canShowReviewFeedback({
+      change: props.workspace.change,
+      delivery: props.workspace.delivery,
+      feedbackID: props.workspace.feedbackID,
+    });
   return (
     <Show
       when={
-        props.workspace.change && props.workspace.userID
+        showReview() && props.workspace.change && props.workspace.userID
           ? { change: props.workspace.change, userID: props.workspace.userID }
           : undefined
       }

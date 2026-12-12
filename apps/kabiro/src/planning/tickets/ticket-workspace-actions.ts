@@ -33,6 +33,7 @@ type HeaderActionContext = {
   technicalDirty: boolean;
   canInterview: boolean;
   canDeliver: boolean;
+  canShowFeedback: boolean;
   requirementsIncomplete: boolean;
   canImplement: boolean;
   implementationDisabled: boolean;
@@ -40,6 +41,26 @@ type HeaderActionContext = {
   visibleDisabledReason: string | undefined;
   onConfirmProposal: () => Promise<void>;
 };
+
+export function canShowReviewFeedback(options: {
+  change: TicketWorkspaceProps["change"];
+  delivery?: TicketWorkspaceProps["delivery"];
+  feedbackID?: string | undefined;
+  openReviewThreads?: number | undefined;
+  hasRevisionThreads?: boolean | undefined;
+}): boolean {
+  if (!options.change) return false;
+  if (options.change.headSha) return true;
+  if (options.feedbackID) return true;
+  if (options.hasRevisionThreads) return true;
+  if (
+    (effectiveOpenReviewThreads(options.openReviewThreads, options.delivery?.openReviewThreads) ??
+      0) > 0
+  )
+    return true;
+  if (options.delivery?.reviewState) return true;
+  return false;
+}
 
 const IDE_HIDDEN_CHANGE_STATES = new Set(["cancelled", "cancelling", "delivering", "delivered"]);
 
@@ -105,7 +126,7 @@ function buildIdeAction(ctx: HeaderActionContext): TicketHeaderAction | undefine
 }
 
 function buildFeedbackAction(ctx: HeaderActionContext): TicketHeaderAction | undefined {
-  if (ctx.ticket.trashedAt || !ctx.review?.addFeedback) return undefined;
+  if (ctx.ticket.trashedAt || !ctx.canShowFeedback || !ctx.review?.addFeedback) return undefined;
   return { id: "feedback", label: "Add feedback", run: ctx.review.addFeedback };
 }
 
@@ -370,6 +391,15 @@ export function createTicketWorkspaceActions(options: {
     !options.props.change &&
     !options.proposal();
 
+  const canShowFeedback = () =>
+    canShowReviewFeedback({
+      change: options.props.change,
+      delivery: options.props.delivery,
+      feedbackID: options.props.feedbackID,
+      openReviewThreads: options.openReviewThreads(),
+      hasRevisionThreads: Boolean(options.reviewActions()?.revision),
+    });
+
   const headerActions = createMemo(() => {
     const ticket = options.props.current.ticket;
     const continueTechnical =
@@ -387,6 +417,7 @@ export function createTicketWorkspaceActions(options: {
       technicalDirty: options.technicalDirty(),
       canInterview: canInterview(),
       canDeliver: canDeliver(),
+      canShowFeedback: canShowFeedback(),
       requirementsIncomplete: requirementsIncomplete(),
       canImplement: canImplement(),
       implementationDisabled: implementationDisabled(),

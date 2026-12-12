@@ -8,7 +8,7 @@ import { createDatabase } from "#db/client";
 import { personalWorkspaceIdentity } from "#domain/digests";
 import { runtimeConnectorTokens, runtimeIdentity } from "#domain/runtime";
 import {
-  createSubstrateControl,
+  createPersistentSubstrateControl,
   nativeActor,
   nativeRuntime,
   nativeSnapshot,
@@ -396,7 +396,7 @@ process.exit(exit);
         );
       return value;
     };
-    const editor = createSubstrateControl(configuration.connection);
+    const editor = createPersistentSubstrateControl(configuration.connection);
     const forbiddenAtespace = `fa-${uid().replaceAll("-", "")}`;
     await writeFile(
       `${live.directory}/permission-probe-${projectID}.json`,
@@ -421,7 +421,7 @@ process.exit(exit);
       unconfirmedPermissionProbe = false;
     expect(permissionFailure).toBeInstanceOf(SubstrateRPCError);
     expect((permissionFailure as SubstrateRPCError).code).toBe("PermissionDenied");
-    const wrong = createSubstrateControl({
+    const wrong = createPersistentSubstrateControl({
       ...configuration.connection,
       tokenFile: live.wrongAudienceFile,
     });
@@ -1193,7 +1193,7 @@ process.exit(exit);
         SELECT provision_resources->'atespace'->'value' AS atespace,provision_resources#>>'{atespace,attemptedAt}' AS atespace_attempted_at,
           provision_resources->'template'->'value' AS template,provision_resources#>>'{template,attemptedAt}' AS template_attempted_at
         FROM kabiro.runtime_attempt WHERE workspace_id IS NOT NULL AND provision_intent IS NOT NULL`;
-      const control = createSubstrateControl(configuration.provisioner);
+      const control = createPersistentSubstrateControl(configuration.provisioner);
       for (const scope of scopes) {
         const savedSpace = scope["atespace"] as { metadata: { name: string; uid: string } } | null;
         if (!savedSpace) {

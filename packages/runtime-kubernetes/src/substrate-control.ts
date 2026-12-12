@@ -20,10 +20,6 @@ export class SubstrateRPCError extends Error {
 }
 export type SubstrateCall = (method: string, request: unknown) => Promise<unknown>;
 
-const rpcFailureSchema = z.object({
-  error: z.object({ code: z.string(), message: z.string() }),
-});
-
 const serveFrameSchema = z.object({
   id: z.string().min(1),
   result: z.unknown().optional(),
@@ -247,58 +243,6 @@ export function createPersistentSubstrateControl(
 ): SubstrateCall {
   const { bridge, ...connection } = substrateConnection.parse(configuration);
   return (method, request) => persistentBridgeFor(bridge).call(connection, method, request);
-}
-
-export function createSubstrateControl(configuration: SubstrateConnection): SubstrateCall {
-  const { bridge, ...connection } = substrateConnection.parse(configuration);
-  return async (method, request) => {
-    const child = Bun.spawn([bridge], {
-      stdin: new Blob([JSON.stringify({ ...connection, method, request })]),
-      stdout: "pipe",
-      stderr: "pipe",
-      // Do not hand Forgejo, model or human credentials to the bridge.
-      env: { PATH: process.env["PATH"] ?? "/usr/bin:/bin" },
-      // Native lifecycle budgets include snapshot transfer and wakeup, but still
-      // enforce a finite upper bound so a wedged bridge cannot hang callers forever.
-      timeout: method === "SuspendActor" || method === "ResumeActor" ? 20 * 60_000 : 185_000,
-    });
-    const maxStdoutBytes = 2 << 20;
-    const readBounded = async (stream: ReadableStream<Uint8Array>, maxBytes: number) => {
-      const reader = stream.getReader();
-      const chunks: Uint8Array[] = [];
-      let size = 0;
-      let exceeded = false;
-      try {
-        for (;;) {
-          const next = await reader.read();
-          if (next.done) break;
-          size += next.value.byteLength;
-          if (size > maxBytes) {
-            exceeded = true;
-            break;
-          }
-          chunks.push(next.value);
-        }
-      } finally {
-        await reader.cancel().catch(() => {});
-      }
-      return { text: Buffer.concat(chunks).toString("utf8"), exceeded };
-    };
-    const [stdout, stderr, exit] = await Promise.all([
-      readBounded(child.stdout, maxStdoutBytes),
-      readBounded(child.stderr, 64 << 10),
-      child.exited,
-    ]);
-    if (exit !== 0 || stdout.exceeded)
-      throw new Error(
-        `Native control response unavailable (${exit}): ${stderr.text.slice(0, 300)}`,
-      );
-    const value: unknown = JSON.parse(stdout.text);
-    const failure = rpcFailureSchema.safeParse(value);
-    if (failure.success)
-      throw new SubstrateRPCError(failure.data.error.code, failure.data.error.message);
-    return value;
-  };
 }
 
 export const nativeMetadata = z.object({

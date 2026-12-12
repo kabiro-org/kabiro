@@ -7,7 +7,13 @@ import {
 } from "../../../../../test/fixtures/native-project";
 import { fixtureRuntime } from "../../../../../test/fixtures/substrate";
 import { selectRuntimeOwner } from "./controller";
-import { executionIdleMS, executionQuietMS, executionReviewMS } from "./idle";
+import {
+  executionIdleMS,
+  executionQuietMS,
+  executionReviewMS,
+  type IdlePreemptionCandidate,
+  rankIdlePreemptionCandidates,
+} from "./idle";
 import { drainNativeOperations, trackNativeOperation } from "./native-lock";
 import {
   requireDurableROOTFS,
@@ -966,5 +972,222 @@ describe("Substrate config, Actor/ROOTFS invariants, lock & lifecycle", () => {
 
     invalidateVerifiedSubstrateMetadata(atespace);
     clearVerifiedSubstrateMetadataCache();
+  });
+
+  test.each([
+    {
+      name: "prefers personal > staging > ticket regardless of timestamps",
+      exclude: "att-incoming",
+      candidates: [
+        {
+          id: "att-ticket",
+          kind: "ticket" as const,
+          workspaceID: "ws-ticket",
+          changeID: "chg-1",
+          lastActivityAt: "2026-12-12T08:00:00Z",
+        },
+        {
+          id: "att-staging",
+          kind: "staging" as const,
+          workspaceID: null,
+          changeID: null,
+          lastActivityAt: "2026-12-12T09:00:00Z",
+        },
+        {
+          id: "att-personal",
+          kind: "personal" as const,
+          workspaceID: "ws-personal",
+          changeID: null,
+          lastActivityAt: "2026-12-12T10:00:00Z",
+        },
+      ],
+      expectedOrder: ["att-personal", "att-staging", "att-ticket"],
+    },
+    {
+      name: "picks least-recently-used within the same priority tier",
+      exclude: "att-incoming",
+      candidates: [
+        {
+          id: "att-personal-new",
+          kind: "personal" as const,
+          workspaceID: "ws-2",
+          changeID: null,
+          lastActivityAt: "2026-12-12T11:30:00Z",
+        },
+        {
+          id: "att-personal-old",
+          kind: "personal" as const,
+          workspaceID: "ws-1",
+          changeID: null,
+          lastActivityAt: "2026-12-12T09:15:00Z",
+        },
+        {
+          id: "att-personal-mid",
+          kind: "personal" as const,
+          workspaceID: "ws-3",
+          changeID: null,
+          lastActivityAt: "2026-12-12T10:00:00Z",
+        },
+      ],
+      expectedOrder: ["att-personal-old", "att-personal-mid", "att-personal-new"],
+    },
+    {
+      name: "excludes the requesting attempt ID and falls back to staging then ticket",
+      exclude: "att-self",
+      candidates: [
+        {
+          id: "att-self",
+          kind: "personal" as const,
+          workspaceID: "ws-self",
+          changeID: null,
+          lastActivityAt: "2026-12-12T07:00:00Z",
+        },
+        {
+          id: "att-ticket-old",
+          kind: "ticket" as const,
+          workspaceID: "ws-t1",
+          changeID: "chg-1",
+          lastActivityAt: "2026-12-12T08:00:00Z",
+        },
+        {
+          id: "att-staging-1",
+          kind: "staging" as const,
+          workspaceID: null,
+          changeID: null,
+          lastActivityAt: "2026-12-12T10:00:00Z",
+        },
+      ],
+      expectedOrder: ["att-staging-1", "att-ticket-old"],
+    },
+    {
+      name: "breaks equal-timestamp ties deterministically by attempt ID",
+      exclude: "att-incoming",
+      candidates: [
+        {
+          id: "att-b",
+          kind: "ticket" as const,
+          workspaceID: "ws-b",
+          changeID: "chg-b",
+          lastActivityAt: "2026-12-12T10:00:00Z",
+        },
+        {
+          id: "att-a",
+          kind: "ticket" as const,
+          workspaceID: "ws-a",
+          changeID: "chg-a",
+          lastActivityAt: "2026-12-12T10:00:00Z",
+        },
+      ],
+      expectedOrder: ["att-a", "att-b"],
+    },
+  ] satisfies ReadonlyArray<{
+    name: string;
+    exclude: string;
+    candidates: IdlePreemptionCandidate[];
+    expectedOrder: string[];
+  }>)("rankIdlePreemptionCandidates: $name", ({ exclude, candidates, expectedOrder }) => {
+    expect(rankIdlePreemptionCandidates(candidates, exclude).map((c) => c.id)).toEqual(
+      expectedOrder,
+    );
+  });
+
+  test("preview app_ready helpers trigger instant 0ms reload only on false -> true transition before loaded", async () => {
+    const previewURL = new URL("./runtime-workspace-preview.tsx", import.meta.url).pathname;
+    const child = Bun.spawn(
+      [
+        process.execPath,
+        "--conditions=browser",
+        "--no-env-file",
+        "-e",
+        `
+        import { mock } from "bun:test";
+        const solidWeb = await import("@solidjs/web");
+        mock.module("@solidjs/web/jsx-dev-runtime", () => ({ ...solidWeb, jsxDEV: () => null, Fragment: () => null }));
+        const preview = await import(${JSON.stringify(previewURL)});
+        const readyCases = [
+          preview.isPreviewAppReady({ app: { ready: true }, attempt: undefined, appChannel: "app" }),
+          preview.isPreviewAppReady({ app: { process: { state: "running" } }, attempt: undefined, appChannel: "app" }),
+          preview.isPreviewAppReady({
+            app: { process: { state: "starting" } },
+            attempt: { appReadyAt: { "app-web": "2026-12-12T12:00:00Z" } },
+            appChannel: "app-web",
+          }),
+          preview.isPreviewAppReady({
+            app: { process: { state: "starting" } },
+            attempt: { appReadyAt: {} },
+            appChannel: "app",
+          }),
+        ];
+        const reloadCases = [
+          preview.shouldInstantReloadOnAppReady({
+            ready: true,
+            previouslyReady: false,
+            active: true,
+            reconnecting: false,
+            hasLoadedOnce: false,
+            frameKind: "loading",
+            retryable: true,
+          }),
+          preview.shouldInstantReloadOnAppReady({
+            ready: true,
+            previouslyReady: false,
+            active: true,
+            reconnecting: false,
+            hasLoadedOnce: false,
+            frameKind: "loading",
+            retryable: false,
+          }),
+          preview.shouldInstantReloadOnAppReady({
+            ready: true,
+            previouslyReady: false,
+            active: true,
+            reconnecting: false,
+            hasLoadedOnce: true,
+            frameKind: "failed",
+            retryable: true,
+          }),
+          preview.shouldInstantReloadOnAppReady({
+            ready: true,
+            previouslyReady: undefined,
+            active: true,
+            reconnecting: false,
+            hasLoadedOnce: false,
+            frameKind: "loading",
+            retryable: false,
+          }),
+          preview.shouldInstantReloadOnAppReady({
+            ready: true,
+            previouslyReady: false,
+            active: true,
+            reconnecting: false,
+            hasLoadedOnce: true,
+            frameKind: "loaded",
+            retryable: false,
+          }),
+          preview.shouldInstantReloadOnAppReady({
+            ready: true,
+            previouslyReady: false,
+            active: false,
+            reconnecting: false,
+            hasLoadedOnce: false,
+            frameKind: "loading",
+            retryable: true,
+          }),
+        ];
+        process.stdout.write(JSON.stringify({ readyCases, reloadCases }));
+        `,
+      ],
+      { stdout: "pipe", stderr: "pipe" },
+    );
+    const [stdout, stderr, exitCode] = await Promise.all([
+      new Response(child.stdout).text(),
+      new Response(child.stderr).text(),
+      child.exited,
+    ]);
+    expect({ exitCode, stderr }).toEqual({ exitCode: 0, stderr: "" });
+    expect(JSON.parse(stdout)).toEqual({
+      readyCases: [true, true, true, false],
+      reloadCases: [true, true, true, false, false, false],
+    });
   });
 });

@@ -2,8 +2,8 @@ import { isIP } from "node:net";
 import { isAbsolute } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
-import { runCommand } from "#runtime-kubernetes/command";
 import upstream from "../../upstream.json";
+import { runCommand } from "./command";
 
 const help = `Connect to a local Helm-installed Kabiro:
 

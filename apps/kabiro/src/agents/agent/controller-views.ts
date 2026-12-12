@@ -120,7 +120,6 @@ function buildSessionView(
   displayRuntimeState: string,
   runtimeConnected: boolean,
   computeWait: ComputeWaitReason,
-  transcriptArchive: Awaited<ReturnType<AgentSessionArchives["status"]>>,
   commitSHA: string | null,
   messages: ReturnType<typeof projectMessages>,
   admittedMessages: ReturnType<typeof projectAdmittedMessages>,
@@ -144,7 +143,6 @@ function buildSessionView(
           : session.lastError;
   return {
     computeWait,
-    transcriptArchive,
     state: resolveSessionViewState(session, turn, preparingNewTurn, failed),
     turn,
     runtimeState: displayRuntimeState,
@@ -499,7 +497,6 @@ export function createAgentViews(deps: AgentViewsDeps) {
   }
 
   async function get(changeID: string, turnID?: string, history = true, includeNavigation = true) {
-    const transcriptArchive = await archives.status(changeID);
     const waitingReason = await readComputeWaitReason(changeID);
     const turn = await readTurnObservation(database, { changeID, ...(turnID ? { turnID } : {}) });
     // Retain the native refusal as retry evidence, not an automatic-wait
@@ -526,7 +523,6 @@ export function createAgentViews(deps: AgentViewsDeps) {
         stopPending: false,
         stopId: null,
         computeWait,
-        transcriptArchive,
       };
     }
     const { activityAttemptID, activityRuntimeState, displayRuntimeState } =
@@ -553,7 +549,6 @@ export function createAgentViews(deps: AgentViewsDeps) {
       displayRuntimeState,
       hub.connected(activityAttemptID),
       computeWait,
-      transcriptArchive,
       session.headSHA,
       messages,
       admittedMessages,

@@ -34,6 +34,7 @@ export type ChangeView = {
   approvedRequirementRevisionId: string;
   branchName: string;
   baseSha: string;
+  headSha: string | null;
   state: string;
   version: number;
   runtimeAttemptId: string | null;
@@ -183,6 +184,7 @@ function changeViewQuery(db: Database["db"], filter?: SQL) {
       approvedRequirementRevisionId: changeTable.approvedRequirementRevisionId,
       branchName: changeTable.branchName,
       baseSha: changeTable.baseSha,
+      headSha: changeTable.headSha,
       state: changeTable.state,
       // Retain the existing Postgres.js bigint representation in this DTO.
       version: query<number>`${changeTable.version}`,

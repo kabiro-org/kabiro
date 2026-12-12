@@ -2,16 +2,19 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { z } from "zod";
 import { createDatabase } from "#db/client";
-import { runEnvironmentCommand } from "#runtime-kubernetes/command";
-import { kubernetesCommand, kubernetesConnectionEnvironment } from "#runtime-kubernetes/config";
 import {
-  createSubstrateControl,
+  createPersistentSubstrateControl,
   type SubstrateCall,
   SubstrateRPCError,
   substrateConnection,
 } from "#runtime-kubernetes/substrate-control";
 import { nativeRuntimeArchitecture } from "#runtime-kubernetes/substrate-profile";
 import { runtimeArtifactEnvironment } from "../../scripts/kabiro/artifacts";
+import { runEnvironmentCommand } from "../../scripts/kubernetes/command";
+import {
+  kubernetesCommand,
+  kubernetesConnectionEnvironment,
+} from "../../scripts/kubernetes/config";
 import {
   nativeLiveArtifacts,
   nativeLiveConfiguration,
@@ -483,7 +486,7 @@ export async function requireResetResourcesAbsent(
   observeKubernetes: (kind: "workerpool", name: string, namespace?: string) => Promise<boolean>,
   native: (
     connection: ResetResources["nativeScopes"][number]["connection"],
-  ) => SubstrateCall = createSubstrateControl,
+  ) => SubstrateCall = createPersistentSubstrateControl,
 ) {
   const resources = resetResources.parse(input);
   for (const scope of resources.nativeScopes) {

@@ -195,7 +195,7 @@ export const ticketsDe: MatchingTranslations<typeof ticketsEn> = {
   proposalStaleNotice:
     "Dieses Ticket wurde geändert. Dein aktueller Text bleibt sicher — arbeite es erneut aus für einen frischen Vorschlag.",
   computeWaitNotice:
-    "Wartet auf einen freien Workspace. Der Build startet automatisch, sobald Platz frei ist — Dateien kannst du trotzdem weiter bearbeiten.",
+    "Wartet auf freie Compute-Kapazität — startet automatisch, sobald ein Platz frei wird.",
   followUpTo: "Folge-Ticket zu {{ title }}",
   docUpdatedSinceImpl: "Konzept nach Build-Start geändert",
   dismissDocUpdate: "Hinweis ausblenden",
@@ -251,7 +251,8 @@ export const ticketsDe: MatchingTranslations<typeof ticketsEn> = {
   buildPhaseCode: "Code",
   buildPhaseChecks: "Prüfungen",
   buildPhaseReview: "Review",
-  buildActivityComputeWait: "Wartet auf einen freien Workspace-Platz…",
+  buildActivityComputeWait:
+    "Wartet auf freie Compute-Kapazität — startet automatisch, sobald ein Platz frei wird.",
   buildActivityPreparingWorkspace: "Branch und Workspace werden vorbereitet…",
   buildActivityStartingWorkspace: "Isolierter Workspace wird gestartet…",
   buildActivityDispatchingAgent: "Konzept wird an den Coding-Agenten übergeben…",

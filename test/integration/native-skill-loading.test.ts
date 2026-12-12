@@ -1,13 +1,13 @@
 import { expect, test } from "bun:test";
 import { readFile, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
-import { runCommand } from "#runtime-kubernetes/command";
 import {
   installedOpenCodeSkillIDs,
   promptRecordedOpenCodeInput,
 } from "../../apps/kabiro/src/agents/agent/opencode-adapter";
 import { nativeSkillId, nativeSkillManifest } from "../../apps/kabiro/src/agents/skills/controller";
 import { requirementsInterviewSkill } from "../../apps/kabiro/src/agents/skills/reviewed";
+import { runCommand } from "../../scripts/kubernetes/command";
 import upstream from "../../upstream.json";
 import { observe, pinnedOpenCode } from "../fixtures/pinned-opencode";
 

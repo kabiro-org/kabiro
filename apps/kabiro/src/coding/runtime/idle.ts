@@ -9,12 +9,24 @@ import {
   isNotNull,
   isNull,
   lt,
+  ne,
+  notExists,
   or,
 } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { type createDatabase, drizzleTransaction } from "#db/client";
 import { notifyRuntimeAttemptById } from "#db/invalidation";
-import { agentTurn, change, runtimeAttempt, ticket, verification } from "#db/schema";
+import {
+  agentTurn,
+  candidateReview,
+  change,
+  developmentWorkspace,
+  runtimeAttempt,
+  ticket,
+  verification,
+  workspaceCodingSession,
+} from "#db/schema";
+import { SubstrateRPCError } from "#runtime-kubernetes/substrate-control";
 import { reportFailure } from "../../platform/server/failure-log";
 import type { RuntimeHub } from "./hub";
 import { withRuntimeSingleflight, withTryRuntimeSingleflight } from "./substrate-grant";
@@ -49,6 +61,370 @@ export function executionQuietMS(environment: Readonly<Record<string, string | u
 /** How long a submitted Change keeps its Sandbox warm for review and Verification. */
 export function executionReviewMS(environment: Readonly<Record<string, string | undefined>>) {
   return minutes(environment, "KABIRO_EXECUTION_REVIEW_MINUTES", "10");
+}
+
+type IdlePreemptionKind = "personal" | "staging" | "ticket";
+
+export type IdlePreemptionCandidate = {
+  id: string;
+  kind: IdlePreemptionKind;
+  workspaceID: string | null;
+  changeID: string | null;
+  lastActivityAt: Date | string | number;
+};
+
+const PREEMPTION_KIND_PRIORITY: Record<IdlePreemptionKind, number> = {
+  personal: 1,
+  staging: 2,
+  ticket: 3,
+};
+
+const PREEMPT_PERSONAL_IDLE_MS = 30_000;
+const PREEMPT_PERSONAL_QUIET_MS = 10_000;
+const PREEMPT_TICKET_IDLE_MS = 30_000;
+const PREEMPT_TICKET_QUIET_MS = 0;
+
+function candidateTimestampMS(value: Date | string | number): number {
+  if (typeof value === "number") return Number.isFinite(value) ? value : 0;
+  if (value instanceof Date) return Number.isFinite(value.getTime()) ? value.getTime() : 0;
+  const parsed = Date.parse(value);
+  return Number.isNaN(parsed) ? 0 : parsed;
+}
+
+/**
+ * Ranks idle running sandboxes for capacity preemption:
+ *   1. Idle personal workspaces
+ *   2. Idle staging previews
+ *   3. Idle ticket workspaces
+ * Within each tier, least-recently-used comes first, with attempt ID tie-breaking.
+ */
+export function rankIdlePreemptionCandidates<T extends IdlePreemptionCandidate>(
+  candidates: readonly T[],
+  excludeAttemptID: string,
+): T[] {
+  return candidates
+    .filter((candidate) => candidate.id !== excludeAttemptID)
+    .sort((left, right) => {
+      const priorityDiff =
+        PREEMPTION_KIND_PRIORITY[left.kind] - PREEMPTION_KIND_PRIORITY[right.kind];
+      if (priorityDiff !== 0) return priorityDiff;
+      const timeDiff =
+        candidateTimestampMS(left.lastActivityAt) - candidateTimestampMS(right.lastActivityAt);
+      if (timeDiff !== 0) return timeDiff;
+      return left.id.localeCompare(right.id);
+    });
+}
+
+function idlePreemptionPredicate(db: Database["db"] | ReturnType<typeof drizzleTransaction>) {
+  return or(
+    // Tier 1: Idle personal workspace (no active workspace_coding_session prompt in flight)
+    and(
+      eq(developmentWorkspace.kind, "personal"),
+      notExists(
+        db
+          .select({ id: workspaceCodingSession.id })
+          .from(workspaceCodingSession)
+          .where(
+            and(
+              or(
+                eq(workspaceCodingSession.workspaceId, runtimeAttempt.workspaceId),
+                eq(workspaceCodingSession.runtimeAttemptId, runtimeAttempt.id),
+              ),
+              or(
+                eq(workspaceCodingSession.state, "working"),
+                isNotNull(workspaceCodingSession.activePromptId),
+              ),
+            ),
+          ),
+      ),
+    ),
+    // Tier 2: Idle staging preview
+    and(eq(runtimeAttempt.isolatedKind, "staging"), isNull(runtimeAttempt.workspaceId)),
+    // Tier 3: Idle ticket workspace (no active agent_turn, change session, verification, or candidate_review)
+    and(
+      eq(developmentWorkspace.kind, "ticket"),
+      notExists(
+        db
+          .select({ id: agentTurn.id })
+          .from(agentTurn)
+          .where(
+            and(
+              eq(agentTurn.changeId, runtimeAttempt.changeId),
+              inArray(agentTurn.state, ["pending", "dispatching", "running", "uncertain"]),
+            ),
+          ),
+      ),
+      notExists(
+        db
+          .select({ id: change.id })
+          .from(change)
+          .where(
+            and(
+              or(
+                eq(change.id, runtimeAttempt.changeId),
+                eq(change.sessionRuntimeAttemptId, runtimeAttempt.id),
+              ),
+              or(
+                inArray(change.sessionState, ["starting", "working"]),
+                eq(change.sessionStopPending, true),
+              ),
+            ),
+          ),
+      ),
+      notExists(
+        db
+          .select({ id: verification.id })
+          .from(verification)
+          .where(
+            and(
+              eq(verification.changeId, runtimeAttempt.changeId),
+              inArray(verification.state, ["pending", "runner-starting", "running"]),
+            ),
+          ),
+      ),
+      notExists(
+        db
+          .select({ id: candidateReview.id })
+          .from(candidateReview)
+          .where(
+            and(
+              eq(candidateReview.changeId, runtimeAttempt.changeId),
+              inArray(candidateReview.state, ["pending", "running"]),
+            ),
+          ),
+      ),
+    ),
+  );
+}
+
+export type IdlePreemptHandler = (excludeAttemptID: string) => Promise<boolean>;
+
+const hubIdlePreempters = new WeakMap<RuntimeHub, IdlePreemptHandler>();
+
+export function registerRuntimeIdlePreempter(hub: RuntimeHub, preemptIdle: IdlePreemptHandler) {
+  hubIdlePreempters.set(hub, preemptIdle);
+}
+
+export function isResourceExhaustedError(cause: unknown): cause is SubstrateRPCError {
+  return cause instanceof SubstrateRPCError && cause.code === "ResourceExhausted";
+}
+
+/**
+ * Executes a ResumeActor RPC and, on ResourceExhausted for a preemptable target,
+ * suspends one idle running sandbox and immediately retries ResumeActor once.
+ */
+export async function resumeWithIdlePreemption(
+  call: () => Promise<unknown>,
+  attemptID: string,
+  canPreempt: boolean,
+  hub: RuntimeHub,
+): Promise<void> {
+  try {
+    await call();
+  } catch (cause) {
+    const preemptIdle = hubIdlePreempters.get(hub);
+    if (
+      !canPreempt ||
+      !preemptIdle ||
+      !isResourceExhaustedError(cause) ||
+      !(await preemptIdle(attemptID).catch(() => false))
+    )
+      throw cause;
+    await call();
+  }
+}
+
+type CapacityPreemptionHub = Pick<RuntimeHub, "claimIdle" | "releaseIdle"> &
+  Partial<Pick<RuntimeHub, "connected">>;
+
+export type CapacityPreemptionController = {
+  pause(attemptID: string): Promise<unknown>;
+};
+
+export type CapacityPreemptionOptions = {
+  hub?: CapacityPreemptionHub | undefined;
+  personalIdleMS?: number | undefined;
+  personalQuietMS?: number | undefined;
+  ticketIdleMS?: number | undefined;
+  ticketQuietMS?: number | undefined;
+};
+
+function claimHubForPreemption(
+  candidate: IdlePreemptionCandidate,
+  options?: CapacityPreemptionOptions,
+): { allowed: boolean; claimed: boolean } {
+  const hub = options?.hub;
+  if (!hub || candidate.kind === "staging") return { allowed: true, claimed: false };
+  if (hub.connected && !hub.connected(candidate.id)) return { allowed: true, claimed: false };
+  const idleMS =
+    candidate.kind === "personal"
+      ? (options?.personalIdleMS ?? PREEMPT_PERSONAL_IDLE_MS)
+      : (options?.ticketIdleMS ?? PREEMPT_TICKET_IDLE_MS);
+  const quietMS =
+    candidate.kind === "personal"
+      ? (options?.personalQuietMS ?? PREEMPT_PERSONAL_QUIET_MS)
+      : (options?.ticketQuietMS ?? PREEMPT_TICKET_QUIET_MS);
+  const claimed = hub.claimIdle(candidate.id, idleMS, quietMS);
+  return { allowed: claimed, claimed };
+}
+
+async function recordPreemptionPause(
+  database: Database,
+  candidate: IdlePreemptionCandidate,
+  options?: CapacityPreemptionOptions,
+): Promise<{ claimed: boolean; recorded: boolean }> {
+  let claimed = false;
+  const record = async (): Promise<boolean> => {
+    try {
+      return await database.client.begin(async (sql) => {
+        const db = drizzleTransaction(sql);
+        if (candidate.changeID) {
+          const changeTable = alias(change, "change");
+          const ticketTable = alias(ticket, "ticket");
+          await db
+            .select({ id: changeTable.id })
+            .from(changeTable)
+            .innerJoin(ticketTable, eq(ticketTable.id, changeTable.ticketId))
+            .where(eq(changeTable.id, candidate.changeID))
+            .for("update", { of: [changeTable, ticketTable] });
+        }
+        const [lockedAttempt] = await db
+          .select({ id: runtimeAttempt.id })
+          .from(runtimeAttempt)
+          .where(
+            and(
+              eq(runtimeAttempt.id, candidate.id),
+              eq(runtimeAttempt.state, "ready"),
+              isNull(runtimeAttempt.deletedAt),
+            ),
+          )
+          .for("update", { skipLocked: true });
+        if (!lockedAttempt) return false;
+        const [stillIdle] = await db
+          .select({ id: runtimeAttempt.id })
+          .from(runtimeAttempt)
+          .leftJoin(developmentWorkspace, eq(developmentWorkspace.id, runtimeAttempt.workspaceId))
+          .where(and(eq(runtimeAttempt.id, candidate.id), idlePreemptionPredicate(db)));
+        if (!stillIdle) return false;
+        const hubClaim = claimHubForPreemption(candidate, options);
+        if (!hubClaim.allowed) return false;
+        claimed = hubClaim.claimed;
+        const pausing = await db
+          .update(runtimeAttempt)
+          .set({ state: "pausing", updatedAt: expression`now()` })
+          .where(and(eq(runtimeAttempt.id, candidate.id), eq(runtimeAttempt.state, "ready")))
+          .returning({ id: runtimeAttempt.id });
+        if (pausing.length === 0) return false;
+        await notifyRuntimeAttemptById(sql, candidate.id);
+        return true;
+      });
+    } catch (cause) {
+      if (claimed) options?.hub?.releaseIdle(candidate.id);
+      throw cause;
+    }
+  };
+  if (candidate.workspaceID) {
+    const probe = await withTryRuntimeSingleflight(`runtime:${candidate.workspaceID}`, record);
+    return { claimed, recorded: probe.acquired && probe.value };
+  }
+  return { claimed, recorded: await record() };
+}
+
+async function listPreemptionCandidates(
+  database: Database,
+  excludeAttemptID: string,
+): Promise<IdlePreemptionCandidate[]> {
+  const rows = await database.db
+    .select({
+      id: runtimeAttempt.id,
+      workspaceID: runtimeAttempt.workspaceId,
+      changeID: runtimeAttempt.changeId,
+      isolatedKind: runtimeAttempt.isolatedKind,
+      workspaceKind: developmentWorkspace.kind,
+      lastActivityAt: expression<Date>`COALESCE(${runtimeAttempt.updatedAt}, ${runtimeAttempt.readyAt}, ${runtimeAttempt.createdAt})`,
+    })
+    .from(runtimeAttempt)
+    .leftJoin(developmentWorkspace, eq(developmentWorkspace.id, runtimeAttempt.workspaceId))
+    .where(
+      and(
+        eq(runtimeAttempt.state, "ready"),
+        ne(runtimeAttempt.id, excludeAttemptID),
+        isNull(runtimeAttempt.deletedAt),
+        idlePreemptionPredicate(database.db),
+      ),
+    )
+    .limit(32);
+
+  return rankIdlePreemptionCandidates(
+    rows.flatMap((row): IdlePreemptionCandidate[] => {
+      const kind: IdlePreemptionKind | null =
+        row.workspaceKind === "personal"
+          ? "personal"
+          : row.isolatedKind === "staging"
+            ? "staging"
+            : row.workspaceKind === "ticket"
+              ? "ticket"
+              : null;
+      if (!kind) return [];
+      return [
+        {
+          id: row.id,
+          kind,
+          workspaceID: row.workspaceID,
+          changeID: row.changeID,
+          lastActivityAt: row.lastActivityAt,
+        },
+      ];
+    }),
+    excludeAttemptID,
+  );
+}
+
+/**
+ * Finds the least-recently-used idle running sandbox (preferring personal ->
+ * staging -> ticket), pauses it via native Substrate SuspendActor to preserve
+ * 100% of files and memory, and waits for suspension to complete so capacity
+ * frees up immediately for an incoming ResumeActor call.
+ */
+export async function preemptIdleAttemptForCapacity(
+  database: Database,
+  controller: CapacityPreemptionController,
+  excludeAttemptID: string,
+  options?: CapacityPreemptionOptions,
+): Promise<boolean> {
+  const candidates = await listPreemptionCandidates(database, excludeAttemptID);
+  const hub = options?.hub;
+  for (const candidate of candidates) {
+    let claimResult: { claimed: boolean; recorded: boolean };
+    try {
+      claimResult = await recordPreemptionPause(database, candidate, options);
+    } catch (cause) {
+      reportFailure("Idle capacity preemption claim failed")(cause);
+      continue;
+    }
+    if (!claimResult.recorded) {
+      if (claimResult.claimed) hub?.releaseIdle(candidate.id);
+      continue;
+    }
+
+    const wasConnected = hub?.connected ? hub.connected(candidate.id) : false;
+    try {
+      await controller.pause(candidate.id);
+      return true;
+    } catch (cause) {
+      if (wasConnected && hub?.connected?.(candidate.id)) {
+        const restored = await database.db
+          .update(runtimeAttempt)
+          .set({ state: "ready", updatedAt: expression`now()` })
+          .where(and(eq(runtimeAttempt.id, candidate.id), eq(runtimeAttempt.state, "pausing")))
+          .returning({ id: runtimeAttempt.id });
+        if (restored.length > 0) await notifyRuntimeAttemptById(database.db, candidate.id);
+        if (claimResult.claimed) hub?.releaseIdle(candidate.id);
+      }
+      reportFailure("Idle capacity preemption pause failed")(cause);
+    }
+  }
+  return false;
 }
 
 // Activity stays in memory. Restart starts a new grace; it never stores user heartbeats.

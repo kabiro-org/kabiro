@@ -1,10 +1,14 @@
 import { kabiroSigningSecret } from "#auth/signing-secret";
 import { createDatabase } from "#db/client";
 import { waitForDatabase } from "#db/wait";
-import { createSubstrateControl, type SubstrateCall } from "#runtime-kubernetes/substrate-control";
-import { beginInstallationMaintenance } from "../../apps/kabiro/src/platform/installation/maintenance";
+import {
+  closePersistentSubstrateBridges,
+  createPersistentSubstrateControl,
+  type SubstrateCall,
+} from "#runtime-kubernetes/substrate-control";
 import { RuntimeHub } from "../../apps/kabiro/src/coding/runtime/hub";
 import { createSubstrateWorkspaces } from "../../apps/kabiro/src/coding/runtime/substrate-workspaces";
+import { beginInstallationMaintenance } from "../../apps/kabiro/src/platform/installation/maintenance";
 import { requireNativeInstallation } from "../kabiro/native-installation";
 
 const database = createDatabase(1);
@@ -37,7 +41,7 @@ try {
       const configuration = requireNativeInstallation(process.env, {
         editorPrincipal: `user:system:serviceaccount:${namespace}:${serviceAccount}`,
       });
-      const native = createSubstrateControl(configuration.connection);
+      const native = createPersistentSubstrateControl(configuration.connection);
       const readNative: SubstrateCall = (method, request) => {
         if (!["GetAtespace", "GetActorTemplate", "GetActor"].includes(method))
           throw new Error("Maintenance cannot dispatch native mutations");
@@ -63,5 +67,6 @@ try {
     );
   }
 } finally {
+  closePersistentSubstrateBridges();
   await database.client.end();
 }

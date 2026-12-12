@@ -51,7 +51,7 @@ export const workspaceEn = {
   runtimeReconnecting: "Connection interrupted. Reconnecting to the same Workspace…",
   runtimeMainPreviewFailed: "Main Preview failed to start.",
   runtimeWaitingForWorkspace:
-    "Waiting for an available workspace. The preview starts automatically when space is available.",
+    "Waiting for an available workspace — will start automatically when a slot frees up.",
   runtimeOpeningWorkspace: "Opening the Workspace…",
   runtimeStartingPreview: "Starting Preview…",
   runtimeStartingFor:

@@ -58,6 +58,9 @@ export type AgentDispatchDeps = {
   monitor: MonitorTurn;
 };
 
+const CAPACITY_RETRY_BASE_MS = 5_000;
+const CAPACITY_RETRY_MAX_MS = 15_000;
+
 export function createAgentDispatcher(deps: AgentDispatchDeps): {
   execute: ExecuteTurn;
   isStarting(turnID: string): boolean;
@@ -75,6 +78,80 @@ export function createAgentDispatcher(deps: AgentDispatchDeps): {
     monitor,
   } = deps;
   const starters = new Set<string>();
+  const capacityRetries = new Map<string, ReturnType<typeof setTimeout>>();
+  const capacityRetryAttempts = new Map<string, number>();
+
+  function clearCapacityRetry(turnID: string) {
+    const existing = capacityRetries.get(turnID);
+    if (existing !== undefined) {
+      clearTimeout(existing);
+      capacityRetries.delete(turnID);
+    }
+    capacityRetryAttempts.delete(turnID);
+  }
+
+  function scheduleCapacityRetry(turnID: string) {
+    if (activity.isClosed() || capacityRetries.has(turnID)) return;
+    const attempt = capacityRetryAttempts.get(turnID) ?? 0;
+    const delayMS = Math.min(CAPACITY_RETRY_BASE_MS * (attempt + 1), CAPACITY_RETRY_MAX_MS);
+    capacityRetryAttempts.set(turnID, attempt + 1);
+    const timer = setTimeout(() => {
+      capacityRetries.delete(turnID);
+      if (activity.isClosed()) return;
+      activity.run(execute(turnID));
+    }, delayMS);
+    timer.unref?.();
+    capacityRetries.set(turnID, timer);
+  }
+
+  activity.signal.addEventListener(
+    "abort",
+    () => {
+      for (const timer of capacityRetries.values()) clearTimeout(timer);
+      capacityRetries.clear();
+      capacityRetryAttempts.clear();
+    },
+    { once: true },
+  );
+
+  async function readAttemptComputeWait(attemptID: string): Promise<string | null> {
+    const [waiting] = await database.db
+      .select({
+        reason: expression<string | null>`${runtimeAttempt.meta}->>'computeWaitReason'`,
+      })
+      .from(runtimeAttempt)
+      .where(
+        and(
+          eq(runtimeAttempt.id, attemptID),
+          expression`(${runtimeAttempt.meta}->>'computeWaitReason') IS NOT NULL`,
+        ),
+      );
+    return waiting?.reason ?? null;
+  }
+
+  async function isWaitingForComputeCapacity(attemptID: string): Promise<boolean> {
+    const [waiting] = await database.db
+      .select({ id: runtimeAttempt.id })
+      .from(runtimeAttempt)
+      .where(
+        and(
+          eq(runtimeAttempt.id, attemptID),
+          eq(runtimeAttempt.state, "starting"),
+          expression`${runtimeAttempt.meta}->>'computeWaitReason' = 'compute-capacity'`,
+        ),
+      );
+    return Boolean(waiting);
+  }
+
+  async function releaseForComputeWait(
+    turnID: string,
+    ownerToken: string,
+    reason: string,
+  ): Promise<null> {
+    await turns.releasePending(turnID, ownerToken);
+    if (reason === "compute-capacity") scheduleCapacityRetry(turnID);
+    return null;
+  }
 
   async function installNativeSkills(
     attemptID: string,
@@ -310,6 +387,31 @@ export function createAgentDispatcher(deps: AgentDispatchDeps): {
     await notifyChangeById(database.db, owned.command.changeId);
   }
 
+  async function ensureRuntimeAttemptStarted(
+    changeID: string,
+    userID: string,
+    current: CurrentChange,
+    markStartupRejected: () => void,
+  ): Promise<{ current: CurrentChange; capacityWaiting: boolean }> {
+    if (current.runtimeAttemptID && current.runtimeState === "ready") {
+      return { current, capacityWaiting: false };
+    }
+    try {
+      await runtime.startPersisted(changeID, userID);
+      return { current: await readCurrentChange(database, changeID), capacityWaiting: false };
+    } catch (cause) {
+      const updated = await readCurrentChange(database, changeID);
+      if (
+        updated.runtimeAttemptID &&
+        (await isWaitingForComputeCapacity(updated.runtimeAttemptID))
+      ) {
+        return { current: updated, capacityWaiting: true };
+      }
+      markStartupRejected();
+      throw cause;
+    }
+  }
+
   async function prepareRuntimeAttempt(
     changeID: string,
     userID: string,
@@ -321,38 +423,26 @@ export function createAgentDispatcher(deps: AgentDispatchDeps): {
   ) {
     if (!(await turns.validateExecution(turnID, ownerToken)))
       throw new CommandError("conflict", "Build authority changed before runtime startup");
-    let current = await readCurrentChange(database, changeID);
-    if (intent.attemptID && intent.attemptID !== current.runtimeAttemptID) {
+    const initial = await readCurrentChange(database, changeID);
+    if (intent.attemptID && intent.attemptID !== initial.runtimeAttemptID) {
       throw new Error("The recorded runtime generation changed before Build dispatch");
     }
-    if (!current.runtimeAttemptID || current.runtimeState !== "ready") {
-      try {
-        await runtime.startPersisted(changeID, userID);
-      } catch (cause) {
-        markStartupRejected();
-        throw cause;
-      }
-      current = await readCurrentChange(database, changeID);
-    }
+    const { current, capacityWaiting } = await ensureRuntimeAttemptStarted(
+      changeID,
+      userID,
+      initial,
+      markStartupRejected,
+    );
     if (!current.runtimeAttemptID) throw new Error("Ticket Sandbox was not created");
     const attemptID = current.runtimeAttemptID;
     if (
       !(await prepareTurnSession(turnID, ownerToken, changeID, attemptID, userID, intent, isReview))
     )
       return null;
-    const [waiting] = await database.db
-      .select({ id: runtimeAttempt.id })
-      .from(runtimeAttempt)
-      .where(
-        and(
-          eq(runtimeAttempt.id, attemptID),
-          expression`(${runtimeAttempt.meta}->>'computeWaitReason') IS NOT NULL`,
-        ),
-      );
-    if (waiting) {
-      await turns.releasePending(turnID, ownerToken);
-      return null;
-    }
+    if (capacityWaiting) return releaseForComputeWait(turnID, ownerToken, "compute-capacity");
+    const waitReason = await readAttemptComputeWait(attemptID);
+    if (waitReason) return releaseForComputeWait(turnID, ownerToken, waitReason);
+    clearCapacityRetry(turnID);
     return { attemptID, current };
   }
 
@@ -514,8 +604,14 @@ export function createAgentDispatcher(deps: AgentDispatchDeps): {
         .where(eq(agentTurn.id, turnID));
       if (branch?.state === "branch-pending") return;
       owned = await turns.claimPending(turnID);
-      if (!owned?.ownerToken || owned.authority.mode !== "build" || !("changeId" in owned.command))
+      if (
+        !owned?.ownerToken ||
+        owned.authority.mode !== "build" ||
+        !("changeId" in owned.command)
+      ) {
+        clearCapacityRetry(turnID);
         return;
+      }
       const ownerToken = owned.ownerToken;
       const userID = owned.command.createdBy;
       const changeID = owned.command.changeId;
@@ -549,6 +645,7 @@ export function createAgentDispatcher(deps: AgentDispatchDeps): {
         },
       );
     } catch (cause) {
+      clearCapacityRetry(turnID);
       await settleDispatchFailure(
         turnID,
         owned,

@@ -55,7 +55,7 @@ export const workspaceDe: MatchingTranslations<typeof workspaceEn> = {
   runtimeReconnecting: "Verbindung unterbrochen. Verbindung zum Workspace wird wiederhergestellt…",
   runtimeMainPreviewFailed: "Die Live-App-Vorschau konnte nicht gestartet werden.",
   runtimeWaitingForWorkspace:
-    "Wartet auf einen freien Workspace. Die Vorschau startet automatisch, sobald Platz frei ist.",
+    "Wartet auf freie Compute-Kapazität — startet automatisch, sobald ein Platz frei wird.",
   runtimeOpeningWorkspace: "Workspace wird geöffnet…",
   runtimeStartingPreview: "Vorschau wird gestartet…",
   runtimeStartingFor:

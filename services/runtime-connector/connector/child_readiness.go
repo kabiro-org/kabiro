@@ -60,15 +60,16 @@ func waitForChannelsWithClient(ctx context.Context, assignment Assignment, proce
 					break
 				}
 				lastFailure = fmt.Sprintf("last health response was HTTP %d", response.StatusCode)
-			} else {
+			} else if ctx.Err() == nil {
 				// Do not retain response bodies or a URL-bearing transport error.
-				// Either may contain Project credentials.
+				// Either may contain Project credentials. Preserve any earlier
+				// failure detail when this probe ended because the window expired.
 				lastFailure = "health connection failed"
 			}
 			select {
 			case <-ctx.Done():
 				return readinessFailure(ctx.Err())
-			case <-time.After(250 * time.Millisecond):
+			case <-time.After(channelReadinessPollInterval):
 			}
 		}
 	}

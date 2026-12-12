@@ -6,6 +6,7 @@ import {
   executionIdleMS,
   executionQuietMS,
   executionReviewMS,
+  preemptIdleAttemptForCapacity,
 } from "../../apps/kabiro/src/coding/runtime/idle";
 import { buildModelID, fixture } from "../fixtures/change-agent-turns";
 import { kabiroProcess } from "../fixtures/kabiro-process";
@@ -372,3 +373,81 @@ test.each([
   },
   25_000,
 );
+
+test("preemptIdleAttemptForCapacity prioritizes idle personal > staging > ticket and protects busy sandboxes", async () => {
+  const processFixture = await kabiroProcess();
+  const database = processFixture.connect();
+  try {
+    const owned = await fixture(undefined, undefined, database);
+    const excludeID = crypto.randomUUID();
+
+    // Add a personal workspace + ready attempt (Tier 1) and a staging ready attempt (Tier 2).
+    // The fixture already provides an idle ticket workspace + ready attempt (owned.attemptID, Tier 3).
+    const personalUserID = crypto.randomUUID();
+    const personalWorkspaceID = crypto.randomUUID();
+    const personalAttemptID = crypto.randomUUID();
+    const stagingOwnerID = crypto.randomUUID();
+    const stagingAttemptID = crypto.randomUUID();
+    const metaFor = (id: string) =>
+      JSON.stringify({
+        parentConnectorTokenHash: "b".repeat(64),
+        createIntendedAt: new Date().toISOString(),
+        actorName: `runtime-${id.replaceAll("-", "")}`,
+        bindingIntent: {},
+      });
+
+    await database.client`INSERT INTO auth."user"(id,name,email,email_verified)
+        VALUES(${personalUserID},'preempt-personal',${`${personalUserID}@preempt.test`},true)`;
+    await database.client`INSERT INTO kabiro.development_workspace(id,project_id,kind,owner_user_id,source_branch,source_revision,created_by)
+        VALUES(${personalWorkspaceID},${owned.projectID},'personal',${personalUserID},'main',${"a".repeat(40)},${personalUserID})`;
+    await database.client`INSERT INTO kabiro.runtime_attempt(id,project_id,workspace_id,generation,revision,state,created_by,updated_at,atespace,meta)
+        VALUES(${personalAttemptID},${owned.projectID},${personalWorkspaceID},1,${"a".repeat(40)},'ready',${personalUserID},now(),${`fa-${personalAttemptID.replaceAll("-", "")}`},${metaFor(personalAttemptID)}::jsonb)`;
+    await database.client`INSERT INTO kabiro.runtime_attempt(id,project_id,isolated_owner_id,isolated_kind,generation,revision,state,created_by,updated_at,atespace,meta)
+        VALUES(${stagingAttemptID},${owned.projectID},${stagingOwnerID},'staging',1,${"a".repeat(40)},'ready',${owned.userID},now() - interval '5 minutes',${`fa-${stagingAttemptID.replaceAll("-", "")}`},${metaFor(stagingAttemptID)}::jsonb)`;
+    // Make ticket attempt oldest to prove tier priority beats age.
+    await database.client`UPDATE kabiro.runtime_attempt SET updated_at=now() - interval '10 minutes' WHERE id=${owned.attemptID}`;
+
+    const paused: string[] = [];
+    const controller = {
+      async pause(id: string) {
+        paused.push(id);
+        await database.client`UPDATE kabiro.runtime_attempt SET state='paused' WHERE id=${id}`;
+      },
+    };
+
+    // Mark personal workspace busy with an active coding session prompt -> must skip to staging!
+    const codingSessionID = crypto.randomUUID();
+    await database.client`INSERT INTO kabiro.workspace_coding_session(id,workspace_id,runtime_attempt_id,opencode_session_id,state,active_prompt_id)
+        VALUES(${codingSessionID},${personalWorkspaceID},${personalAttemptID},'oc-sess-1','working','prompt-1')`;
+
+    expect(await preemptIdleAttemptForCapacity(database, controller, excludeID)).toBe(true);
+    expect(paused).toEqual([stagingAttemptID]);
+
+    // Now finish the personal coding session so personal becomes idle -> must pick personal before ticket!
+    await database.client`UPDATE kabiro.workspace_coding_session SET state='idle',active_prompt_id=NULL WHERE id=${codingSessionID}`;
+    expect(await preemptIdleAttemptForCapacity(database, controller, excludeID)).toBe(true);
+    expect(paused).toEqual([stagingAttemptID, personalAttemptID]);
+
+    // Now only ticket attempt remains. Mark ticket busy with an active verification -> must NOT preempt!
+    const verificationID = crypto.randomUUID();
+    await database.client`INSERT INTO kabiro.verification(id,change_id,commit_sha,pull_request_number,action_run_id,state,created_by)
+        VALUES(${verificationID},${owned.changeID},${"a".repeat(40)},1,1,'running',${owned.userID})`;
+    expect(await preemptIdleAttemptForCapacity(database, controller, excludeID)).toBe(false);
+    expect(paused).toEqual([stagingAttemptID, personalAttemptID]);
+
+    // Finish verification, then mark active candidate_review -> still must NOT preempt!
+    await database.client`UPDATE kabiro.verification SET state='succeeded' WHERE id=${verificationID}`;
+    const reviewID = crypto.randomUUID();
+    await database.client`INSERT INTO kabiro.candidate_review(id,verification_id,change_id,commit_sha,base_sha,created_by,state)
+        VALUES(${reviewID},${verificationID},${owned.changeID},${"a".repeat(40)},${"a".repeat(40)},${owned.userID},'running')`;
+    expect(await preemptIdleAttemptForCapacity(database, controller, excludeID)).toBe(false);
+
+    // Complete candidate_review -> ticket is now idle and gets preempted!
+    await database.client`UPDATE kabiro.candidate_review SET state='passed',completed_at=now() WHERE id=${reviewID}`;
+    expect(await preemptIdleAttemptForCapacity(database, controller, excludeID)).toBe(true);
+    expect(paused).toEqual([stagingAttemptID, personalAttemptID, owned.attemptID]);
+  } finally {
+    await database.client.end({ timeout: 2 });
+    await processFixture.dispose();
+  }
+}, 30_000);

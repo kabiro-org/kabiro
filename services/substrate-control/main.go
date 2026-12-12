@@ -62,8 +62,8 @@ func invalidArg(message string) error {
 
 var kabiroAtespace = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
 var kabiroEditor = regexp.MustCompile(`^user:system:serviceaccount:[a-z0-9-]+:[a-z0-9-]+$`)
-var kabiroTemplate = regexp.MustCompile(`^(?:runtime|runtime-[a-f0-9]{32}|browser-[a-f0-9]{32})$`)
-var kabiroDeletableTemplate = regexp.MustCompile(`^(?:runtime-[a-f0-9]{32}|browser-[a-f0-9]{32})$`)
+var kabiroTemplate = regexp.MustCompile(`^(?:runtime|runtime-[a-f0-9]{32}|browser-[a-f0-9]{32}|tpl-[a-f0-9]{8,58}|base-[a-f0-9]{8,58})$`)
+var kabiroDeletableTemplate = regexp.MustCompile(`^(?:runtime-[a-f0-9]{32}|browser-[a-f0-9]{32}|tpl-[a-f0-9]{8,58}|base-[a-f0-9]{8,58})$`)
 
 func validActorIdentity(atespace, name string) bool {
 	return kabiroAtespace.MatchString(atespace) && kabiroAtespace.MatchString(name)
@@ -78,7 +78,7 @@ func commandContext(parent context.Context, method string) (context.Context, con
 	// Substrate bounds checkpoint/upload and wakeup work; keep a generous client
 	// ceiling so a hung gRPC stream cannot leak a serve slot or advisory lock
 	// indefinitely while avoiding premature cancellation during finalization.
-	if method == "SuspendActor" || method == "ResumeActor" {
+	if method == "SuspendActor" || method == "ResumeActor" || method == "CreateTag" || method == "RevertActor" {
 		return context.WithTimeout(parent, lifecycleRPCTimeout)
 	}
 	return context.WithTimeout(parent, defaultRPCTimeout)
@@ -229,6 +229,11 @@ func dispatchActorRPC(ctx context.Context, client ate.ControlClient, c command) 
 		if !validActorIdentity(r.GetActor().GetMetadata().GetAtespace(), r.GetActor().GetMetadata().GetName()) {
 			return nil, invalidArg("deterministic Kabiro atespace and actor name required")
 		}
+		if srcTag := r.GetActor().GetSourceTag(); srcTag != nil {
+			if !validActorIdentity(srcTag.GetAtespace(), srcTag.GetName()) {
+				return nil, invalidArg("deterministic Kabiro source tag atespace and name required")
+			}
+		}
 		return client.CreateActor(ctx, r)
 	case "ResumeActor":
 		r := &ate.ResumeActorRequest{}
@@ -252,6 +257,15 @@ func dispatchActorRPC(ctx context.Context, client ate.ControlClient, c command) 
 			return nil, invalidArg("explicit synchronous or asynchronous durability mode required")
 		}
 		return client.SuspendActor(ctx, r)
+	case "RevertActor":
+		r := &ate.RevertActorRequest{}
+		if err := decodeRequest(c.Request, r); err != nil {
+			return nil, err
+		}
+		if !validActorIdentity(r.GetActor().GetAtespace(), r.GetActor().GetName()) {
+			return nil, invalidArg("deterministic Kabiro atespace and actor name required")
+		}
+		return client.RevertActor(ctx, r)
 	case "DeleteActor":
 		r := &ate.DeleteActorRequest{}
 		if err := decodeRequest(c.Request, r); err != nil {
@@ -261,6 +275,54 @@ func dispatchActorRPC(ctx context.Context, client ate.ControlClient, c command) 
 			return nil, invalidArg("deterministic Kabiro actor identity with delete UID and version preconditions required")
 		}
 		return client.DeleteActor(ctx, r)
+	default:
+		return dispatchTagRPC(ctx, client, c)
+	}
+}
+
+func dispatchTagRPC(ctx context.Context, client ate.ControlClient, c command) (proto.Message, error) {
+	switch c.Method {
+	case "CreateTag":
+		r := &ate.CreateTagRequest{}
+		if err := decodeRequest(c.Request, r); err != nil {
+			return nil, err
+		}
+		tag := r.GetTag()
+		scope := tag.GetScope()
+		if !validActorIdentity(tag.GetMetadata().GetAtespace(), tag.GetMetadata().GetName()) ||
+			!validActorIdentity(tag.GetSourceActor().GetAtespace(), tag.GetSourceActor().GetName()) ||
+			tag.GetMetadata().GetAtespace() != tag.GetSourceActor().GetAtespace() ||
+			(scope != ate.TagScope_TAG_SCOPE_ATESPACE && scope != ate.TagScope_TAG_SCOPE_PUBLISHED) {
+			return nil, invalidArg("deterministic Kabiro tag identity, matching source actor, and explicit tag scope required")
+		}
+		return client.CreateTag(ctx, r)
+	case "GetTag":
+		r := &ate.GetTagRequest{}
+		if err := decodeRequest(c.Request, r); err != nil {
+			return nil, err
+		}
+		if !validActorIdentity(r.GetTag().GetAtespace(), r.GetTag().GetName()) {
+			return nil, invalidArg("deterministic Kabiro tag atespace and name required")
+		}
+		return client.GetTag(ctx, r)
+	case "ListTags":
+		r := &ate.ListTagsRequest{}
+		if err := decodeRequest(c.Request, r); err != nil {
+			return nil, err
+		}
+		if !kabiroAtespace.MatchString(r.GetAtespace()) {
+			return nil, invalidArg("deterministic Kabiro atespace required")
+		}
+		return client.ListTags(ctx, r)
+	case "DeleteTag":
+		r := &ate.DeleteTagRequest{}
+		if err := decodeRequest(c.Request, r); err != nil {
+			return nil, err
+		}
+		if !validActorIdentity(r.GetTag().GetAtespace(), r.GetTag().GetName()) || r.GetOptions().GetUid() == "" || r.GetOptions().GetVersion() < 1 {
+			return nil, invalidArg("deterministic Kabiro tag identity with delete UID and version preconditions required")
+		}
+		return client.DeleteTag(ctx, r)
 	default:
 		return nil, invalidArg("unsupported Kabiro native operation")
 	}
