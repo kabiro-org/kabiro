@@ -175,7 +175,9 @@ function PresetCapPicker(props: {
   const [customOpen, setCustomOpen] = createSignal(untrack(() => isCustom(props.value)));
   createChangeEffect(
     () => props.syncKey,
-    () => setCustomOpen(isCustom(props.value)),
+    () => {
+      setCustomOpen(isCustom(props.value));
+    },
   );
   return (
     <div class="flex flex-wrap items-center gap-1.5">
@@ -635,7 +637,9 @@ export function UsageComputeCard(props: {
   const [advancedOpen, setAdvancedOpen] = createSignal(false);
   createChangeEffect(
     () => props.activeProjectID,
-    () => setAdvancedOpen(false),
+    () => {
+      setAdvancedOpen(false);
+    },
   );
   return (
     <SettingsCard

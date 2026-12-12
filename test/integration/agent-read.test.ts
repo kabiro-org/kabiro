@@ -171,7 +171,7 @@ run(
     for (const input of inputs) {
       const { turn } = await admission.admit(owned.changeID, owned.userID, input);
       const intent = await admission.intent(turn.id);
-      expect(intent.text).toContain("Kabiro development browser:");
+      expect(intent.text).toContain("Development browser (turn ");
       messages.unshift({
         id: intent.promptID,
         type: "user",

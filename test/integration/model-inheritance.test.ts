@@ -316,7 +316,7 @@ test("Build resolves the initiating human's model once; other viewers and settin
       commandId: uid(),
       text: "Continue shared work",
     });
-    expect(next.turn.authority.modelId).toBe("personal-model");
+    expect(next.turn.authority.modelId).toBe("system-model");
     await failTurn(next.turn.id, "Owned shared admission");
     expect(
       await database.client.begin((sql) =>

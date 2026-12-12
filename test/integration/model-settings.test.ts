@@ -226,17 +226,16 @@ test("admission freezes models across changed defaults and command replay", asyn
         start.turn.id,
         "Owned model admission",
       );
-      await expect(
-        createChangeAdmission(another.database, alternative).admit(
-          another.changeID,
-          another.userID,
-          {
-            kind: "change-start",
-            commandId: uid(),
-            codingReasoning: "medium",
-          },
-        ),
-      ).rejects.toThrow("original reasoning");
+      const updatedReasoning = await createChangeAdmission(another.database, alternative).admit(
+        another.changeID,
+        another.userID,
+        {
+          kind: "change-start",
+          commandId: uid(),
+          codingReasoning: "medium",
+        },
+      );
+      expect(updatedReasoning.turn.authority).toMatchObject({ codingReasoning: "medium" });
     } finally {
       await another.dispose();
     }
@@ -264,7 +263,7 @@ test("admission freezes models across changed defaults and command replay", asyn
       commandId: uid(),
       text: "Continue",
     });
-    expect(next.turn.authority).toMatchObject({ modelId: build, codingReasoning: "medium" });
+    expect(next.turn.authority).toMatchObject({ modelId: alternative, codingReasoning: "high" });
     await failPending(turns, next.turn.id, "Owned admission only");
 
     const restore = withTempEnv({

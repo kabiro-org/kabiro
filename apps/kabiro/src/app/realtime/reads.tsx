@@ -664,11 +664,13 @@ export function createChangeEffect<T>(
       initialized = true;
       previous = value;
       if (options?.defer) return;
-      return effect(value, undefined);
+      const cleanup = effect(value, undefined);
+      return typeof cleanup === "function" ? cleanup : undefined;
     }
     const prev = previous;
     previous = value;
-    return effect(value, prev);
+    const cleanup = effect(value, prev);
+    return typeof cleanup === "function" ? cleanup : undefined;
   });
 }
 

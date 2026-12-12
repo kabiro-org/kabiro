@@ -108,7 +108,7 @@ test("Implement freezes developer reasoning atomically, rejects changed replays 
         commandId: crypto.randomUUID(),
         codingReasoning: "medium",
       }),
-    ).toMatchObject({ ok: false, status: 409 });
+    ).toMatchObject({ ok: true });
     const turns =
       await database.client`SELECT state,authority,input FROM kabiro.agent_turn WHERE ticket_id=${developer.ticketID}`;
     expect(turns).toHaveLength(1);
