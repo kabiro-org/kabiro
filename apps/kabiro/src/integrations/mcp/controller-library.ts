@@ -261,6 +261,7 @@ export async function viewMCPLibraryIn(
   sql: DatabaseTransaction,
   userId: string,
   projectId?: string,
+  options?: { decodeTools?: boolean },
 ) {
   const access = await capabilitiesIn(sql, userId, projectId);
   const db = drizzleTransaction(sql);
@@ -311,7 +312,11 @@ export async function viewMCPLibraryIn(
         (projectId !== undefined && grants.includes(projectId));
       const resolvedTools =
         connection && visible
-          ? await readJsonBlob<MCPTool[]>(connection.tools as BlobRef | MCPTool[])
+          ? options?.decodeTools === false
+            ? Array.isArray(connection.tools)
+              ? connection.tools
+              : []
+            : await readJsonBlob<MCPTool[]>(connection.tools as BlobRef | MCPTool[])
           : null;
       const revisions = [...(Array.isArray(entry.revisions) ? entry.revisions : [])]
         .sort((a, b) => b.revision - a.revision)
@@ -555,7 +560,7 @@ async function validateMCPChoiceTargetIn(
     (input.scope === "personal" && input.state === "required")
   )
     throw new CommandError("forbidden", "You cannot change these MCP defaults");
-  const view = await viewMCPLibraryIn(sql, userId, input.projectId);
+  const view = await viewMCPLibraryIn(sql, userId, input.projectId, { decodeTools: false });
   const entry = view.entries.find((item) => item.id === input.libraryId);
   const revision = entry?.revisions.find((item) => item.id === input.revisionId);
   if (!entry || !revision) throw new CommandError("not-found", "MCP revision not found");

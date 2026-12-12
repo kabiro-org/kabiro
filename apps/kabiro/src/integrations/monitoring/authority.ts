@@ -164,7 +164,7 @@ export async function inputAssignmentsIn(
       ids.map((id) => monitoringAssignmentIn(database, sql, id, projectId, userId, preloadedTools)),
     );
   const library = createMCPLibrary(database);
-  const view = await library.viewIn(sql, userId, projectId);
+  const view = await library.viewIn(sql, userId, projectId, { decodeTools: false });
   const assignments: MCPAssignment[] = [];
   for (const entry of view.entries) {
     if (entry.scope === "personal") continue;
@@ -185,7 +185,12 @@ export async function inputAssignmentsIn(
         required: choice.state === "required",
       });
     } catch (cause) {
-      if (!(cause instanceof CommandError) || choice.state === "required") throw cause;
+      if (
+        cause instanceof StalePreloadedConnectionTools ||
+        !(cause instanceof CommandError) ||
+        choice.state === "required"
+      )
+        throw cause;
     }
   }
   return assignments;
@@ -229,7 +234,9 @@ async function validateInputAssignmentsIn(
         "A connected source changed. Review and enable the Input again",
       );
     const tools = assignment.tools.filter((tool) =>
-      connection.allowedTools.some((allowed) => allowed.name === tool.name),
+      connection.allowedTools.some(
+        (allowed) => allowed.name === tool.name && allowed.digest === tool.digest,
+      ),
     );
     if (!tools.length) throw new CommandError("conflict", "Enable at least one source tool first");
     validated.push({
