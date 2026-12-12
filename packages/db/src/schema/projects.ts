@@ -51,6 +51,15 @@ export type ProjectLearningPolicyEntry = {
 
 export type ProjectLearningPolicyMap = Record<string, ProjectLearningPolicyEntry>;
 
+export type ProjectLearningReviewRequest = {
+  id: string;
+  actorId: string;
+  ownerId: string | null;
+  developerOnly: boolean;
+  cases: number;
+  requestedAt: string;
+};
+
 export type ProjectSetupReadinessEntry = {
   id: string;
   state: "pending" | "running" | "ready" | "failed";
@@ -101,6 +110,10 @@ export const project = kabiroSchema.table(
     deliveryQueueChangeId: uuid("delivery_queue_change_id"),
     stagingPreview: jsonb("staging_preview").$type<ProjectStagingPreview | null>(),
     learningPolicy: jsonb("learning_policy").$type<ProjectLearningPolicyMap | null>(),
+    learningReviewRequests: jsonb("learning_review_requests")
+      .$type<ProjectLearningReviewRequest[]>()
+      .default([])
+      .notNull(),
     setupReadiness: jsonb("setup_readiness")
       .$type<Record<string, ProjectSetupReadinessEntry>>()
       .default({})

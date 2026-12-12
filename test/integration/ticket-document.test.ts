@@ -326,8 +326,8 @@ test.each([false, true])(
       expect(await documents.followUp(owned.ticketID, owned.userID, input)).toEqual(first);
       const [result] = await db.client`
         SELECT ticket.source_ticket_id AS "sourceID", ticket.project_id AS "projectID",
-          (follow.payload->>'sourceDocumentId')::uuid AS "sourceDocumentID",
-          (follow.payload->>'sourceRevisionId')::uuid AS "sourceRevisionID",
+          (ticket.follow_up_source->>'documentId')::uuid AS "sourceDocumentID",
+          (ticket.follow_up_source->>'revisionId')::uuid AS "sourceRevisionID",
           ticket.title,ticket.description,revision.canonical_content AS canonical,revision.content_digest AS digest,
           revision.ordinal,revision.created_by AS "createdBy",
           (CASE WHEN ticket.requirement_approval_id IS NOT NULL THEN 1 ELSE 0 END) AS approved,
@@ -335,7 +335,6 @@ test.each([false, true])(
           (SELECT count(*)::integer FROM kabiro.requirement_revision WHERE ticket_id = ticket.id) AS revisions,
           (SELECT count(*)::integer FROM kabiro.ticket_revision WHERE ticket_id = ticket.id AND kind = 'document') AS documents
         FROM kabiro.ticket ticket
-        JOIN kabiro.audit_event follow ON follow.kind = 'tickets.follow_up' AND follow.scope_type = 'ticket' AND follow.scope_id = ticket.id::text
         JOIN kabiro.requirement_revision revision ON revision.ticket_id=ticket.id WHERE ticket.id = ${first.ticketId}`;
       const [original] = await db.client<{ canonical: string }[]>`
         SELECT canonical_content AS canonical FROM kabiro.requirement_revision WHERE id=${owned.revisionID}`;

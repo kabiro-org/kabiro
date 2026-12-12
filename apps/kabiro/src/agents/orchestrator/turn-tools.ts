@@ -3,7 +3,6 @@ import { z } from "zod";
 import { type createDatabase, drizzleTransaction } from "#db/client";
 import {
   agentTurn,
-  auditEvent,
   monitoringHook,
   monitoringIncident,
   project,
@@ -13,7 +12,12 @@ import {
 } from "#db/schema";
 import { type attachmentToolCallInput, attachmentURL } from "#domain/conversation";
 import type { technicalPlanningBaseInput } from "#domain/requirement";
-import { connectKabiroMCP, mcpDigest, mcpSourceTools } from "../../integrations/mcp/api";
+import {
+  connectKabiroMCP,
+  mcpDigest,
+  mcpSourceTools,
+  recordMcpObservationIn,
+} from "../../integrations/mcp/api";
 import type { MCPSourceTool } from "../../integrations/mcp/source-tool-contract";
 import { attachmentContextIn, createAttachmentTools } from "../../planning/attachments/api";
 import { codeReadInput } from "../../planning/knowledge/contracts";
@@ -256,22 +260,13 @@ async function resolveMcpTools(
     signal,
     async (connectionId, tool, digest, result) => {
       const current = await deps.turns.validateExecution(ownerID, token, async (tx) => {
-        await drizzleTransaction(tx)
-          .insert(auditEvent)
-          .values({
-            id: crypto.randomUUID(),
-            kind: "mcp.observation",
-            scopeType: "connection",
-            scopeId: connectionId,
-            actorId: command.createdBy,
-            payload: {
-              turnId: ownerID,
-              toolName: tool,
-              toolDigest: digest,
-              resultDigest: mcpDigest(result.content),
-              isError: result.isError,
-            },
-          });
+        await recordMcpObservationIn(tx, ownerID, {
+          connectionId,
+          toolName: tool,
+          toolDigest: digest,
+          resultDigest: mcpDigest(result.content),
+          isError: result.isError,
+        });
       });
       if (!current)
         throw new CommandError("forbidden", "MCP observation no longer owns this conversation");

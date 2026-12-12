@@ -1,10 +1,19 @@
-import { and, desc, eq, gt, inArray, isNull, notExists, sql as query } from "drizzle-orm";
+import {
+  and,
+  desc,
+  eq,
+  gt,
+  inArray,
+  isNotNull,
+  isNull,
+  notExists,
+  sql as query,
+} from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { notifyInvalidation, ticketInvalidationEvents } from "#db/invalidation";
 import {
-  auditEvent,
   change,
   conversationEntry,
   requirementRevision,
@@ -135,26 +144,16 @@ async function findFollowUpReplayIn(
   const [existing] = await db
     .select({
       sourceID: ticketTable.sourceTicketId,
-      documentID: query<string | null>`(${auditEvent.payload}->>'sourceDocumentId')::uuid`,
-      revisionID: query<string>`(${auditEvent.payload}->>'sourceRevisionId')::uuid`,
+      followUpSource: ticketTable.followUpSource,
       userID: ticketTable.createdBy,
     })
     .from(ticketTable)
-    .innerJoin(
-      auditEvent,
-      and(
-        eq(auditEvent.kind, "tickets.follow_up"),
-        eq(auditEvent.scopeType, "ticket"),
-        eq(auditEvent.scopeId, input.commandId),
-        eq(auditEvent.dedupeKey, `tickets.follow_up:${input.commandId}`),
-      ),
-    )
-    .where(eq(ticketTable.id, input.commandId));
-  if (!existing) return null;
+    .where(and(eq(ticketTable.id, input.commandId), isNotNull(ticketTable.followUpSource)));
+  if (!existing?.followUpSource) return null;
   if (
     existing.sourceID !== ticketID ||
-    existing.documentID !== input.expectedDocumentId ||
-    existing.revisionID !== input.requirementRevisionId ||
+    existing.followUpSource.documentId !== input.expectedDocumentId ||
+    existing.followUpSource.revisionId !== input.requirementRevisionId ||
     existing.userID !== userID
   )
     throw new CommandError("conflict", "This follow-up command belongs to different work");
@@ -368,25 +367,15 @@ export function createTicketDocumentController(
           projectId: ticket.projectID,
           epicId: ticket.epicID,
           sourceTicketId: ticketID,
+          followUpSource: {
+            documentId: document?.id ?? null,
+            revisionId: input.requirementRevisionId,
+          },
           title: `Follow-up: ${ticket.title}`.slice(0, 200),
           description: ticket.description,
           state: "ready",
           createdBy: userID,
           authoring: { requirement: { id: crypto.randomUUID(), canonicalContent: canonical } },
-        });
-        await db.insert(auditEvent).values({
-          id: input.commandId,
-          kind: "tickets.follow_up",
-          scopeType: "ticket",
-          scopeId: input.commandId,
-          dedupeKey: `tickets.follow_up:${input.commandId}`,
-          actorId: userID,
-          payload: {
-            ticketId: input.commandId,
-            sourceTicketId: ticketID,
-            sourceDocumentId: document?.id ?? null,
-            sourceRevisionId: input.requirementRevisionId,
-          },
         });
         return { ticketId: input.commandId };
       });

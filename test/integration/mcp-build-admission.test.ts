@@ -195,19 +195,18 @@ test.each([true, false])(
         );
         expect(response.status).toBe(200);
         expect(await response.text()).toContain("Owned read");
-        const observations = await f.database.client`
-          SELECT scope_id, payload FROM kabiro.audit_event
-          WHERE kind='mcp.observation' AND scope_type='connection' AND payload->>'turnId'=${owner.id}`;
+        const [turnRow] = await f.database.client<{ observations: unknown[] }[]>`
+          SELECT COALESCE(meta->'mcpObservations', '[]'::jsonb) AS observations
+          FROM kabiro.agent_turn
+          WHERE id=${owner.id}`;
+        const observations = turnRow?.observations ?? [];
         expect(observations).toHaveLength(1);
-        expect(observations[0]).toMatchObject({
-          scope_id: id,
-          payload: {
-            turnId: owner.id,
-            toolName: "read",
-            toolDigest: original[0]?.tools[0]?.digest,
-            resultDigest: mcpDigest("Owned read"),
-            isError: false,
-          },
+        expect(observations[0]).toEqual({
+          connectionId: id,
+          toolName: "read",
+          toolDigest: original[0]?.tools[0]?.digest,
+          resultDigest: mcpDigest("Owned read"),
+          isError: false,
         });
         expect(JSON.stringify(observations)).not.toContain("Owned read");
       }

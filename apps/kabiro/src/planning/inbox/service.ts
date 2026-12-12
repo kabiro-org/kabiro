@@ -5,7 +5,6 @@ import { notifyUserInboxInvalidation } from "#db/invalidation";
 import {
   accountAccess,
   agentTurn,
-  auditEvent,
   authUser,
   candidateReview,
   change,
@@ -437,7 +436,15 @@ const validateFeedbackReceipt: ReceiptValidator = async (ctx) => {
 
 const validateResponsibilityReceipt: ReceiptValidator = async (ctx) => {
   if (ctx.parts.length !== 2) return false;
-  const foundTicket = await loadReceiptTicket(ctx.db, ctx.targetId);
+  const [foundTicket] = await ctx.db
+    .select({
+      projectId: ticket.projectId,
+      responsibilityEvents: ticket.responsibilityEvents,
+    })
+    .from(ticket)
+    .where(
+      and(eq(ticket.id, ctx.targetId), isNull(ticket.trashedAt), isNull(ticket.convertedToEpicId)),
+    );
   if (!foundTicket) return false;
   const scope = await loadReceiptScope(
     ctx.db,
@@ -446,21 +453,14 @@ const validateResponsibilityReceipt: ReceiptValidator = async (ctx) => {
     foundTicket.projectId,
   );
   if (!scope) return false;
-  const [latest] = await ctx.db
-    .select({ id: auditEvent.id })
-    .from(auditEvent)
-    .where(
-      and(
-        eq(auditEvent.kind, "tickets.responsibility_event"),
-        eq(auditEvent.scopeType, "ticket"),
-        eq(auditEvent.scopeId, ctx.targetId),
-        sql`${auditEvent.payload}->>'userId' = ${ctx.userID}`,
-        ne(auditEvent.actorId, ctx.userID),
-      ),
-    )
-    .orderBy(desc(auditEvent.createdAt), desc(auditEvent.id))
-    .limit(1);
-  return latest?.id === ctx.eventId;
+  const matching = (foundTicket.responsibilityEvents ?? [])
+    .filter((event) => event.userId === ctx.userID && event.actorId !== ctx.userID)
+    .sort(
+      (a, b) =>
+        new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime() ||
+        b.id.localeCompare(a.id),
+    );
+  return matching[0]?.id === ctx.eventId;
 };
 
 const validateInputReceipt: ReceiptValidator = async (ctx) => {

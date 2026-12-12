@@ -46,6 +46,34 @@ export type ProjectSetupDraftRecord = {
   completedAt: string | null;
 };
 
+export type RepositoryIntentState =
+  | "credential-intended"
+  | "create-intended"
+  | "repository-ready"
+  | "committed"
+  | "uncertain"
+  | "failed";
+
+export type RepositoryIntentRecord = {
+  commandID: string;
+  setupID: string;
+  userID: string;
+  projectID: string;
+  name: string;
+  slug: string;
+  kind: "starter" | "import";
+  sourceURL: string;
+  credentialKey: string | null;
+  fingerprint: string;
+  state: RepositoryIntentState;
+  defaultBranch: string | null;
+  error: string | null;
+  credentialRemovedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+  completedAt: string | null;
+};
+
 export const accountAccess = kabiroSchema.table(
   "account_access",
   {
@@ -55,6 +83,7 @@ export const accountAccess = kabiroSchema.table(
     disabledBy: uuid("disabled_by"),
     administratorSince: timestamp("administrator_since", { withTimezone: true }),
     setupDraft: jsonb("setup_draft").$type<ProjectSetupDraftRecord | null>(),
+    setupIntents: jsonb("setup_intents").$type<RepositoryIntentRecord[]>().default([]).notNull(),
     revocation: jsonb("revocation").$type<AccountAccessRevocationRecord | null>(),
     externalIdentities: jsonb("external_identities")
       .$type<AccountExternalIdentityRecord[]>()

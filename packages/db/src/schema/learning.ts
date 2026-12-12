@@ -26,6 +26,8 @@ export type LearningApplicationRecord = {
   appliedRevisionId: string;
   appliedVersion: number;
   appliedBy: string;
+  previousPolicyId?: string | null;
+  previousInstructions?: string | null;
   createdAt: string;
   state: "applied" | "reverted";
   revertedRevisionId: string | null;

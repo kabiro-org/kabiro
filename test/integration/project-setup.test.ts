@@ -220,7 +220,7 @@ test.each(["https://127.0.0.1/team/none.git", "https://evil.example/team/none.gi
       );
       expect((await ctrl.view(mgr))?.state).toBe("draft");
       expect(
-        await db.client`SELECT i FROM kabiro.installation_setting s, jsonb_array_elements(COALESCE(s.payload->'intents','[]'::jsonb)) AS i WHERE s.key='project_setup_repository_intents'`,
+        await db.client`SELECT i FROM kabiro.account_access a, jsonb_array_elements(a.setup_intents) AS i`,
       ).toHaveLength(0);
     }),
   30_000,

@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { and, eq, isNotNull, sql as typedSQL } from "drizzle-orm";
 import { z } from "zod";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
-import { accountAccess, auditEvent, knowledgePage, libraryItem, monitoringHook } from "#db/schema";
+import { accountAccess, knowledgePage, libraryItem, monitoringHook } from "#db/schema";
 import {
   applyLearningEdit,
   type LearningEdit,
@@ -277,7 +277,7 @@ export function createLearningTargets(database: Database) {
   async function originalText(
     db: ReturnType<typeof drizzleTransaction>,
     target: LearningTarget,
-    appliedRevisionId: string,
+    previous: { policyId: string | null; instructions: string | null },
   ) {
     if (target.kind === "skill") {
       const [item] = await db
@@ -301,25 +301,9 @@ export function createLearningTargets(database: Database) {
       if (!before) throw new CommandError("not-found", "The original Wiki revision is unavailable");
       return before.body;
     }
-    const [before] = await db
-      .select({
-        previousPolicyId: typedSQL<string | null>`${auditEvent.payload}->>'previousPolicyId'`,
-        previousInstructions: typedSQL<
-          string | null
-        >`${auditEvent.payload}->>'previousInstructions'`,
-      })
-      .from(auditEvent)
-      .where(
-        and(
-          eq(auditEvent.kind, "monitoring.instructions_edit"),
-          eq(auditEvent.scopeType, "monitoring_hook"),
-          eq(auditEvent.scopeId, target.id),
-          eq(auditEvent.dedupeKey, `monitoring.instructions_edit:${appliedRevisionId}`),
-        ),
-      );
-    if (!before?.previousInstructions || before.previousPolicyId !== target.revisionId)
+    if (!previous.instructions || previous.policyId !== target.revisionId)
       throw new CommandError("not-found", "The original Input task is unavailable");
-    return before.previousInstructions;
+    return previous.instructions;
   }
 
   return {
@@ -344,6 +328,8 @@ export function createLearningTargets(database: Database) {
         appliedRevisionId: string;
         appliedVersion: number;
         activation: LearningActivation[];
+        previousPolicyId: string | null;
+        previousInstructions: string | null;
         userId: string;
         projectId: string;
         revisionId: string;
@@ -373,11 +359,10 @@ export function createLearningTargets(database: Database) {
           "conflict",
           "Skill choices changed after this improvement. Keep the newer choices.",
         );
-      const text = await originalText(
-        drizzleTransaction(sql),
-        input.target,
-        input.appliedRevisionId,
-      );
+      const text = await originalText(drizzleTransaction(sql), input.target, {
+        policyId: input.previousPolicyId,
+        instructions: input.previousInstructions,
+      });
       return write(sql, { ...input, target, loaded, text });
     },
   };

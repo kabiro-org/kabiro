@@ -577,20 +577,9 @@ export async function fixture(
           if (!safe[0]) throw new Error("Owned non-created Build fixture cleanup refused");
           await sql`DELETE FROM kabiro.usage_operation WHERE project_id=${projectID} AND user_id=${userID}`;
           await sql`SET LOCAL session_replication_role = replica`;
-          await sql`DELETE FROM kabiro.audit_event
-            WHERE kind='usage.policy_command' AND scope_type='execution_policy'
-              AND scope_id=${`checks-resume:${changeID}`} AND actor_id=${userID}`;
-          await sql`DELETE FROM kabiro.audit_event
-            WHERE kind='access.change_editing_decision' AND scope_type='change' AND scope_id=${changeID}`;
           await sql`UPDATE kabiro.ticket_conversation SET active_coding_context_id=NULL WHERE project_id=${projectID}`;
-          await sql`DELETE FROM kabiro.audit_event
-            WHERE (kind='monitoring.evidence' AND scope_type='incident' AND scope_id IN
-              (SELECT id::text FROM kabiro.monitoring_incident WHERE project_id=${projectID}))
-               OR (kind='monitoring.command' AND scope_type='project' AND scope_id=${projectID})`;
           await sql`DELETE FROM kabiro.monitoring_incident WHERE project_id=${projectID}`;
           await sql`DELETE FROM kabiro.monitoring_hook WHERE project_id=${projectID}`;
-          await sql`DELETE FROM kabiro.audit_event
-            WHERE kind='review.feedback_command' AND payload->>'changeId'=${changeID}`;
           await sql`DELETE FROM kabiro.review_feedback WHERE change_id=${changeID}`;
           await sql`DELETE FROM kabiro.review_media WHERE change_id=${changeID}`;
           await sql`UPDATE kabiro.change SET session_active_turn_id = NULL WHERE id = ${changeID}`;
@@ -598,17 +587,9 @@ export async function fixture(
           await sql`DELETE FROM kabiro.substrate_provision WHERE kind='verification' AND owner_id IN
             (SELECT id FROM kabiro.verification WHERE change_id=${changeID})`;
           await sql`DELETE FROM kabiro.verification WHERE change_id=${changeID}`;
-          await sql`DELETE FROM kabiro.audit_event
-            WHERE kind='mcp.observation' AND payload->>'turnId' IN
-              (SELECT id::text FROM kabiro.agent_turn WHERE project_id=${projectID})`;
           await sql`DELETE FROM kabiro.attachment_reference WHERE attachment_id IN
             (SELECT id FROM kabiro.attachment WHERE project_id=${projectID})`;
           await sql`DELETE FROM kabiro.attachment WHERE project_id=${projectID}`;
-          await sql`DELETE FROM kabiro.audit_event
-            WHERE (kind='mcp.access_decision' AND (payload->>'projectId'=${projectID} OR scope_id IN
-              (SELECT id::text FROM kabiro.library_item WHERE kind='mcp' AND scope='project' AND project_id=${projectID})))
-               OR (kind='mcp.policy_approval' AND scope_id IN
-              (SELECT id::text FROM kabiro.library_item WHERE kind='mcp' AND scope='project' AND project_id=${projectID}))`;
           await sql`UPDATE kabiro.library_item
             SET choices = COALESCE(
               (SELECT jsonb_object_agg(k, v)
@@ -626,10 +607,6 @@ export async function fixture(
           // Recovery may create another immutable attempt in this exact owned
           // Project. The guard above rejects every actually created runtime.
           await sql`DELETE FROM kabiro.runtime_attempt WHERE project_id = ${projectID}`;
-          await sql`DELETE FROM kabiro.audit_event
-            WHERE actor_id=${userID}
-               OR (scope_type IN ('project','learning') AND scope_id=${projectID})
-               OR (scope_type='workspace' AND scope_id=${workspaceID})`;
           await sql`DELETE FROM kabiro.substrate_provision WHERE kind='workspace' AND owner_id=${workspaceID}`;
           await sql`DELETE FROM kabiro.development_workspace WHERE id = ${workspaceID} AND project_id = ${projectID}`;
           await sql`DELETE FROM kabiro.change WHERE id = ${changeID} AND project_id = ${projectID}`;

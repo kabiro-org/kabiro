@@ -70,17 +70,6 @@ export async function deleteKabiroProject(
       await transaction`DELETE FROM kabiro.usage_operation WHERE project_id=${projectID}`;
       await transaction`SET LOCAL session_replication_role = 'replica'`;
       await transaction`DELETE FROM kabiro.ticket_revision WHERE ticket_id IN (SELECT id FROM kabiro.ticket WHERE project_id=${projectID})`;
-      await transaction`DELETE FROM kabiro.audit_event
-        WHERE (scope_type IN ('project','learning') AND scope_id=${projectID})
-           OR (kind='usage.policy_command' AND scope_type='execution_policy' AND scope_id=${projectID})
-           OR (kind='projects.setup_confirmation' AND payload->>'inspectionId' IN (
-             SELECT insp->>'id'
-             FROM kabiro.project p, jsonb_array_elements(COALESCE(p.setup_state->'inspections', '[]'::jsonb)) AS insp
-             WHERE p.id=${projectID}))
-           OR (kind='review.feedback_command' AND payload->>'changeId' IN (SELECT id::text FROM kabiro.change WHERE project_id=${projectID}))
-           OR (kind='access.change_editing_decision' AND scope_type='change' AND scope_id IN (SELECT id::text FROM kabiro.change WHERE project_id=${projectID}))
-           OR (kind IN ('tickets.responsibility_event','tickets.follow_up') AND scope_type='ticket' AND scope_id IN (SELECT id::text FROM kabiro.ticket WHERE project_id=${projectID}))
-           OR (scope_type='workspace' AND scope_id IN (SELECT id::text FROM kabiro.development_workspace WHERE project_id=${projectID}))`;
       await transaction`UPDATE kabiro.account_access SET setup_draft = NULL WHERE setup_draft->>'projectID'=${projectID}`;
       await transaction`UPDATE kabiro.ticket_conversation SET active_coding_context_id=NULL WHERE project_id=${projectID}`;
       await transaction`DELETE FROM kabiro.candidate_review WHERE change_id IN (SELECT id FROM kabiro.change WHERE project_id=${projectID})`;

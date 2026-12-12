@@ -3,7 +3,6 @@ import { z } from "zod";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { conversationInvalidationEvents, notifyInvalidation } from "#db/invalidation";
 import {
-  auditEvent,
   learningCase as caseRecord,
   learningReview,
   project,
@@ -18,6 +17,7 @@ import {
   learningPolicyCommand,
   learningProposal,
   learningReviewNowCommand,
+  learningReviewWindowMs,
   learningRollbackCommand,
   learningTarget,
   validateLearningResult,
@@ -80,6 +80,11 @@ async function requestReviewNow(database: LearningDatabase, userId: string, raw:
     database.client.begin(async (sql) => {
       const db = drizzleTransaction(sql);
       await learningAuthorityIn(sql, userId, { ...group, managerOnly: input.scope === "project" });
+      await db
+        .select({ id: project.id })
+        .from(project)
+        .where(eq(project.id, input.projectId))
+        .for("update");
       if (!(await learningEnabledIn(sql, input.projectId, ownerId)))
         throw new CommandError("forbidden", "Learning is paused. Resume it to review now.");
       const [busy] = await db
@@ -107,15 +112,28 @@ async function requestReviewNow(database: LearningDatabase, userId: string, raw:
       if (!eligible?.count)
         throw new CommandError("conflict", "No selected case is waiting for a review.");
       const result = { cases: Math.min(eligible.count, input.cases) };
-      await db.insert(auditEvent).values({
-        id: crypto.randomUUID(),
-        kind: "learning.command",
-        scopeType: "learning",
-        scopeId: input.projectId,
-        dedupeKey: null,
-        actorId: userId,
-        payload: { input, result },
-      });
+      await db
+        .update(project)
+        .set({
+          learningReviewRequests: typedSQL`COALESCE(
+            (
+              SELECT jsonb_agg(elem ORDER BY (elem->>'requestedAt')::timestamptz)
+              FROM jsonb_array_elements(${project.learningReviewRequests}) AS elem
+              WHERE (elem->>'requestedAt')::timestamptz > now()-make_interval(secs=>${learningReviewWindowMs / 1000})
+            ),
+            '[]'::jsonb
+          ) || jsonb_build_array(
+            jsonb_build_object(
+              'id', ${crypto.randomUUID()}::text,
+              'actorId', ${userId}::text,
+              'ownerId', ${ownerId}::text,
+              'developerOnly', ${input.developerOnly}::boolean,
+              'cases', ${input.cases}::int,
+              'requestedAt', to_jsonb(now())
+            )
+          )`,
+        })
+        .where(eq(project.id, input.projectId));
       return result;
     }),
   );
@@ -197,6 +215,12 @@ async function applyProposalEdit(
         appliedRevisionId: saved.revisionId,
         appliedVersion: saved.version,
         appliedBy: userId,
+        ...("previousPolicyId" in saved
+          ? {
+              previousPolicyId: saved.previousPolicyId,
+              previousInstructions: saved.previousInstructions,
+            }
+          : {}),
       }),
     })
     .where(eq(proposalRecord.id, input.proposalId));
@@ -396,6 +420,8 @@ async function rollbackLearningApplication(
       appliedRevisionId: app.appliedRevisionId,
       appliedVersion: app.appliedVersion,
       activation: z.array(learningActivation).parse(app.activation),
+      previousPolicyId: app.previousPolicyId ?? null,
+      previousInstructions: app.previousInstructions ?? null,
       userId,
       projectId: source.projectId,
       revisionId: crypto.randomUUID(),

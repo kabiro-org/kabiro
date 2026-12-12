@@ -877,22 +877,26 @@ test("pending Review now requests preserve exact visibility, strict timestamps a
         ownerId: string | null,
         developerOnly: boolean,
         age: number,
-        kind = "review-now",
       ) => {
         const id = uid();
-        const input = {
-          ...reviewNow(projectId, 2, developerOnly),
-          commandId: id,
-          kind,
-          scope: ownerId ? "personal" : "project",
-        };
+        const actorId = ownerId ?? o.userID;
         const [saved] = await sql<{ requestedAt: Date }[]>`
-          INSERT INTO kabiro.audit_event(id,kind,scope_type,scope_id,dedupe_key,actor_id,payload,created_at)
-          VALUES(${id},'learning.command','learning',${projectId},${`learning.command:${id}`},${ownerId ?? o.userID},${JSON.stringify({ input, result: {} })}::jsonb,now()-make_interval(secs=>${age}))
-          RETURNING created_at AS "requestedAt"`;
+          UPDATE kabiro.project
+          SET learning_review_requests = learning_review_requests || jsonb_build_array(
+            jsonb_build_object(
+              'id', ${id}::text,
+              'actorId', ${actorId}::text,
+              'ownerId', ${ownerId}::text,
+              'developerOnly', ${developerOnly}::boolean,
+              'cases', 2,
+              'requestedAt', to_jsonb(now()-make_interval(secs=>${age}))
+            )
+          )
+          WHERE id = ${projectId}
+          RETURNING ((learning_review_requests->-1)->>'requestedAt')::timestamptz AS "requestedAt"`;
         return {
           id,
-          actorId: ownerId ?? o.userID,
+          actorId,
           projectId,
           ownerId,
           developerOnly,
@@ -907,7 +911,6 @@ test("pending Review now requests preserve exact visibility, strict timestamps a
       const otherProject = await req(other.projectID, null, false, 56);
       await req(o.projectID, null, false, 3_600);
       await req(o.projectID, null, false, 3_601);
-      await req(o.projectID, null, false, 55, "set-policy");
       expect(await pendingReviewRequests(sql)).toEqual([
         shared,
         dev,
@@ -925,7 +928,11 @@ test("pending Review now requests preserve exact visibility, strict timestamps a
       const addRev = (scope: typeof shared, eq = false) =>
         sql`INSERT INTO kabiro.learning_review(id,project_id,owner_id,developer_only,reviewer_id,rubric,model_id,judge_key,state,input,input_digest,owner_token,owner_expires_at,created_at)
           VALUES(${uid()},${scope.projectId},${scope.ownerId},${scope.developerOnly},${o.userID},'work-review/v1','owned','owned-request-selector','uncertain','[]'::jsonb,${"a".repeat(64)},${uid()},now(),
-            CASE WHEN ${eq} THEN (SELECT created_at FROM kabiro.audit_event WHERE id=${scope.id}) ELSE now()-interval '1 second' END)`;
+            CASE WHEN ${eq} THEN (
+              SELECT (elem->>'requestedAt')::timestamptz
+              FROM kabiro.project p, jsonb_array_elements(p.learning_review_requests) AS elem
+              WHERE p.id=${scope.projectId} AND elem->>'id'=${scope.id}
+            ) ELSE now()-interval '1 second' END)`;
       await addRev(shared, true);
       await addRev(dev);
       await addRev(otherPersonal);
@@ -1027,7 +1034,11 @@ test("Review now starts the batch for fresh cases once, idempotently, within the
       "already requested",
     );
     expect(
-      await db.client`SELECT id FROM kabiro.audit_event WHERE kind='learning.command' AND payload->'input'->>'kind'='review-now'`,
+      (
+        await db.client<
+          { requests: unknown[] }[]
+        >`SELECT learning_review_requests AS requests FROM kabiro.project WHERE id=${o.projectID}`
+      )[0]?.requests,
     ).toHaveLength(1);
     expect((await get()).reviewRequestedAt).not.toBeNull();
 

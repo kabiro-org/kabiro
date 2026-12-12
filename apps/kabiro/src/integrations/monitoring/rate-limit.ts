@@ -43,21 +43,26 @@ export function createMonitoringRateLimiter(options: MonitoringRateLimitOptions 
 
   return {
     consume(hookId: string): boolean {
+      if (maxRequests <= 0) return false;
       const nowMs = now();
       const existing = windows.get(hookId);
       if (!existing || nowMs - existing.windowStart >= windowMs) {
-        if (!existing && windows.size >= maxEntries) {
+        if (!existing && maxEntries > 0 && windows.size >= maxEntries) {
           pruneExpired(nowMs);
         }
         windows.delete(hookId);
-        windows.set(hookId, {
-          windowStart: nowMs,
-          count: 1,
-          lastReceivedAt: new Date(nowMs).toISOString(),
-        });
+        if (maxEntries > 0) {
+          windows.set(hookId, {
+            windowStart: nowMs,
+            count: 1,
+            lastReceivedAt: new Date(nowMs).toISOString(),
+          });
+        }
         return true;
       }
       if (existing.count >= maxRequests) {
+        windows.delete(hookId);
+        windows.set(hookId, existing);
         return false;
       }
       existing.count += 1;

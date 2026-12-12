@@ -1,7 +1,8 @@
 import { createMcpHandler, McpServer } from "@modelcontextprotocol/server";
+import { eq, sql as expression } from "drizzle-orm";
 import { z } from "zod";
-import { type createDatabase, drizzleTransaction } from "#db/client";
-import { auditEvent } from "#db/schema";
+import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
+import { type AgentTurnMcpObservation, agentTurn } from "#db/schema";
 import { attachmentURL } from "#domain/conversation";
 import type { createBuildBrowserController } from "../../agents/agent/api";
 import type { projectResearchTools } from "../../agents/orchestrator/research-service";
@@ -12,6 +13,39 @@ import { CommandError } from "../../shared/command-error";
 import type { createMCPConnections } from "./connections";
 import { mcpDigest } from "./controller-library";
 import type { MCPSourceTool } from "./source-tool-contract";
+
+const MAX_TURN_MCP_OBSERVATIONS = 64;
+
+export async function recordMcpObservationIn(
+  tx: DatabaseTransaction,
+  turnId: string,
+  observation: AgentTurnMcpObservation,
+) {
+  await drizzleTransaction(tx)
+    .update(agentTurn)
+    .set({
+      meta: expression`jsonb_set(
+        ${agentTurn.meta},
+        '{mcpObservations}',
+        COALESCE(
+          (
+            SELECT jsonb_agg(item ORDER BY ordinal)
+            FROM (
+              SELECT item, ordinal
+              FROM jsonb_array_elements(
+                COALESCE(${agentTurn.meta}->'mcpObservations', '[]'::jsonb) || jsonb_build_array(${JSON.stringify(observation)}::jsonb)
+              ) WITH ORDINALITY AS t(item, ordinal)
+              ORDER BY ordinal DESC
+              LIMIT ${MAX_TURN_MCP_OBSERVATIONS}
+            ) recent
+          ),
+          '[]'::jsonb
+        ),
+        true
+      )`,
+    })
+    .where(eq(agentTurn.id, turnId));
+}
 
 export function mcpSourceAlias(connectionId: string, name: string) {
   // Leave room for OpenCode's `kabiro_sources_` namespace within model
@@ -125,22 +159,13 @@ export function createMCPSourceEndpoint(
             turnId,
             authorized.ownerToken,
             async (sql) => {
-              await drizzleTransaction(sql)
-                .insert(auditEvent)
-                .values({
-                  id: crypto.randomUUID(),
-                  kind: "mcp.observation",
-                  scopeType: "connection",
-                  scopeId: connectionId,
-                  actorId: turn.command.createdBy,
-                  payload: {
-                    turnId,
-                    toolName: tool,
-                    toolDigest: digest,
-                    resultDigest: mcpDigest(result.content),
-                    isError: result.isError,
-                  },
-                });
+              await recordMcpObservationIn(sql, turnId, {
+                connectionId,
+                toolName: tool,
+                toolDigest: digest,
+                resultDigest: mcpDigest(result.content),
+                isError: result.isError,
+              });
             },
           );
           if (!current)

@@ -5,7 +5,6 @@ import { type createDatabase, type DatabaseTransaction, drizzleTransaction } fro
 import { notifyInvalidation, ticketInvalidationEvents } from "#db/invalidation";
 import {
   agentTurn,
-  auditEvent,
   change,
   conversationEntry,
   epic,
@@ -166,10 +165,8 @@ async function persistMembersAndDependencies(
   digest: string,
   input: ConfirmInput,
   reused: readonly string[],
+  identities: ReadonlyMap<string, string>,
 ) {
-  const identities = new Map(
-    input.proposal.members.map((m) => [m.key, m.existingTicketId ?? crypto.randomUUID()]),
-  );
   for (const member of input.proposal.members) {
     const id = identities.get(member.key) as string;
     if (member.existingTicketId) {
@@ -292,32 +289,38 @@ export function createEpicConfirmation(database: ReturnType<typeof createDatabas
       await projectAuthorityIn(sql, userID, projectID);
       await sql`SELECT pg_advisory_xact_lock(hashtextextended('ticket-dependencies:' || ${projectID}, 0))`;
       const db = drizzleTransaction(sql);
-      const dedupeKey = `tickets.epic_confirmation:${entryID}`;
       const [replay] = await db
         .select({
-          id: auditEvent.id,
-          kind: auditEvent.kind,
-          scopeId: auditEvent.scopeId,
-          actorId: auditEvent.actorId,
-          payload: auditEvent.payload,
+          id: epic.id,
+          projectId: epic.projectId,
+          createdBy: epic.createdBy,
+          confirmation: epic.confirmation,
         })
-        .from(auditEvent)
-        .where(or(eq(auditEvent.id, input.commandId), eq(auditEvent.dedupeKey, dedupeKey)));
-      if (replay) {
+        .from(epic)
+        .where(
+          and(
+            isNotNull(epic.confirmation),
+            or(
+              query`${epic.confirmation}->>'commandId' = ${input.commandId}`,
+              query`${epic.confirmation}->>'proposalEntryId' = ${entryID}`,
+            ),
+          ),
+        );
+      if (replay?.confirmation) {
         if (
-          replay.id !== input.commandId ||
-          replay.kind !== "tickets.epic_confirmation" ||
-          replay.scopeId !== projectID ||
-          replay.actorId !== userID ||
-          replay.payload["inputDigest"] !== digest
+          replay.confirmation.commandId !== input.commandId ||
+          replay.confirmation.proposalEntryId !== entryID ||
+          replay.projectId !== projectID ||
+          replay.createdBy !== userID ||
+          replay.confirmation.inputDigest !== digest
         )
           throw new CommandError(
             "conflict",
             "This proposal was already confirmed with another decision",
           );
         return {
-          epicId: replay.payload["epicId"] as string,
-          ticketIds: replay.payload["members"] as string[],
+          epicId: replay.id,
+          ticketIds: replay.confirmation.members,
         };
       }
       const entry = await loadProposalEntry(sql, db, projectID, entryID, userID);
@@ -332,14 +335,25 @@ export function createEpicConfirmation(database: ReturnType<typeof createDatabas
           )
         : false;
       const epicID = crypto.randomUUID();
+      const identities = new Map(
+        input.proposal.members.map((m) => [m.key, m.existingTicketId ?? crypto.randomUUID()]),
+      );
+      const members = [...identities.values()];
       await db.insert(epic).values({
         id: epicID,
         projectId: projectID,
         title: input.proposal.epic.title,
         description: input.proposal.epic.description,
         createdBy: userID,
+        confirmation: {
+          commandId: input.commandId,
+          proposalEntryId: entryID,
+          originTicketId: entry.ticketID,
+          inputDigest: digest,
+          members,
+        },
       });
-      const members = await persistMembersAndDependencies(
+      await persistMembersAndDependencies(
         db,
         projectID,
         userID,
@@ -347,6 +361,7 @@ export function createEpicConfirmation(database: ReturnType<typeof createDatabas
         digest,
         input,
         reused,
+        identities,
       );
       if (convertOrigin && entry.ticketID) {
         await db
@@ -358,21 +373,6 @@ export function createEpicConfirmation(database: ReturnType<typeof createDatabas
           })
           .where(eq(ticket.id, entry.ticketID));
       }
-      await db.insert(auditEvent).values({
-        id: input.commandId,
-        kind: "tickets.epic_confirmation",
-        scopeType: "project",
-        scopeId: projectID,
-        dedupeKey,
-        actorId: userID,
-        payload: {
-          proposalEntryId: entryID,
-          epicId: epicID,
-          originTicketId: entry.ticketID,
-          inputDigest: digest,
-          members,
-        },
-      });
       await notifyInvalidation(db, [
         { projectId: projectID, scope: "planning" },
         ...reused.flatMap((ticketId) =>

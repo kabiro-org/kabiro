@@ -462,8 +462,8 @@ export async function approveDelivery(
   if (change) await access.requireDevelopment(userID, change.projectID);
   if (!change?.commitSHA)
     throw new CommandError("conflict", "Change has no delivered commit candidate");
-  if (integration)
-    await db
+  if (integration) {
+    const cleared = await db
       .update(changeTable)
       .set({
         meta: query`${changeTable.meta} || jsonb_build_object('deliveryWaitingSha', NULL::text)`,
@@ -474,7 +474,10 @@ export async function approveDelivery(
           eq(changeTable.state, "active"),
           query`(${changeTable.meta}->>'deliveryWaitingSha') = ${change.commitSHA}::text`,
         ),
-      );
+      )
+      .returning({ id: changeTable.id });
+    if (cleared.length > 0) await notifyChangeById(db, changeID);
+  }
   if (integration && !(await coordination.claim(change.projectID, changeID)))
     throw new CommandError(
       "conflict",
@@ -511,12 +514,14 @@ export async function approveDelivery(
     base.headSha !== change.baseSHA
   ) {
     if (integration) {
-      await db
+      const cleared = await db
         .update(changeTable)
         .set({
           meta: query`${changeTable.meta} || jsonb_build_object('deliveryWaitingSha', NULL::text)`,
         })
-        .where(and(eq(changeTable.id, changeID), eq(changeTable.state, "active")));
+        .where(and(eq(changeTable.id, changeID), eq(changeTable.state, "active")))
+        .returning({ id: changeTable.id });
+      if (cleared.length > 0) await notifyChangeById(db, changeID);
       void reconcile(changeID);
     }
     throw new CommandError("conflict", "Current commit is not eligible for delivery");

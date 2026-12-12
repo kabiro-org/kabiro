@@ -155,9 +155,8 @@ test("independent setup drafts allocate distinct Project identities without adop
     }
     const intents = await database.client<{ projectID: string }[]>`
       SELECT i->>'projectID' AS "projectID"
-      FROM kabiro.installation_setting s,
-        jsonb_array_elements(COALESCE(s.payload->'intents', '[]'::jsonb)) AS i
-      WHERE s.key='project_setup_repository_intents'`;
+      FROM kabiro.account_access a,
+        jsonb_array_elements(a.setup_intents) AS i`;
     expect(intents).toHaveLength(2);
     expect(new Set(intents.map((i) => i.projectID)).size).toBe(2);
     expect(intents.every((i) => i.projectID !== existingID)).toBe(true);

@@ -12,6 +12,7 @@ import {
   text,
   timestamp,
   unique,
+  uniqueIndex,
   uuid,
 } from "drizzle-orm/pg-core";
 import { authUser } from "./auth";
@@ -20,6 +21,27 @@ import { conversationEntry } from "./conversations";
 import type { TicketState } from "./enums";
 import { kabiroSchema } from "./namespaces";
 import { project } from "./projects";
+
+export type EpicConfirmationRecord = {
+  commandId: string;
+  proposalEntryId: string;
+  originTicketId: string | null;
+  inputDigest: string;
+  members: string[];
+};
+
+export type TicketFollowUpSource = {
+  documentId: string | null;
+  revisionId: string;
+};
+
+export type TicketResponsibilityEvent = {
+  id: string;
+  actorId: string;
+  userId: string | null;
+  expectedVersion: number;
+  createdAt: string;
+};
 
 export const epic = kabiroSchema.table(
   "epic",
@@ -30,6 +52,7 @@ export const epic = kabiroSchema.table(
     title: text("title").notNull(),
     description: text("description").default("").notNull(),
     version: bigint("version", { mode: "number" }).default(1).notNull(),
+    confirmation: jsonb("confirmation").$type<EpicConfirmationRecord | null>(),
     createdBy: uuid("created_by").notNull(),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
@@ -42,6 +65,12 @@ export const epic = kabiroSchema.table(
     ),
     index("epic_research_idx").using("gin", sql`research_vector(title, description) tsvector_ops`),
     index("epic_title_trgm_idx").using("gin", sql`lower(title) gin_trgm_ops`),
+    uniqueIndex("epic_confirmation_command_uidx")
+      .using("btree", sql`((${table.confirmation} ->> 'commandId'::text)) text_ops`)
+      .where(sql`${table.confirmation} IS NOT NULL`),
+    uniqueIndex("epic_confirmation_proposal_uidx")
+      .using("btree", sql`((${table.confirmation} ->> 'proposalEntryId'::text)) text_ops`)
+      .where(sql`${table.confirmation} IS NOT NULL`),
     foreignKey({
       columns: [table.createdBy],
       foreignColumns: [authUser.id],
@@ -212,6 +241,11 @@ export const ticket = kabiroSchema.table(
     followerOverrides: jsonb("follower_overrides")
       .$type<Record<string, boolean>>()
       .default({})
+      .notNull(),
+    followUpSource: jsonb("follow_up_source").$type<TicketFollowUpSource | null>(),
+    responsibilityEvents: jsonb("responsibility_events")
+      .$type<TicketResponsibilityEvent[]>()
+      .default([])
       .notNull(),
   },
   (table): PgTableExtraConfigValue[] => [

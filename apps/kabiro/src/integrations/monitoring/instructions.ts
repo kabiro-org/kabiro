@@ -1,7 +1,7 @@
 import { eq, sql as expression } from "drizzle-orm";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { notifyInvalidation } from "#db/invalidation";
-import { auditEvent, monitoringHook } from "#db/schema";
+import { monitoringHook } from "#db/schema";
 import { inputInstructions } from "#domain/monitoring";
 import { CommandError } from "../../shared/command-error";
 import { manageMonitoringIn } from "./authority";
@@ -44,25 +44,16 @@ export async function editInputInstructionsIn(
       version: expression`${monitoringHook.version}+1`,
     })
     .where(eq(monitoringHook.id, input.hookId));
-  await db.insert(auditEvent).values({
-    id: crypto.randomUUID(),
-    kind: "monitoring.instructions_edit",
-    scopeType: "monitoring_hook",
-    scopeId: input.hookId,
-    dedupeKey: `monitoring.instructions_edit:${input.revisionId}`,
-    actorId: input.userId,
-    payload: {
-      previousPolicyId: hook.policyId,
-      previousInstructions: hook.instructions,
-      revisionId: input.revisionId,
-      instructions,
-    },
-  });
   await notifyInvalidation(sql, [
     { projectId: hook.projectId, scope: "inbox" },
     { projectId: hook.projectId, scope: "agents" },
     { projectId: hook.projectId, scope: "system" },
     { projectId: hook.projectId, scope: "inputs" },
   ]);
-  return { revisionId: input.revisionId, version: hook.version + 1 };
+  return {
+    revisionId: input.revisionId,
+    version: hook.version + 1,
+    previousPolicyId: hook.policyId,
+    previousInstructions: hook.instructions,
+  };
 }

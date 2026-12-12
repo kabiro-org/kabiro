@@ -4,7 +4,6 @@ import { type createDatabase, type DatabaseTransaction, drizzleTransaction } fro
 import { mcpSourceInvalidationEvents, notifyInvalidation } from "#db/invalidation";
 import {
   accountAccess,
-  auditEvent,
   type LibraryChoiceRecord,
   type LibraryRevisionRecord,
   libraryItem,
@@ -91,15 +90,6 @@ const mcpRevisionFields = {
   content: expression<unknown>`rev.value->'content'`,
   digest: expression<string>`rev.value->>'contentDigest'`,
 };
-
-export function selectApprovedTools(
-  tools: MCPTool[],
-  allowed: Array<{ name: string; digest: string }>,
-) {
-  return tools.filter((tool) =>
-    allowed.some((approved) => approved.name === tool.name && approved.digest === tool.digest),
-  );
-}
 
 function hasScopeManagerAccess(
   access: MCPCapabilities,
@@ -261,32 +251,6 @@ export async function usableIn(
   }
   if (connection.state !== "ready")
     throw new CommandError("conflict", "Reconnect or review the MCP connection before using it");
-}
-
-export async function recordAccessDecisionIn(
-  sql: DatabaseTransaction,
-  decision: {
-    connectionId: string;
-    actorId: string;
-    credentialEpoch: string;
-    projectId: string | null;
-    action: "grant" | "revoke" | "disconnect";
-  },
-) {
-  await drizzleTransaction(sql)
-    .insert(auditEvent)
-    .values({
-      id: crypto.randomUUID(),
-      kind: "mcp.access_decision",
-      scopeType: "connection",
-      scopeId: decision.connectionId,
-      actorId: decision.actorId,
-      payload: {
-        credentialEpoch: decision.credentialEpoch,
-        projectId: decision.projectId,
-        action: decision.action,
-      },
-    });
 }
 
 export async function viewMCPLibraryIn(

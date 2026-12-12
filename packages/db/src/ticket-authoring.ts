@@ -3,7 +3,7 @@ import { z } from "zod";
 import { bindAttachmentReferencesIn } from "#db/attachment-binding";
 import type { createDatabase } from "#db/client";
 import { notifyInvalidation, ticketInvalidationEvents } from "#db/invalidation";
-import { requirementRevision, ticket, ticketRevision } from "#db/schema";
+import { requirementRevision, type TicketFollowUpSource, ticket, ticketRevision } from "#db/schema";
 import { attachmentIDs } from "#domain/conversation";
 import { requirementDigest } from "#domain/digests";
 import { createTicketInput } from "#domain/ticket";
@@ -120,6 +120,7 @@ export async function insertInitialTicketIn(
     projectId: string;
     epicId?: string | null;
     sourceTicketId?: string | null;
+    followUpSource?: TicketFollowUpSource | null;
     title: string;
     description: string;
     state: "inbox" | "ready";
@@ -137,6 +138,7 @@ export async function insertInitialTicketIn(
     projectId: input.projectId,
     epicId: input.epicId ?? null,
     sourceTicketId: input.sourceTicketId ?? null,
+    followUpSource: input.followUpSource ?? null,
     title: input.title,
     description: input.description,
     state: input.state,

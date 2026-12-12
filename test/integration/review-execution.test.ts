@@ -78,11 +78,6 @@ run(
       expect(await rejected).toMatchObject({
         message: expect.stringContaining("Feedback changed"),
       });
-      expect(
-        (
-          await sql`SELECT id FROM kabiro.audit_event WHERE id=${staleCommandID} AND kind='review.feedback_command'`
-        )[0],
-      ).toBeUndefined();
       const reply = {
         commandId: uid(),
         feedbackId: feedbackID,

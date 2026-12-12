@@ -143,7 +143,11 @@ test("Inbox retains responsibility and personal receipts while deriving current 
     await h.assign(o.userID, 0, contrib, cmdId);
     await expect(h.assign(o.userID, 0, peer, cmdId)).rejects.toThrow("identity changed");
     expect(
-      await db.client`SELECT id FROM kabiro.audit_event WHERE kind='tickets.responsibility_event'`,
+      (
+        await db.client<
+          { events: unknown[] }[]
+        >`SELECT responsibility_events AS events FROM kabiro.ticket WHERE id=${o.ticketID}`
+      )[0]?.events,
     ).toHaveLength(1);
     expect(await db.client`SELECT id FROM kabiro.agent_turn`).toHaveLength(0);
     expect((await svc.list(contrib)).items.some((i) => i.id.startsWith("responsibility:"))).toBe(
@@ -289,8 +293,11 @@ test("responsibility CAS, retries and history share the owned transaction, inclu
       h.assign(o.userID, 0, peer, cmdId),
     ]);
     expect(sim.map((v) => v.version)).toEqual([1, 1]);
-    const events = () =>
-      db.client`SELECT * FROM kabiro.audit_event WHERE kind='tickets.responsibility_event' ORDER BY id`;
+    const events = async () =>
+      (
+        await db.client<{ events: Array<{ id: string }> }[]>`
+          SELECT responsibility_events AS events FROM kabiro.ticket WHERE id=${o.ticketID}`
+      )[0]?.events ?? [];
     const history = await events();
     expect(history).toHaveLength(1);
     await expect(h.assign(o.userID, 1, peer, cmdId)).rejects.toThrow("identity changed");
@@ -300,7 +307,7 @@ test("responsibility CAS, retries and history share the owned transaction, inclu
     await svc.follow(peer, o.ticketID, false);
 
     await db.client`CREATE FUNCTION kabiro.reject_owned_inbox_event() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'Owned Inbox event rejected'; END $$`;
-    await db.client`CREATE TRIGGER reject_owned_inbox_event BEFORE INSERT ON kabiro.audit_event FOR EACH ROW EXECUTE FUNCTION kabiro.reject_owned_inbox_event()`;
+    await db.client`CREATE TRIGGER reject_owned_inbox_event BEFORE UPDATE ON kabiro.ticket FOR EACH ROW EXECUTE FUNCTION kabiro.reject_owned_inbox_event()`;
     await expect(h.assign(o.userID, 1, o.userID)).rejects.toMatchObject({
       cause: expect.objectContaining({ message: "Owned Inbox event rejected" }),
     });
@@ -310,7 +317,7 @@ test("responsibility CAS, retries and history share the owned transaction, inclu
       following: false,
     });
     expect(await events()).toEqual(history);
-    await db.client`DROP TRIGGER reject_owned_inbox_event ON kabiro.audit_event`;
+    await db.client`DROP TRIGGER reject_owned_inbox_event ON kabiro.ticket`;
     await db.client`DROP FUNCTION kabiro.reject_owned_inbox_event()`;
     expect(await h.assign(o.userID, 1, null)).toMatchObject({ responsibleId: null, version: 2 });
     expect(await h.assign(o.userID, 0, peer, cmdId)).toMatchObject({
@@ -318,9 +325,7 @@ test("responsibility CAS, retries and history share the owned transaction, inclu
       version: 2,
     });
     expect((await svc.ticket(peer, o.ticketID)).following).toBe(false);
-    expect(
-      await db.client`SELECT * FROM kabiro.audit_event WHERE kind='tickets.responsibility_event' AND id=${cmdId}`,
-    ).toEqual(history);
+    expect((await events()).filter((event) => event.id === cmdId)).toEqual(history);
     expect(await events()).toHaveLength(2);
     expect(await db.client`SELECT id FROM kabiro.agent_turn`).toHaveLength(0);
 

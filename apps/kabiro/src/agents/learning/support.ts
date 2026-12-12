@@ -19,7 +19,6 @@ import { type createDatabase, type DatabaseTransaction, drizzleTransaction } fro
 import {
   accountAccess,
   agentTurn,
-  auditEvent,
   learningCase as caseRecord,
   learningReview,
   libraryItem,
@@ -90,6 +89,8 @@ export function makeApplicationRecord(input: {
   appliedRevisionId: string;
   appliedVersion: number;
   appliedBy: string;
+  previousPolicyId?: string | null;
+  previousInstructions?: string | null;
 }) {
   return {
     ...input,
@@ -362,33 +363,30 @@ export function pendingReviewRequests(
   scope: { projectId: string; ownerId: string | null } | null = null,
 ) {
   const db = drizzleTransaction(sql);
-  const projectId = typedSQL<string>`(${auditEvent.payload}->'input'->>'projectId')::uuid`;
-  const ownerId = typedSQL<
-    string | null
-  >`case when ${auditEvent.payload}->'input'->>'scope'='personal' then ${auditEvent.actorId} end`;
-  const developerOnly = typedSQL<boolean>`(${auditEvent.payload}->'input'->>'developerOnly')::boolean`;
+  const ownerId = typedSQL<string | null>`(req.value->>'ownerId')::uuid`;
+  const developerOnly = typedSQL<boolean>`(req.value->>'developerOnly')::boolean`;
+  const requestedAt = typedSQL<Date>`(req.value->>'requestedAt')::timestamptz`;
   return db
     .select({
-      id: auditEvent.id,
-      actorId: auditEvent.actorId,
-      projectId,
+      id: typedSQL<string>`req.value->>'id'`,
+      actorId: typedSQL<string>`req.value->>'actorId'`,
+      projectId: project.id,
       ownerId,
       developerOnly,
-      cases: typedSQL<number>`(${auditEvent.payload}->'input'->>'cases')::int`,
-      requestedAt: auditEvent.createdAt,
+      cases: typedSQL<number>`(req.value->>'cases')::int`,
+      requestedAt: requestedAt.mapWith((value) =>
+        value instanceof Date ? value : new Date(String(value)),
+      ),
     })
-    .from(auditEvent)
+    .from(project)
+    .innerJoin(
+      typedSQL`LATERAL jsonb_array_elements(${project.learningReviewRequests}) req(value)`,
+      typedSQL`true`,
+    )
     .where(
       and(
-        eq(auditEvent.kind, "learning.command"),
-        eq(auditEvent.scopeType, "learning"),
-        scope ? eq(auditEvent.scopeId, scope.projectId) : undefined,
-        eq(typedSQL<string>`${auditEvent.payload}->'input'->>'kind'`, "review-now"),
-        gt(
-          auditEvent.createdAt,
-          typedSQL`now()-make_interval(secs=>${learningReviewWindowMs / 1000})`,
-        ),
-        scope ? eq(projectId, scope.projectId) : undefined,
+        scope ? eq(project.id, scope.projectId) : undefined,
+        gt(requestedAt, typedSQL`now()-make_interval(secs=>${learningReviewWindowMs / 1000})`),
         scope ? typedSQL`${ownerId} is not distinct from ${scope.ownerId}::uuid` : undefined,
         notExists(
           db
@@ -396,16 +394,16 @@ export function pendingReviewRequests(
             .from(learningReview)
             .where(
               and(
-                eq(learningReview.projectId, projectId),
+                eq(learningReview.projectId, project.id),
                 typedSQL`${learningReview.ownerId} is not distinct from ${ownerId}`,
                 eq(learningReview.developerOnly, developerOnly),
-                gt(learningReview.createdAt, auditEvent.createdAt),
+                gt(learningReview.createdAt, requestedAt),
               ),
             ),
         ),
       ),
     )
-    .orderBy(auditEvent.createdAt)
+    .orderBy(requestedAt)
     .limit(8);
 }
 

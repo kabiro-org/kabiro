@@ -104,6 +104,7 @@ CREATE TABLE "kabiro"."account_access" (
 	"disabled_by" uuid,
 	"administrator_since" timestamp with time zone,
 	"setup_draft" jsonb,
+	"setup_intents" jsonb DEFAULT '[]'::jsonb NOT NULL,
 	"revocation" jsonb,
 	"external_identities" jsonb DEFAULT '[]'::jsonb NOT NULL,
 	"desktop_background_key" text,
@@ -170,18 +171,6 @@ CREATE TABLE "kabiro"."attachment_reference" (
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
 	CONSTRAINT "attachment_reference_pkey" PRIMARY KEY("attachment_id","kind","reference_id"),
 	CONSTRAINT "attachment_reference_kind_check" CHECK ("kabiro"."attachment_reference"."kind" = ANY (ARRAY['ticket'::text, 'requirement'::text, 'knowledge'::text, 'conversation'::text, 'feedback'::text, 'turn'::text]))
-);
-
-CREATE TABLE "kabiro"."audit_event" (
-	"id" uuid PRIMARY KEY NOT NULL,
-	"kind" text NOT NULL,
-	"scope_type" text NOT NULL,
-	"scope_id" text NOT NULL,
-	"dedupe_key" text,
-	"actor_id" uuid NOT NULL,
-	"payload" jsonb DEFAULT '{}'::jsonb NOT NULL,
-	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
-	CONSTRAINT "audit_event_dedupe_key_key" UNIQUE("dedupe_key")
 );
 
 CREATE TABLE "auth"."account" (
@@ -349,6 +338,7 @@ CREATE TABLE "kabiro"."epic" (
 	"title" text NOT NULL,
 	"description" text DEFAULT '' NOT NULL,
 	"version" bigint DEFAULT 1 NOT NULL,
+	"confirmation" jsonb,
 	"created_by" uuid NOT NULL,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
@@ -689,6 +679,7 @@ CREATE TABLE "kabiro"."project" (
 	"delivery_queue_change_id" uuid,
 	"staging_preview" jsonb,
 	"learning_policy" jsonb,
+	"learning_review_requests" jsonb DEFAULT '[]'::jsonb NOT NULL,
 	"setup_readiness" jsonb DEFAULT '{}'::jsonb NOT NULL,
 	"setup_state" jsonb DEFAULT '{}'::jsonb NOT NULL,
 	"knowledge_state" jsonb DEFAULT '{}'::jsonb NOT NULL,
@@ -1072,6 +1063,8 @@ CREATE TABLE "kabiro"."ticket" (
 	"requirement_approved_by" uuid,
 	"requirement_approved_at" timestamp with time zone,
 	"follower_overrides" jsonb DEFAULT '{}'::jsonb NOT NULL,
+	"follow_up_source" jsonb,
+	"responsibility_events" jsonb DEFAULT '[]'::jsonb NOT NULL,
 	CONSTRAINT "ticket_id_project_id_key" UNIQUE("id","project_id"),
 	CONSTRAINT "ticket_requirement_approval_id_key" UNIQUE("requirement_approval_id"),
 	CONSTRAINT "ticket_requirement_approval_id_id_key" UNIQUE("requirement_approval_id","id"),
@@ -1224,7 +1217,6 @@ ALTER TABLE "kabiro"."agent_turn" ADD CONSTRAINT "agent_turn_ticket_id_fkey" FOR
 ALTER TABLE "kabiro"."attachment" ADD CONSTRAINT "attachment_owner_id_fkey" FOREIGN KEY ("owner_id") REFERENCES "auth"."user"("id") ON DELETE no action ON UPDATE no action;
 ALTER TABLE "kabiro"."attachment" ADD CONSTRAINT "attachment_project_id_fkey" FOREIGN KEY ("project_id") REFERENCES "kabiro"."project"("id") ON DELETE no action ON UPDATE no action;
 ALTER TABLE "kabiro"."attachment_reference" ADD CONSTRAINT "attachment_reference_attachment_id_fkey" FOREIGN KEY ("attachment_id") REFERENCES "kabiro"."attachment"("id") ON DELETE no action ON UPDATE no action;
-ALTER TABLE "kabiro"."audit_event" ADD CONSTRAINT "audit_event_actor_id_fkey" FOREIGN KEY ("actor_id") REFERENCES "auth"."user"("id") ON DELETE no action ON UPDATE no action;
 ALTER TABLE "auth"."account" ADD CONSTRAINT "account_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "auth"."user"("id") ON DELETE cascade ON UPDATE no action;
 ALTER TABLE "auth"."session" ADD CONSTRAINT "session_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "auth"."user"("id") ON DELETE cascade ON UPDATE no action;
 ALTER TABLE "kabiro"."candidate_review" ADD CONSTRAINT "candidate_review_change_id_fkey" FOREIGN KEY ("change_id") REFERENCES "kabiro"."change"("id") ON DELETE no action ON UPDATE no action;
@@ -1377,8 +1369,6 @@ CREATE INDEX "agent_turn_recovery_idx" ON "kabiro"."agent_turn" USING btree ("st
 CREATE UNIQUE INDEX "agent_turn_unresolved_change_boundary_uidx" ON "kabiro"."agent_turn" USING btree ("project_id","ticket_id") WHERE (("kabiro"."agent_turn"."change_id" IS NOT NULL) AND ("kabiro"."agent_turn"."state" = ANY (ARRAY['pending'::text, 'dispatching'::text, 'running'::text, 'uncertain'::text])));
 CREATE INDEX "attachment_project_storage" ON "kabiro"."attachment" USING btree ("project_id","state");
 CREATE INDEX "attachment_reference_target" ON "kabiro"."attachment_reference" USING btree ("kind","reference_id");
-CREATE INDEX "audit_event_scope_idx" ON "kabiro"."audit_event" USING btree ("kind","scope_type","scope_id","created_at" DESC NULLS FIRST);
-CREATE INDEX "audit_event_actor_idx" ON "kabiro"."audit_event" USING btree ("actor_id","created_at" DESC NULLS FIRST);
 CREATE INDEX "auth_account_user_idx" ON "auth"."account" USING btree ("user_id");
 CREATE INDEX "auth_session_user_idx" ON "auth"."session" USING btree ("user_id");
 CREATE INDEX "session_expires_at_idx" ON "auth"."session" USING btree ("expires_at");
@@ -1395,6 +1385,8 @@ CREATE UNIQUE INDEX "development_workspace_one_personal_per_user_project" ON "ka
 CREATE INDEX "epic_project_parent_idx" ON "kabiro"."epic" USING btree ("project_id","parent_id");
 CREATE INDEX "epic_research_idx" ON "kabiro"."epic" USING gin (research_vector(title, description) tsvector_ops);
 CREATE INDEX "epic_title_trgm_idx" ON "kabiro"."epic" USING gin (lower(title) gin_trgm_ops);
+CREATE UNIQUE INDEX "epic_confirmation_command_uidx" ON "kabiro"."epic" USING btree ((("confirmation" ->> 'commandId'::text)) text_ops) WHERE "kabiro"."epic"."confirmation" IS NOT NULL;
+CREATE UNIQUE INDEX "epic_confirmation_proposal_uidx" ON "kabiro"."epic" USING btree ((("confirmation" ->> 'proposalEntryId'::text)) text_ops) WHERE "kabiro"."epic"."confirmation" IS NOT NULL;
 CREATE INDEX "knowledge_page_parent_order" ON "kabiro"."knowledge_page" USING btree ("project_id","parent_id","sort_order","id");
 CREATE INDEX "knowledge_research_idx" ON "kabiro"."knowledge_page" USING gin (research_vector(title, current_body) tsvector_ops);
 CREATE INDEX "knowledge_title_trgm_idx" ON "kabiro"."knowledge_page" USING gin (lower(title) gin_trgm_ops);
@@ -1504,5 +1496,5 @@ INSERT INTO kabiro.installation_setting(key,state,payload) VALUES
   ('attachment_storage','ready',jsonb_build_object('id',gen_random_uuid()));
 
 -- Baseline registration.
-INSERT INTO kabiro.schema_migration(version,source_digest) VALUES(1,'b85c7c24616416e49e7cc1f1747aa61bb7a672d284a1a2bd417ccce1fd9c461d');
+INSERT INTO kabiro.schema_migration(version,source_digest) VALUES(1,'5a2696ce53eaee1603a15c8e2cfe4f9b80de993c5c87ea65802c8646a043fb6b');
 COMMIT;

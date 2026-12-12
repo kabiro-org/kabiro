@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { and, desc, eq, isNull, sql as query } from "drizzle-orm";
 import { z } from "zod";
-import { auditEvent, change, ticket } from "#db/schema";
+import { change, ticket } from "#db/schema";
 import { type BroadcastPhraser, broadcastWorkerGateIn } from "../conversations/api";
 import type { Database } from "./controller-types";
 
@@ -188,26 +188,8 @@ export function createOrchestratorTriggerRouter(deps: {
         // Writer locked by human or turn conflict: fall through to Orchestrator gate.
       }
     }
-    await deps.database.client.begin(async (tx) => {
-      const { drizzleTransaction } = await import("#db/client");
-      await drizzleTransaction(tx)
-        .insert(auditEvent)
-        .values({
-          id: crypto.randomUUID(),
-          kind: "orchestrator.trigger",
-          scopeType: "change",
-          scopeId: subscribed.changeId,
-          actorId: subscribed.createdBy,
-          payload: {
-            source: "forgejo",
-            event,
-            prNumber: prNumber ?? null,
-            author,
-            disposition: routedDirectly ? "routed" : "broadcast",
-            commandId: commandID,
-          },
-        });
-      if (!routedDirectly) {
+    if (!routedDirectly) {
+      await deps.database.client.begin(async (tx) => {
         await broadcastWorkerGateIn(
           tx,
           {
@@ -219,8 +201,8 @@ export function createOrchestratorTriggerRouter(deps: {
           },
           deps.broadcastPhraser,
         );
-      }
-    });
+      });
+    }
     return { disposition: routedDirectly ? "routed" : "broadcast" };
   }
 

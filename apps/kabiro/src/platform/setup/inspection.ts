@@ -1,7 +1,7 @@
 import { eq, sql as expression } from "drizzle-orm";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { notifyInvalidation } from "#db/invalidation";
-import { auditEvent, project as projectTable } from "#db/schema";
+import { project as projectTable } from "#db/schema";
 import {
   type SetupInspectionOutput,
   setupFeedbackKey,
@@ -362,22 +362,7 @@ export function createSetupInspection(input: {
           "conflict",
           "Source changed. Inspect its current configuration again before confirming",
         );
-      await sql.begin(async (transaction) => {
-        const tx = drizzleTransaction(transaction);
-        await tx
-          .insert(auditEvent)
-          .values({
-            id: crypto.randomUUID(),
-            kind: "projects.setup_confirmation",
-            scopeType: "project",
-            scopeId: projectID,
-            dedupeKey: `projects.setup_confirmation:${id}`,
-            actorId: userID,
-            payload: { inspectionId: id },
-          })
-          .onConflictDoNothing({ target: auditEvent.dedupeKey });
-        await updateInspection(projectID, id, ["proposal"], { state: "confirming" }, tx);
-      });
+      await updateInspection(projectID, id, ["proposal"], { state: "confirming" });
       const branchName = `kabiro/setup-${id}`;
       const commit = await input.forge.applySetupFiles({
         repository: current.repository,

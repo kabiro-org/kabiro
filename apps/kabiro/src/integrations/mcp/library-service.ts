@@ -2,7 +2,7 @@ import { and, eq, sql as expression, isNotNull } from "drizzle-orm";
 import { z } from "zod";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { mcpSourceInvalidationEvents, notifyInvalidation } from "#db/invalidation";
-import { agentTurn, auditEvent, libraryItem, type MCPProjectGrantRecord } from "#db/schema";
+import { agentTurn, libraryItem, type MCPProjectGrantRecord } from "#db/schema";
 import {
   type MCPAssignment,
   type MCPRole,
@@ -20,11 +20,9 @@ import {
   connectionIn,
   lockMCPKeyIn,
   type MCPDatabase,
-  recordAccessDecisionIn,
   revisionIn,
   saveMCPLibraryCover,
   saveMCPLibraryEntry,
-  selectApprovedTools,
   usableIn,
   viewMCPLibraryIn,
 } from "./controller-library";
@@ -51,20 +49,6 @@ async function reviewMCPConnection(
         cause instanceof Error ? cause.message : "Review the current MCP tool contracts",
       );
     }
-    await db.insert(auditEvent).values({
-      id: crypto.randomUUID(),
-      kind: "mcp.policy_approval",
-      scopeType: "connection",
-      scopeId: id,
-      dedupeKey: `mcp.policy_approval:${id}:${connection.version + 1}`,
-      actorId: userId,
-      payload: {
-        revisionId: connection.revisionId,
-        credentialEpoch: connection.credentialEpoch,
-        version: connection.version + 1,
-        tools: selectApprovedTools(connection.tools, selected),
-      },
-    });
     const [updated] = await db
       .update(libraryItem)
       .set({
@@ -181,13 +165,6 @@ async function grantMCPConnection(
           projectGrants: libraryItem.projectGrants,
         });
     }
-    await recordAccessDecisionIn(sql, {
-      connectionId: id,
-      actorId: userId,
-      credentialEpoch: connection.credentialEpoch,
-      projectId,
-      action: enabled ? "grant" : "revoke",
-    });
     if (updatedGrants) {
       await notifyInvalidation(
         sql,
@@ -243,24 +220,6 @@ async function disconnectMCPConnection(database: MCPDatabase, id: string, userId
         }),
       );
     }
-    const [connection] = await db
-      .select({ epoch: libraryItem.credentialEpoch })
-      .from(libraryItem)
-      .where(
-        and(
-          eq(libraryItem.kind, "mcp"),
-          eq(libraryItem.id, id),
-          isNotNull(libraryItem.connectionState),
-        ),
-      );
-    if (connection?.epoch)
-      await recordAccessDecisionIn(sql, {
-        connectionId: id,
-        actorId: userId,
-        credentialEpoch: connection.epoch,
-        projectId: null,
-        action: "disconnect",
-      });
   });
   return { saved: true };
 }

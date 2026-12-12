@@ -78,12 +78,26 @@ function expectedDeployOtelDigest(
   );
 }
 
-async function authenticateHook(database: MonitoringDatabase, id: string, presented: string) {
+async function findAuthenticatedHook(
+  database: MonitoringDatabase,
+  id: string,
+  presented: string,
+): Promise<{ projectId: string } | null> {
   const [hook] = await database.db
-    .select({ digest: monitoringHook.secretDigest, enabled: monitoringHook.enabled })
+    .select({
+      projectId: monitoringHook.projectId,
+      digest: monitoringHook.secretDigest,
+      enabled: monitoringHook.enabled,
+    })
     .from(monitoringHook)
     .where(eq(monitoringHook.id, id));
-  return Boolean(matchesDigest(hook?.digest ?? ZERO_DIGEST, presented) && hook?.enabled);
+  return matchesDigest(hook?.digest ?? ZERO_DIGEST, presented) && hook?.enabled
+    ? { projectId: hook.projectId }
+    : null;
+}
+
+async function authenticateHook(database: MonitoringDatabase, id: string, presented: string) {
+  return Boolean(await findAuthenticatedHook(database, id, presented));
 }
 
 async function authenticateDeployOtelHook(
@@ -392,22 +406,23 @@ async function receiveMonitoringSignals(
   payloadDigest: string,
   signals: MonitoringSignal[],
 ) {
-  if (!(await authenticateHook(deps.database, id, presented))) {
+  const authenticated = await findAuthenticatedHook(deps.database, id, presented);
+  if (!authenticated) {
     throw new CommandError("not-found", "Webhook not found");
+  }
+  if (!deps.rateLimiter.consume(id)) {
+    return {
+      projectId: authenticated.projectId,
+      limited: true,
+      accepted: 0,
+      duplicates: 0,
+      ignored: 0,
+    };
   }
   const storedContexts = await prepareSignalContexts(signals);
   const result = await deps.database.client.begin(async (sql) => {
     const db = drizzleTransaction(sql);
     const hook = await lockAuthenticatedHookIn(db, deps.signingKey, id, presented, "secret");
-    if (!deps.rateLimiter.consume(id)) {
-      return {
-        projectId: hook.projectId,
-        limited: true,
-        accepted: 0,
-        duplicates: 0,
-        ignored: 0,
-      };
-    }
     const counts = await ingestIncidentSignals(
       db,
       hook,
@@ -448,6 +463,14 @@ async function receiveOtelPayload(
   if (!preview?.enabled || !matchesDigest(previewDigest, presented)) {
     throw new CommandError("not-found", "Webhook not found");
   }
+  if (!deps.rateLimiter.consume(id)) {
+    return {
+      projectId: preview.projectId,
+      limited: true,
+      incidentsAccepted: 0,
+      tracesAccepted: 0,
+    };
+  }
 
   let capturePayloads = preview.captureOtelPayloads;
   for (let attempt = 0; attempt < 2; attempt++) {
@@ -461,14 +484,6 @@ async function receiveOtelPayload(
       const hook = await lockAuthenticatedHookIn(db, deps.signingKey, id, presented, authKind);
       if (hook.captureOtelPayloads !== capturePayloads) {
         return { retryCapture: hook.captureOtelPayloads } as const;
-      }
-      if (!deps.rateLimiter.consume(id)) {
-        return {
-          projectId: hook.projectId,
-          limited: true,
-          incidentsAccepted: 0,
-          tracesAccepted: 0,
-        };
       }
 
       const incidentCounts = await ingestIncidentSignals(

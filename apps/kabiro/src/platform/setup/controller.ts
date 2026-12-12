@@ -5,10 +5,10 @@ import { type createDatabase, type DatabaseTransaction, drizzleTransaction } fro
 import { membershipInvalidationEvents, notifyInvalidation } from "#db/invalidation";
 import {
   accountAccess,
-  installationSetting,
   type ProjectSetupDraftRecord,
   project,
   projectMembership,
+  type RepositoryIntentRecord,
 } from "#db/schema";
 import {
   isStarterProjectKind,
@@ -33,7 +33,6 @@ import { starterFiles } from "./starter";
 type Database = ReturnType<typeof createDatabase>;
 type SetupDb = Database["db"] | ReturnType<typeof drizzleTransaction>;
 
-const PENDING_INTENTS_KEY = "project_setup_repository_intents";
 const MAX_RETAINED_FAILED = 50;
 
 const importCredential = z
@@ -75,33 +74,8 @@ export type SetupCreateProjectIn = (
   },
 ) => Promise<unknown>;
 
-type IntentState =
-  | "credential-intended"
-  | "create-intended"
-  | "repository-ready"
-  | "committed"
-  | "uncertain"
-  | "failed";
-
-export type RepositoryIntentRecord = {
-  commandID: string;
-  setupID: string;
-  userID: string;
-  projectID: string;
-  name: string;
-  slug: string;
-  kind: "starter" | "import";
-  sourceURL: string;
-  credentialKey: string | null;
-  fingerprint: string;
-  state: IntentState;
-  defaultBranch: string | null;
-  error: string | null;
-  credentialRemovedAt: string | null;
-  createdAt: string;
-  updatedAt: string;
-  completedAt: string | null;
-};
+export type { RepositoryIntentRecord };
+type IntentState = RepositoryIntentRecord["state"];
 
 const RECOVERABLE_STATES: readonly IntentState[] = [
   "credential-intended",
@@ -175,11 +149,6 @@ const asRecord = (raw: unknown): Record<string, unknown> | null =>
 const parseIntent = (raw: unknown): RepositoryIntentRecord | null =>
   (asRecord(asRecord(raw)?.["repositoryIntent"]) as RepositoryIntentRecord | null) ?? null;
 
-const parsePending = (raw: unknown): RepositoryIntentRecord[] => {
-  const v = asRecord(raw)?.["intents"];
-  return Array.isArray(v) ? [...(v as RepositoryIntentRecord[])] : [];
-};
-
 const matchesCredential = (stored: ImportCredential, row: RepositoryIntentRecord) =>
   stored.commandID === row.commandID && stored.fingerprint === row.fingerprint;
 
@@ -199,32 +168,36 @@ export function hasPendingIntentConflict(
   );
 }
 
-async function readPending(db: SetupDb, lock = false) {
+async function lockSetupIntents(transaction: DatabaseTransaction) {
+  await transaction`SELECT pg_advisory_xact_lock(hashtextextended('project-setup-intents', 0))`;
+}
+
+async function readAllPending(db: SetupDb): Promise<RepositoryIntentRecord[]> {
+  const rows = await db
+    .select({ setupIntents: accountAccess.setupIntents })
+    .from(accountAccess)
+    .where(expression`jsonb_array_length(${accountAccess.setupIntents}) > 0`);
+  return rows.flatMap((row) => (Array.isArray(row.setupIntents) ? row.setupIntents : []));
+}
+
+async function readUserPending(
+  db: SetupDb,
+  userID: string,
+  lock = false,
+): Promise<RepositoryIntentRecord[]> {
   const query = db
-    .select({ payload: installationSetting.payload })
-    .from(installationSetting)
-    .where(eq(installationSetting.key, PENDING_INTENTS_KEY));
+    .select({ setupIntents: accountAccess.setupIntents })
+    .from(accountAccess)
+    .where(eq(accountAccess.userId, userID))
+    .limit(1);
   const [row] = lock ? await query.for("update") : await query;
-  return parsePending(row?.payload);
+  return Array.isArray(row?.setupIntents) ? [...row.setupIntents] : [];
 }
 
-async function lockPending(tx: SetupDb) {
-  await tx
-    .insert(installationSetting)
-    .values({
-      key: PENDING_INTENTS_KEY,
-      state: "active",
-      payload: { intents: [] },
-      updatedBy: null,
-    })
-    .onConflictDoNothing({ target: installationSetting.key });
-  return readPending(tx, true);
-}
-
-async function writePending(
+async function writeUserPending(
   tx: SetupDb,
+  userID: string,
   list: readonly RepositoryIntentRecord[],
-  updatedBy?: string,
 ) {
   const isDoneFailed = (e: RepositoryIntentRecord) =>
     e.state === "failed" && (e.credentialKey === null || e.credentialRemovedAt !== null);
@@ -233,27 +206,29 @@ async function writePending(
     ...list.filter(isDoneFailed).slice(-MAX_RETAINED_FAILED),
   ];
   await tx
-    .update(installationSetting)
+    .update(accountAccess)
     .set({
-      state: "active",
-      payload: { intents: pruned },
-      ...(updatedBy ? { updatedBy } : {}),
+      setupIntents: pruned,
       updatedAt: expression`now()`,
     })
-    .where(eq(installationSetting.key, PENDING_INTENTS_KEY));
+    .where(eq(accountAccess.userId, userID));
 }
 
-async function mutatePending(
-  tx: SetupDb,
+async function mutateUserPending(
+  transaction: DatabaseTransaction,
+  userID: string,
   commandID: string,
   updater: (entry: RepositoryIntentRecord) => RepositoryIntentRecord | null,
 ) {
-  const pending = await lockPending(tx);
+  await lockSetupIntents(transaction);
+  const tx = drizzleTransaction(transaction);
+  const pending = await readUserPending(tx, userID, true);
   const index = pending.findIndex((e) => e.commandID === commandID);
   const next = index >= 0 && pending[index] ? updater(pending[index]) : null;
   if (next)
-    await writePending(
+    await writeUserPending(
       tx,
+      userID,
       pending.map((e, i) => (i === index ? next : e)),
     );
 }
@@ -272,7 +247,7 @@ async function loadDraft(db: SetupDb, userID: string, lock = false) {
 }
 
 async function loadIntent(db: SetupDb, commandID: string) {
-  const pending = (await readPending(db)).find((e) => e.commandID === commandID);
+  const pending = (await readAllPending(db)).find((e) => e.commandID === commandID);
   if (pending) return pending;
   const [row] = await db
     .select({ setupState: project.setupState })
@@ -326,12 +301,13 @@ export function createProjectSetupController(options: {
       );
 
   async function setIntentState(
+    userID: string,
     commandID: string,
     patch: { state: IntentState; error?: string | null; completed?: boolean },
   ) {
     const now = new Date().toISOString();
     await sql.begin((transaction) =>
-      mutatePending(drizzleTransaction(transaction), commandID, (e) =>
+      mutateUserPending(transaction, userID, commandID, (e) =>
         e.state === "committed"
           ? null
           : {
@@ -371,7 +347,7 @@ export function createProjectSetupController(options: {
       if (updated.length) {
         await notifyInvalidation(transaction, { projectId: row.projectID, scope: "lifecycle" });
       } else {
-        await mutatePending(tx, row.commandID, (e) =>
+        await mutateUserPending(transaction, row.userID, row.commandID, (e) =>
           e.credentialRemovedAt === null
             ? { ...e, credentialRemovedAt: removedAt, updatedAt: removedAt }
             : null,
@@ -400,9 +376,10 @@ export function createProjectSetupController(options: {
   async function finishRegistration(row: RepositoryIntentRecord, branch: string) {
     let skippedAdmins: string[] = [];
     await sql.begin(async (transaction) => {
+      await lockSetupIntents(transaction);
       const tx = drizzleTransaction(transaction);
       const [manager] = await tx
-        .select({ userID: accountAccess.userId })
+        .select({ userID: accountAccess.userId, setupIntents: accountAccess.setupIntents })
         .from(accountAccess)
         .where(
           and(eq(accountAccess.userId, row.userID), isNotNull(accountAccess.administratorSince)),
@@ -415,7 +392,7 @@ export function createProjectSetupController(options: {
         .where(eq(project.id, row.projectID))
         .for("no key update");
       if (parseIntent(existingProject?.setupState)?.state === "committed") return;
-      const pending = await lockPending(tx);
+      const pending = Array.isArray(manager.setupIntents) ? [...manager.setupIntents] : [];
       const locked = pending.find((e) => e.commandID === row.commandID);
       const url = new URL(
         `${encodeURIComponent(options.forgeOwner)}/${encodeURIComponent(row.slug)}`,
@@ -453,10 +430,10 @@ export function createProjectSetupController(options: {
           setupState: expression`${project.setupState} || jsonb_build_object('repositoryIntent', ${JSON.stringify(committed)}::jsonb)`,
         })
         .where(eq(project.id, row.projectID));
-      await writePending(
+      await writeUserPending(
         tx,
-        pending.filter((e) => e.commandID !== row.commandID),
         row.userID,
+        pending.filter((e) => e.commandID !== row.commandID),
       );
       await patchDraft(
         tx,
@@ -489,7 +466,7 @@ export function createProjectSetupController(options: {
     const existing = await options.forge.setupRepository(repository, row.setupID);
     if (existing) return existing;
     if (!authorizeCreate) {
-      await setIntentState(row.commandID, { state: "uncertain" });
+      await setIntentState(row.userID, row.commandID, { state: "uncertain" });
       await patchDraft(db, row.userID, row.setupID, {
         state: "checking",
         failure:
@@ -503,7 +480,7 @@ export function createProjectSetupController(options: {
       if (!stored || !matchesCredential(stored, row)) throw unavailableError();
       token = stored.token;
     }
-    await setIntentState(row.commandID, { state: "create-intended" });
+    await setIntentState(row.userID, row.commandID, { state: "create-intended" });
     return options.forge.createSetupRepository({
       repository,
       setupID: row.setupID,
@@ -520,7 +497,7 @@ export function createProjectSetupController(options: {
     const files = await starterFiles();
     const head = await options.forge.getBranch(repository, defaultBranch || "main");
     if (!head) {
-      await setIntentState(row.commandID, { state: "repository-ready" });
+      await setIntentState(row.userID, row.commandID, { state: "repository-ready" });
       await options.forge.createSetupFiles({
         repository,
         branch: "main",
@@ -569,7 +546,7 @@ export function createProjectSetupController(options: {
       const msg = ambiguous
         ? "Repository setup is unconfirmed. Kabiro is checking without repeating creation or import."
         : "Repository setup could not finish. Check repository access.";
-      await setIntentState(row.commandID, {
+      await setIntentState(row.userID, row.commandID, {
         state: ambiguous ? "uncertain" : "failed",
         error: msg,
         completed: !ambiguous,
@@ -706,14 +683,21 @@ export function createProjectSetupController(options: {
     await access.requireSystemManager(userID);
     const value = projectSetupCreate.parse(input);
     const admitted = await sql.begin(async (transaction) => {
+      await lockSetupIntents(transaction);
       const tx = drizzleTransaction(transaction);
       const checked = validateDraftForCreate(await loadDraft(tx, userID, true), value);
       if (checked === "replay") return false;
       const { draft, sourceURL } = checked;
       const projectID = crypto.randomUUID();
-      const pending = await lockPending(tx);
+      const allPending = await readAllPending(tx);
       const key = value.importToken ? `imports/${value.id}/${value.commandID}` : null;
-      await assertNoConflict(tx, pending, { projectID, setupID: value.id, slug: draft.slug, key });
+      await assertNoConflict(tx, allPending, {
+        projectID,
+        setupID: value.id,
+        slug: draft.slug,
+        key,
+      });
+      const userPending = await readUserPending(tx, userID);
       const now = new Date().toISOString();
       const record: RepositoryIntentRecord = {
         commandID: value.commandID,
@@ -735,7 +719,7 @@ export function createProjectSetupController(options: {
         completedAt: null,
       };
       record.fingerprint = fingerprintFor(options.signingKey, record, value.importToken ?? "");
-      await writePending(tx, [...pending, record], userID);
+      await writeUserPending(tx, userID, [...userPending, record]);
       await patchDraft(tx, userID, value.id, {
         state: "creating",
         commandID: value.commandID,
@@ -771,7 +755,9 @@ export function createProjectSetupController(options: {
   }
 
   async function recover() {
-    for (const row of (await readPending(db)).filter((e) => RECOVERABLE_STATES.includes(e.state))) {
+    for (const row of (await readAllPending(db)).filter((e) =>
+      RECOVERABLE_STATES.includes(e.state),
+    )) {
       const saved = await loadIntent(db, row.commandID);
       if (saved) await executeRegistration(saved, false);
     }
@@ -791,7 +777,7 @@ export function createProjectSetupController(options: {
         ),
       );
     for (const row of [
-      ...(await readPending(db)).filter(needsCleanup),
+      ...(await readAllPending(db)).filter(needsCleanup),
       ...committedRows.map((r) => parseIntent(r.setupState)).filter(needsCleanup),
     ])
       await removeCredential(row);

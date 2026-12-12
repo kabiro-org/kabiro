@@ -20,10 +20,19 @@ import { project } from "./projects";
 import { runtimeAttempt } from "./runtime";
 import { ticket } from "./tickets";
 
+export type AgentTurnMcpObservation = {
+  connectionId: string;
+  toolName: string;
+  toolDigest: string;
+  resultDigest: string;
+  isError: boolean;
+};
+
 export type AgentTurnMeta = {
   inputDigest?: string | null;
   loadedSkillRevisionIds?: string[];
   admittedMcp?: Record<string, Record<string, unknown>>;
+  mcpObservations?: AgentTurnMcpObservation[];
   attachmentContexts?:
     | Record<string, unknown>
     | { $blob: "s3"; key: string; sha256: string; bytes: number; encoding: "gzip" };

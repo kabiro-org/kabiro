@@ -18,7 +18,6 @@ import { alias } from "drizzle-orm/pg-core";
 import type { createDatabase, drizzleTransaction } from "#db/client";
 import {
   agentTurn,
-  auditEvent,
   authUser,
   candidateReview,
   change,
@@ -319,29 +318,30 @@ export async function collectActivitySources(
 
   const assignments = await db
     .select({
-      id: sql<string>`'responsibility:'||${auditEvent.scopeId}`,
-      eventId: auditEvent.id,
+      id: sql<string>`'responsibility:'||${ticket.id}::text`,
+      eventId: sql<string>`event.value->>'id'`,
       projectId: ticket.projectId,
       ticketId: ticket.id,
       title: sql<string>`'You are responsible for this Ticket'`,
       preview: sql<string>`${authUser.name}||' assigned you responsibility. This does not start Agent work.'`,
-      createdAt: auditEvent.createdAt,
+      createdAt: sql<Date | string>`(event.value->>'createdAt')::timestamptz`,
       target: sql<AttentionSource["target"]>`'ticket'`,
       capability: sql<AttentionCapability>`'contribute'`,
     })
-    .from(auditEvent)
-    .innerJoin(ticket, sql`${ticket.id}::text = ${auditEvent.scopeId}`)
-    .innerJoin(authUser, eq(authUser.id, auditEvent.actorId))
+    .from(ticket)
+    .innerJoin(
+      sql`LATERAL jsonb_array_elements(${ticket.responsibilityEvents}) event(value)`,
+      sql`true`,
+    )
+    .innerJoin(authUser, sql`${authUser.id} = (event.value->>'actorId')::uuid`)
     .where(
       and(
-        eq(auditEvent.kind, "tickets.responsibility_event"),
-        eq(auditEvent.scopeType, "ticket"),
         inArray(ticket.projectId, projectIDs),
-        sql`${auditEvent.payload}->>'userId' = ${userID}`,
-        ne(auditEvent.actorId, userID),
+        sql`event.value->>'userId' = ${userID}`,
+        sql`(event.value->>'actorId')::uuid <> ${userID}::uuid`,
       ),
     )
-    .orderBy(auditEvent.createdAt, auditEvent.id);
+    .orderBy(sql`(event.value->>'createdAt')::timestamptz`, sql`(event.value->>'id')::uuid`);
   sources.push(...assignments);
 
   // Inputs retain terminal outcomes but have no per-event resolve/retry command.

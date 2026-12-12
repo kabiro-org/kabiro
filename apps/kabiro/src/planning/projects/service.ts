@@ -1,7 +1,7 @@
-import { and, desc, eq, exists, isNotNull, notExists, or, sql } from "drizzle-orm";
+import { and, desc, eq, exists, isNotNull, or, sql } from "drizzle-orm";
 import { type createDatabase, drizzleTransaction, isUniqueViolation } from "#db/client";
 import { membershipInvalidationEvents, notifyInvalidation } from "#db/invalidation";
-import { accountAccess, installationSetting, project, projectMembership } from "#db/schema";
+import { accountAccess, project, projectMembership } from "#db/schema";
 import { createRegisterProjectInput, type RegisterProjectInput } from "#domain/project";
 import { enqueueAccessRevocationIn, enqueueProjectAccessIn } from "../../platform/access/api";
 import { requireActiveAccountIn, requireSystemManagerIn } from "../../platform/access/authority";
@@ -41,21 +41,6 @@ export function createProjectService(dependencies: ProjectServiceDependencies) {
           and(
             sql`${project.setupReadiness}->'configuration'->>'state' = 'pending'`,
             sql`(${project.setupState}->'repositoryIntent') IS NULL`,
-            notExists(
-              db
-                .select({ key: installationSetting.key })
-                .from(installationSetting)
-                .where(
-                  and(
-                    eq(installationSetting.key, "project_setup_repository_intents"),
-                    sql`EXISTS (
-                      SELECT 1
-                      FROM jsonb_array_elements(COALESCE(${installationSetting.payload}->'intents', '[]'::jsonb)) AS intent
-                      WHERE intent->>'projectID' = ${project.id}::text
-                    )`,
-                  ),
-                ),
-            ),
           ),
         );
       for (const project of projects)
@@ -129,6 +114,8 @@ export function createProjectService(dependencies: ProjectServiceDependencies) {
           // An unconfirmed remote read never admits Project or background work.
         }
         const { rows, skippedAdmins } = await dependencies.database.client.begin(async (client) => {
+          // Acquire FOR NO KEY UPDATE upfront so enqueueProjectAccessIn never upgrades FOR SHARE -> FOR NO KEY UPDATE.
+          await client`SELECT user_id FROM kabiro.account_access WHERE user_id = ${userID}::uuid FOR NO KEY UPDATE`;
           const { systemManager } = await requireActiveAccountIn(client, userID, true);
           if (!systemManager) throw new CommandError("forbidden", "System Manager access required");
           if (!defaultBranch)

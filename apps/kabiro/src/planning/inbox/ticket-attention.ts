@@ -5,7 +5,6 @@ import { notifyInvalidation, ticketInvalidationEvents } from "#db/invalidation";
 import {
   accountAccess,
   agentTurn,
-  auditEvent,
   authUser,
   change,
   conversationEntry,
@@ -161,6 +160,7 @@ export async function readTicketAttentionIn(
       id: ticket.id,
       responsibleUserId: ticket.responsibleUserId,
       responsibilityVersion: ticket.responsibilityVersion,
+      responsibilityEvents: ticket.responsibilityEvents,
     })
     .from(ticket)
     .where(
@@ -178,6 +178,9 @@ export async function readTicketAttentionIn(
   );
   return {
     projectID: foundTicket.projectId,
+    responsibilityEvents: Array.isArray(locked.responsibilityEvents)
+      ? locked.responsibilityEvents
+      : [],
     view: ticketAttentionSchema.parse({
       responsibleId: locked.responsibleUserId,
       version: locked.responsibilityVersion,
@@ -209,24 +212,12 @@ export async function updateResponsibilityIn(
 ) {
   const db = drizzleTransaction(transaction);
   const current = await readTicketAttentionIn(transaction, userID, ticketID, true);
-  const [receipt] = await db
-    .select({
-      kind: auditEvent.kind,
-      scopeType: auditEvent.scopeType,
-      ticketId: auditEvent.scopeId,
-      actorId: auditEvent.actorId,
-      payload: auditEvent.payload,
-    })
-    .from(auditEvent)
-    .where(eq(auditEvent.id, input.commandId));
+  const receipt = current.responsibilityEvents.find((event) => event.id === input.commandId);
   if (receipt) {
     if (
-      receipt.kind !== "tickets.responsibility_event" ||
-      receipt.scopeType !== "ticket" ||
-      receipt.ticketId !== ticketID ||
       receipt.actorId !== userID ||
-      (receipt.payload["userId"] ?? null) !== input.responsibleId ||
-      receipt.payload["expectedVersion"] !== input.expectedVersion
+      (receipt.userId ?? null) !== input.responsibleId ||
+      receipt.expectedVersion !== input.expectedVersion
     )
       throw new CommandError("conflict", "Responsibility command identity changed");
     return current.view;
@@ -239,24 +230,24 @@ export async function updateResponsibilityIn(
   )
     throw new CommandError("conflict", "Choose an active member of this Project.");
 
+  const nextEvents = [
+    ...current.responsibilityEvents,
+    {
+      id: input.commandId,
+      actorId: userID,
+      userId: input.responsibleId,
+      expectedVersion: input.expectedVersion,
+      createdAt: new Date().toISOString(),
+    },
+  ].slice(-25);
   await db
     .update(ticket)
     .set({
       responsibleUserId: input.responsibleId,
       responsibilityVersion: current.view.version + 1,
+      responsibilityEvents: nextEvents,
     })
     .where(eq(ticket.id, ticketID));
-  await db.insert(auditEvent).values({
-    id: input.commandId,
-    kind: "tickets.responsibility_event",
-    scopeType: "ticket",
-    scopeId: ticketID,
-    actorId: userID,
-    payload: {
-      userId: input.responsibleId,
-      expectedVersion: input.expectedVersion,
-    },
-  });
   if (input.responsibleId && input.responsibleId !== current.view.responsibleId)
     await setTicketFollowIn(db, ticketID, input.responsibleId, true);
   await notifyInvalidation(

@@ -4,7 +4,6 @@ import { bindAttachmentReferencesIn } from "#db/attachment-binding";
 import { type createDatabase, drizzleTransaction } from "#db/client";
 import { notifyInvalidation, ticketInvalidationEvents } from "#db/invalidation";
 import {
-  auditEvent,
   monitoringIncident,
   project,
   requirementRevision,
@@ -417,7 +416,7 @@ export function createIncidentDiagnoser(database: Database, deps: DiagnosisDeps)
   ) {
     await database.client.begin(async (sql) => {
       const db = drizzleTransaction(sql);
-      const current = await monitoringAuthorityIn(database, sql, incidentId);
+      await monitoringAuthorityIn(database, sql, incidentId);
       if (!/^[a-f0-9]{64}$/.test(value.digest))
         throw new CommandError("conflict", "Invalid monitoring evidence digest");
       await requireOwnedDiagnosingIncidentIn(
@@ -426,19 +425,6 @@ export function createIncidentDiagnoser(database: Database, deps: DiagnosisDeps)
         token,
         "Monitoring observation lost execution ownership",
       );
-      await db.insert(auditEvent).values({
-        id: crypto.randomUUID(),
-        kind: "monitoring.evidence",
-        scopeType: "incident",
-        scopeId: incidentId,
-        actorId: current.userId,
-        payload: {
-          kind: value.kind,
-          digest: value.digest,
-          path: value.path ?? null,
-          commitSha: value.commitSha ?? null,
-        },
-      });
     });
   }
 
