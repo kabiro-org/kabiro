@@ -509,3 +509,49 @@ test("PostgreSQL refuses new shared conversations while unversioned Coding turns
     },
   );
 });
+
+test("PostgreSQL caps retained archived contexts to 10 while never dropping active or research contexts", async () => {
+  await withDatabase(async ({ database, conversationID, userID, changeID, addResearch }) => {
+    const researchID = uid();
+    const codingIDs = Array.from({ length: 13 }, () => uid());
+    await database.client.begin(async (tx) => {
+      await addResearch(tx, researchID, "Pinned research");
+      for (const [index, id] of codingIDs.entries()) {
+        await insertContextIn(tx, {
+          id,
+          conversationID,
+          commandID: uid(),
+          createdBy: userID,
+          kind: "coding",
+          mode: "build",
+          title: `Coding ${index + 1}`,
+          changeID,
+          nativeSessionID: `ses_${index + 1}`,
+          previousContextID: index > 0 ? (codingIDs[index - 1] ?? null) : null,
+          original: index === 0,
+        });
+        await activateCodingContextIn(tx, conversationID, id);
+        if (index < codingIDs.length - 1) {
+          await archiveContextIn(tx, conversationID, id, {
+            session: { opencode_session_id: `ses_${index + 1}`, active_turn_id: uid() },
+            transcript: { messages: [`turn-${index + 1}`] },
+          });
+        }
+      }
+    });
+    const activeID = codingIDs.at(-1);
+    if (!activeID) throw new Error("Missing active coding context ID");
+    const listed = await database.client.begin((tx) => contextsIn(tx, conversationID));
+    const listedIDs = listed.map((item) => item.id);
+    // 1 research + 10 retained archived + 1 active coding = 12 total contexts.
+    expect(listedIDs).toHaveLength(12);
+    expect(listedIDs).toContain(researchID);
+    expect(listedIDs).toContain(activeID);
+    // Oldest 2 archived coding contexts (indices 0 and 1) were evicted; indices 2..11 remain.
+    expect(listedIDs).not.toContain(codingIDs[0]);
+    expect(listedIDs).not.toContain(codingIDs[1]);
+    for (const retainedID of codingIDs.slice(2)) {
+      expect(listedIDs).toContain(retainedID);
+    }
+  });
+});

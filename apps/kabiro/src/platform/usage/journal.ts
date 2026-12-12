@@ -1,9 +1,10 @@
+import { createHash } from "node:crypto";
 import type { LLMStepResult } from "@mastra/core/stream";
 import type { SessionLogOutput } from "@opencode/client";
 import { and, eq, sql as expression, isNotNull, isNull, lt } from "drizzle-orm";
 import { z } from "zod";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
-import { type UsageOperationEntryRecord, usageOperation } from "#db/schema";
+import { usageOperation } from "#db/schema";
 import {
   estimateUsage,
   type UsageCounters,
@@ -43,6 +44,41 @@ type Database = Pick<ReturnType<typeof createDatabase>, "db"> & {
 function parseCursor(sessionID: string, sequence: number) {
   identity.parse(sessionID);
   nonNegSafeInt.parse(sequence);
+}
+
+function entryFingerprint(value: UsageEntry): string {
+  return createHash("sha256")
+    .update(
+      JSON.stringify([value.source, value.outcome, value.counters, Date.parse(value.occurredAt)]),
+    )
+    .digest("hex")
+    .slice(0, 16);
+}
+
+type LockedUsageRow = {
+  rate: UsageOperation["rate"];
+  settledAt: Date | null;
+  replayCursors: Record<string, { sequence: number; startSequence: number }>;
+  activeEventIds: Record<string, string>;
+};
+
+function shouldApplyUsageEntry(
+  row: LockedUsageRow,
+  eventID: string,
+  fingerprint: string,
+  cursor?: { sessionID: string; sequence: number },
+): boolean {
+  if (row.settledAt === null) {
+    const existing = Object.hasOwn(row.activeEventIds, eventID)
+      ? row.activeEventIds[eventID]
+      : undefined;
+    if (existing === undefined) return true;
+    if (existing !== fingerprint) throw new Error("Usage event replay changed observation");
+    return false;
+  }
+  if (!cursor) return true;
+  const prevSeq = Number(row.replayCursors?.[cursor.sessionID]?.sequence ?? 0);
+  return cursor.sequence > prevSeq;
 }
 
 export function createUsageJournal(database: Database) {
@@ -120,6 +156,39 @@ export function createUsageJournal(database: Database) {
     });
   }
 
+  async function applyUsageDeltaIn(
+    db: Pick<Database["db"], "update">,
+    operationID: string,
+    row: LockedUsageRow,
+    value: UsageEntry,
+    fingerprint: string,
+  ) {
+    const estimate = estimateUsage(value.counters, row.rate ? usageRate.parse(row.rate) : null);
+    const stepDelta = value.source === "unobserved" ? 0 : 1;
+    const inputDelta = String(value.counters.input ?? 0);
+    const outputDelta = String(value.counters.output ?? 0);
+    const cacheReadDelta = String(value.counters.cacheRead ?? 0);
+    const cacheWriteDelta = String(value.counters.cacheWrite ?? 0);
+    const entryUnknown = estimate.nanoUSD === null;
+    await db
+      .update(usageOperation)
+      .set({
+        steps: expression`${usageOperation.steps} + ${stepDelta}`,
+        inputTokens: expression`${usageOperation.inputTokens} + ${inputDelta}::bigint`,
+        outputTokens: expression`${usageOperation.outputTokens} + ${outputDelta}::bigint`,
+        cacheReadTokens: expression`${usageOperation.cacheReadTokens} + ${cacheReadDelta}::bigint`,
+        cacheWriteTokens: expression`${usageOperation.cacheWriteTokens} + ${cacheWriteDelta}::bigint`,
+        knownNanoUsd: expression`${usageOperation.knownNanoUsd} + ${estimate.knownNanoUSD}::bigint`,
+        hasUnknown: expression`${usageOperation.hasUnknown} OR ${entryUnknown}`,
+        ...(row.settledAt === null
+          ? {
+              activeEventIds: expression`jsonb_set(${usageOperation.activeEventIds}, ARRAY[${value.eventID}]::text[], to_jsonb(${fingerprint}::text), true)`,
+            }
+          : {}),
+      })
+      .where(eq(usageOperation.id, operationID));
+  }
+
   async function record(
     operationID: string,
     input: UsageEntry,
@@ -127,42 +196,22 @@ export function createUsageJournal(database: Database) {
   ) {
     const value = entry.parse(input);
     if (cursor) parseCursor(cursor.sessionID, cursor.sequence);
+    const fingerprint = entryFingerprint(value);
     await database.client.begin(async (sql) => {
       const db = drizzleTransaction(sql);
       const [row] = await db
-        .select({ rate: usageOperation.rate, entries: usageOperation.entries })
+        .select({
+          rate: usageOperation.rate,
+          settledAt: usageOperation.settledAt,
+          replayCursors: usageOperation.replayCursors,
+          activeEventIds: usageOperation.activeEventIds,
+        })
         .from(usageOperation)
         .where(eq(usageOperation.id, operationID))
         .for("update");
       if (!row) throw new Error("Usage must be admitted before observation");
-      const existing = Object.hasOwn(row.entries, value.eventID)
-        ? row.entries[value.eventID]
-        : undefined;
-      if (existing) {
-        if (
-          existing.source !== value.source ||
-          existing.outcome !== value.outcome ||
-          JSON.stringify(usageCounters.parse(existing.counters)) !==
-            JSON.stringify(value.counters) ||
-          Date.parse(existing.occurredAt) !== Date.parse(value.occurredAt)
-        )
-          throw new Error("Usage event replay changed observation");
-      } else {
-        const estimate = estimateUsage(value.counters, row.rate ? usageRate.parse(row.rate) : null);
-        const recordValue: UsageOperationEntryRecord = {
-          source: value.source,
-          outcome: value.outcome,
-          counters: value.counters,
-          nanoUsd: estimate.nanoUSD === null ? null : String(estimate.nanoUSD),
-          knownNanoUsd: String(estimate.knownNanoUSD),
-          occurredAt: value.occurredAt,
-        };
-        await db
-          .update(usageOperation)
-          .set({
-            entries: expression`jsonb_set(${usageOperation.entries}, ARRAY[${value.eventID}]::text[], ${JSON.stringify(recordValue)}::jsonb, true)`,
-          })
-          .where(eq(usageOperation.id, operationID));
+      if (shouldApplyUsageEntry(row, value.eventID, fingerprint, cursor)) {
+        await applyUsageDeltaIn(db, operationID, row, value, fingerprint);
       }
       if (cursor) await advanceIn(db, operationID, cursor.sessionID, cursor.sequence);
     });
@@ -171,7 +220,12 @@ export function createUsageJournal(database: Database) {
   async function settle(operationID: string, outcome: UsageEntry["outcome"]) {
     await database.db
       .update(usageOperation)
-      .set({ outcome, settledAt: expression`now()` })
+      .set({
+        outcome,
+        settledAt: expression`now()`,
+        activeEventIds: {},
+        replayCursors: expression`CASE WHEN ${usageOperation.engine} = 'opencode' THEN ${usageOperation.replayCursors} ELSE '{}'::jsonb END`,
+      })
       .where(and(eq(usageOperation.id, operationID), isNull(usageOperation.settledAt)));
   }
 
@@ -206,48 +260,11 @@ export function createUsageJournal(database: Database) {
       return Number(row?.replayCursors?.[sessionID]?.sequence ?? 0);
     },
     async prune(now = new Date()) {
-      // PostgreSQL calendar subtraction avoids an approximate 365-day retention window.
-      return database.client.begin(async (sql) => {
-        const db = drizzleTransaction(sql);
-        const cutoff = expression`${now.toISOString()}::timestamptz - interval '12 months'`;
-        const removed = await db
-          .delete(usageOperation)
-          .where(
-            and(
-              isNotNull(usageOperation.settledAt),
-              lt(usageOperation.createdAt, cutoff),
-              expression`NOT EXISTS (
-                SELECT 1
-                FROM jsonb_each(${usageOperation.entries}) AS e(key, value)
-                WHERE (e.value->>'occurredAt')::timestamptz >= ${cutoff}
-              )`,
-            ),
-          )
-          .returning({ id: usageOperation.id });
-        await db
-          .update(usageOperation)
-          .set({
-            entries: expression`COALESCE(
-              (
-                SELECT jsonb_object_agg(e.key, e.value)
-                FROM jsonb_each(${usageOperation.entries}) AS e(key, value)
-                WHERE (e.value->>'occurredAt')::timestamptz >= ${cutoff}
-              ),
-              '{}'::jsonb
-            )`,
-          })
-          .where(
-            and(
-              isNotNull(usageOperation.settledAt),
-              expression`EXISTS (
-                SELECT 1
-                FROM jsonb_each(${usageOperation.entries}) AS e(key, value)
-                WHERE (e.value->>'occurredAt')::timestamptz < ${cutoff}
-              )`,
-            ),
-          );
-        return removed;
-      });
+      const cutoff = expression`${now.toISOString()}::timestamptz - interval '2 months'`;
+      return database.db
+        .delete(usageOperation)
+        .where(and(isNotNull(usageOperation.settledAt), lt(usageOperation.createdAt, cutoff)))
+        .returning({ id: usageOperation.id });
     },
   };
 }

@@ -18,7 +18,8 @@ export {
   findConversation,
   insertContextIn,
   lockConversation,
-  prepareContextTranscript,
+  prepareContextArchive,
+  readArchivedSession,
   readConversation,
   readConversationEntries,
 } from "./store";

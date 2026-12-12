@@ -121,16 +121,15 @@ async function queryCodingUsageIn(sql: SQL, projectID: string | null, timezone: 
     ),
     rows AS (
       SELECT operation.id, operation.project_id,
-        (entry.value->>'knownNanoUsd')::bigint AS known_nano_usd,
-        ((operation.rate IS NULL AND operation.created_at>=period.starts)
-          OR (entry.event_id IS NOT NULL AND (entry.value->>'nanoUsd') IS NULL)
-          OR (entry.event_id IS NULL AND operation.settled_at IS NOT NULL AND operation.created_at>=period.starts)) AS is_unknown
+        operation.known_nano_usd,
+        (operation.rate IS NULL
+          OR operation.has_unknown
+          OR (operation.steps = 0 AND operation.settled_at IS NOT NULL)) AS is_unknown
       FROM period
-      LEFT JOIN kabiro.usage_operation operation ON operation.purpose='coding'
-      LEFT JOIN LATERAL jsonb_each(operation.entries) AS entry(event_id, value)
-        ON (entry.value->>'occurredAt')::timestamptz>=period.starts
-        AND (entry.value->>'occurredAt')::timestamptz<period.ends
-      WHERE operation.id IS NULL OR entry.event_id IS NOT NULL OR operation.created_at>=period.starts
+      LEFT JOIN kabiro.usage_operation operation
+        ON operation.purpose='coding'
+        AND operation.created_at>=period.starts
+        AND operation.created_at<period.ends
     )
     SELECT coalesce(sum(known_nano_usd),0)::text AS "kabiroCost",
       coalesce(bool_or(id IS NOT NULL AND is_unknown),false) AS "kabiroUnknown",
@@ -293,35 +292,38 @@ export function createUsagePolicy(database: ReturnType<typeof createDatabase>) {
             cacheWrite: string;
           }>
         >`
-          WITH period AS (SELECT date_trunc('month',now() AT TIME ZONE ${policy.timezone}) AT TIME ZONE ${policy.timezone} AS starts)
+          WITH period AS (
+            SELECT date_trunc('month',now() AT TIME ZONE ${policy.timezone}) AT TIME ZONE ${policy.timezone} AS starts,
+              (date_trunc('month',now() AT TIME ZONE ${policy.timezone})+interval '1 month') AT TIME ZONE ${policy.timezone} AS ends
+          )
           SELECT operation.provider,operation.model,operation.purpose,
-            coalesce(sum((entry.value->>'knownNanoUsd')::bigint),0)::text AS "knownNanoUSD",
-            coalesce(bool_or((entry.value->>'nanoUsd') IS NULL),false) AS incomplete,
-            count(entry.event_id)::int AS steps,
-            coalesce(sum((entry.value->'counters'->>'input')::numeric),0)::text AS input,
-            coalesce(sum((entry.value->'counters'->>'output')::numeric),0)::text AS output,
-            coalesce(sum((entry.value->'counters'->>'cacheRead')::numeric),0)::text AS "cacheRead",
-            coalesce(sum((entry.value->'counters'->>'cacheWrite')::numeric),0)::text AS "cacheWrite"
+            coalesce(sum(operation.known_nano_usd),0)::text AS "knownNanoUSD",
+            coalesce(bool_or(operation.has_unknown OR operation.steps = 0),false) AS incomplete,
+            coalesce(sum(operation.steps),0)::int AS steps,
+            coalesce(sum(operation.input_tokens),0)::text AS input,
+            coalesce(sum(operation.output_tokens),0)::text AS output,
+            coalesce(sum(operation.cache_read_tokens),0)::text AS "cacheRead",
+            coalesce(sum(operation.cache_write_tokens),0)::text AS "cacheWrite"
           FROM kabiro.usage_operation operation
           CROSS JOIN period
-          LEFT JOIN LATERAL jsonb_each(operation.entries) AS entry(event_id, value)
-            ON (entry.value->>'occurredAt')::timestamptz>=period.starts
-            AND (entry.value->>'occurredAt')::timestamptz<now()
-          WHERE (entry.event_id IS NOT NULL OR operation.created_at>=period.starts)
+          WHERE operation.created_at>=period.starts
+            AND operation.created_at<period.ends
             AND (${projectID}::uuid IS NULL OR operation.project_id=${projectID})
             AND (${rights.manager} OR operation.user_id=${actorID})
           GROUP BY operation.provider,operation.model,operation.purpose ORDER BY operation.purpose,operation.provider,operation.model`,
         database.client<Array<{ knownNanoUSD: string; incomplete: boolean }>>`
-          WITH period AS (SELECT date_trunc('month',now() AT TIME ZONE ${policy.timezone}) AT TIME ZONE ${policy.timezone} AS starts)
-          SELECT coalesce(sum((entry.value->>'knownNanoUsd')::bigint),0)::text AS "knownNanoUSD",
-            coalesce(bool_or((entry.value->>'nanoUsd') IS NULL),false) AS incomplete
+          WITH period AS (
+            SELECT date_trunc('month',now() AT TIME ZONE ${policy.timezone}) AT TIME ZONE ${policy.timezone} AS starts,
+              (date_trunc('month',now() AT TIME ZONE ${policy.timezone})+interval '1 month') AT TIME ZONE ${policy.timezone} AS ends
+          )
+          SELECT coalesce(sum(operation.known_nano_usd),0)::text AS "knownNanoUSD",
+            coalesce(bool_or(operation.has_unknown OR operation.steps = 0),false) AS incomplete
           FROM kabiro.usage_operation operation
           CROSS JOIN period
-          LEFT JOIN LATERAL jsonb_each(operation.entries) AS entry(event_id, value)
-            ON (entry.value->>'occurredAt')::timestamptz>=period.starts
-            AND (entry.value->>'occurredAt')::timestamptz<now()
-          WHERE operation.purpose<>'coding' AND (${projectID}::uuid IS NULL OR operation.project_id=${projectID})
-            AND (entry.event_id IS NOT NULL OR operation.created_at>=period.starts)`,
+          WHERE operation.purpose<>'coding'
+            AND operation.created_at>=period.starts
+            AND operation.created_at<period.ends
+            AND (${projectID}::uuid IS NULL OR operation.project_id=${projectID})`,
         computeAllocationIn(database.client, projectID),
       ]);
       const budget = buildCodingBudget(policy, usage, projectID);

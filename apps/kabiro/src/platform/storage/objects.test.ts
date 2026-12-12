@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
+import { PgDialect } from "drizzle-orm/pg-core";
 import { CommandError } from "../../shared/command-error";
-import { type BlobGcDatabase, sweepOrphanedBlobs } from "./blob-gc";
+import { type BlobGcDatabase, REFERENCED_BLOB_KEYS_QUERY, sweepOrphanedBlobs } from "./blob-gc";
 import {
   type BlobRef,
   createBlobLruCache,
@@ -576,6 +577,20 @@ describe("sweepOrphanedBlobs", () => {
     expect(sweep2).toEqual({ scanned: 1, deleted: 1 });
     expect(store.blobs.has(laterKey)).toBe(false);
     expect(store.blobs.size).toBe(2);
+  });
+
+  test("REFERENCED_BLOB_KEYS_QUERY uses targeted JSONB/prefix checks and restricts ::text LIKE to nested columns", () => {
+    const queryText = new PgDialect().sqlToQuery(REFERENCED_BLOB_KEYS_QUERY).sql;
+    // Newly offloaded candidate_review.evidence is registered with direct JSONB extraction.
+    expect(queryText).toContain("FROM kabiro.candidate_review");
+    expect(queryText).toContain("evidence->>'key'");
+    // Top-level JSONB and text columns use direct extraction without ::text LIKE scans.
+    expect(queryText).toContain("starts_with(text_content, 's3blob:v1:')");
+    expect(queryText).toContain("starts_with(generated_body, 's3blob:v1:')");
+    expect(queryText).toContain("starts_with(output_text, 's3blob:v1:')");
+    // Only the 5 nested JSONB columns should use ::text LIKE '%kabiro-blobs/v1/%'.
+    const likeMatches = queryText.match(/::text LIKE '%kabiro-blobs\/v1\/%'/g) ?? [];
+    expect(likeMatches).toHaveLength(5);
   });
 });
 

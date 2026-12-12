@@ -967,14 +967,24 @@ test("the same authenticated Project command replays before and after completion
         authority: { modelId: "kabiro-turn-regression" },
       },
     ]);
-    const usage = await o.db
-      .client`SELECT op.purpose,op.outcome,e.value->'counters' AS counters,e.value->>'source' AS source FROM kabiro.usage_operation op, jsonb_each(op.entries) e WHERE op.project_id=${o.pid}`;
+    const usage = await o.db.client<
+      Array<{
+        purpose: string;
+        outcome: string;
+        steps: number;
+        input_tokens: string;
+        output_tokens: string;
+        has_unknown: boolean;
+      }>
+    >`SELECT purpose,outcome,steps,input_tokens::text,output_tokens::text,has_unknown FROM kabiro.usage_operation WHERE project_id=${o.pid}`;
     expect(usage).toHaveLength(1);
     expect(usage[0]).toMatchObject({
       purpose: "requirements",
       outcome: "completed",
-      source: "step",
-      counters: { output: 1, cacheRead: null, input: null },
+      steps: 1,
+      input_tokens: "0",
+      output_tokens: "1",
+      has_unknown: true,
     });
     await expect(o.send("Changed input", { commandID })).rejects.toMatchObject({
       code: "conflict",

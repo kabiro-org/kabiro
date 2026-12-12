@@ -22,7 +22,11 @@ import {
   reviewMedia,
   runtimeAttempt,
 } from "#db/schema";
-import { createPrivateObjects, type PrivateObjects } from "../../platform/storage/objects";
+import {
+  createPrivateObjects,
+  type PrivateObjects,
+  readJsonBlob,
+} from "../../platform/storage/objects";
 import { CommandError } from "../../shared/command-error";
 import { reviewChangeIn } from "./controller";
 
@@ -160,8 +164,10 @@ async function resolveStillOrigin(
     .for("share", { of: media });
   if (recording && input.timestampMs > recording.duration + 100)
     throw new CommandError("conflict", "Frame timestamp exceeds the original recording");
+  const decodedEvidence = recording ? await readJsonBlob<unknown>(recording.evidence) : [];
+  const evidence = Array.isArray(decodedEvidence) ? decodedEvidence : [];
   const page = recording
-    ? findObservedRecordingPage(recording.evidence, recording.session, input.timestampMs)
+    ? findObservedRecordingPage(evidence, recording.session, input.timestampMs)
     : undefined;
   return {
     commitSHA: recording?.commitSHA,

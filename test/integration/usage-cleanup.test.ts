@@ -102,34 +102,45 @@ test.each([
         ),
       ).toBe(true);
       hasLateConsumption = true;
-      const read = async () => [
-        ...(await database.client`SELECT e.key AS event_id,e.value->>'source' AS source,e.value->'counters' AS counters FROM kabiro.usage_operation op, jsonb_each(op.entries) e WHERE op.id=${`turn:${turn.id}`} ORDER BY e.key`),
-      ];
-      let entriesAtDeletion: Awaited<ReturnType<typeof read>> = [];
+      const read = async () => {
+        const [row] = await database.client<
+          Array<{
+            steps: number;
+            input_tokens: string;
+            output_tokens: string;
+            has_unknown: boolean;
+          }>
+        >`SELECT steps,input_tokens::text,output_tokens::text,has_unknown FROM kabiro.usage_operation WHERE id=${`turn:${turn.id}`}`;
+        return row;
+      };
+      let usageAtDeletion: Awaited<ReturnType<typeof read>>;
       f.beforeCall(async (method) => {
-        if (method === "DeleteActor") entriesAtDeletion = await read();
+        if (method === "DeleteActor") usageAtDeletion = await read();
       });
       expect((await runtime.stop(f.attemptID))?.state).toBe("stopped");
       expect(f.calls.filter((c) => c.method === "DeleteActor")).toHaveLength(1);
       expect(f.calls.filter((c) => c.method === "SuspendActor")).toHaveLength(0);
       if (connected && !loseChildLog) {
-        expect(entriesAtDeletion.map((e) => e["source"]).sort()).toEqual(["compaction", "title"]);
-        expect(entriesAtDeletion.every((e) => e["counters"].input === 7)).toBe(true);
+        expect(usageAtDeletion).toEqual({
+          steps: 2,
+          input_tokens: "14",
+          output_tokens: "6",
+          has_unknown: true,
+        });
       } else if (loseChildLog) {
-        expect(entriesAtDeletion.map((e) => e["source"]).sort()).toEqual([
-          "compaction",
-          "unobserved",
-        ]);
-        expect(
-          entriesAtDeletion.find((e) => e["source"] === "compaction")?.["counters"].input,
-        ).toBe(7);
-        expect(
-          entriesAtDeletion.find((e) => e["source"] === "unobserved")?.["counters"].input,
-        ).toBeNull();
+        expect(usageAtDeletion).toEqual({
+          steps: 1,
+          input_tokens: "7",
+          output_tokens: "3",
+          has_unknown: true,
+        });
       } else {
-        expect(entriesAtDeletion).toHaveLength(outcome === "interrupted" ? 2 : 1);
-        expect(entriesAtDeletion.every((e) => e["source"] === "unobserved")).toBe(true);
-        expect(entriesAtDeletion.every((e) => e["counters"].input === null)).toBe(true);
+        expect(usageAtDeletion).toEqual({
+          steps: 0,
+          input_tokens: "0",
+          output_tokens: "0",
+          has_unknown: true,
+        });
       }
       const before = await read();
       if (connected && !loseChildLog) await usage.drainAttempt(f.attemptID, client);

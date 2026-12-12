@@ -121,14 +121,13 @@ async function loadDailyMetrics(
 ) {
   const start = typedSQL`((now() AT TIME ZONE 'UTC')::date-27) AT TIME ZONE 'UTC'`;
   const opDay = typedSQL<string>`(${usageOperation.settledAt} AT TIME ZONE 'UTC')::date`;
-  const entryOccurredAt = typedSQL`(entry.value->>'occurredAt')::timestamptz`;
-  const costDay = typedSQL<string>`(${entryOccurredAt} AT TIME ZONE 'UTC')::date`;
+  const costDay = typedSQL<string>`(${usageOperation.createdAt} AT TIME ZONE 'UTC')::date`;
   const caseDay = typedSQL<string>`(${caseRecord.settledAt} AT TIME ZONE 'UTC')::date`;
   const scope = and(
     projectId ? eq(usageOperation.projectId, projectId) : undefined,
     permitted.ownUsage ? eq(usageOperation.userId, userId) : undefined,
   );
-  const noEntry = typedSQL`${usageOperation.entries} = '{}'::jsonb`;
+  const noEntry = typedSQL`${usageOperation.steps} = 0`;
   const d = db
     .$with("dates")
     .as(
@@ -167,16 +166,17 @@ async function loadDailyMetrics(
     db
       .select({
         day: costDay.as("day"),
-        cost: typedSQL<string>`sum((entry.value->>'knownNanoUsd')::bigint)::text`.as("cost"),
-        incomplete: typedSQL<boolean>`bool_or((entry.value->>'nanoUsd') IS NULL)`.as("incomplete"),
+        cost: typedSQL<string>`sum(${usageOperation.knownNanoUsd})::text`.as("cost"),
+        incomplete: typedSQL<boolean>`bool_or(${usageOperation.hasUnknown})`.as("incomplete"),
       })
       .from(usageOperation)
-      .innerJoin(
-        typedSQL`LATERAL jsonb_each(${usageOperation.entries}) AS entry(event_id, value)`,
-        typedSQL`true`,
-      )
       .where(
-        and(typedSQL`${entryOccurredAt} >= ${start}`, scope, ne(usageOperation.purpose, "probe")),
+        and(
+          gte(usageOperation.createdAt, start),
+          scope,
+          ne(usageOperation.purpose, "probe"),
+          typedSQL`(${usageOperation.steps} > 0 OR ${usageOperation.hasUnknown})`,
+        ),
       )
       .groupBy(costDay),
   );

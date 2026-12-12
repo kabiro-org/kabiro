@@ -200,17 +200,21 @@ for (const observed of [false, true]) {
       expect(await store.settle(turn.id, owner.ownerToken ?? "", "completed", "Late result")).toBe(
         false,
       );
-      const [operation] = await database.client<{ outcome: string }[]>`
-        SELECT outcome FROM kabiro.usage_operation WHERE id=${operationID}`;
-      expect(operation?.outcome).toBe(observed ? "interrupted" : "unknown");
-      const entries = await database.client<{ event_id: string; outcome: string }[]>`
-        SELECT e.key AS event_id,e.value->>'outcome' AS outcome FROM kabiro.usage_operation op, jsonb_each(op.entries) e WHERE op.id=${operationID}`;
-      expect([...entries]).toEqual([
+      const [operation] = await database.client<
         {
-          event_id: observed ? "unobserved" : "recovery:unobserved",
-          outcome: observed ? "interrupted" : "unknown",
-        },
-      ]);
+          outcome: string;
+          steps: number;
+          has_unknown: boolean;
+          active_event_ids: Record<string, string>;
+        }[]
+      >`
+        SELECT outcome,steps,has_unknown,active_event_ids FROM kabiro.usage_operation WHERE id=${operationID}`;
+      expect(operation).toEqual({
+        outcome: observed ? "interrupted" : "unknown",
+        steps: 0,
+        has_unknown: true,
+        active_event_ids: {},
+      });
     } finally {
       await database.client.end();
       await host.dispose();

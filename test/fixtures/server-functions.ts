@@ -172,7 +172,6 @@ const serviceFunctions = {
   },
   usage: {
     getUsage: "get",
-    getCurrentCompute: "compute",
     saveUsage: "set",
     getContractPrices: "rates",
     saveContractPrices: "setRate",

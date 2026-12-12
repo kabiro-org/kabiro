@@ -144,24 +144,6 @@ test("Usage settings retain exact saves and show truthful totals, prices and mea
         ],
       };
     },
-    async compute(_actor, scopeID) {
-      return {
-        hasMore: false,
-        observations: scopeID
-          ? []
-          : [
-              {
-                id: crypto.randomUUID(),
-                kind: "development",
-                startedAt: new Date().toISOString(),
-                timestamp: new Date().toISOString(),
-                status: "stale",
-                cpuMilli: 150,
-                memoryMiB: 384,
-              },
-            ],
-      };
-    },
     async setRate(_actor, raw) {
       const input = raw as {
         provider: string;
@@ -218,13 +200,7 @@ test("Usage settings retain exact saves and show truthful totals, prices and mea
   });
   await expect(usage.locator("details")).toHaveCount(0);
   navigations.length = 0;
-  await expect(usage.getByText("Stale ·", { exact: false })).toBeVisible();
   await expect(usage.getByText("1 active Sandbox · 0.5 vCPU", { exact: false })).toBeVisible();
-  await expect(usage.locator(".usage-observations .usage-label")).toHaveText("development");
-  await expect(usage.locator(".usage-observations .usage-label")).toHaveCSS(
-    "text-transform",
-    "capitalize",
-  );
   await usage.getByRole("button", { name: "Custom", exact: true }).first().click();
   await expect(usage.getByLabel("Monthly Coding allowance")).toHaveValue("", { timeout: 5000 });
   await usage.getByLabel("Monthly Coding allowance").fill("1");

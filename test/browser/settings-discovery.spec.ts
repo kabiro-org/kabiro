@@ -86,12 +86,10 @@ test("Self-Learning does not load or show allowance editors until Usage & limits
   page,
 }) => {
   const usage = await kabiroFunctionMatcher("getUsage");
-  const compute = await kabiroFunctionMatcher("getCurrentCompute");
   const reads: string[] = [];
   page.on("request", (request) => {
     const url = new URL(request.url());
     if (usage(url)) reads.push("usage");
-    if (compute(url)) reads.push("compute");
   });
   const navigation = page.getByRole("navigation", { name: "Settings navigation" });
   const aiToolsSection = navigation.locator("section").filter({

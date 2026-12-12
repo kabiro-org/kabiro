@@ -321,9 +321,60 @@ export async function readConversationEntries(
   }));
 }
 
-export async function prepareContextTranscript(value: unknown): Promise<unknown> {
+export const MAX_ARCHIVED_CONVERSATION_CONTEXTS = 10;
+
+export function capArchivedContexts(
+  contexts: readonly ConversationContextRecord[],
+  activeCodingContextId: string | null | undefined,
+  maxArchived = MAX_ARCHIVED_CONVERSATION_CONTEXTS,
+): ConversationContextRecord[] {
+  const archivedIndices: number[] = [];
+  for (let i = 0; i < contexts.length; i++) {
+    const item = contexts[i];
+    if (!item) continue;
+    if (item.archivedSession !== undefined && item.id !== activeCodingContextId) {
+      archivedIndices.push(i);
+    }
+  }
+  if (archivedIndices.length <= maxArchived) return [...contexts];
+  const sortedByRecency = [...archivedIndices].sort((a, b) => {
+    const ordA = contexts[a]?.ordinal ?? 0;
+    const ordB = contexts[b]?.ordinal ?? 0;
+    return ordA !== ordB ? ordA - ordB : a - b;
+  });
+  const dropped = new Set(sortedByRecency.slice(0, sortedByRecency.length - maxArchived));
+  return contexts.filter((_item, idx) => !dropped.has(idx));
+}
+
+async function prepareContextTranscript(value: unknown): Promise<unknown> {
   if (value === null || value === undefined) return value;
   return storeJsonBlob("conversation-transcripts", value);
+}
+
+async function prepareContextSession(value: unknown): Promise<unknown> {
+  if (value === null || value === undefined) return value;
+  return storeJsonBlob("conversation-sessions", value);
+}
+
+export async function prepareContextArchive(archive: {
+  session?: unknown;
+  transcript?: unknown;
+}): Promise<{ session: unknown; transcript: unknown }> {
+  const [session, transcript] = await Promise.all([
+    prepareContextSession(archive.session),
+    prepareContextTranscript(archive.transcript),
+  ]);
+  return { session, transcript };
+}
+
+export async function readArchivedSession(
+  stored: unknown,
+): Promise<Record<string, unknown> | null> {
+  if (stored === null || stored === undefined) return null;
+  const decoded = await readJsonBlob<unknown>(stored);
+  return decoded && typeof decoded === "object" && !Array.isArray(decoded)
+    ? (decoded as Record<string, unknown>)
+    : null;
 }
 
 export async function contextIn(
@@ -487,17 +538,23 @@ export async function insertContextIn(transaction: DatabaseTransaction, context:
   const coding = context.kind === "coding" ? context : undefined;
   const db = drizzleTransaction(transaction);
   const [row] = await db
-    .select({ contexts: ticketConversation.contexts })
+    .select({
+      contexts: ticketConversation.contexts,
+      activeCodingContextId: ticketConversation.activeCodingContextId,
+    })
     .from(ticketConversation)
     .where(eq(ticketConversation.id, context.conversationID))
     .for("update");
   if (!row) throw new CommandError("not-found", "Conversation not found.");
   const ordinal = row.contexts.reduce((max, item) => Math.max(max, item.ordinal), 0) + 1;
   const hasArchivedSession = coding?.archive !== undefined && coding.archive.session !== undefined;
-  const transcript =
-    coding?.archive !== undefined && coding.archive.transcript !== undefined
-      ? coding.archive.transcript
-      : [];
+  const hasTranscript = coding?.archive !== undefined && coding.archive.transcript !== undefined;
+  const [archivedSession, transcript] = await Promise.all([
+    hasArchivedSession
+      ? prepareContextSession(coding.archive?.session)
+      : Promise.resolve(undefined),
+    hasTranscript ? prepareContextTranscript(coding.archive?.transcript) : Promise.resolve([]),
+  ]);
   // Omitting `archivedSession` preserves unarchived (SQL NULL) semantics, while explicit `null`
   // serializes as JSON null so retained null archives remain distinct from active contexts.
   const record: ConversationContextRecord = {
@@ -513,12 +570,14 @@ export async function insertContextIn(transaction: DatabaseTransaction, context:
     nativeSessionId: coding?.nativeSessionID ?? null,
     previousContextId: coding?.previousContextID ?? null,
     original: coding?.original ?? false,
-    archivedSession: hasArchivedSession ? coding.archive?.session : undefined,
+    archivedSession,
     transcript,
   };
   await db
     .update(ticketConversation)
-    .set({ contexts: [...row.contexts, record] })
+    .set({
+      contexts: capArchivedContexts([...row.contexts, record], row.activeCodingContextId),
+    })
     .where(eq(ticketConversation.id, context.conversationID));
 }
 
@@ -530,24 +589,37 @@ export async function archiveContextIn(
 ) {
   const db = drizzleTransaction(transaction);
   const [row] = await db
-    .select({ contexts: ticketConversation.contexts })
+    .select({
+      contexts: ticketConversation.contexts,
+      activeCodingContextId: ticketConversation.activeCodingContextId,
+    })
     .from(ticketConversation)
     .where(eq(ticketConversation.id, conversationID))
     .for("update");
   const index = row?.contexts.findIndex((item) => item.id === contextID) ?? -1;
   if (!row || index < 0) throw new CommandError("conflict", "Conversation context changed.");
-  const next = row.contexts.map((item, i) =>
+  const [storedSession, storedTranscript] = await Promise.all([
+    archive.session !== undefined
+      ? prepareContextSession(archive.session)
+      : Promise.resolve(undefined),
+    archive.transcript !== undefined
+      ? prepareContextTranscript(archive.transcript)
+      : Promise.resolve(undefined),
+  ]);
+  const updated = row.contexts.map((item, i) =>
     i !== index
       ? item
       : {
           ...item,
-          ...(archive.session !== undefined ? { archivedSession: archive.session } : {}),
-          ...(archive.transcript !== undefined ? { transcript: archive.transcript } : {}),
+          ...(archive.session !== undefined ? { archivedSession: storedSession } : {}),
+          ...(archive.transcript !== undefined ? { transcript: storedTranscript } : {}),
         },
   );
+  const retainedActiveId =
+    row.activeCodingContextId === contextID ? null : row.activeCodingContextId;
   await db
     .update(ticketConversation)
-    .set({ contexts: next })
+    .set({ contexts: capArchivedContexts(updated, retainedActiveId) })
     .where(eq(ticketConversation.id, conversationID));
 }
 

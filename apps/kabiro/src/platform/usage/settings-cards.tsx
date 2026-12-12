@@ -1,7 +1,6 @@
 import { createSignal, For, Show, untrack } from "solid-js";
 import {
   type ComputeTier,
-  type currentComputeView,
   type ExecutionPolicy,
   isAllowedEgressHostname,
   type UsageSettingsView,
@@ -9,18 +8,14 @@ import {
 import {
   formatCurrency,
   formatDate,
-  formatDateTime,
   formatNumber,
   formatPlural,
-  formatTime,
   type TranslationKey,
   t,
 } from "../../app/i18n/client";
 import { createChangeEffect } from "../../app/realtime/reads";
 import { Input } from "../../app/ui/input";
 import { SettingsCard } from "../../app/ui/settings-controls";
-
-export type CurrentComputeSnapshot = ReturnType<typeof currentComputeView.parse>;
 
 type OptionItem<T> = {
   readonly value: T;
@@ -84,15 +79,6 @@ const USAGE_PURPOSE_KEYS: Readonly<Record<string, TranslationKey>> = {
   setup: "settingsCore.usagePurposeSetup",
   probe: "settingsCore.usagePurposeProbe",
   learning: "settingsCore.usagePurposeLearning",
-};
-
-const COMPUTE_KIND_KEYS: Readonly<Record<string, TranslationKey>> = {
-  development: "settingsCore.usageComputeKindDevelopment",
-  personal: "settingsCore.usageComputeKindPersonal",
-  ticket: "settingsCore.usageComputeKindTicket",
-  staging: "settingsCore.usageComputeKindStaging",
-  verification: "settingsCore.usageComputeKindVerification",
-  publication: "settingsCore.usageComputeKindPublication",
 };
 
 const trimDecimals = (value: number) =>
@@ -426,86 +412,6 @@ function QuotaNumberField(props: {
   );
 }
 
-function observationStatusText(
-  observation: CurrentComputeSnapshot["observations"][number],
-): string {
-  if (observation.timestamp) {
-    return observation.status === "stale"
-      ? t("settingsCore.usageObservationStale", { time: formatTime(observation.timestamp) })
-      : formatTime(observation.timestamp);
-  }
-  return observation.status === "forbidden"
-    ? t("settingsCore.usageObservationForbidden")
-    : t("settingsCore.usageObservationNone");
-}
-
-function UsageComputeObservations(props: { compute: CurrentComputeSnapshot | undefined }) {
-  return (
-    <div class="grid gap-2">
-      <Show
-        when={props.compute}
-        fallback={
-          <p class="usage-note text-ink-muted text-xs leading-[var(--leading-body)] m-0">
-            {t("settingsCore.usageComputeUnavailable")}
-          </p>
-        }
-      >
-        {(current) => (
-          <>
-            <Show
-              when={current().observations.length}
-              fallback={
-                <p class="usage-note text-ink-muted text-xs leading-[var(--leading-body)] m-0">
-                  {t("settingsCore.usageNoSandboxesRunning")}
-                </p>
-              }
-            >
-              <ul class="usage-observations list-none mt-1 mb-0 mx-0 p-0 grid border border-line-subtle rounded-md bg-card shadow-card [&>li+li]:border-t [&>li+li]:border-line-subtle">
-                <For each={current().observations}>
-                  {(observation) => (
-                    <li class="flex flex-wrap gap-x-4 gap-y-1 px-4 py-3 text-sm">
-                      <span class="usage-label capitalize">
-                        {t(
-                          COMPUTE_KIND_KEYS[observation.kind] ??
-                            "settingsCore.usageComputeKindSandbox",
-                        )}
-                      </span>
-                      <span>
-                        {observation.status === "available" || observation.status === "stale"
-                          ? t("settingsCore.usageObservationMetrics", {
-                              cpu: Math.round(observation.cpuMilli ?? 0),
-                              memory: Math.round(observation.memoryMiB ?? 0),
-                            })
-                          : t("settingsCore.usageObservationUnavailable")}
-                      </span>
-                      <small class="basis-full text-xs text-ink-muted">
-                        {t("settingsCore.usageObservationFooter", {
-                          status: observationStatusText(observation),
-                          since: formatDateTime(observation.startedAt, {
-                            month: "short",
-                            day: "numeric",
-                            hour: "numeric",
-                            minute: "2-digit",
-                          }),
-                        })}
-                      </small>
-                    </li>
-                  )}
-                </For>
-              </ul>
-            </Show>
-            <Show when={current().hasMore}>
-              <p class="usage-note text-ink-muted text-xs leading-[var(--leading-body)] m-0">
-                {t("settingsCore.usageShowingFirstSixteen")}
-              </p>
-            </Show>
-          </>
-        )}
-      </Show>
-    </div>
-  );
-}
-
 function normalizeEgressEntry(raw: string): string {
   const trimmed = raw.trim().toLowerCase();
   if (!trimmed) return "";
@@ -624,7 +530,6 @@ function UsageEgressAllowlist(props: {
 
 export function UsageComputeCard(props: {
   value: UsageSettingsView;
-  compute: CurrentComputeSnapshot | undefined;
   policy: ExecutionPolicy;
   timezone: string;
   activeProjectID: string | undefined;
@@ -756,7 +661,6 @@ export function UsageComputeCard(props: {
             </Show>
           </div>
         </Show>
-        <UsageComputeObservations compute={props.compute} />
       </div>
     </SettingsCard>
   );

@@ -607,15 +607,6 @@ export const settingsCoreDe: MatchingTranslations<typeof settingsCoreEn> = {
   usageComputeDescriptionOne: "{{ count }} aktive Sandbox · {{ cpu }} · {{ memory }} reserviert.",
   usageComputeDescriptionOther:
     "{{ count }} aktive Sandboxes · {{ cpu }} · {{ memory }} reserviert.",
-  usageComputeUnavailable: "Aktuelle CPU- und Speichernutzung sind nicht verfügbar.",
-  usageNoSandboxesRunning: "Derzeit laufen keine Ausführungs-Sandboxes.",
-  usageObservationMetrics: "{{ cpu }} mCPU · {{ memory }} MiB",
-  usageObservationUnavailable: "Aktuelle Nutzung nicht verfügbar",
-  usageObservationStale: "Veraltet · {{ time }}",
-  usageObservationForbidden: "Cluster-Zugriff verweigert",
-  usageObservationNone: "Keine aktuelle Messung",
-  usageObservationFooter: "{{ status }} · Seit {{ since }}",
-  usageShowingFirstSixteen: "Zeigt die ersten sechzehn laufenden Sandboxes.",
   usageFinishReserve: "Abschlussreserve",
   usageComputeTier: "Workspace-Größe",
   usageComputeTierHint:
@@ -681,11 +672,4 @@ export const settingsCoreDe: MatchingTranslations<typeof settingsCoreEn> = {
   usagePurposeSetup: "Einrichtung",
   usagePurposeProbe: "Verbindungsprüfung",
   usagePurposeLearning: "Selbstlernen",
-  usageComputeKindDevelopment: "Entwicklung",
-  usageComputeKindPersonal: "Persönlicher Workspace",
-  usageComputeKindTicket: "Ticket-Workspace",
-  usageComputeKindStaging: "Main-Vorschau",
-  usageComputeKindVerification: "Verifikation",
-  usageComputeKindPublication: "Veröffentlichung",
-  usageComputeKindSandbox: "Workspace",
 };

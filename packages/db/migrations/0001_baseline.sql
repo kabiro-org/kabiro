@@ -1336,7 +1336,14 @@ CREATE TABLE "kabiro"."usage_operation" (
 	"model" text NOT NULL,
 	"rate" jsonb,
 	"replay_cursors" jsonb DEFAULT '{}'::jsonb NOT NULL,
-	"entries" jsonb DEFAULT '{}'::jsonb NOT NULL,
+	"active_event_ids" jsonb DEFAULT '{}'::jsonb NOT NULL,
+	"steps" integer DEFAULT 0 NOT NULL,
+	"input_tokens" bigint DEFAULT 0 NOT NULL,
+	"output_tokens" bigint DEFAULT 0 NOT NULL,
+	"cache_read_tokens" bigint DEFAULT 0 NOT NULL,
+	"cache_write_tokens" bigint DEFAULT 0 NOT NULL,
+	"known_nano_usd" bigint DEFAULT 0 NOT NULL,
+	"has_unknown" boolean DEFAULT false NOT NULL,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
 	"settled_at" timestamp with time zone,
 	"outcome" text,
@@ -1730,5 +1737,5 @@ INSERT INTO kabiro.installation_setting(key,state,payload) VALUES
   ('attachment_storage','ready',jsonb_build_object('id',gen_random_uuid()));
 
 -- Baseline registration.
-INSERT INTO kabiro.schema_migration(version,source_digest) VALUES(1,'188fdbc7cff810b252f79319615b00a6cf9f6915ca1d8408adbdb0bcd8d9dbe4');
+INSERT INTO kabiro.schema_migration(version,source_digest) VALUES(1,'ddad3953d35a0911b215e0ff5d40d1766a3abc703d00a445d8833f42b5e6f3f7');
 COMMIT;

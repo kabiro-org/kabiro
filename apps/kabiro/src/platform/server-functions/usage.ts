@@ -1,6 +1,6 @@
 import { createServerFn } from "@tanstack/solid-start";
 import { z } from "zod";
-import { currentComputeView, executionPolicyCommand, usageSettingsView } from "#domain/usage";
+import { executionPolicyCommand, usageSettingsView } from "#domain/usage";
 import { contractRateCommand } from "../usage/contract-rates";
 import { kabiroFreshWrite, kabiroRead } from "./context";
 import { registerSharedReads } from "./shared-reads";
@@ -11,16 +11,6 @@ export const getUsage = createServerFn({ method: "POST" })
     kabiroRead(async (context) =>
       usageSettingsView.parse(
         await context.usage.get(context.actorID, z.uuid().nullable().parse(projectID)),
-      ),
-    ),
-  );
-
-export const getCurrentCompute = createServerFn({ method: "POST" })
-  .validator((args: [projectID: string | null]) => args)
-  .handler(async ({ data: [projectID] }) =>
-    kabiroRead(async (context) =>
-      currentComputeView.parse(
-        await context.usage.compute(context.actorID, z.uuid().nullable().parse(projectID)),
       ),
     ),
   );
@@ -51,4 +41,4 @@ export const saveContractPrices = createServerFn({ method: "POST" })
     }),
   );
 
-registerSharedReads(getUsage, getCurrentCompute, getContractPrices);
+registerSharedReads(getUsage, getContractPrices);

@@ -118,9 +118,6 @@ test("Environments, Usage compute tiers, and Releases settings use inline contro
         summary: [],
       };
     },
-    async compute() {
-      return { hasMore: false, observations: [] };
-    },
     async set(_actor, _scope, raw) {
       const input = raw as { policy: ExecutionPolicy };
       usageWrites.push({ policy: input.policy });

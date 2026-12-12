@@ -11,8 +11,33 @@ import {
   contextCommandIn,
   ensureConversationIn,
   insertContextIn,
-  prepareContextTranscript,
+  prepareContextArchive,
 } from "../conversations/api";
+
+function selectSessionSnapshot(sql: ReturnType<typeof createDatabase>["client"], changeID: string) {
+  return sql<{ session: unknown }[]>`
+    SELECT jsonb_build_object(
+      'change_id', session.id,
+      'runtime_attempt_id', session.session_runtime_attempt_id,
+      'opencode_session_id', session.opencode_session_id,
+      'state', session.session_state,
+      'active_inbox_id', session.meta->>'sessionActiveInboxId',
+      'last_error', session.meta->>'sessionLastError',
+      'created_by', session.session_created_by,
+      'created_at', session.meta->>'sessionCreatedAt',
+      'updated_at', session.session_updated_at,
+      'active_turn_id', session.session_active_turn_id,
+      'stop_pending', session.session_stop_pending,
+      'stop_dispatched', COALESCE((session.meta->>'sessionStopDispatched')::boolean, false),
+      'stop_id', session.meta->>'sessionStopId',
+      'stop_turn_id', session.meta->>'sessionStopTurnId',
+      'native_session_confirmed_at', session.meta->>'sessionNativeSessionConfirmedAt',
+      'implementation_session_id', session.meta->>'sessionImplementationSessionId',
+      'implementation_session_confirmed_at', session.meta->>'sessionImplementationSessionConfirmedAt'
+    ) AS session
+    FROM kabiro.change session
+    WHERE session.id=${changeID}`;
+}
 
 /** Rotates only conversational context. Source, Sandbox and approved scope stay unchanged. */
 export function createCodingContexts(database: ReturnType<typeof createDatabase>) {
@@ -23,7 +48,12 @@ export function createCodingContexts(database: ReturnType<typeof createDatabase>
     expectedContextID: string | null,
     transcript: { turn?: { id: string } | null; [key: string]: unknown },
   ) => {
-    const storedTranscript = await prepareContextTranscript(transcript);
+    const [preRead] = await selectSessionSnapshot(database.client, changeID);
+    const preReadSerialized = preRead ? JSON.stringify(preRead.session) : null;
+    const preStored = await prepareContextArchive({
+      ...(preRead ? { session: preRead.session } : {}),
+      transcript,
+    });
     return database.client.begin(async (sql) => {
       const locked = await lockChangeIn(sql, changeID);
       const db = drizzleTransaction(sql);
@@ -94,11 +124,16 @@ export function createCodingContexts(database: ReturnType<typeof createDatabase>
           "conflict",
           "Finish Coding or use Stop and wait for confirmation before starting a new conversation.",
         );
+      const archivedSession =
+        preReadSerialized !== null && JSON.stringify(settled.session) === preReadSerialized
+          ? preStored.session
+          : settled.session;
+      const archivedPayload = {
+        session: archivedSession,
+        transcript: preStored.transcript,
+      };
       if (conversation.contextID) {
-        await archiveContextIn(sql, conversation.id, conversation.contextID, {
-          session: settled.session,
-          transcript: storedTranscript,
-        });
+        await archiveContextIn(sql, conversation.id, conversation.contextID, archivedPayload);
       } else {
         await insertContextIn(sql, {
           id: crypto.randomUUID(),
@@ -110,7 +145,7 @@ export function createCodingContexts(database: ReturnType<typeof createDatabase>
           changeID,
           nativeSessionID: settled.nativeID,
           original: true,
-          archive: { session: settled.session, transcript: storedTranscript },
+          archive: archivedPayload,
           mode: "build",
         });
       }

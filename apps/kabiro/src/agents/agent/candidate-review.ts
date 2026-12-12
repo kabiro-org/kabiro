@@ -10,6 +10,7 @@ import {
   reviewNeedsBrowser,
 } from "#domain/review";
 import { createForgejoClient } from "#forge/forge";
+import { type BlobRef, readJsonBlob, storeJsonBlob } from "../../platform/storage/objects";
 import { CommandError } from "../../shared/command-error";
 import {
   actualAppObservation,
@@ -25,6 +26,26 @@ import {
   type ReviewScope,
 } from "./candidate-review-tools";
 import { createAgentTurnStore } from "./turn-store";
+
+async function storeCandidateReviewEvidence(
+  evidence: Array<Record<string, unknown>>,
+): Promise<Array<Record<string, unknown>>> {
+  // Drizzle types jsonb columns as their domain shape while runtime storage may
+  // persist an S3 BlobRef envelope that readCandidateReviewEvidence transparently decodes.
+  const stored: BlobRef | Array<Record<string, unknown>> = await storeJsonBlob(
+    "review-evidence",
+    evidence,
+  );
+  return stored as unknown as Array<Record<string, unknown>>;
+}
+
+async function readCandidateReviewEvidence(
+  stored: unknown,
+): Promise<Array<Record<string, unknown>>> {
+  if (stored === null || stored === undefined) return [];
+  const decoded = await readJsonBlob<unknown>(stored);
+  return Array.isArray(decoded) ? (decoded as Array<Record<string, unknown>>) : [];
+}
 
 async function loadMutableReviewScenariosIn(
   db: ReturnType<typeof drizzleTransaction>,
@@ -309,7 +330,7 @@ export function createCandidateReviewController(
         AND NOT change.session_stop_pending AND change.session_state IN ('starting','working')
       FOR UPDATE OF review`;
     if (!row) throw new CommandError("conflict", "Independent review authority changed");
-    return row;
+    return { ...row, evidence: await readCandidateReviewEvidence(row.evidence) };
   }
 
   async function authorized<T>(
@@ -328,22 +349,46 @@ export function createCandidateReviewController(
   }
 
   async function record(turnID: string, ownerToken: string, observation: Record<string, unknown>) {
-    await authorized(turnID, ownerToken, async (sql, scope) => {
-      if (scope.result) throw new CommandError("conflict", "Review report is already recorded");
-      if (scope.evidence.some((item) => item["id"] === observation["id"])) return;
-      if (scope.evidence.length >= 256) {
-        throw new CommandError("conflict", "Review evidence limit reached");
-      }
-      const db = drizzleTransaction(sql);
-      const scenario = await readActiveReviewScenarioIn(db, scope.id);
-      const attributed = { ...observation, ...(scenario ? { scenarioId: scenario.id } : {}) };
-      await db
-        .update(candidateReview)
-        .set({
-          evidence: query`${candidateReview.evidence} || ${JSON.stringify([attributed])}::jsonb`,
-        })
-        .where(eq(candidateReview.id, scope.id));
-    });
+    for (let attempt = 0; attempt < 8; attempt++) {
+      const prepared = await authorized(turnID, ownerToken, async (sql, scope) => {
+        if (scope.result) throw new CommandError("conflict", "Review report is already recorded");
+        if (scope.evidence.some((item) => item["id"] === observation["id"])) return null;
+        if (scope.evidence.length >= 256) {
+          throw new CommandError("conflict", "Review evidence limit reached");
+        }
+        const scenario = await readActiveReviewScenarioIn(drizzleTransaction(sql), scope.id);
+        const attributed = { ...observation, ...(scenario ? { scenarioId: scenario.id } : {}) };
+        return {
+          expectedCount: scope.evidence.length,
+          expectedScenarioId: scenario?.id ?? null,
+          nextEvidence: [...scope.evidence, attributed],
+        };
+      });
+      if (!prepared) return;
+      const storedEvidence = await storeCandidateReviewEvidence(prepared.nextEvidence);
+      const committed = await authorized(turnID, ownerToken, async (sql, scope) => {
+        if (scope.result) throw new CommandError("conflict", "Review report is already recorded");
+        if (scope.evidence.some((item) => item["id"] === observation["id"])) return true;
+        if (scope.evidence.length >= 256) {
+          throw new CommandError("conflict", "Review evidence limit reached");
+        }
+        const db = drizzleTransaction(sql);
+        const scenario = await readActiveReviewScenarioIn(db, scope.id);
+        if (
+          scope.evidence.length !== prepared.expectedCount ||
+          (scenario?.id ?? null) !== prepared.expectedScenarioId
+        ) {
+          return false;
+        }
+        await db
+          .update(candidateReview)
+          .set({ evidence: storedEvidence })
+          .where(eq(candidateReview.id, scope.id));
+        return true;
+      });
+      if (committed) return;
+    }
+    throw new CommandError("conflict", "Review evidence changed concurrently");
   }
 
   return {

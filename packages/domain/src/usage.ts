@@ -370,18 +370,3 @@ export const usageSettingsView = z.object({
 });
 
 export type UsageSettingsView = z.infer<typeof usageSettingsView>;
-
-export const currentComputeView = z.object({
-  hasMore: z.boolean(),
-  observations: z.array(
-    z.object({
-      id: z.uuid(),
-      kind: z.string(),
-      startedAt: isoTimestamp,
-      status: z.enum(["available", "stale", "unavailable", "forbidden"]),
-      timestamp: isoTimestamp.nullable(),
-      cpuMilli: z.number().nonnegative().nullable(),
-      memoryMiB: z.number().nonnegative().nullable(),
-    }),
-  ),
-});

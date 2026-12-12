@@ -17,11 +17,7 @@ import {
   usageRate,
 } from "#domain/usage";
 import { type TranslationKey, t } from "../../app/i18n/client";
-import {
-  createChangeEffect,
-  createLiveQuery,
-  SYSTEM_SCOPE_PROJECT_ID,
-} from "../../app/realtime/reads";
+import { createChangeEffect, createLiveQuery } from "../../app/realtime/reads";
 import { Input } from "../../app/ui/input";
 import {
   SettingsAuthorityBadge,
@@ -34,17 +30,11 @@ import { plainErrorMessage } from "../../shared/command-error";
 import { serverCall } from "../server-functions/result";
 import {
   getContractPrices,
-  getCurrentCompute,
   getUsage,
   saveContractPrices,
   saveUsage,
 } from "../server-functions/usage";
-import {
-  type CurrentComputeSnapshot,
-  UsageComputeCard,
-  UsageLedgerCard,
-  UsageSpendingCard,
-} from "./settings-cards";
+import { UsageComputeCard, UsageLedgerCard, UsageSpendingCard } from "./settings-cards";
 
 type SaveStatus<T> =
   | { readonly kind: "idle" }
@@ -244,19 +234,6 @@ export function UsageSettings(props: {
     staleCacheKey: (target) => `usage:${target ?? "system"}`,
   });
 
-  const computeQuery = createLiveQuery<CurrentComputeSnapshot, string | null>({
-    scope: activeScope,
-    readSource: (target) => ({
-      projectId: target ?? SYSTEM_SCOPE_PROJECT_ID,
-      scope: "lifecycle",
-      resourceId: target ?? SYSTEM_SCOPE_PROJECT_ID,
-    }),
-    fetch: (target, signal) =>
-      serverCall(getCurrentCompute({ data: [target], ...(signal ? { signal } : {}) })),
-    fallbackError: "",
-    staleCacheKey: (target) => `usage-compute:${target ?? "system"}`,
-  });
-
   const view = usage.data;
   const error = () => saveState.error() || usage.error();
   const isDirty = createMemo(() => {
@@ -417,7 +394,6 @@ export function UsageSettings(props: {
             />
             <UsageComputeCard
               value={value()}
-              compute={computeQuery.data()}
               policy={draft.policy}
               timezone={draft.timezone}
               activeProjectID={activeProjectID()}

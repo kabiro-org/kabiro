@@ -5,6 +5,7 @@ import { agentTurn, change as changeTable, runtimeAttempt, ticketConversation } 
 import type { RuntimeHub } from "../../coding/runtime/api";
 import { projectDevelopmentAuthorityIn } from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";
+import { readArchivedSession } from "../conversations/api";
 import type { AgentTodoItem } from "./contracts";
 import {
   type AgentActivity,
@@ -177,12 +178,7 @@ export function createAgentViews(deps: AgentViewsDeps) {
         (contextID === undefined ? item.original : item.id === contextID),
     );
     if (!match?.changeId) return;
-    const archived =
-      match.archivedSession &&
-      typeof match.archivedSession === "object" &&
-      !Array.isArray(match.archivedSession)
-        ? (match.archivedSession as Record<string, unknown>)
-        : null;
+    const archived = await readArchivedSession(match.archivedSession);
     const currentID =
       typeof archived?.["opencode_session_id"] === "string"
         ? archived["opencode_session_id"]

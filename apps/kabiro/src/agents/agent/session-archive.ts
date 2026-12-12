@@ -1,4 +1,5 @@
-import { gunzipSync, gzipSync } from "node:zlib";
+import { promisify } from "node:util";
+import { gunzip, gzip } from "node:zlib";
 import type { SessionTransferData } from "@opencode/client";
 import { and, asc, desc, eq, inArray, isNotNull, lte, ne, type SQL, sql } from "drizzle-orm";
 import { z } from "zod";
@@ -15,6 +16,7 @@ import {
   createPrivateObjects,
   objectDigest,
   type PrivateObjects,
+  readJsonBlob,
 } from "../../platform/storage/objects";
 import { projectMessages } from "./message-projection";
 import { type createOpenCodeClient, readOpenCodeWorkspace } from "./opencode-adapter";
@@ -30,6 +32,8 @@ type CurrentTranscript = {
 };
 type ToolSummary = { name: string; completed: number; failed: number; elapsedMS: number };
 
+const gzipAsync = promisify(gzip);
+const gunzipAsync = promisify(gunzip);
 const MAXIMUM_BYTES = 125 * 1024 ** 2;
 const ARCHIVE_KEY_PATTERN = /^session-archives\/v1\/[a-f0-9-]{36}\/[a-f0-9]{64}\.json\.gz$/;
 
@@ -114,7 +118,7 @@ export async function saveNativeSessionArchive(
   if (envelope.byteLength > MAXIMUM_BYTES) {
     throw new Error("Native session archive exceeds its storage bound");
   }
-  const compressed = new Uint8Array(gzipSync(envelope));
+  const compressed = new Uint8Array(await gzipAsync(envelope));
   const sha256 = objectDigest(compressed);
   const key = `session-archives/v1/${checkpoint.turnID}/${sha256}.json.gz`;
   await objects.put(key, compressed, "application/gzip");
@@ -140,9 +144,8 @@ export async function readNativeSessionArchive(
   }
   let parsed: unknown;
   try {
-    parsed = JSON.parse(
-      gunzipSync(compressed, { maxOutputLength: MAXIMUM_BYTES }).toString("utf8"),
-    );
+    const decompressed = await gunzipAsync(compressed, { maxOutputLength: MAXIMUM_BYTES });
+    parsed = JSON.parse(decompressed.toString("utf8"));
   } catch {
     throw new Error("Session archive payload is invalid");
   }
@@ -413,7 +416,7 @@ export function createSessionArchives(
           item.id === target && item.kind === "coding" && item.archivedSession !== undefined,
       );
       if (!context?.changeId || !context.nativeSessionId) return undefined;
-      const archived = asRecord(context.archivedSession);
+      const archived = asRecord(await readJsonBlob(context.archivedSession));
       const activeTurnID =
         typeof archived?.["active_turn_id"] === "string" ? archived["active_turn_id"] : null;
       const archivedAttemptID =

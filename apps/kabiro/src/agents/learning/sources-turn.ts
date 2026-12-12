@@ -24,6 +24,7 @@ import {
 } from "#db/schema";
 import { verificationReviewReasons } from "#domain/agent-execution";
 import { type LearningCase, type LearningTarget, learningCase } from "#domain/learning";
+import { readJsonBlob } from "../../platform/storage/objects";
 
 export type LearningDatabase = ReturnType<typeof createDatabase>;
 export type LearningDrizzle = ReturnType<typeof drizzleTransaction>;
@@ -513,8 +514,10 @@ export async function collectTurnEvidence(
     )
     .orderBy(asc(candidateReview.ordinal))
     .limit(2);
-  for (const review of reviews)
-    collector.add(`candidate-review:${review.id}`, "artifact", review, 6_000);
+  for (const review of reviews) {
+    const evidence = await readJsonBlob(review.evidence);
+    collector.add(`candidate-review:${review.id}`, "artifact", { ...review, evidence }, 6_000);
+  }
 
   if (await collectTurnSkills(db, turn.loadedSkillRevisionIds, collector)) ownerId = turn.createdBy;
 

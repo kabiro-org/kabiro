@@ -1,5 +1,4 @@
 import { describe, expect, test } from "bun:test";
-import { unknownCounters } from "#domain/usage";
 import { createChangeAdmission } from "../../apps/kabiro/src/agents/agent/change-admission";
 import { createChangeAgentStop } from "../../apps/kabiro/src/agents/agent/stop";
 import { createUsageJournal } from "../../apps/kabiro/src/platform/usage/journal";
@@ -53,14 +52,24 @@ describe("Agent Stop lifecycle", () => {
         });
         expect(await stop.confirm(owned.changeID)).toBe(true);
         expect([owned.requests(), owned.interrupts(), owned.commitCalls.length]).toEqual([0, 0, 0]);
-        const [op] = await owned.database.client<{ outcome: string; settled: boolean }[]>`
-          SELECT outcome,settled_at IS NOT NULL AS settled FROM kabiro.usage_operation WHERE id=${opID}`;
-        const [usage] = await owned.database.client<
-          { counters: unknown; nano_usd: string | null }[]
+        const [op] = await owned.database.client<
+          {
+            outcome: string;
+            settled: boolean;
+            steps: number;
+            has_unknown: boolean;
+            known_nano_usd: string;
+          }[]
         >`
-          SELECT e.value->'counters' AS counters,e.value->>'nanoUsd' AS nano_usd FROM kabiro.usage_operation op, jsonb_each(op.entries) e WHERE op.id=${opID}`;
-        expect(op).toEqual({ outcome: "interrupted", settled: true });
-        expect(usage).toEqual({ counters: unknownCounters(), nano_usd: null });
+          SELECT outcome,settled_at IS NOT NULL AS settled,steps,has_unknown,known_nano_usd::text AS known_nano_usd
+          FROM kabiro.usage_operation WHERE id=${opID}`;
+        expect(op).toEqual({
+          outcome: "interrupted",
+          settled: true,
+          steps: 0,
+          has_unknown: true,
+          known_nano_usd: "0",
+        });
       } finally {
         owned.hub.connected = connected;
         await owned.dispose();

@@ -156,7 +156,7 @@ export async function wirePlatform({
     .recover()
     .catch(reportFailure("Model connection save recovery is unavailable"));
 
-  const usageService = createUsageService(database, accessController);
+  const usageService = createUsageService(database);
   const learningService = createLearningService(database, accessController);
   const learningWorker = createLearningWorker(database, { signingKey: runtimeSecret });
 

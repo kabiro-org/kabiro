@@ -28,44 +28,85 @@ export type BlobGcResult = {
   deleted: number;
 };
 
-const REFERENCED_BLOB_KEYS_QUERY = sql`
-  SELECT DISTINCT m[1] AS key
+export const REFERENCED_BLOB_KEYS_QUERY = sql`
+  SELECT DISTINCT key
   FROM (
-    SELECT meta::text AS raw FROM kabiro.agent_turn WHERE meta::text LIKE '%kabiro-blobs/v1/%'
+    SELECT evidence->>'key' AS key
+      FROM kabiro.candidate_review
+      WHERE jsonb_typeof(evidence) = 'object' AND evidence ? '$blob' AND evidence->>'$blob' = 's3'
     UNION ALL
-    SELECT text_content AS raw FROM kabiro.attachment WHERE state <> 'deleted' AND text_content LIKE '%kabiro-blobs/v1/%'
+    SELECT v.key
+      FROM kabiro.knowledge_page,
+      LATERAL (VALUES
+        (CASE WHEN jsonb_typeof(revisions) = 'object' AND revisions ? '$blob' AND revisions->>'$blob' = 's3' THEN revisions->>'key' END),
+        (CASE WHEN starts_with(generated_body, 's3blob:v1:') THEN substring(generated_body FROM 'kabiro-blobs/v1/[a-z0-9/_.-]+') END)
+      ) AS v(key)
+      WHERE v.key IS NOT NULL
     UNION ALL
-    SELECT contexts::text AS raw FROM kabiro.ticket_conversation WHERE contexts::text LIKE '%kabiro-blobs/v1/%'
+    SELECT tools->>'key' AS key
+      FROM kabiro.library_item
+      WHERE jsonb_typeof(tools) = 'object' AND tools ? '$blob' AND tools->>'$blob' = 's3'
     UNION ALL
-    SELECT generated_body AS raw FROM kabiro.knowledge_page WHERE generated_body LIKE '%kabiro-blobs/v1/%'
+    SELECT v.key
+      FROM kabiro.project_agent,
+      LATERAL (VALUES
+        (CASE WHEN jsonb_typeof(knowledge_docs) = 'object' AND knowledge_docs ? '$blob' AND knowledge_docs->>'$blob' = 's3' THEN knowledge_docs->>'key' END),
+        (CASE WHEN jsonb_typeof(revisions) = 'object' AND revisions ? '$blob' AND revisions->>'$blob' = 's3' THEN revisions->>'key' END),
+        (CASE WHEN jsonb_typeof(skills) = 'object' AND skills ? '$blob' AND skills->>'$blob' = 's3' THEN skills->>'key' END)
+      ) AS v(key)
+      WHERE v.key IS NOT NULL
     UNION ALL
-    SELECT revisions::text AS raw FROM kabiro.knowledge_page WHERE revisions::text LIKE '%kabiro-blobs/v1/%'
+    SELECT v.key
+      FROM kabiro.project_agent_run,
+      LATERAL (VALUES
+        (CASE WHEN jsonb_typeof(steps) = 'object' AND steps ? '$blob' AND steps->>'$blob' = 's3' THEN steps->>'key' END),
+        (CASE WHEN starts_with(output_text, 's3blob:v1:') THEN substring(output_text FROM 'kabiro-blobs/v1/[a-z0-9/_.-]+') END)
+      ) AS v(key)
+      WHERE v.key IS NOT NULL
     UNION ALL
-    SELECT snapshot::text AS raw FROM kabiro.learning_case WHERE snapshot::text LIKE '%kabiro-blobs/v1/%'
+    SELECT cached_messages->>'key' AS key
+      FROM kabiro.workspace_coding_session
+      WHERE jsonb_typeof(cached_messages) = 'object' AND cached_messages ? '$blob' AND cached_messages->>'$blob' = 's3'
     UNION ALL
-    SELECT input::text AS raw FROM kabiro.learning_review WHERE input::text LIKE '%kabiro-blobs/v1/%'
+    SELECT CASE
+        WHEN snapshot->>'$blob' = 's3' THEN snapshot->>'key'
+        ELSE snapshot->'data'->>'key'
+      END AS key
+      FROM kabiro.learning_case
+      WHERE jsonb_typeof(snapshot) = 'object'
+        AND (
+          (snapshot ? '$blob' AND snapshot->>'$blob' = 's3')
+          OR (snapshot ? 'data' AND snapshot->'data'->>'$blob' = 's3')
+        )
     UNION ALL
-    SELECT tools::text AS raw FROM kabiro.library_item WHERE tools::text LIKE '%kabiro-blobs/v1/%'
+    SELECT CASE
+        WHEN jsonb_typeof(input) = 'object' AND input->>'$blob' = 's3' THEN input->>'key'
+        WHEN jsonb_typeof(input) = 'object' AND input->'data'->>'$blob' = 's3' THEN input->'data'->>'key'
+        ELSE input->0->'$cases'->>'key'
+      END AS key
+      FROM kabiro.learning_review
+      WHERE (jsonb_typeof(input) = 'object' AND (input->>'$blob' = 's3' OR input->'data'->>'$blob' = 's3'))
+         OR (jsonb_typeof(input) = 'array' AND input->0->'$cases'->>'$blob' = 's3')
     UNION ALL
-    SELECT revisions::text AS raw FROM kabiro.library_item WHERE revisions::text LIKE '%kabiro-blobs/v1/%'
+    SELECT substring(text_content FROM 'kabiro-blobs/v1/[a-z0-9/_.-]+') AS key
+      FROM kabiro.attachment
+      WHERE state <> 'deleted' AND starts_with(text_content, 's3blob:v1:')
     UNION ALL
-    SELECT meta::text AS raw FROM kabiro.monitoring_incident WHERE meta::text LIKE '%kabiro-blobs/v1/%'
-    UNION ALL
-    SELECT knowledge_docs::text AS raw FROM kabiro.project_agent WHERE knowledge_docs::text LIKE '%kabiro-blobs/v1/%'
-    UNION ALL
-    SELECT revisions::text AS raw FROM kabiro.project_agent WHERE revisions::text LIKE '%kabiro-blobs/v1/%'
-    UNION ALL
-    SELECT skills::text AS raw FROM kabiro.project_agent WHERE skills::text LIKE '%kabiro-blobs/v1/%'
-    UNION ALL
-    SELECT output_text AS raw FROM kabiro.project_agent_run WHERE output_text LIKE '%kabiro-blobs/v1/%'
-    UNION ALL
-    SELECT steps::text AS raw FROM kabiro.project_agent_run WHERE steps::text LIKE '%kabiro-blobs/v1/%'
-    UNION ALL
-    SELECT meta::text AS raw FROM kabiro.ticket_revision WHERE meta::text LIKE '%kabiro-blobs/v1/%'
-    UNION ALL
-    SELECT cached_messages::text AS raw FROM kabiro.workspace_coding_session WHERE cached_messages::text LIKE '%kabiro-blobs/v1/%'
-  ) AS blob_rows,
-  LATERAL regexp_matches(blob_rows.raw, 'kabiro-blobs/v1/[a-z0-9/_.-]+', 'g') AS m
+    SELECT m[1] AS key
+      FROM (
+        SELECT meta::text AS raw FROM kabiro.agent_turn WHERE meta::text LIKE '%kabiro-blobs/v1/%'
+        UNION ALL
+        SELECT contexts::text AS raw FROM kabiro.ticket_conversation WHERE contexts::text LIKE '%kabiro-blobs/v1/%'
+        UNION ALL
+        SELECT revisions::text AS raw FROM kabiro.library_item WHERE revisions::text LIKE '%kabiro-blobs/v1/%'
+        UNION ALL
+        SELECT meta::text AS raw FROM kabiro.monitoring_incident WHERE meta::text LIKE '%kabiro-blobs/v1/%'
+        UNION ALL
+        SELECT meta::text AS raw FROM kabiro.ticket_revision WHERE meta::text LIKE '%kabiro-blobs/v1/%'
+      ) AS nested_rows,
+      LATERAL regexp_matches(nested_rows.raw, 'kabiro-blobs/v1/[a-z0-9/_.-]+', 'g') AS m
+  ) AS referenced_keys
+  WHERE key IS NOT NULL
 `;
 
 export async function collectReferencedBlobKeys(database: BlobGcDatabase): Promise<Set<string>> {

@@ -24,6 +24,12 @@ import {
   technicalDesignProblem,
 } from "./conversation-proposal-diff";
 import { observeConversationStream, streamConversation } from "./conversation-stream";
+import {
+  capArchivedContexts,
+  MAX_ARCHIVED_CONVERSATION_CONTEXTS,
+  prepareContextArchive,
+  readArchivedSession,
+} from "./store";
 
 describe("conversation stream and observation", () => {
   const conversation: ConversationView = {
@@ -776,5 +782,74 @@ describe("proposal problems, proposal diff, and interview options", () => {
     });
     expect(substantive.options.map((o) => o.id)).toEqual(["other-staff", "custom-reports"]);
     expect(substantive.customOptionIds).toEqual(["other"]);
+  });
+});
+
+describe("conversation context archiving and capping", () => {
+  const mkContext = (
+    ordinal: number,
+    overrides: Partial<Parameters<typeof capArchivedContexts>[0][number]> = {},
+  ) => ({
+    id: `ctx-${ordinal}`,
+    commandId: `cmd-${ordinal}`,
+    kind: "coding" as const,
+    mode: "build" as const,
+    ordinal,
+    title: `Context ${ordinal}`,
+    createdBy: "user-1",
+    createdAt: "2026-12-12T00:00:00.000Z",
+    changeId: "change-1",
+    nativeSessionId: `ses-${ordinal}`,
+    previousContextId: ordinal > 1 ? `ctx-${ordinal - 1}` : null,
+    original: ordinal === 1,
+    archivedSession: { opencode_session_id: `ses-${ordinal}` } as unknown,
+    transcript: { messages: [] },
+    ...overrides,
+  });
+
+  test.each([
+    {
+      label: "retains all contexts when archived count is at the cap (10)",
+      contexts: Array.from({ length: 10 }, (_, i) => mkContext(i + 1)),
+      activeId: null,
+      expectedIds: Array.from({ length: 10 }, (_, i) => `ctx-${i + 1}`),
+    },
+    {
+      label: "evicts oldest archived contexts beyond 10 while keeping active and research contexts",
+      contexts: [
+        mkContext(1, { kind: "research", mode: "plan", archivedSession: undefined }),
+        ...Array.from({ length: 12 }, (_, i) => mkContext(i + 2)),
+        mkContext(14, { archivedSession: undefined }),
+      ],
+      activeId: "ctx-14",
+      expectedIds: ["ctx-1", ...Array.from({ length: 10 }, (_, i) => `ctx-${i + 4}`), "ctx-14"],
+    },
+    {
+      label: "never drops activeCodingContextId even when it has an archivedSession field",
+      contexts: Array.from({ length: 12 }, (_, i) => mkContext(i + 1)),
+      activeId: "ctx-1",
+      expectedIds: ["ctx-1", ...Array.from({ length: 10 }, (_, i) => `ctx-${i + 3}`)],
+    },
+    {
+      label: "counts explicit JSON-null archivedSession entries toward the cap of 10",
+      contexts: Array.from({ length: 12 }, (_, i) => mkContext(i + 1, { archivedSession: null })),
+      activeId: null,
+      expectedIds: Array.from({ length: 10 }, (_, i) => `ctx-${i + 3}`),
+    },
+  ])("$label", ({ contexts, activeId, expectedIds }) => {
+    expect(MAX_ARCHIVED_CONVERSATION_CONTEXTS).toBe(10);
+    expect(capArchivedContexts(contexts, activeId).map((c) => c.id)).toEqual([...expectedIds]);
+  });
+
+  test("prepareContextArchive and readArchivedSession preserve null/undefined and inline fallback", async () => {
+    expect(await prepareContextArchive({ session: null, transcript: null })).toEqual({
+      session: null,
+      transcript: null,
+    });
+    expect(await readArchivedSession(null)).toBeNull();
+    expect(await readArchivedSession(undefined)).toBeNull();
+    expect(await readArchivedSession({ active_turn_id: "turn-1" })).toEqual({
+      active_turn_id: "turn-1",
+    });
   });
 });
