@@ -1,9 +1,9 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { and, desc, eq, sql as query } from "drizzle-orm";
+import { and, desc, eq, isNotNull, sql as query } from "drizzle-orm";
 import { z } from "zod";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
-import { project, runtimeAttempt, substrateProvision } from "#db/schema";
+import { project, runtimeAttempt } from "#db/schema";
 import { runtimeConnectorTokens, runtimeProjectEntryToken } from "#domain/runtime";
 import type { SystemContract } from "#domain/system-contract";
 import {
@@ -294,24 +294,24 @@ export async function previousCrashedOomResources(
   ownerID: string,
   kind: "workspace" | "staging" | "publication" | "verification",
 ): Promise<ComputeSize | null> {
+  const ownerWhere =
+    kind === "workspace"
+      ? eq(runtimeAttempt.workspaceId, ownerID)
+      : kind === "verification"
+        ? and(
+            eq(runtimeAttempt.verificationId, ownerID),
+            eq(runtimeAttempt.isolatedKind, "verification"),
+          )
+        : and(eq(runtimeAttempt.isolatedOwnerId, ownerID), eq(runtimeAttempt.isolatedKind, kind));
   const [row] = await drizzleTransaction(sql)
     .select({
       failure: runtimeAttempt.failure,
       observation: runtimeAttempt.observation,
-      resources: query<ComputeSize | null>`${substrateProvision.intent}->'configuration'->'resources'`,
+      resources: query<ComputeSize | null>`${runtimeAttempt.provisionIntent}->'configuration'->'resources'`,
     })
-    .from(substrateProvision)
-    .innerJoin(
-      runtimeAttempt,
-      kind === "workspace"
-        ? and(
-            eq(runtimeAttempt.workspaceId, substrateProvision.ownerId),
-            eq(runtimeAttempt.generation, substrateProvision.generation),
-          )
-        : eq(runtimeAttempt.id, substrateProvision.runtimeAttemptId),
-    )
-    .where(and(eq(substrateProvision.ownerId, ownerID), eq(substrateProvision.kind, kind)))
-    .orderBy(desc(substrateProvision.generation))
+    .from(runtimeAttempt)
+    .where(and(ownerWhere, isNotNull(runtimeAttempt.provisionIntent)))
+    .orderBy(desc(runtimeAttempt.generation))
     .limit(1);
   if (!row?.resources?.memoryMiB || !row.resources.cpuMilli) return null;
   const isOomOrCrash =

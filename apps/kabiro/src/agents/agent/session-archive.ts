@@ -4,14 +4,7 @@ import type { SessionTransferData } from "@opencode/client";
 import { and, asc, desc, eq, inArray, isNotNull, lte, ne, type SQL, sql } from "drizzle-orm";
 import { z } from "zod";
 import type { createDatabase } from "#db/client";
-import {
-  agentTurn,
-  change,
-  runtimeAttempt,
-  substrateProvision,
-  ticket,
-  ticketConversation,
-} from "#db/schema";
+import { agentTurn, change, runtimeAttempt, ticket, ticketConversation } from "#db/schema";
 import {
   createPrivateObjects,
   objectDigest,
@@ -245,7 +238,7 @@ export function createSessionArchives(
         requirementApprovalID: change.requirementApprovalId,
         branchName: change.branchName,
         requirementRevisionID: ticket.approvedRequirementRevisionId,
-        provisionIntent: substrateProvision.intent,
+        provisionIntent: runtimeAttempt.provisionIntent,
         dbNow: sql<string>`now()::text`,
       })
       .from(agentTurn)
@@ -259,14 +252,6 @@ export function createSessionArchives(
         and(
           eq(ticket.id, change.ticketId),
           eq(ticket.requirementApprovalId, change.requirementApprovalId),
-        ),
-      )
-      .leftJoin(
-        substrateProvision,
-        and(
-          eq(substrateProvision.ownerId, runtimeAttempt.workspaceId),
-          eq(substrateProvision.kind, "workspace"),
-          eq(substrateProvision.generation, runtimeAttempt.generation),
         ),
       )
       .where(

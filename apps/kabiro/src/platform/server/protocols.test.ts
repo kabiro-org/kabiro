@@ -676,11 +676,13 @@ describe("internal and health protocols", () => {
       expect(queries[0]?.parameters).toEqual([attemptID, "create-intended", "starting", 1]);
       expect(transactions).toBe(1);
       expect(grants).toHaveLength(1);
-      expect(grants[0]?.text).toContain("kabiro.substrate_provision");
+      expect(grants[0]?.text).toContain("provision_intent");
       expect(grants[0]?.text).toContain(
         provisionKind === "staging" || provisionKind === "publication"
           ? "isolated_kind IN ('staging','publication')"
-          : `provision.kind='${provisionKind}'`,
+          : provisionKind === "verification"
+            ? "isolated_kind='verification'"
+            : "w.kind IN ('personal','ticket')",
       );
       expect(grants[0]?.parameters).toContain(attemptID);
       found = false;

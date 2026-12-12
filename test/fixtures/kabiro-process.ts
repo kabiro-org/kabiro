@@ -2,7 +2,6 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { z } from "zod";
 import { createDatabase } from "#db/client";
-import { runtimeIdentity } from "#domain/runtime";
 import { runEnvironmentCommand } from "#runtime-kubernetes/command";
 import { kubernetesCommand, kubernetesConnectionEnvironment } from "#runtime-kubernetes/config";
 import {
@@ -445,8 +444,8 @@ async function readResetResources(database: ReturnType<typeof createDatabase>) {
     const uncertain = await sql`SELECT 1 FROM kabiro.runtime_attempt
       WHERE atespace IS NOT NULL AND (meta->>'createAttemptedAt') IS NOT NULL
         AND actor_uid IS NULL AND NOT COALESCE((meta->>'createRejected')::boolean, false)
-      UNION ALL SELECT 1 FROM kabiro.substrate_provision p,
-        LATERAL (VALUES (p.resources->'atespace'), (p.resources->'policy'), (p.resources->'template')) AS r(entry)
+      UNION ALL SELECT 1 FROM kabiro.runtime_attempt p,
+        LATERAL (VALUES (p.provision_resources->'atespace'), (p.provision_resources->'policy'), (p.provision_resources->'template')) AS r(entry)
       WHERE r.entry->>'attemptedAt' IS NOT NULL
         AND NULLIF(r.entry->'value','null'::jsonb) IS NULL
         AND NOT COALESCE((r.entry->>'rejected')::boolean, false)
@@ -465,25 +464,14 @@ async function readResetResources(database: ReturnType<typeof createDatabase>) {
       SELECT atespace AS name,meta#>'{bindingIntent,connection}' AS connection FROM kabiro.runtime_attempt
       WHERE atespace IS NOT NULL
       UNION
-      SELECT 'fa-'||replace(runtime_attempt_id::text,'-',''),intent#>'{configuration,connection}'
-        FROM kabiro.substrate_provision WHERE runtime_attempt_id IS NOT NULL`;
-    const workspaces = await sql<
-      { workspaceID: string; generation: number; connection: unknown }[]
-    >`SELECT owner_id::text AS "workspaceID",generation::float8 AS generation,
-      intent#>'{configuration,connection}' AS connection FROM kabiro.substrate_provision
-      WHERE kind='workspace'`;
+      SELECT COALESCE(atespace,'fa-'||replace(id::text,'-','')) AS name,provision_intent#>'{configuration,connection}' AS connection
+        FROM kabiro.runtime_attempt WHERE provision_intent IS NOT NULL`;
     const pools = await sql<{ namespace: string; name: string }[]>`
       SELECT payload#>>'{payload,intent,pool,metadata,namespace}' AS namespace,
         payload#>>'{payload,intent,pool,metadata,name}' AS name FROM kabiro.installation_setting
       WHERE key LIKE 'runtime_worker_capacity:%'`;
     return resetResources.parse({
-      nativeScopes: [
-        ...scopes,
-        ...workspaces.map((workspace) => ({
-          name: `fa-${runtimeIdentity(workspace.workspaceID, workspace.generation).attemptID.replaceAll("-", "")}`,
-          connection: workspace.connection,
-        })),
-      ],
+      nativeScopes: scopes,
       capacityPools: pools,
     });
   });

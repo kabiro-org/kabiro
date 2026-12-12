@@ -1,4 +1,4 @@
-import { and, eq, sql as expression, inArray, isNull } from "drizzle-orm";
+import { and, eq, sql as expression, inArray, isNull, ne } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { change, developmentWorkspace, project, runtimeAttempt, ticket } from "#db/schema";
@@ -178,6 +178,7 @@ async function readNativeSourceRow(workspaceID: string, sql: SourceSQL) {
       runtimeAttempt,
       and(
         eq(runtimeAttempt.workspaceId, developmentWorkspace.id),
+        ne(runtimeAttempt.state, "provisioning"),
         latestWorkspaceAttemptWhere(runtimeAttempt, developmentWorkspace.id),
       ),
     )

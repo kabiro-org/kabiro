@@ -301,6 +301,24 @@ export function patchAttemptMetaIn(
   );
 }
 
+function resolveEnvironmentIntent(ctx: SubstrateExecContext) {
+  if (!ctx.config.environment) return undefined;
+  const environment =
+    "isolatedID" in ctx.config ? ctx.config.environment.environment : "development";
+  if (
+    ctx.isolated?.isolatedKind === "publication" &&
+    (environment !== "development" ||
+      ctx.config.environment.version !== 0 ||
+      ctx.config.environment.secretKey !== null)
+  )
+    throw new Error("Publication cannot inherit Project environments");
+  return {
+    environment,
+    version: ctx.config.environment.version,
+    secretKey: ctx.config.environment.secretKey,
+  };
+}
+
 export async function insertAttemptIntentIn(
   ctx: SubstrateExecContext,
   tx: DatabaseTransaction,
@@ -311,6 +329,7 @@ export async function insertAttemptIntentIn(
     workspaceId?: string;
     changeId?: string | null;
     verificationId?: string;
+    isolatedOwnerId?: string;
     isolatedKind?: "verification" | "staging" | "publication";
     sourceOnlyStart?: boolean;
   },
@@ -318,47 +337,66 @@ export async function insertAttemptIntentIn(
   await admitComputeIn(tx, ctx.config.projectID, substrateResourceReservation(ctx.config));
   const db = drizzleTransaction(tx);
   if (fields.changeId) await assertUntrashedChangeTicketIn(db, fields.changeId);
-  let environmentIntent:
-    | { environment: "development" | "main-preview"; version: number; secretKey: string | null }
-    | undefined;
-  if (ctx.config.environment) {
-    const environment =
-      "isolatedID" in ctx.config ? ctx.config.environment.environment : "development";
-    if (
-      ctx.isolated?.isolatedKind === "publication" &&
-      (environment !== "development" ||
-        ctx.config.environment.version !== 0 ||
-        ctx.config.environment.secretKey !== null)
+  const environmentIntent = resolveEnvironmentIntent(ctx);
+  const declaredApps = ctx.config.declaredApps ?? [];
+  const meta = {
+    parentConnectorTokenHash: hashConnectorToken(ctx.tokens.parent),
+    createIntendedAt: new Date().toISOString(),
+    actorName: ctx.actorName,
+    bindingIntent: ctx.retainedIntent as Record<string, unknown>,
+    ...(environmentIntent ? { environmentIntent } : {}),
+    ...(fields.sourceOnlyStart ? { sourceOnlyStart: true } : {}),
+  };
+  const [promoted] = await db
+    .update(runtimeAttempt)
+    .set({
+      state: "create-intended",
+      atespace: ctx.atespace,
+      declaredApps,
+      revision: fields.revision,
+      createdBy: fields.userID,
+      meta,
+      updatedAt: expression`now()`,
+    })
+    .where(
+      and(
+        eq(runtimeAttempt.id, ctx.attemptID),
+        eq(runtimeAttempt.projectId, fields.projectId),
+        eq(runtimeAttempt.generation, ctx.config.generation),
+        eq(runtimeAttempt.state, "provisioning"),
+        fields.workspaceId
+          ? eq(runtimeAttempt.workspaceId, fields.workspaceId)
+          : isNull(runtimeAttempt.workspaceId),
+        fields.verificationId
+          ? eq(runtimeAttempt.verificationId, fields.verificationId)
+          : isNull(runtimeAttempt.verificationId),
+        fields.isolatedOwnerId
+          ? eq(runtimeAttempt.isolatedOwnerId, fields.isolatedOwnerId)
+          : isNull(runtimeAttempt.isolatedOwnerId),
+        fields.isolatedKind
+          ? eq(runtimeAttempt.isolatedKind, fields.isolatedKind)
+          : isNull(runtimeAttempt.isolatedKind),
+      ),
     )
-      throw new Error("Publication cannot inherit Project environments");
-    environmentIntent = {
-      environment,
-      version: ctx.config.environment.version,
-      secretKey: ctx.config.environment.secretKey,
-    };
+    .returning({ id: runtimeAttempt.id });
+  if (!promoted) {
+    await db.insert(runtimeAttempt).values({
+      id: ctx.attemptID,
+      projectId: fields.projectId,
+      ...(fields.workspaceId ? { workspaceId: fields.workspaceId } : {}),
+      ...(fields.changeId !== undefined ? { changeId: fields.changeId } : {}),
+      ...(fields.verificationId ? { verificationId: fields.verificationId } : {}),
+      ...(fields.isolatedOwnerId ? { isolatedOwnerId: fields.isolatedOwnerId } : {}),
+      ...(fields.isolatedKind ? { isolatedKind: fields.isolatedKind } : {}),
+      declaredApps,
+      generation: ctx.config.generation,
+      revision: fields.revision,
+      state: "create-intended",
+      createdBy: fields.userID,
+      atespace: ctx.atespace,
+      meta,
+    });
   }
-  await db.insert(runtimeAttempt).values({
-    id: ctx.attemptID,
-    projectId: fields.projectId,
-    ...(fields.workspaceId ? { workspaceId: fields.workspaceId } : {}),
-    ...(fields.changeId !== undefined ? { changeId: fields.changeId } : {}),
-    ...(fields.verificationId ? { verificationId: fields.verificationId } : {}),
-    ...(fields.isolatedKind ? { isolatedKind: fields.isolatedKind } : {}),
-    ...(ctx.config.declaredApps ? { declaredApps: ctx.config.declaredApps } : {}),
-    generation: ctx.config.generation,
-    revision: fields.revision,
-    state: "create-intended",
-    createdBy: fields.userID,
-    atespace: ctx.atespace,
-    meta: {
-      parentConnectorTokenHash: hashConnectorToken(ctx.tokens.parent),
-      createIntendedAt: new Date().toISOString(),
-      actorName: ctx.actorName,
-      bindingIntent: ctx.retainedIntent as Record<string, unknown>,
-      ...(environmentIntent ? { environmentIntent } : {}),
-      ...(fields.sourceOnlyStart ? { sourceOnlyStart: true } : {}),
-    },
-  });
   await notifyRuntimeAttemptById(tx, ctx.attemptID);
 }
 

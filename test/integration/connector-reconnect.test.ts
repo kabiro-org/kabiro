@@ -283,11 +283,9 @@ test.each(["Build", "Staging"] as const)(
         SELECT attempt.id,attempt.generation,attempt.revision,attempt.workspace_id,
           attempt.atespace,attempt.meta->>'actorName' AS actor,attempt.actor_uid,attempt.meta->'bindingIntent' AS intent,
           attempt.meta->>'parentConnectorTokenHash' AS parent_hash,
-          COALESCE(workspace.resources,isolated.resources)#>>'{atespace,value,metadata,uid}' AS atespace_uid,
-          COALESCE(workspace.resources,isolated.resources)#>>'{template,value,metadata,uid}' AS template_uid
+          attempt.provision_resources#>>'{atespace,value,metadata,uid}' AS atespace_uid,
+          attempt.provision_resources#>>'{template,value,metadata,uid}' AS template_uid
         FROM kabiro.runtime_attempt attempt
-        LEFT JOIN kabiro.substrate_provision workspace ON workspace.owner_id=attempt.workspace_id AND workspace.kind='workspace' AND workspace.generation=attempt.generation
-        LEFT JOIN kabiro.substrate_provision isolated ON isolated.runtime_attempt_id=attempt.id AND isolated.kind IN ('staging','publication')
         WHERE attempt.project_id=${owned.projectID} AND attempt.atespace IS NOT NULL ORDER BY attempt.id`),
       ];
       const before = await identity();

@@ -234,7 +234,7 @@ test("native Verification provisions isolated Actor, handles capacity retry, pre
     expect(bootstrap.assignment.revision).toBe(revision);
     expect(bootstrap.assignment.processes[0].env.KABIRO_RUNNER_HANDLE).toBe("owned-exact-job");
     const [persisted] =
-      await sql`SELECT intent FROM kabiro.substrate_provision WHERE owner_id=${verificationID} AND kind='verification'`;
+      await sql`SELECT provision_intent AS intent FROM kabiro.runtime_attempt WHERE verification_id=${verificationID} AND isolated_kind='verification'`;
     expect(JSON.stringify(persisted)).not.toContain("owned-private-runner-token");
 
     // Ready revokes bootstrap source grant; upgrading installation workloadImage does not brick running Actor.
@@ -291,7 +291,7 @@ test("native Verification provisions isolated Actor, handles capacity retry, pre
       provisioningAttemptID,
     );
     const [distinctProvision] =
-      await sql`SELECT intent FROM kabiro.substrate_provision WHERE runtime_attempt_id=${provisioningAttemptID}`;
+      await sql`SELECT provision_intent AS intent FROM kabiro.runtime_attempt WHERE id=${provisioningAttemptID}`;
     expect(distinctProvision?.["intent"].projectTemplate).toEqual(distinctTemplate);
     expect((await runtime.stop(provisioningAttemptID))?.state).toBe("stopped");
   } finally {

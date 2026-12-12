@@ -62,6 +62,7 @@ export const knowledgeRevisionKinds = ["generated", "human", "proposed"] as cons
 export type KnowledgeRevisionKind = (typeof knowledgeRevisionKinds)[number];
 
 export const runtimeAttemptStates = [
+  "provisioning",
   "create-intended",
   "starting",
   "ready",

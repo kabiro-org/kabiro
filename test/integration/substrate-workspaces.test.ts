@@ -367,7 +367,7 @@ test(
         });
         expect(
           (
-            await sql`SELECT intent#>>'{configuration,workloadImage}' AS image FROM kabiro.substrate_provision WHERE owner_id=${f.workspaceID} AND kind='workspace'`
+            await sql`SELECT provision_intent#>>'{configuration,workloadImage}' AS image FROM kabiro.runtime_attempt WHERE workspace_id=${f.workspaceID} AND provision_intent IS NOT NULL`
           )[0]?.["image"],
         ).toBe(originalImage);
 
@@ -548,7 +548,7 @@ test.each([
         );
         const [provision] = await f.database.client<
           { intent: { systemContract: unknown } }[]
-        >`SELECT intent FROM kabiro.substrate_provision WHERE owner_id=${f.workspaceID} AND kind='workspace'`;
+        >`SELECT provision_intent AS intent FROM kabiro.runtime_attempt WHERE workspace_id=${f.workspaceID} AND provision_intent IS NOT NULL`;
         if (expectedFailure) expect(provision).toBeUndefined();
         else
           expect(provision?.intent.systemContract).toEqual(
@@ -617,8 +617,7 @@ test.each(["fresh", "confirmed", "reused", "running", "wake-race", "stop-race"] 
       const sid = `ses_owned_${uid().replaceAll("-", "")}`;
       const actorUID = uid();
       await sql.begin(async (tx) => {
-        await tx`INSERT INTO kabiro.substrate_provision(owner_id,kind,intent) VALUES(${f.workspaceID},'workspace','{}')`;
-        await tx`INSERT INTO kabiro.runtime_attempt(id,project_id,workspace_id,change_id,generation,revision,state,created_by,atespace,actor_uid,meta) VALUES(${f.attemptID},${f.projectID},${f.workspaceID},${f.changeID},1,${"a".repeat(40)},'create-intended',${f.userID},${f.atespace},${actorUID},jsonb_build_object('parentConnectorTokenHash',${"b".repeat(64)}::text,'createIntendedAt',now()::text,'actorName',${`runtime-${f.attemptID.replaceAll("-", "")}`}::text,'bindingIntent','{}'::jsonb,'createAttemptedAt',now()::text))`;
+        await tx`INSERT INTO kabiro.runtime_attempt(id,project_id,workspace_id,change_id,generation,revision,state,created_by,atespace,actor_uid,meta,provision_intent) VALUES(${f.attemptID},${f.projectID},${f.workspaceID},${f.changeID},1,${"a".repeat(40)},'create-intended',${f.userID},${f.atespace},${actorUID},jsonb_build_object('parentConnectorTokenHash',${"b".repeat(64)}::text,'createIntendedAt',now()::text,'actorName',${`runtime-${f.attemptID.replaceAll("-", "")}`}::text,'bindingIntent','{}'::jsonb,'createAttemptedAt',now()::text),'{}'::jsonb)`;
         await tx`UPDATE kabiro.runtime_attempt SET state='paused' WHERE id=${f.attemptID}`;
         await tx`UPDATE kabiro.change SET runtime_attempt_id=${f.attemptID},session_runtime_attempt_id=${f.attemptID},opencode_session_id=${sid},session_state='starting',session_created_by=${f.userID},session_updated_at=now(),session_active_turn_id=${turn.id},meta=meta || jsonb_build_object('sessionCreatedAt',now()::text,'sessionNativeSessionConfirmedAt',CASE WHEN ${condition === "confirmed"} THEN now()::text ELSE NULL::text END) WHERE id=${f.changeID}`;
         await tx`UPDATE kabiro.agent_turn SET coding_session_id=${sid},coding_prompt_id=${`msg_${turn.id.replaceAll("-", "")}`},coding_runtime_attempt_id=${f.attemptID},meta=meta || jsonb_build_object('codingPromptText','Bootstrap','codingBootstrap',${condition !== "reused"}::boolean,'codingSessionTitle','Bootstrap','codingIntentCreatedAt',now()::text) WHERE id=${turn.id}`;
@@ -685,8 +684,7 @@ test("Build push and Delivery integration enforce admitted TLS egress destinatio
         if (!(await turns.claimPending(turn.id))?.ownerToken) throw new Error("Lease missing");
         await sql.begin(async (tx) => {
           await tx`UPDATE kabiro.project SET repository_url=${repository} WHERE id=${f.projectID}`;
-          await tx`INSERT INTO kabiro.substrate_provision(owner_id,kind,intent) VALUES(${f.workspaceID},'workspace','{}')`;
-          await tx`INSERT INTO kabiro.runtime_attempt(id,project_id,workspace_id,change_id,generation,revision,state,created_by,atespace,actor_uid,meta) VALUES(${f.attemptID},${f.projectID},${f.workspaceID},${f.changeID},1,${"a".repeat(40)},'create-intended',${f.userID},${f.atespace},${uid()},jsonb_build_object('parentConnectorTokenHash',${"b".repeat(64)}::text,'createIntendedAt',now()::text,'actorName',${`runtime-${f.attemptID.replaceAll("-", "")}`}::text,'bindingIntent',${JSON.stringify({ connectorURL: "wss://kabiro.example/internal/runtime-connect", egressHosts: ["git.example"] })}::jsonb,'createAttemptedAt',now()::text))`;
+          await tx`INSERT INTO kabiro.runtime_attempt(id,project_id,workspace_id,change_id,generation,revision,state,created_by,atespace,actor_uid,meta,provision_intent) VALUES(${f.attemptID},${f.projectID},${f.workspaceID},${f.changeID},1,${"a".repeat(40)},'create-intended',${f.userID},${f.atespace},${uid()},jsonb_build_object('parentConnectorTokenHash',${"b".repeat(64)}::text,'createIntendedAt',now()::text,'actorName',${`runtime-${f.attemptID.replaceAll("-", "")}`}::text,'bindingIntent',${JSON.stringify({ connectorURL: "wss://kabiro.example/internal/runtime-connect", egressHosts: ["git.example"] })}::jsonb,'createAttemptedAt',now()::text),'{}'::jsonb)`;
           await tx`UPDATE kabiro.runtime_attempt SET state='ready' WHERE id=${f.attemptID}`;
           await tx`UPDATE kabiro.change SET runtime_attempt_id=${f.attemptID},session_runtime_attempt_id=${f.attemptID},opencode_session_id=${sid},session_state='waiting',session_created_by=${f.userID},session_updated_at=now(),session_active_turn_id=${turn.id},meta=meta || jsonb_build_object('sessionCreatedAt',now()::text,'sessionNativeSessionConfirmedAt',now()::text) WHERE id=${f.changeID}`;
           await tx`UPDATE kabiro.agent_turn SET state='dispatching' WHERE id=${turn.id}`;

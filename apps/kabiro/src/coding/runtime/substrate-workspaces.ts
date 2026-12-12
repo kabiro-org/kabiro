@@ -18,7 +18,6 @@ import {
   modelSettings,
   project as projectModel,
   runtimeAttempt,
-  substrateProvision,
   ticket as ticketModel,
 } from "#db/schema";
 import type { ModelProvider } from "#domain/models";
@@ -279,14 +278,14 @@ export async function classifyWorkspaceProvisionPhase(options: {
   const db = drizzleTransaction(sql);
   const [latest] = await db
     .select({
-      generation: substrateProvision.generation,
-      intent: query<WorkspaceIntent>`${substrateProvision.intent}`,
+      generation: runtimeAttempt.generation,
+      intent: query<WorkspaceIntent>`${runtimeAttempt.provisionIntent}`,
     })
-    .from(substrateProvision)
+    .from(runtimeAttempt)
     .where(
-      and(eq(substrateProvision.ownerId, workspaceID), eq(substrateProvision.kind, "workspace")),
+      and(eq(runtimeAttempt.workspaceId, workspaceID), isNotNull(runtimeAttempt.provisionIntent)),
     )
-    .orderBy(desc(substrateProvision.generation))
+    .orderBy(desc(runtimeAttempt.generation))
     .limit(1);
   const resolvedDesired = await resolveProjectSubstrateConfig(sql, desiredConfiguration);
   const originalConfiguration = latest
@@ -579,9 +578,21 @@ async function prepareWorkspaceProvisionPlan(options: {
         "Workspace execution revision changed before native provisioning",
       );
     if (!prior)
-      await transaction
-        .insert(substrateProvision)
-        .values({ ownerId: workspaceID, kind: "workspace", generation, intent });
+      await transaction.insert(runtimeAttempt).values({
+        id: attemptID,
+        projectId: config.projectID,
+        workspaceId: workspaceID,
+        changeId: workspace?.changeID ?? changeID ?? null,
+        generation,
+        revision,
+        state: "provisioning",
+        declaredApps: systemContract
+          ? systemContract.apps.map((app) => declaredAppName(app.id, systemContract.primaryApp))
+          : [],
+        createdBy: userID,
+        provisionIntent: intent,
+        provisionResources: {},
+      });
     if (recordStart && !startRecorded) await recordStart(tx, workspaceID);
   });
   return { template, intent, repository: project.repository, revision };
@@ -609,11 +620,7 @@ export function createSubstrateWorkspaces(
     loadSavedProvision<WorkspaceIntent>(
       sql,
       config,
-      and(
-        eq(substrateProvision.ownerId, workspaceID),
-        eq(substrateProvision.kind, "workspace"),
-        eq(substrateProvision.generation, generation),
-      ),
+      and(eq(runtimeAttempt.workspaceId, workspaceID), eq(runtimeAttempt.generation, generation)),
       "Native provisioning configuration differs from immutable intent",
     );
 
@@ -753,9 +760,9 @@ export function createSubstrateWorkspaces(
         template: plan.template,
         templateSHA256: plan.intent.templateSHA256,
         identity: and(
-          eq(substrateProvision.ownerId, workspaceID),
-          eq(substrateProvision.kind, "workspace"),
-          eq(substrateProvision.generation, phase.generation),
+          eq(runtimeAttempt.id, phase.attemptID),
+          eq(runtimeAttempt.workspaceId, workspaceID),
+          eq(runtimeAttempt.generation, phase.generation),
         ),
         editor,
         owner,
@@ -786,22 +793,19 @@ export function createSubstrateWorkspaces(
     ) {
       const [attempt] = await drizzleTransaction(sql)
         .select({
-          workspaceID: substrateProvision.ownerId,
+          workspaceID: runtimeAttempt.workspaceId,
           generation: runtimeAttempt.generation,
         })
         .from(runtimeAttempt)
-        .innerJoin(
-          substrateProvision,
-          and(
-            eq(substrateProvision.ownerId, runtimeAttempt.workspaceId),
-            eq(substrateProvision.kind, "workspace"),
-            eq(substrateProvision.generation, runtimeAttempt.generation),
-          ),
-        )
         .where(
-          and(eq(runtimeAttempt.id, attemptID), eq(runtimeAttempt.projectId, config.projectID)),
+          and(
+            eq(runtimeAttempt.id, attemptID),
+            eq(runtimeAttempt.projectId, config.projectID),
+            isNotNull(runtimeAttempt.workspaceId),
+            isNotNull(runtimeAttempt.provisionIntent),
+          ),
         );
-      return attempt
+      return attempt?.workspaceID
         ? execution(attempt.workspaceID, await saved(attempt.workspaceID, attempt.generation, sql))
         : undefined;
     },
@@ -809,20 +813,15 @@ export function createSubstrateWorkspaces(
       const attempts = await database.db
         .select({ id: runtimeAttempt.id })
         .from(runtimeAttempt)
-        .innerJoin(
-          substrateProvision,
-          and(
-            eq(substrateProvision.ownerId, runtimeAttempt.workspaceId),
-            eq(substrateProvision.kind, "workspace"),
-            eq(substrateProvision.generation, runtimeAttempt.generation),
-          ),
-        )
         .where(
           and(
             eq(runtimeAttempt.projectId, config.projectID),
+            isNotNull(runtimeAttempt.workspaceId),
+            isNotNull(runtimeAttempt.provisionIntent),
+            isNotNull(runtimeAttempt.atespace),
             isNull(runtimeAttempt.deletedAt),
             or(
-              notInArray(runtimeAttempt.state, ["stopped", "failed"]),
+              notInArray(runtimeAttempt.state, ["provisioning", "stopped", "failed"]),
               and(
                 eq(runtimeAttempt.state, "failed"),
                 isNull(runtimeAttempt.readyAt),

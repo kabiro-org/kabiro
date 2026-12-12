@@ -95,9 +95,11 @@ test.each([
 
       const tokens = runtimeConnectorTokens("owned-native-secret", f.attemptID, 1);
       await db.begin(async (sql) => {
-        await sql`INSERT INTO kabiro.runtime_attempt(id,project_id,workspace_id,change_id,generation,revision,state,created_by,atespace,actor_uid,observation,meta)
-          VALUES(${f.attemptID},${f.projectID},${f.workspaceID},${f.changeID},1,${"a".repeat(40)},'create-intended',${f.userID},${f.atespace},${actor.metadata.uid},${JSON.stringify(observation)}::jsonb,
-            jsonb_build_object('parentConnectorTokenHash',${hashConnectorToken(tokens.parent)}::text,'createIntendedAt',now()::text,'actorName',${actor.metadata.name}::text,'bindingIntent',${JSON.stringify({ ...f.config, actorSelector: f.config.workerSelector })}::jsonb,'createAttemptedAt',${actor.metadata.createTime}::text,'checkpoint',${paused ? JSON.stringify(snapshot) : null}::jsonb))`;
+        await sql`UPDATE kabiro.runtime_attempt
+          SET state='create-intended',atespace=${f.atespace},actor_uid=${actor.metadata.uid},
+            observation=${JSON.stringify(observation)}::jsonb,
+            meta=jsonb_build_object('parentConnectorTokenHash',${hashConnectorToken(tokens.parent)}::text,'createIntendedAt',now()::text,'actorName',${actor.metadata.name}::text,'bindingIntent',${JSON.stringify({ ...f.config, actorSelector: f.config.workerSelector })}::jsonb,'createAttemptedAt',${actor.metadata.createTime}::text,'checkpoint',${paused ? JSON.stringify(snapshot) : null}::jsonb)
+          WHERE id=${f.attemptID}`;
         await sql`UPDATE kabiro.runtime_attempt SET state=${paused ? "paused" : "ready"},ready_at=now() WHERE id=${f.attemptID}`;
         await sql`UPDATE kabiro.change SET runtime_attempt_id=${f.attemptID},session_runtime_attempt_id=${f.attemptID},opencode_session_id=${`ses_owned_${f.changeID.replaceAll("-", "")}`},session_state='committed',session_created_by=${f.userID},session_updated_at=now(),meta=meta || jsonb_build_object('sessionNativeSessionConfirmedAt', now()::text, 'sessionCreatedAt', now()::text) WHERE id=${f.changeID}`;
       });
@@ -127,7 +129,7 @@ test.each([
       }
 
       const [provision] = await db<{ configuration: SubstrateWorkspaceConfiguration }[]>`
-        SELECT intent->'configuration' AS configuration FROM kabiro.substrate_provision WHERE owner_id=${f.workspaceID} AND kind='workspace'`;
+        SELECT provision_intent->'configuration' AS configuration FROM kabiro.runtime_attempt WHERE workspace_id=${f.workspaceID} AND provision_intent IS NOT NULL`;
       if (!provision) throw Error("Provisioning intent missing");
       const owner = createSubstrateWorkspaces(
         f.database,

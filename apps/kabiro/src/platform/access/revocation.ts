@@ -210,7 +210,7 @@ async function stopRevokedUserWork(
         and(
           eq(developmentWorkspace.kind, "personal"),
           eq(developmentWorkspace.ownerUserId, userID),
-          notInArray(runtimeAttempt.state, ["stopped", "failed"]),
+          notInArray(runtimeAttempt.state, ["provisioning", "stopped", "failed"]),
         ),
       ),
     db

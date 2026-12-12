@@ -82,14 +82,15 @@ async function entryFixture(
     const tokens = runtimeConnectorTokens(secret, attemptID, generation);
     // Controlled persisted ownership only: no controller or native Create runs.
     await f.database.client.begin(async (sql) => {
-      if (options.provision !== false) {
-        const projectTemplate =
-          "projectTemplate" in options ? options.projectTemplate : nativeProjectTemplate;
-        await sql`INSERT INTO kabiro.substrate_provision(owner_id,kind,generation,intent)
-          VALUES(${f.workspaceID},'workspace',1,${JSON.stringify({ projectTemplate })}::jsonb)`;
-      }
+      const provisionIntent =
+        options.provision !== false && generation === 1
+          ? JSON.stringify({
+              projectTemplate:
+                "projectTemplate" in options ? options.projectTemplate : nativeProjectTemplate,
+            })
+          : null;
       await sql`INSERT INTO kabiro.runtime_attempt(id,project_id,workspace_id,change_id,generation,
-        revision,state,created_by,atespace,actor_uid,meta)
+        revision,state,created_by,atespace,actor_uid,meta,provision_intent)
         VALUES(${attemptID},${f.projectID},${f.workspaceID},${f.kind === "ticket" ? f.changeID : null},
           ${generation},${"a".repeat(40)},'create-intended',${f.userID},
           ${`fa-${attemptID.replaceAll("-", "")}`},${actorUID},
@@ -99,7 +100,7 @@ async function entryFixture(
             'actorName',${`runtime-${attemptID.replaceAll("-", "")}`}::text,
             'bindingIntent','{}'::jsonb,
             'createAttemptedAt',now()::text
-          ))`;
+          ),${provisionIntent}::jsonb)`;
       await freezeRuntimeEnvironment(sql, attemptID);
       await sql`UPDATE kabiro.runtime_attempt SET state='starting' WHERE id=${attemptID}`;
       if (f.kind === "ticket") {
@@ -243,12 +244,6 @@ async function isolatedEntryFixture(
         jobHandle: kind === "publication" || kind === "verification" ? "owned-entry-job" : null,
         version: "1.0.0",
       };
-      await sql`INSERT INTO kabiro.substrate_provision(owner_id,kind,project_id,runtime_attempt_id,generation,intent,resources)
-        VALUES(${ownerID},${kind},${kind === "verification" ? null : f.projectID},${attemptID},1,${JSON.stringify(intent)}::text::jsonb,
-          jsonb_build_object(
-            'atespace',jsonb_build_object('attemptedAt',to_jsonb(now()),'value',${JSON.stringify(atespace)}::text::jsonb),
-            'policy',jsonb_build_object('attemptedAt',to_jsonb(now()),'value','{}'::jsonb),
-            'template',jsonb_build_object('attemptedAt',to_jsonb(now()),'value',${JSON.stringify(template)}::text::jsonb)))`;
       const binding = {
         projectID: f.projectID,
         generation: 1,
@@ -262,9 +257,9 @@ async function isolatedEntryFixture(
         templateSHA256: intent.templateSHA256,
         environment,
       };
-      await sql`INSERT INTO kabiro.runtime_attempt(id,project_id,isolated_kind,verification_id,generation,
-        revision,state,created_by,atespace,actor_uid,meta)
-        VALUES(${attemptID},${f.projectID},${kind},${kind === "verification" ? ownerID : null},1,
+      await sql`INSERT INTO kabiro.runtime_attempt(id,project_id,isolated_kind,isolated_owner_id,verification_id,generation,
+        revision,state,created_by,atespace,actor_uid,meta,provision_intent,provision_resources)
+        VALUES(${attemptID},${f.projectID},${kind},${kind === "verification" ? null : ownerID},${kind === "verification" ? ownerID : null},1,
           ${"a".repeat(40)},'create-intended',${f.userID},
           ${`fa-${attemptID.replaceAll("-", "")}`},${actorUID},
           jsonb_build_object(
@@ -273,7 +268,12 @@ async function isolatedEntryFixture(
             'actorName',${`runtime-${attemptID.replaceAll("-", "")}`}::text,
             'bindingIntent',${JSON.stringify(binding)}::jsonb,
             'createAttemptedAt',now()::text
-          ))`;
+          ),
+          ${JSON.stringify(intent)}::text::jsonb,
+          jsonb_build_object(
+            'atespace',jsonb_build_object('attemptedAt',to_jsonb(now()),'value',${JSON.stringify(atespace)}::text::jsonb),
+            'policy',jsonb_build_object('attemptedAt',to_jsonb(now()),'value','{}'::jsonb),
+            'template',jsonb_build_object('attemptedAt',to_jsonb(now()),'value',${JSON.stringify(template)}::text::jsonb)))`;
       await freezeRuntimeEnvironment(sql, attemptID);
       if (kind === "verification")
         await sql`UPDATE kabiro.verification SET runtime_attempt_id=${attemptID} WHERE id=${ownerID}`;

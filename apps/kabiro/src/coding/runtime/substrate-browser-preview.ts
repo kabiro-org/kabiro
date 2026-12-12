@@ -3,7 +3,7 @@ import { and, eq, isNotNull, isNull, sql as query } from "drizzle-orm";
 import { z } from "zod";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { notifyRuntimeAttemptById } from "#db/invalidation";
-import { runtimeAttempt, substrateProvision } from "#db/schema";
+import { runtimeAttempt } from "#db/schema";
 import { buildBrowserResultInput } from "#domain/agent-execution";
 import { systemContract } from "#domain/system-contract";
 import { type ComputeSize, computeTierResources, nextOomStepUp } from "#domain/usage";
@@ -291,13 +291,13 @@ export async function loadWorkspaceContractApps(
   generation: number,
 ): Promise<BrowserAppSpec[] | undefined> {
   const [prov] = await db
-    .select({ intent: substrateProvision.intent })
-    .from(substrateProvision)
+    .select({ intent: runtimeAttempt.provisionIntent })
+    .from(runtimeAttempt)
     .where(
       and(
-        eq(substrateProvision.ownerId, workspaceId),
-        eq(substrateProvision.kind, "workspace"),
-        eq(substrateProvision.generation, generation),
+        eq(runtimeAttempt.workspaceId, workspaceId),
+        eq(runtimeAttempt.generation, generation),
+        isNotNull(runtimeAttempt.provisionIntent),
       ),
     );
   return prov
@@ -356,23 +356,10 @@ async function loadPreviewApps(
 ): Promise<BrowserAppSpec[] | undefined> {
   if (parent.workspaceId)
     return loadWorkspaceContractApps(database.db, parent.workspaceId, parent.generation);
-  const iso = z
-    .object({
-      isolatedKind: z.enum(["staging", "verification", "publication", "workspace"]),
-      isolatedID: z.uuid(),
-    })
-    .safeParse(parent.intent);
-  if (!iso.success) return undefined;
   const [prov] = await database.db
-    .select({ intent: substrateProvision.intent })
-    .from(substrateProvision)
-    .where(
-      and(
-        eq(substrateProvision.ownerId, iso.data.isolatedID),
-        eq(substrateProvision.kind, iso.data.isolatedKind),
-        eq(substrateProvision.generation, parent.generation),
-      ),
-    );
+    .select({ intent: runtimeAttempt.provisionIntent })
+    .from(runtimeAttempt)
+    .where(and(eq(runtimeAttempt.id, parent.id), isNotNull(runtimeAttempt.provisionIntent)));
   const channels = (
     prov?.intent as {
       declaration?: {

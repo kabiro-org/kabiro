@@ -151,7 +151,7 @@ async function mcpFirstStartFixture(
     const call: SubstrateCall = async (method, input) => {
       probe.calls.push(method);
       expect(
-        await sql`SELECT owner_id FROM kabiro.substrate_provision WHERE owner_id=${f.workspaceID} AND kind='workspace'`,
+        await sql`SELECT workspace_id FROM kabiro.runtime_attempt WHERE workspace_id=${f.workspaceID} AND provision_intent IS NOT NULL`,
       ).toHaveLength(1);
       const request = input as Record<string, Record<string, unknown>>;
       const kind = method.replace(/^(Get|Create)/, "");
@@ -347,8 +347,7 @@ test.each(["project", "workspace", "unopened project"])(
           message: expect.stringContaining("immutable OCI image digest"),
         });
         expect(f.probe.calls).toEqual([]);
-        for (const table of ["runtime_attempt", "substrate_provision"])
-          expect(await f.sql.unsafe(`SELECT * FROM kabiro.${table}`)).toHaveLength(0);
+        expect(await f.sql`SELECT * FROM kabiro.runtime_attempt`).toHaveLength(0);
       },
       "personal",
       JSON.stringify(invalid),
@@ -487,7 +486,7 @@ test(
         "forbidden",
       );
       expect(f.probe.calls).toHaveLength(0);
-      for (const table of ["development_workspace", "substrate_provision"])
+      for (const table of ["development_workspace", "runtime_attempt"])
         expect(await f.sql.unsafe(`SELECT * FROM kabiro.${table}`)).toHaveLength(0);
     }),
   60_000,
@@ -519,7 +518,7 @@ test(
         { id: f.workspaceID },
       ]);
       expect([
-        ...(await f.sql`SELECT owner_id AS workspace_id FROM kabiro.substrate_provision WHERE kind='workspace'`),
+        ...(await f.sql`SELECT workspace_id FROM kabiro.runtime_attempt WHERE workspace_id IS NOT NULL AND provision_intent IS NOT NULL`),
       ]).toEqual([{ workspace_id: f.workspaceID }]);
       await f.sql`UPDATE kabiro.project_membership SET role='product-contributor'
       WHERE project_id=${f.projectID} AND user_id=${f.userID}`;
@@ -549,7 +548,9 @@ test(
       const before = f.probe.calls.length;
       await callOk(f.client, "workspace", { action: "open", projectID: f.projectID });
       expect(f.probe.calls).toHaveLength(before);
-      expect(await f.sql`SELECT id FROM kabiro.runtime_attempt`).toHaveLength(0);
+      expect(
+        await f.sql`SELECT id FROM kabiro.runtime_attempt WHERE state <> 'provisioning'`,
+      ).toHaveLength(0);
       expect(
         (
           await callOk(f.client, "workspace", {

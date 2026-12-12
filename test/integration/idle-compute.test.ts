@@ -251,18 +251,9 @@ test.each([
         const atespaceUID = crypto.randomUUID();
         const templateUID = crypto.randomUUID();
         await database.client.begin(async (sql) => {
-          await sql`INSERT INTO kabiro.substrate_provision(owner_id,kind,runtime_attempt_id,generation,intent,resources)
-            VALUES(${verificationID},'verification',${attemptID},1,jsonb_build_object(
-              'configuration',jsonb_build_object('projectID',${owned.projectID}::text,'database',current_database()),
-              'revision',${"a".repeat(40)}::text,'runnerUUID',${runnerUUID}::text,'jobHandle',${jobHandle}::text,
-              'templateSHA256',${"d".repeat(64)}::text),
-              jsonb_build_object(
-                'atespace',jsonb_build_object('attemptedAt',to_jsonb(now()),'value',${JSON.stringify({ metadata: { uid: atespaceUID } })}::text::jsonb),
-                'policy',jsonb_build_object('attemptedAt',to_jsonb(now()),'value','{}'::jsonb),
-                'template',jsonb_build_object('attemptedAt',to_jsonb(now()),'value',${JSON.stringify({ metadata: { uid: templateUID, version: "1" } })}::text::jsonb)))`;
           await sql`INSERT INTO kabiro.runtime_attempt(
             id,project_id,generation,revision,state,
-            created_by,isolated_kind,verification_id,atespace,meta)
+            created_by,isolated_kind,verification_id,atespace,meta,provision_intent,provision_resources)
             VALUES(${attemptID},${owned.projectID},1,${"a".repeat(40)},'create-intended',
               ${owned.userID},'verification',${verificationID},${`fa-${attemptID.replaceAll("-", "")}`},
               jsonb_build_object(
@@ -278,7 +269,15 @@ test.each([
                   templateVersion: "1",
                   templateSHA256: "d".repeat(64),
                 })}::jsonb
-              ))`;
+              ),
+              jsonb_build_object(
+                'configuration',jsonb_build_object('projectID',${owned.projectID}::text,'database',current_database()),
+                'revision',${"a".repeat(40)}::text,'runnerUUID',${runnerUUID}::text,'jobHandle',${jobHandle}::text,
+                'templateSHA256',${"d".repeat(64)}::text),
+              jsonb_build_object(
+                'atespace',jsonb_build_object('attemptedAt',to_jsonb(now()),'value',${JSON.stringify({ metadata: { uid: atespaceUID } })}::text::jsonb),
+                'policy',jsonb_build_object('attemptedAt',to_jsonb(now()),'value','{}'::jsonb),
+                'template',jsonb_build_object('attemptedAt',to_jsonb(now()),'value',${JSON.stringify({ metadata: { uid: templateUID, version: "1" } })}::text::jsonb)))`;
           await sql`UPDATE kabiro.verification SET runtime_attempt_id=${attemptID} WHERE id=${verificationID}`;
           await sql`UPDATE kabiro.runtime_attempt SET state='starting',
             meta=meta || jsonb_build_object('computeWaitReason',${kind === "capacity-wait" ? "compute-capacity" : "accounting-incomplete"}::text)

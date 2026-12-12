@@ -1,4 +1,4 @@
-import { and, desc, eq, isNull, sql } from "drizzle-orm";
+import { and, desc, eq, isNull, ne, sql } from "drizzle-orm";
 import { z } from "zod";
 import { type createDatabase, drizzleTransaction } from "#db/client";
 import { change, developmentWorkspace, runtimeAttempt, ticket } from "#db/schema";
@@ -52,6 +52,7 @@ export function createWorkspaceLifecycle(
         .where(
           and(
             eq(runtimeAttempt.workspaceId, input.workspaceID),
+            ne(runtimeAttempt.state, "provisioning"),
             access.changeID
               ? eq(
                   runtimeAttempt.id,
@@ -146,6 +147,7 @@ export function createDeveloperIDERuntime(
         and(
           eq(runtimeAttempt.workspaceId, workspaceID),
           eq(runtimeAttempt.projectId, source.projectID),
+          ne(runtimeAttempt.state, "provisioning"),
           source.changeID === null
             ? isNull(runtimeAttempt.changeId)
             : and(

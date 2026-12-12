@@ -191,7 +191,7 @@ test("direct review admission also waits for exact Verification cleanup and runn
       },
     ]);
     const [provision] = await sql`
-      SELECT intent FROM kabiro.substrate_provision WHERE kind='verification' AND runtime_attempt_id=${attemptID}`;
+      SELECT provision_intent AS intent FROM kabiro.runtime_attempt WHERE isolated_kind='verification' AND id=${attemptID}`;
     expect(provision?.["intent"]).toMatchObject({
       repository: "https://owned-build.kabiro.invalid/owned/review.git",
       revision: f.commit,

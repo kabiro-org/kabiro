@@ -259,8 +259,10 @@ export async function substrateFixture(
         },
       };
       // Real provisioning retains metadata only, never credential-bearing bootstrap env.
-      await database.client`INSERT INTO kabiro.substrate_provision(owner_id,kind,intent,resources)
-        VALUES(${workspaceID},'workspace',${JSON.stringify(intent)}::text::jsonb,
+      await database.client`INSERT INTO kabiro.runtime_attempt(
+        id,project_id,workspace_id,change_id,generation,revision,state,created_by,provision_intent,provision_resources)
+        VALUES(${attemptID},${projectID},${workspaceID},${kind === "ticket" ? changeID : null},1,${sourceRevision},'provisioning',${userID},
+          ${JSON.stringify(intent)}::text::jsonb,
           ${JSON.stringify({
             atespace: { attemptedAt: space.metadata.createTime, value: space },
             policy: { attemptedAt: policy.metadata.createTime, value: policy },

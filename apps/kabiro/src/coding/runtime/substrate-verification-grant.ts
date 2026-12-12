@@ -62,24 +62,22 @@ export async function substrateVerificationGrantIn(
     userID,
     attemptID,
   );
-  const [intent] = await sql`SELECT provision.owner_id FROM kabiro.substrate_provision provision
-    LEFT JOIN kabiro.runtime_attempt attempt ON attempt.id=${attemptID}
-    WHERE provision.kind='verification' AND provision.owner_id=${verificationID}
-      AND provision.runtime_attempt_id=${attemptID}
-      AND provision.intent#>>'{configuration,projectID}'=${projectID}
-      AND provision.intent->>'revision'=${scope.revision}
-      AND provision.intent->>'jobHandle'=${scope.jobHandle}
-      AND jsonb_typeof(provision.resources->'atespace'->'value')='object'
-      AND jsonb_typeof(provision.resources->'policy'->'value')='object'
-      AND jsonb_typeof(provision.resources->'template'->'value')='object'
-      AND NOT COALESCE((provision.resources#>>'{atespace,rejected}')::boolean,false)
-      AND NOT COALESCE((provision.resources#>>'{policy,rejected}')::boolean,false)
-      AND NOT COALESCE((provision.resources#>>'{template,rejected}')::boolean,false)
-      AND (attempt.id IS NULL OR (attempt.project_id=${projectID}
-        AND attempt.verification_id=${verificationID} AND attempt.workspace_id IS NULL
-        AND attempt.isolated_kind='verification' AND attempt.revision=${scope.revision}
-        AND attempt.created_by=${userID}
-        AND attempt.state IN ('create-intended','starting','ready','paused','resuming')))`;
+  const [intent] = await sql`SELECT attempt.verification_id FROM kabiro.runtime_attempt attempt
+    WHERE attempt.id=${attemptID} AND attempt.project_id=${projectID}
+      AND attempt.isolated_kind='verification' AND attempt.verification_id=${verificationID}
+      AND attempt.workspace_id IS NULL
+      AND attempt.provision_intent IS NOT NULL
+      AND attempt.provision_intent#>>'{configuration,projectID}'=${projectID}
+      AND attempt.provision_intent->>'revision'=${scope.revision}
+      AND attempt.provision_intent->>'jobHandle'=${scope.jobHandle}
+      AND jsonb_typeof(attempt.provision_resources->'atespace'->'value')='object'
+      AND jsonb_typeof(attempt.provision_resources->'policy'->'value')='object'
+      AND jsonb_typeof(attempt.provision_resources->'template'->'value')='object'
+      AND NOT COALESCE((attempt.provision_resources#>>'{atespace,rejected}')::boolean,false)
+      AND NOT COALESCE((attempt.provision_resources#>>'{policy,rejected}')::boolean,false)
+      AND NOT COALESCE((attempt.provision_resources#>>'{template,rejected}')::boolean,false)
+      AND attempt.revision=${scope.revision} AND attempt.created_by=${userID}
+      AND attempt.state IN ('provisioning','create-intended','starting','ready','paused','resuming')`;
   if (!intent)
     throw new CommandError("forbidden", "Confirmed native Verification provisioning is required");
   return { projectID, changeID: null, revision: scope.revision };
@@ -98,11 +96,10 @@ export async function substrateVerificationSourceIn(sql: DatabaseTransaction, at
     { projectID: string; verificationID: string; userID: string; repository: string }[]
   >`SELECT a.project_id AS "projectID",a.verification_id AS "verificationID",a.created_by AS "userID",project.repository_url AS repository
     FROM kabiro.runtime_attempt a JOIN kabiro.project project ON project.id=a.project_id
-    JOIN kabiro.substrate_provision provision ON provision.runtime_attempt_id=a.id
-      AND provision.kind='verification' AND provision.owner_id=a.verification_id AND provision.generation=a.generation
     WHERE a.id=${attemptID} AND a.isolated_kind='verification' AND a.workspace_id IS NULL
       AND a.state IN ('create-intended','starting') AND a.ready_at IS NULL
-      AND provision.intent->>'repository'=project.repository_url AND provision.intent->>'revision'=a.revision
+      AND a.provision_intent IS NOT NULL
+      AND a.provision_intent->>'repository'=project.repository_url AND a.provision_intent->>'revision'=a.revision
       AND a.actor_uid IS NOT NULL AND (a.meta->>'createAttemptedAt') IS NOT NULL
       AND NOT COALESCE((a.meta->>'createRejected')::boolean, false)
       AND a.deleted_at IS NULL`;

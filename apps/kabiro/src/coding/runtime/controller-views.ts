@@ -6,6 +6,7 @@ import {
   exists,
   inArray,
   isNotNull,
+  ne,
   notInArray,
   or,
   sql as query,
@@ -20,7 +21,6 @@ import {
   project,
   projectMembership,
   runtimeAttempt,
-  substrateProvision,
   verification as verificationModel,
 } from "#db/schema";
 import { nativeLifecycleWindowMS } from "#domain/runtime";
@@ -405,6 +405,7 @@ export async function listRuntimeAttempts(
     .leftJoin(project, eq(project.id, runtimeAttempt.projectId))
     .where(
       and(
+        ne(runtimeAttempt.state, "provisioning"),
         projectID === undefined ? undefined : eq(runtimeAttempt.projectId, projectID),
         or(
           query`${developmentWorkspace.kind} IS DISTINCT FROM 'personal'`,
@@ -441,7 +442,7 @@ export async function listRuntimeAttempts(
                 database.db
                   .selectDistinctOn([historyOwner], { id: history.id })
                   .from(history)
-                  .where(eq(history.projectId, projectID))
+                  .where(and(eq(history.projectId, projectID), ne(history.state, "provisioning")))
                   .orderBy(historyOwner, desc(history.generation), desc(history.createdAt)),
               ),
             ),
@@ -563,17 +564,9 @@ export async function runProcessAction(
     .select({
       ready: query<boolean>`${runtimeAttempt.state} = 'ready'`,
       development: isNotNull(runtimeAttempt.workspaceId),
-      contract: query<unknown>`${substrateProvision.intent}->'systemContract'`,
+      contract: query<unknown>`${runtimeAttempt.provisionIntent}->'systemContract'`,
     })
     .from(runtimeAttempt)
-    .leftJoin(
-      substrateProvision,
-      and(
-        eq(substrateProvision.ownerId, runtimeAttempt.workspaceId),
-        eq(substrateProvision.kind, "workspace"),
-        eq(substrateProvision.generation, runtimeAttempt.generation),
-      ),
-    )
     .where(eq(runtimeAttempt.id, attemptID));
   if (!attempt?.ready || !attempt.development)
     throw new Error("Development Workspace is not ready");

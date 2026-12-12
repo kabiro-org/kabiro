@@ -7,6 +7,7 @@ import {
   inArray,
   isNotNull,
   isNull,
+  ne,
   notInArray,
   or,
 } from "drizzle-orm";
@@ -21,7 +22,6 @@ import {
   project,
   projectRelease,
   runtimeAttempt,
-  substrateProvision,
   verification,
 } from "#db/schema";
 import { personalWorkspaceIdentity } from "#domain/digests";
@@ -109,9 +109,12 @@ async function assertWorkspaceSuccessorEligible(ctx: SubstrateExecContext, sql: 
     })
     .from(runtimeAttempt)
     .where(
-      or(
-        ctx.workspaceID ? eq(runtimeAttempt.workspaceId, ctx.workspaceID) : undefined,
-        eq(runtimeAttempt.id, ctx.attemptID),
+      and(
+        ne(runtimeAttempt.state, "provisioning"),
+        or(
+          ctx.workspaceID ? eq(runtimeAttempt.workspaceId, ctx.workspaceID) : undefined,
+          eq(runtimeAttempt.id, ctx.attemptID),
+        ),
       ),
     )
     .orderBy(desc(runtimeAttempt.generation))
@@ -127,11 +130,12 @@ async function assertWorkspaceSuccessorEligible(ctx: SubstrateExecContext, sql: 
           .select({ workspaceID: developmentWorkspace.id })
           .from(developmentWorkspace)
           .innerJoin(
-            substrateProvision,
+            runtimeAttempt,
             and(
-              eq(substrateProvision.ownerId, developmentWorkspace.id),
-              eq(substrateProvision.kind, "workspace"),
-              eq(substrateProvision.generation, ctx.config.generation),
+              eq(runtimeAttempt.id, ctx.attemptID),
+              eq(runtimeAttempt.workspaceId, developmentWorkspace.id),
+              eq(runtimeAttempt.generation, ctx.config.generation),
+              isNotNull(runtimeAttempt.provisionIntent),
             ),
           )
           .where(eq(developmentWorkspace.id, ctx.workspaceID))
@@ -186,6 +190,7 @@ async function createStartIntentIn(
     const grant = await substrateIsolatedGrantIn(tx, projectId, isolated, ctx.attemptID, userID);
     await insertAttemptIntentIn(ctx, tx, {
       projectId,
+      isolatedOwnerId: isolated.isolatedID,
       isolatedKind: isolated.isolatedKind,
       revision: grant.revision,
       userID,
@@ -288,13 +293,14 @@ async function createStartIntentIn(
   );
   const revision = await substrateWorkspaceRevisionIn(tx, ctx.workspaceID);
   const [provision] = await db
-    .select({ revision: expression<string>`${substrateProvision.intent}->>'revision'` })
-    .from(substrateProvision)
+    .select({ revision: expression<string>`${runtimeAttempt.provisionIntent}->>'revision'` })
+    .from(runtimeAttempt)
     .where(
       and(
-        eq(substrateProvision.ownerId, ctx.workspaceID),
-        eq(substrateProvision.kind, "workspace"),
-        eq(substrateProvision.generation, ctx.config.generation),
+        eq(runtimeAttempt.id, ctx.attemptID),
+        eq(runtimeAttempt.workspaceId, ctx.workspaceID),
+        eq(runtimeAttempt.generation, ctx.config.generation),
+        isNotNull(runtimeAttempt.provisionIntent),
       ),
     );
   if (provision && provision.revision !== revision)

@@ -12,13 +12,7 @@ import {
 } from "drizzle-orm";
 import { type AnyPgColumn, alias } from "drizzle-orm/pg-core";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
-import {
-  agentTurn,
-  change,
-  developmentWorkspace,
-  runtimeAttempt,
-  substrateProvision,
-} from "#db/schema";
+import { agentTurn, change, developmentWorkspace, runtimeAttempt } from "#db/schema";
 import { personalWorkspaceIdentity, ticketWorkspaceIdentity } from "#domain/digests";
 import { runtimeIdentity } from "#domain/runtime";
 import { createAgentTurnStore } from "../../agents/agent/api";
@@ -212,9 +206,8 @@ export async function substrateRetainedSourceIn(
     FROM kabiro.runtime_attempt a
     JOIN kabiro.development_workspace w ON w.id=a.workspace_id AND w.project_id=a.project_id
       AND w.change_id IS NOT DISTINCT FROM a.change_id AND w.kind IN ('personal','ticket')
-    JOIN kabiro.substrate_provision provision ON provision.owner_id=w.id
-      AND provision.kind='workspace' AND provision.generation=a.generation
     WHERE w.id=${workspaceID} AND a.id=${attemptID}
+      AND a.provision_intent IS NOT NULL
       AND ${liveNativeActorWhere(attemptAlias)}
       AND a.meta#>>'{checkpoint,actorUID}'=a.actor_uid::text
       AND a.meta#>>'{checkpoint,durableSnapshot,state}'='SNAPSHOT_STORAGE_STATE_COMPLETED'
@@ -352,10 +345,10 @@ export async function substrateWorkspaceSourceIn(
       ON w.id=a.workspace_id AND w.kind IN ('personal','ticket')
         AND w.project_id=a.project_id AND w.change_id IS NOT DISTINCT FROM a.change_id
     JOIN kabiro.project project ON project.id=a.project_id
-    JOIN kabiro.substrate_provision provision ON provision.owner_id=w.id AND provision.kind='workspace' AND provision.generation=a.generation
     WHERE a.id=${attemptID} AND a.state='starting' AND a.ready_at IS NULL
-      AND provision.intent->>'repositoryURL'=project.repository_url
-      AND provision.intent->>'revision'=a.revision AND provision.intent->>'branch'=w.source_branch
+      AND a.provision_intent IS NOT NULL
+      AND a.provision_intent->>'repositoryURL'=project.repository_url
+      AND a.provision_intent->>'revision'=a.revision AND a.provision_intent->>'branch'=w.source_branch
       AND ${liveNativeActorWhere(attemptAlias)}
       AND ${latestWorkspaceAttemptWhere(attemptAlias, expression`w.id`)}`);
   if (!scope) throw new CommandError("forbidden", "Current native Workspace Source grant required");
@@ -370,46 +363,6 @@ export async function substrateWorkspaceSourceIn(
 
 type ProjectEntry = { projectTemplate: unknown; actorUID: string; workspaceID: string | null };
 
-async function loadLatestNonWorkspaceProvision(
-  db: ReturnType<typeof drizzleTransaction>,
-  attemptID: string,
-  kind: "verification" | "staging" | "publication",
-  generation: number,
-  filter: { ownerId?: string; projectId?: string },
-) {
-  const provisionRow = alias(substrateProvision, "provision");
-  const newerProvision = alias(substrateProvision, "newer");
-  const [row] = await db
-    .select({
-      projectTemplate: expression<unknown>`${provisionRow.intent}->'projectTemplate'`,
-      ownerId: provisionRow.ownerId,
-      promotionID: expression<string | null>`${provisionRow.intent}->>'promotionID'`,
-    })
-    .from(provisionRow)
-    .where(
-      and(
-        eq(provisionRow.kind, kind),
-        eq(provisionRow.runtimeAttemptId, attemptID),
-        eq(provisionRow.generation, generation),
-        ...(filter.ownerId ? [eq(provisionRow.ownerId, filter.ownerId)] : []),
-        ...(filter.projectId ? [eq(provisionRow.projectId, filter.projectId)] : []),
-        notExists(
-          db
-            .select({ id: newerProvision.runtimeAttemptId })
-            .from(newerProvision)
-            .where(
-              and(
-                eq(newerProvision.ownerId, provisionRow.ownerId),
-                eq(newerProvision.kind, provisionRow.kind),
-                gt(newerProvision.generation, provisionRow.generation),
-              ),
-            ),
-        ),
-      ),
-    );
-  return row;
-}
-
 export async function nativeProjectEntryIn(
   sql: DatabaseTransaction,
   attemptID: string,
@@ -418,6 +371,7 @@ export async function nativeProjectEntryIn(
     new CommandError("forbidden", "Current native Project entry grant is unavailable");
   const db = drizzleTransaction(sql);
   const attempt = alias(runtimeAttempt, "attempt");
+  const newer = alias(runtimeAttempt, "newer");
   const [binding] = await db
     .select({
       projectID: attempt.projectId,
@@ -425,7 +379,10 @@ export async function nativeProjectEntryIn(
       actorUID: expression<string>`${attempt.actorUid}`,
       workspaceID: attempt.workspaceId,
       isolatedKind: attempt.isolatedKind,
+      isolatedOwnerID: attempt.isolatedOwnerId,
       verificationID: attempt.verificationId,
+      projectTemplate: expression<unknown>`${attempt.provisionIntent}->'projectTemplate'`,
+      promotionID: expression<string | null>`${attempt.provisionIntent}->>'promotionID'`,
     })
     .from(attempt)
     .where(
@@ -433,40 +390,30 @@ export async function nativeProjectEntryIn(
         eq(attempt.id, attemptID),
         inArray(attempt.state, ["starting", "ready"]),
         liveNativeActorWhere(attempt),
+        isNotNull(attempt.provisionIntent),
         latestWorkspaceAttemptWhere(attempt),
       ),
     );
   if (!binding) throw denied();
-  const result = (projectTemplate: unknown): ProjectEntry => ({
-    projectTemplate,
+  const result = (): ProjectEntry => ({
+    projectTemplate: binding.projectTemplate,
     actorUID: binding.actorUID,
     workspaceID: binding.workspaceID,
   });
-  if (binding.workspaceID) {
-    const [provision] = await db
-      .select({
-        projectTemplate: expression<unknown>`${substrateProvision.intent}->'projectTemplate'`,
-      })
-      .from(substrateProvision)
+  if (binding.workspaceID) return result();
+  if (binding.isolatedKind === "verification" && binding.verificationID) {
+    const [hasNewer] = await db
+      .select({ id: newer.id })
+      .from(newer)
       .where(
         and(
-          eq(substrateProvision.ownerId, binding.workspaceID),
-          eq(substrateProvision.kind, "workspace"),
-          eq(substrateProvision.generation, binding.generation),
+          eq(newer.verificationId, binding.verificationID),
+          eq(newer.isolatedKind, "verification"),
+          gt(newer.generation, binding.generation),
         ),
-      );
-    if (!provision) throw denied();
-    return result(provision.projectTemplate);
-  }
-  if (binding.isolatedKind === "verification" && binding.verificationID) {
-    const provision = await loadLatestNonWorkspaceProvision(
-      db,
-      attemptID,
-      "verification",
-      binding.generation,
-      { ownerId: binding.verificationID },
-    );
-    if (!provision) throw denied();
+      )
+      .limit(1);
+    if (hasNewer) throw denied();
     const principal = await substrateVerificationPrincipalIn(sql, attemptID);
     await substrateVerificationGrantIn(
       sql,
@@ -475,30 +422,37 @@ export async function nativeProjectEntryIn(
       attemptID,
       principal,
     );
-    return result(provision.projectTemplate);
+    return result();
   }
-  if (binding.isolatedKind === "staging" || binding.isolatedKind === "publication") {
-    const provision = await loadLatestNonWorkspaceProvision(
-      db,
-      attemptID,
-      binding.isolatedKind,
-      binding.generation,
-      { projectId: binding.projectID },
-    );
-    if (!provision) throw denied();
+  if (
+    (binding.isolatedKind === "staging" || binding.isolatedKind === "publication") &&
+    binding.isolatedOwnerID
+  ) {
+    const [hasNewer] = await db
+      .select({ id: newer.id })
+      .from(newer)
+      .where(
+        and(
+          eq(newer.isolatedOwnerId, binding.isolatedOwnerID),
+          eq(newer.isolatedKind, binding.isolatedKind),
+          gt(newer.generation, binding.generation),
+        ),
+      )
+      .limit(1);
+    if (hasNewer) throw denied();
     const principal = await substrateIsolatedPrincipalIn(sql, attemptID);
     await substrateIsolatedGrantIn(
       sql,
       binding.projectID,
       {
         isolatedKind: binding.isolatedKind,
-        isolatedID: provision.ownerId,
-        promotionID: provision.promotionID,
+        isolatedID: binding.isolatedOwnerID,
+        promotionID: binding.promotionID,
       },
       attemptID,
       principal,
     );
-    return result(provision.projectTemplate);
+    return result();
   }
   throw denied();
 }
@@ -553,15 +507,15 @@ export async function retireCrashedBootstrapAttempt<
     const sql = options.database.client;
     const db = drizzleTransaction(sql);
     const [latest] = await db
-      .select({ generation: substrateProvision.generation })
-      .from(substrateProvision)
+      .select({ generation: runtimeAttempt.generation })
+      .from(runtimeAttempt)
       .where(
         and(
-          eq(substrateProvision.ownerId, options.workspaceID),
-          eq(substrateProvision.kind, "workspace"),
+          eq(runtimeAttempt.workspaceId, options.workspaceID),
+          isNotNull(runtimeAttempt.provisionIntent),
         ),
       )
-      .orderBy(desc(substrateProvision.generation))
+      .orderBy(desc(runtimeAttempt.generation))
       .limit(1);
     if (!latest) return false;
     const attemptID = runtimeIdentity(options.workspaceID, latest.generation).attemptID;

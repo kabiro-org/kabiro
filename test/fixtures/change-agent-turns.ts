@@ -568,12 +568,10 @@ export async function fixture(
             WHERE project.id = ${projectID} AND project.created_by = ${userID} AND project.slug = ${`build-turn-${suffix}`}
               AND NOT EXISTS(SELECT 1 FROM kabiro.runtime_attempt attempt
                 WHERE attempt.project_id=project.id
-                  AND ((attempt.meta->>'createAttemptedAt') IS NOT NULL OR attempt.actor_uid IS NOT NULL))
-              AND NOT EXISTS(SELECT 1 FROM kabiro.development_workspace workspace
-                JOIN kabiro.substrate_provision provision ON provision.owner_id=workspace.id AND provision.kind='workspace'
-                WHERE workspace.project_id=project.id AND (provision.resources#>>'{atespace,attemptedAt}' IS NOT NULL
-                  OR provision.resources#>>'{policy,attemptedAt}' IS NOT NULL
-                  OR provision.resources#>>'{template,attemptedAt}' IS NOT NULL)) FOR UPDATE`;
+                  AND ((attempt.meta->>'createAttemptedAt') IS NOT NULL OR attempt.actor_uid IS NOT NULL
+                    OR attempt.provision_resources#>>'{atespace,attemptedAt}' IS NOT NULL
+                    OR attempt.provision_resources#>>'{policy,attemptedAt}' IS NOT NULL
+                    OR attempt.provision_resources#>>'{template,attemptedAt}' IS NOT NULL)) FOR UPDATE`;
           if (!safe[0]) throw new Error("Owned non-created Build fixture cleanup refused");
           await sql`DELETE FROM kabiro.usage_operation WHERE project_id=${projectID} AND user_id=${userID}`;
           await sql`SET LOCAL session_replication_role = replica`;
@@ -584,7 +582,7 @@ export async function fixture(
           await sql`DELETE FROM kabiro.review_media WHERE change_id=${changeID}`;
           await sql`UPDATE kabiro.change SET session_active_turn_id = NULL WHERE id = ${changeID}`;
           await sql`DELETE FROM kabiro.candidate_review WHERE change_id=${changeID}`;
-          await sql`DELETE FROM kabiro.substrate_provision WHERE kind='verification' AND owner_id IN
+          await sql`DELETE FROM kabiro.runtime_attempt WHERE verification_id IN
             (SELECT id FROM kabiro.verification WHERE change_id=${changeID})`;
           await sql`DELETE FROM kabiro.verification WHERE change_id=${changeID}`;
           await sql`DELETE FROM kabiro.attachment_reference WHERE attachment_id IN
@@ -608,7 +606,6 @@ export async function fixture(
           // Recovery may create another immutable attempt in this exact owned
           // Project. The guard above rejects every actually created runtime.
           await sql`DELETE FROM kabiro.runtime_attempt WHERE project_id = ${projectID}`;
-          await sql`DELETE FROM kabiro.substrate_provision WHERE kind='workspace' AND owner_id=${workspaceID}`;
           await sql`DELETE FROM kabiro.development_workspace WHERE id = ${workspaceID} AND project_id = ${projectID}`;
           await sql`DELETE FROM kabiro.change WHERE id = ${changeID} AND project_id = ${projectID}`;
           await sql`UPDATE kabiro.ticket

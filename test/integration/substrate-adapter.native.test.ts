@@ -115,12 +115,12 @@ test("owned native Substrate adapter gRPC/Connector registration/Suspend/Resume/
 
   const recordProvision = (doneKey: string | null, doneValue: unknown, nextKey: string | null) => {
     const donePatch = doneKey
-      ? sql`jsonb_set(resources, ARRAY[${doneKey}], COALESCE(resources->${doneKey},'{}'::jsonb) || jsonb_build_object('value', ${JSON.stringify(doneValue)}::text::jsonb), true)`
-      : sql`resources`;
+      ? sql`jsonb_set(provision_resources, ARRAY[${doneKey}], COALESCE(provision_resources->${doneKey},'{}'::jsonb) || jsonb_build_object('value', ${JSON.stringify(doneValue)}::text::jsonb), true)`
+      : sql`provision_resources`;
     const expr = nextKey
-      ? sql`jsonb_set(${donePatch}, ARRAY[${nextKey}], COALESCE(resources->${nextKey},'{}'::jsonb) || jsonb_build_object('attemptedAt', to_jsonb(now())), true)`
+      ? sql`jsonb_set(${donePatch}, ARRAY[${nextKey}], COALESCE(provision_resources->${nextKey},'{}'::jsonb) || jsonb_build_object('attemptedAt', to_jsonb(now())), true)`
       : donePatch;
-    return sql`UPDATE kabiro.substrate_provision SET resources=${expr} WHERE owner_id=${f.workspaceID} AND kind='workspace'`;
+    return sql`UPDATE kabiro.runtime_attempt SET provision_resources=${expr} WHERE id=${f.attemptID}`;
   };
 
   try {
@@ -144,15 +144,17 @@ test("owned native Substrate adapter gRPC/Connector registration/Suspend/Resume/
       projectTemplateContent,
     });
     const templateSHA256 = substrateTemplateSHA256(template);
-    await sql`INSERT INTO kabiro.substrate_provision(owner_id,kind,intent)
-      VALUES(${f.workspaceID},'workspace',${JSON.stringify({
-        revision: live.sourceRevision,
-        repositoryURL: repository,
-        branch: f.branch,
-        actorTemplatePath: projectTemplate.path,
-        projectTemplate,
-        templateSHA256,
-      })}::jsonb)`;
+    await sql`INSERT INTO kabiro.runtime_attempt(id,project_id,workspace_id,change_id,generation,revision,state,created_by,provision_intent)
+      VALUES(${f.attemptID},${f.projectID},${f.workspaceID},${f.kind === "ticket" ? f.changeID : null},1,${live.sourceRevision},'provisioning',${f.userID},${JSON.stringify(
+        {
+          revision: live.sourceRevision,
+          repositoryURL: repository,
+          branch: f.branch,
+          actorTemplatePath: projectTemplate.path,
+          projectTemplate,
+          templateSHA256,
+        },
+      )}::jsonb)`;
     const runtimeEnvironmentEndpoint = createRuntimeEnvironmentEndpoint(
       f.database,
       {

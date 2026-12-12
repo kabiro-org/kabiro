@@ -135,25 +135,23 @@ export async function substrateIsolatedGrantIn(
 ) {
   const scope = await substrateIsolatedAuthorityIn(sql, projectID, owner, userID, attemptID);
   const [confirmed] = await sql`
-    SELECT provision.runtime_attempt_id FROM kabiro.substrate_provision provision
-    LEFT JOIN kabiro.runtime_attempt attempt ON attempt.id=${attemptID}
-    WHERE provision.runtime_attempt_id=${attemptID} AND provision.project_id=${projectID}
-      AND provision.owner_id=${owner.isolatedID} AND provision.kind=${owner.isolatedKind}
-      AND provision.intent->>'createdBy'=${userID}
-      AND (provision.intent->>'promotionID') IS NOT DISTINCT FROM ${owner.promotionID}
-      AND provision.intent->>'revision'=${scope.revision} AND provision.intent->>'repository'=${scope.repository}
-      AND (provision.intent->>'jobHandle') IS NOT DISTINCT FROM ${scope.jobHandle}
-      AND jsonb_typeof(provision.resources->'atespace'->'value')='object'
-      AND jsonb_typeof(provision.resources->'policy'->'value')='object'
-      AND jsonb_typeof(provision.resources->'template'->'value')='object'
-      AND NOT COALESCE((provision.resources#>>'{atespace,rejected}')::boolean,false)
-      AND NOT COALESCE((provision.resources#>>'{policy,rejected}')::boolean,false)
-      AND NOT COALESCE((provision.resources#>>'{template,rejected}')::boolean,false)
-      AND (attempt.id IS NULL OR (attempt.project_id=${projectID}
-        AND attempt.isolated_kind::text=${owner.isolatedKind} AND attempt.workspace_id IS NULL AND attempt.change_id IS NULL
-        AND attempt.verification_id IS NULL AND attempt.generation=provision.generation
-        AND attempt.revision=${scope.revision} AND attempt.created_by=${userID}
-        AND attempt.state IN ('create-intended','starting','ready','paused','resuming')))`;
+    SELECT attempt.id FROM kabiro.runtime_attempt attempt
+    WHERE attempt.id=${attemptID} AND attempt.project_id=${projectID}
+      AND attempt.isolated_owner_id=${owner.isolatedID} AND attempt.isolated_kind=${owner.isolatedKind}
+      AND attempt.workspace_id IS NULL AND attempt.change_id IS NULL AND attempt.verification_id IS NULL
+      AND attempt.provision_intent IS NOT NULL
+      AND attempt.provision_intent->>'createdBy'=${userID}
+      AND (attempt.provision_intent->>'promotionID') IS NOT DISTINCT FROM ${owner.promotionID}
+      AND attempt.provision_intent->>'revision'=${scope.revision} AND attempt.provision_intent->>'repository'=${scope.repository}
+      AND (attempt.provision_intent->>'jobHandle') IS NOT DISTINCT FROM ${scope.jobHandle}
+      AND jsonb_typeof(attempt.provision_resources->'atespace'->'value')='object'
+      AND jsonb_typeof(attempt.provision_resources->'policy'->'value')='object'
+      AND jsonb_typeof(attempt.provision_resources->'template'->'value')='object'
+      AND NOT COALESCE((attempt.provision_resources#>>'{atespace,rejected}')::boolean,false)
+      AND NOT COALESCE((attempt.provision_resources#>>'{policy,rejected}')::boolean,false)
+      AND NOT COALESCE((attempt.provision_resources#>>'{template,rejected}')::boolean,false)
+      AND attempt.revision=${scope.revision} AND attempt.created_by=${userID}
+      AND attempt.state IN ('provisioning','create-intended','starting','ready','paused','resuming')`;
   if (!confirmed)
     throw new CommandError("forbidden", "Confirmed native isolated provisioning is required");
   return { projectID, changeID: null, revision: scope.revision };
@@ -178,16 +176,15 @@ export async function substrateIsolatedSourceIn(sql: DatabaseTransaction, attemp
       repository: string;
     }[]
   >`
-    SELECT attempt.project_id AS "projectID",provision.owner_id AS "isolatedID",provision.kind AS "isolatedKind",
-      provision.intent->>'promotionID' AS "promotionID",attempt.created_by AS "userID",project.repository_url AS repository
+    SELECT attempt.project_id AS "projectID",attempt.isolated_owner_id AS "isolatedID",attempt.isolated_kind AS "isolatedKind",
+      attempt.provision_intent->>'promotionID' AS "promotionID",attempt.created_by AS "userID",project.repository_url AS repository
     FROM kabiro.runtime_attempt attempt JOIN kabiro.project project ON project.id=attempt.project_id
-    JOIN kabiro.substrate_provision provision ON provision.runtime_attempt_id=attempt.id
-      AND provision.project_id=attempt.project_id AND provision.generation=attempt.generation
-      AND provision.kind=attempt.isolated_kind::text
     WHERE attempt.id=${attemptID} AND attempt.workspace_id IS NULL AND attempt.change_id IS NULL
-      AND attempt.isolated_kind IN ('staging','publication') AND attempt.state IN ('create-intended','starting')
+      AND attempt.isolated_kind IN ('staging','publication') AND attempt.isolated_owner_id IS NOT NULL
+      AND attempt.state IN ('create-intended','starting')
       AND attempt.ready_at IS NULL
-      AND provision.intent->>'repository'=project.repository_url AND provision.intent->>'revision'=attempt.revision
+      AND attempt.provision_intent IS NOT NULL
+      AND attempt.provision_intent->>'repository'=project.repository_url AND attempt.provision_intent->>'revision'=attempt.revision
       AND attempt.actor_uid IS NOT NULL AND (attempt.meta->>'createAttemptedAt') IS NOT NULL
       AND NOT COALESCE((attempt.meta->>'createRejected')::boolean, false)
       AND attempt.deleted_at IS NULL`;

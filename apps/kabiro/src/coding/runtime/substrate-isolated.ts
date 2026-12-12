@@ -1,7 +1,7 @@
 import { and, eq, inArray, isNotNull, isNull, sql as query } from "drizzle-orm";
 import { type createDatabase, drizzleTransaction } from "#db/client";
 import { notifyInvalidation, notifyRuntimeAttemptById } from "#db/invalidation";
-import { project, runtimeAttempt, substrateProvision } from "#db/schema";
+import { project, runtimeAttempt } from "#db/schema";
 import {
   runtimeIdentity,
   runtimePublicationToken,
@@ -271,6 +271,7 @@ async function buildIsolatedPlan(opts: {
     template,
     repository: scope.repository,
     revision: scope.revision,
+    ...(declaration ? { declaredApps: declaration.channels.map((c) => c.name) } : {}),
     intent: {
       configuration: selected,
       createdBy: userID,
@@ -307,9 +308,9 @@ export function createSubstrateIsolated(
       sql,
       config,
       and(
-        eq(substrateProvision.runtimeAttemptId, attemptID),
-        eq(substrateProvision.projectId, config.projectID),
-        inArray(substrateProvision.kind, ["staging", "publication"]),
+        eq(runtimeAttempt.id, attemptID),
+        eq(runtimeAttempt.projectId, config.projectID),
+        inArray(runtimeAttempt.isolatedKind, ["staging", "publication"]),
       ),
       "Native isolated identity differs from its provisioning intent",
       (r) =>
@@ -320,8 +321,8 @@ export function createSubstrateIsolated(
     return {
       ...row,
       kind: row.kind as "staging" | "publication",
-      projectId: row.projectId as string,
-      runtimeAttemptId: row.runtimeAttemptId as string,
+      projectId: row.projectId,
+      runtimeAttemptId: row.runtimeAttemptId,
     };
   }
 
@@ -408,6 +409,7 @@ export function createSubstrateIsolated(
       dbError: "Native isolated database differs from its installation",
       config,
       ownerID: purpose.isolatedID,
+      userID,
       kind: purpose.isolatedKind,
       scopedProjectID: config.projectID,
       editor,
@@ -440,24 +442,23 @@ export function createSubstrateIsolated(
           readContract,
           readConfiguration,
         }),
-      identity: (attemptID) => eq(substrateProvision.runtimeAttemptId, attemptID),
+      identity: (attemptID) => eq(runtimeAttempt.id, attemptID),
       read: (attemptID) => saved(attemptID, sql),
     });
 
   return {
     async forAttempt(attemptID: string) {
       const [row] = await database.db
-        .select({ attemptID: substrateProvision.runtimeAttemptId })
-        .from(substrateProvision)
-        .innerJoin(runtimeAttempt, eq(runtimeAttempt.id, substrateProvision.runtimeAttemptId))
+        .select({ attemptID: runtimeAttempt.id })
+        .from(runtimeAttempt)
         .where(
           and(
-            inArray(substrateProvision.kind, ["staging", "publication"]),
             eq(runtimeAttempt.id, attemptID),
             eq(runtimeAttempt.projectId, config.projectID),
             isNull(runtimeAttempt.workspaceId),
             isNull(runtimeAttempt.changeId),
-            eq(query`${runtimeAttempt.isolatedKind}::text`, substrateProvision.kind),
+            inArray(runtimeAttempt.isolatedKind, ["staging", "publication"]),
+            isNotNull(runtimeAttempt.provisionIntent),
           ),
         );
       return row ? execution(await saved(attemptID)) : undefined;
@@ -497,16 +498,12 @@ export function createSubstrateIsolated(
       const rows = await database.db
         .select({ id: runtimeAttempt.id, state: runtimeAttempt.state })
         .from(runtimeAttempt)
-        .innerJoin(
-          substrateProvision,
-          and(
-            inArray(substrateProvision.kind, ["staging", "publication"]),
-            eq(substrateProvision.runtimeAttemptId, runtimeAttempt.id),
-          ),
-        )
         .where(
           and(
             eq(runtimeAttempt.projectId, config.projectID),
+            inArray(runtimeAttempt.isolatedKind, ["staging", "publication"]),
+            isNotNull(runtimeAttempt.provisionIntent),
+            isNotNull(runtimeAttempt.atespace),
             inArray(runtimeAttempt.state, [
               "create-intended",
               "starting",

@@ -105,48 +105,32 @@ test("Runtime Attempt ownership keeps all thirty-two surviving NULL/value combin
     for (const workspace of [null, crypto.randomUUID()])
       for (const change of [null, crypto.randomUUID()])
         for (const kind of [null, "verification", "staging", "publication"])
-          for (const verification of [null, crypto.randomUUID()]) {
-            const [previous] = await client<{ allowed: boolean }[]>`
-              WITH shape AS (SELECT ${workspace}::uuid AS workspace_id,${change}::uuid AS change_id,
-                ${kind}::text AS isolated_kind,${verification}::uuid AS verification_id)
-              SELECT (
-                (((workspace_id IS NOT NULL AND isolated_kind IS NULL AND verification_id IS NULL)
-                  OR (workspace_id IS NULL AND change_id IS NULL AND isolated_kind='verification'
-                    AND verification_id IS NOT NULL)
-                  OR (workspace_id IS NULL AND change_id IS NULL
-                    AND isolated_kind IN ('staging','publication') AND verification_id IS NULL))
-                  IS NOT FALSE)
-                AND (((workspace_id IS NOT NULL AND isolated_kind IS NULL)
-                  OR (change_id IS NOT NULL AND workspace_id IS NOT NULL AND isolated_kind IS NULL)
-                  OR (change_id IS NULL AND workspace_id IS NULL AND isolated_kind IS NOT NULL))
-                  IS NOT FALSE)
-                AND (((isolated_kind='verification')=(verification_id IS NOT NULL)) IS NOT FALSE)
-              ) AS allowed FROM shape`;
-            const allowed =
-              workspace !== null
-                ? kind === null && verification === null
-                : change === null &&
-                  (kind === "verification"
-                    ? verification !== null
-                    : kind !== null && verification === null);
-            expect(previous?.allowed).toBe(allowed);
-            const insert = async () => {
-              await client`INSERT INTO runtime_attempt_owner_cases
-                (id,project_id,workspace_id,change_id,isolated_kind,verification_id,generation,revision,
-                  state,created_by,meta)
-                VALUES(${crypto.randomUUID()},${crypto.randomUUID()},${workspace},${change},${kind},
-                  ${verification},1,${"a".repeat(40)},'create-intended',${crypto.randomUUID()},
-                  jsonb_build_object('parentConnectorTokenHash',${"b".repeat(64)}::text,'createIntendedAt',now()::text))`;
-            };
-            if (allowed) {
-              await insert();
-              accepted++;
-            } else
-              await expect(insert()).rejects.toMatchObject({
-                code: "23514",
-                constraint_name: "runtime_attempt_native_owner",
-              });
-          }
+          for (const verification of [null, crypto.randomUUID()])
+            for (const isolatedOwner of [null, crypto.randomUUID()]) {
+              const allowed =
+                workspace !== null
+                  ? kind === null && verification === null && isolatedOwner === null
+                  : change === null &&
+                    (kind === "verification"
+                      ? verification !== null && isolatedOwner === null
+                      : kind !== null && verification === null && isolatedOwner !== null);
+              const insert = async () => {
+                await client`INSERT INTO runtime_attempt_owner_cases
+                  (id,project_id,workspace_id,change_id,isolated_kind,isolated_owner_id,verification_id,generation,revision,
+                    state,created_by,meta)
+                  VALUES(${crypto.randomUUID()},${crypto.randomUUID()},${workspace},${change},${kind},
+                    ${isolatedOwner},${verification},1,${"a".repeat(40)},'create-intended',${crypto.randomUUID()},
+                    jsonb_build_object('parentConnectorTokenHash',${"b".repeat(64)}::text,'createIntendedAt',now()::text))`;
+              };
+              if (allowed) {
+                await insert();
+                accepted++;
+              } else
+                await expect(insert()).rejects.toMatchObject({
+                  code: "23514",
+                  constraint_name: "runtime_attempt_native_owner",
+                });
+            }
     expect(accepted).toBe(5);
     expect(await client`SELECT id FROM runtime_attempt_owner_cases`).toHaveLength(5);
   } finally {
@@ -280,37 +264,35 @@ for (const kind of ["staging", "publication", "verification"] as const)
           proposed: object = intent,
           id = attemptID,
         ) => {
-          await connection`INSERT INTO kabiro.substrate_provision
-            (owner_id,kind,project_id,generation,runtime_attempt_id,intent)
-            VALUES(${ownerID},${kind},${kind === "verification" ? null : projectID},1,${id},${connection.json(proposed)})`;
+          await connection`INSERT INTO kabiro.runtime_attempt
+            (id,project_id,generation,revision,state,isolated_kind,isolated_owner_id,verification_id,
+              created_by,provision_intent)
+            VALUES(${id},${projectID},1,${revision},'provisioning',${kind},
+              ${kind === "verification" ? null : ownerID},
+              ${kind === "verification" ? ownerID : null},
+              ${actorID},${connection.json(proposed)})`;
         };
         await provision(tx);
-        const attempt = async (connection: postgres.TransactionSql) => {
-          await connection`INSERT INTO kabiro.runtime_attempt
-            (id,project_id,generation,revision,state,isolated_kind,verification_id,
-              created_by,meta)
-            VALUES(${attemptID},${projectID},1,${revision},'create-intended',${kind},
-              ${kind === "verification" ? ownerID : null},${actorID},
-              jsonb_build_object('parentConnectorTokenHash',${"b".repeat(64)}::text,'createIntendedAt',now()::text))`;
-        };
-        await attempt(tx);
+        const now = new Date().toISOString();
+        await tx`UPDATE kabiro.runtime_attempt
+          SET provision_resources=${tx.json({
+            atespace: { attemptedAt: now, value: space },
+            policy: { attemptedAt: now, value: {} },
+            template: { attemptedAt: now, value: template },
+          })}
+          WHERE id=${attemptID}`;
         const bind = async (connection: postgres.TransactionSql, proposed: object = binding) => {
           await connection`UPDATE kabiro.runtime_attempt
-            SET atespace=${`fa-${attemptID.replaceAll("-", "")}`},
-              meta=meta || jsonb_build_object(
+            SET state='create-intended',
+              atespace=${`fa-${attemptID.replaceAll("-", "")}`},
+              meta=jsonb_build_object(
+                'parentConnectorTokenHash',${"b".repeat(64)}::text,
+                'createIntendedAt',now()::text,
                 'actorName',${`runtime-${attemptID.replaceAll("-", "")}`}::text,
                 'bindingIntent',${connection.json(proposed)}
               )
             WHERE id=${attemptID}`;
         };
-        const now = new Date().toISOString();
-        await tx`UPDATE kabiro.substrate_provision
-          SET resources=${tx.json({
-            atespace: { attemptedAt: now, value: space },
-            policy: { attemptedAt: now, value: {} },
-            template: { attemptedAt: now, value: template },
-          })}
-          WHERE runtime_attempt_id=${attemptID}`;
         await bind(tx);
         await tx`SET CONSTRAINTS ALL IMMEDIATE`;
         const freeze = async (
@@ -648,6 +630,7 @@ test("fresh concurrent initialization and repeated startup preserve the native s
       "library_revision",
       "library_choice",
       "audit_event",
+      "substrate_provision",
     ])
       expect([...(await sql`SELECT to_regclass(${`kabiro.${table}`}) AS relation`)]).toEqual([
         { relation: null },
@@ -707,9 +690,8 @@ test("fresh concurrent initialization and repeated startup preserve the native s
       await tx`UPDATE kabiro.project SET setup_readiness = ${tx.json(readiness)} WHERE id=${projectID}`;
       await tx`INSERT INTO kabiro.development_workspace(id,project_id,kind,owner_user_id,source_branch,source_revision,created_by)
         VALUES(${workspaceID},${projectID},'personal',${actorID},'main',${"a".repeat(40)},${actorID})`;
-      await tx`INSERT INTO kabiro.substrate_provision(owner_id,kind,intent) VALUES(${workspaceID},'workspace','{}')`;
       await tx`INSERT INTO kabiro.runtime_attempt(id,project_id,workspace_id,generation,revision,state,
-        created_by,atespace,actor_uid,meta)
+        created_by,atespace,actor_uid,meta,provision_intent)
         VALUES(${attemptID},${projectID},${workspaceID},1,${"a".repeat(40)},'create-intended',
           ${actorID},${`fa-${attemptID.replaceAll("-", "")}`},${actorUID},
           jsonb_build_object(
@@ -718,7 +700,7 @@ test("fresh concurrent initialization and repeated startup preserve the native s
             'actorName',${`runtime-${attemptID.replaceAll("-", "")}`}::text,
             'bindingIntent','{}'::jsonb,
             'createAttemptedAt',now()::text
-          ))`;
+          ),'{}'::jsonb)`;
       await tx`UPDATE kabiro.runtime_attempt SET state='ready' WHERE id=${attemptID}`;
       await tx`INSERT INTO kabiro.ticket(id,project_id,title,created_by)
         VALUES(${ticketID},${projectID},'Approved saved requirement',${actorID})`;
@@ -732,7 +714,6 @@ test("fresh concurrent initialization and repeated startup preserve the native s
     const records = () => sql`SELECT 'account' AS kind,to_jsonb(a) AS value FROM auth."user" a
       UNION ALL SELECT 'project',to_jsonb(p) FROM kabiro.project p
       UNION ALL SELECT 'workspace',to_jsonb(w) FROM kabiro.development_workspace w
-      UNION ALL SELECT 'provision',to_jsonb(p) FROM kabiro.substrate_provision p
       UNION ALL SELECT 'attempt',to_jsonb(a) FROM kabiro.runtime_attempt a
       UNION ALL SELECT 'requirement',to_jsonb(r) FROM kabiro.requirement_revision r
       UNION ALL SELECT 'ticket',to_jsonb(t) FROM kabiro.ticket t

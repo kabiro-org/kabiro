@@ -7,7 +7,6 @@ import {
   integer,
   jsonb,
   type PgTableExtraConfigValue,
-  primaryKey,
   text,
   timestamp,
   unique,
@@ -85,6 +84,18 @@ export type RuntimeAttemptMeta = {
   computeWaitReason?: string | null;
 };
 
+export type SubstrateProvisionResourceState = {
+  attemptedAt?: string | null;
+  rejected?: boolean;
+  value?: Record<string, unknown> | null;
+};
+
+export type SubstrateProvisionResources = {
+  atespace?: SubstrateProvisionResourceState;
+  policy?: SubstrateProvisionResourceState;
+  template?: SubstrateProvisionResourceState;
+};
+
 export const runtimeAttempt = kabiroSchema.table(
   "runtime_attempt",
   {
@@ -101,6 +112,7 @@ export const runtimeAttempt = kabiroSchema.table(
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
     isolatedKind: text("isolated_kind").$type<IsolatedRuntimeKind>(),
+    isolatedOwnerId: uuid("isolated_owner_id"),
     verificationId: uuid("verification_id"),
     readyAt: timestamp("ready_at", { withTimezone: true }),
     appReadyAt: jsonb("app_ready_at").default({}).notNull(),
@@ -109,6 +121,11 @@ export const runtimeAttempt = kabiroSchema.table(
     deletedAt: timestamp("deleted_at", { withTimezone: true }),
     observation: jsonb("observation").$type<RuntimeActorObservation | null>(),
     meta: jsonb("meta").$type<RuntimeAttemptMeta>().default({}).notNull(),
+    provisionIntent: jsonb("provision_intent"),
+    provisionResources: jsonb("provision_resources")
+      .$type<SubstrateProvisionResources>()
+      .default({})
+      .notNull(),
     previewDesktop: jsonb("preview_desktop").$type<Record<string, unknown> | null>(),
   },
   (table): PgTableExtraConfigValue[] => [
@@ -138,6 +155,12 @@ export const runtimeAttempt = kabiroSchema.table(
     uniqueIndex("runtime_attempt_workspace_generation_uidx")
       .using("btree", table.workspaceId.asc().nullsLast(), table.generation.asc().nullsLast())
       .where(sql`(${table.workspaceId} IS NOT NULL)`),
+    uniqueIndex("runtime_attempt_verification_generation_uidx")
+      .on(table.verificationId, table.generation)
+      .where(sql`${table.verificationId} IS NOT NULL`),
+    uniqueIndex("runtime_attempt_isolated_owner_generation_uidx")
+      .on(table.isolatedOwnerId, table.isolatedKind, table.generation)
+      .where(sql`${table.isolatedOwnerId} IS NOT NULL`),
     uniqueIndex("runtime_attempt_atespace_uidx")
       .on(table.atespace)
       .where(sql`${table.atespace} LIKE 'fa-%'`),
@@ -178,7 +201,7 @@ export const runtimeAttempt = kabiroSchema.table(
     unique("runtime_attempt_actor_uid_key").on(table.actorUid),
     check(
       "runtime_attempt_state_check",
-      sql`${table.state} IN ('create-intended', 'starting', 'ready', 'stop-intended', 'stopping', 'stopped', 'cleanup-failed', 'failed', 'pausing', 'paused', 'resuming')`,
+      sql`${table.state} IN ('provisioning', 'create-intended', 'starting', 'ready', 'stop-intended', 'stopping', 'stopped', 'cleanup-failed', 'failed', 'pausing', 'paused', 'resuming')`,
     ),
     check(
       "runtime_attempt_isolated_kind_check",
@@ -187,10 +210,10 @@ export const runtimeAttempt = kabiroSchema.table(
     check(
       "runtime_attempt_native_owner",
       sql`(
-        (${table.workspaceId} IS NOT NULL AND ${table.isolatedKind} IS NULL AND ${table.verificationId} IS NULL)
+        (${table.workspaceId} IS NOT NULL AND ${table.isolatedKind} IS NULL AND ${table.verificationId} IS NULL AND ${table.isolatedOwnerId} IS NULL)
         OR (${table.workspaceId} IS NULL AND ${table.changeId} IS NULL AND (
-          (${table.isolatedKind} = 'verification'::text AND ${table.verificationId} IS NOT NULL)
-          OR (${table.isolatedKind} = ANY (ARRAY['staging'::text, 'publication'::text]) AND ${table.verificationId} IS NULL)
+          (${table.isolatedKind} = 'verification'::text AND ${table.verificationId} IS NOT NULL AND ${table.isolatedOwnerId} IS NULL)
+          OR (${table.isolatedKind} = ANY (ARRAY['staging'::text, 'publication'::text]) AND ${table.verificationId} IS NULL AND ${table.isolatedOwnerId} IS NOT NULL)
         ))
       ) IS TRUE`,
     ),
@@ -253,54 +276,5 @@ export const browserSession = kabiroSchema.table(
       sql`${table.state} = ANY (ARRAY['intended'::text, 'active'::text, 'closing'::text, 'closed'::text])`,
     ),
     check("browser_session_meta_object_check", sql`jsonb_typeof(${table.meta}) = 'object'::text`),
-  ],
-);
-
-export type SubstrateProvisionResourceState = {
-  attemptedAt?: string | null;
-  rejected?: boolean;
-  value?: Record<string, unknown> | null;
-};
-
-export type SubstrateProvisionResources = {
-  atespace?: SubstrateProvisionResourceState;
-  policy?: SubstrateProvisionResourceState;
-  template?: SubstrateProvisionResourceState;
-};
-
-export const substrateProvision = kabiroSchema.table(
-  "substrate_provision",
-  {
-    ownerId: uuid("owner_id").notNull(),
-    kind: text("kind").$type<"workspace" | "verification" | "staging" | "publication">().notNull(),
-    generation: bigint("generation", { mode: "number" }).default(1).notNull(),
-    projectId: uuid("project_id"),
-    runtimeAttemptId: uuid("runtime_attempt_id"),
-    intent: jsonb("intent").notNull(),
-    resources: jsonb("resources").$type<SubstrateProvisionResources>().default({}).notNull(),
-  },
-  (table): PgTableExtraConfigValue[] => [
-    foreignKey({
-      columns: [table.projectId],
-      foreignColumns: [project.id],
-      name: "substrate_provision_project_id_fkey",
-    }),
-    primaryKey({
-      columns: [table.ownerId, table.kind, table.generation],
-      name: "substrate_provision_pkey",
-    }),
-    unique("substrate_provision_runtime_attempt_id_key").on(table.runtimeAttemptId),
-    check(
-      "substrate_provision_kind_check",
-      sql`${table.kind} = ANY (ARRAY['workspace'::text, 'verification'::text, 'staging'::text, 'publication'::text])`,
-    ),
-    check(
-      "substrate_provision_attempt_check",
-      sql`(${table.kind} = 'workspace'::text) = (${table.runtimeAttemptId} IS NULL)`,
-    ),
-    check(
-      "substrate_provision_project_check",
-      sql`(${table.kind} = ANY (ARRAY['staging'::text, 'publication'::text])) = (${table.projectId} IS NOT NULL)`,
-    ),
   ],
 );

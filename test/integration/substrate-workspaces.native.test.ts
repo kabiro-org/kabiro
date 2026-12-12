@@ -372,9 +372,6 @@ process.exit(exit);
     expect(await sql`SELECT id FROM kabiro.development_workspace`).toHaveLength(1);
     expect(await sql`SELECT id FROM kabiro.runtime_attempt`).toHaveLength(0);
     expect(
-      await sql`SELECT owner_id FROM kabiro.substrate_provision WHERE kind='workspace'`,
-    ).toHaveLength(0);
-    expect(
       (await writeSourceText("owned-before-compute.txt", "saved before native Project execution\n"))
         .status,
     ).toBe(200);
@@ -674,7 +671,7 @@ process.exit(exit);
     expect(dirtyStatus.files).toContainEqual({ path: "owned-dirty.txt", status: "??" });
     expect(dirtyStatus.files).toContainEqual({ path: "server.mjs", status: " M" });
     const originalProvision =
-      await sql`SELECT resources FROM kabiro.substrate_provision WHERE owner_id=${workspaceID} AND kind='workspace'`;
+      await sql`SELECT provision_resources AS resources FROM kabiro.runtime_attempt WHERE workspace_id=${workspaceID} AND provision_intent IS NOT NULL`;
     const readLease = () =>
       sql`SELECT id,source_branch,source_revision FROM kabiro.development_workspace WHERE id=${workspaceID}`;
     const leaseBeforePause = await readLease();
@@ -938,7 +935,7 @@ process.exit(exit);
       { worker: null },
     ]);
     expect(
-      await sql`SELECT resources FROM kabiro.substrate_provision WHERE owner_id=${workspaceID} AND kind='workspace'`,
+      await sql`SELECT provision_resources AS resources FROM kabiro.runtime_attempt WHERE workspace_id=${workspaceID} AND provision_intent IS NOT NULL`,
     ).toEqual(originalProvision);
     expect(
       await sql`SELECT id FROM kabiro.runtime_attempt WHERE workspace_id=${workspaceID}`,
@@ -1193,9 +1190,9 @@ process.exit(exit);
           .map((id) => `fa-${id?.replaceAll("-", "")}`),
       );
       const scopes = await sql`
-        SELECT resources->'atespace'->'value' AS atespace,resources#>>'{atespace,attemptedAt}' AS atespace_attempted_at,
-          resources->'template'->'value' AS template,resources#>>'{template,attemptedAt}' AS template_attempted_at
-        FROM kabiro.substrate_provision WHERE kind='workspace'`;
+        SELECT provision_resources->'atespace'->'value' AS atespace,provision_resources#>>'{atespace,attemptedAt}' AS atespace_attempted_at,
+          provision_resources->'template'->'value' AS template,provision_resources#>>'{template,attemptedAt}' AS template_attempted_at
+        FROM kabiro.runtime_attempt WHERE workspace_id IS NOT NULL AND provision_intent IS NOT NULL`;
       const control = createSubstrateControl(configuration.provisioner);
       for (const scope of scopes) {
         const savedSpace = scope["atespace"] as { metadata: { name: string; uid: string } } | null;

@@ -249,7 +249,7 @@ async function isolatedFixture() {
       await forge.stop(true);
       const attempts = await sql<
         { id: string }[]
-      >`SELECT runtime_attempt_id AS id FROM kabiro.substrate_provision WHERE project_id=${f.projectID} AND kind IN ('staging','publication')`;
+      >`SELECT id FROM kabiro.runtime_attempt WHERE project_id=${f.projectID} AND isolated_kind IN ('staging','publication')`;
       for (const a of attempts) {
         f.hub.revoke(a.id);
         await removeRuntimeRepository(a.id);
@@ -499,7 +499,7 @@ test(
             )[0],
           ).toEqual({ environment: "development", version: 0, secretKey: null });
           const [provision] =
-            await sql`SELECT intent FROM kabiro.substrate_provision WHERE runtime_attempt_id=${attemptID}`;
+            await sql`SELECT provision_intent AS intent FROM kabiro.runtime_attempt WHERE id=${attemptID}`;
           expect(JSON.stringify(provision)).not.toContain("secret-pub-token");
           expect(JSON.stringify(provision)).not.toContain("parentToken");
           await sql`UPDATE kabiro.project_release SET attempt = attempt || '{"state":"succeeded"}'::jsonb WHERE attempt->>'id'=${publicationID}`;

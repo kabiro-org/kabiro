@@ -1,7 +1,7 @@
-import { and, desc, eq, sql as query, type SQL } from "drizzle-orm";
+import { and, desc, eq, isNotNull, sql as query, type SQL } from "drizzle-orm";
 import { z } from "zod";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
-import { type SubstrateProvisionResources, substrateProvision } from "#db/schema";
+import { runtimeAttempt, type SubstrateProvisionResources } from "#db/schema";
 import { runtimeIdentity } from "#domain/runtime";
 import { nativeMetadata, type SubstrateCall } from "#runtime-kubernetes/substrate-control";
 import { prepareRuntimeRepository } from "./git-http";
@@ -70,24 +70,37 @@ export async function loadSavedProvision<
   verify?: (row: {
     ownerId: string;
     kind: string;
-    projectId: string | null;
+    projectId: string;
     generation: number;
-    runtimeAttemptId: string | null;
+    runtimeAttemptId: string;
   }) => boolean,
 ) {
-  const [row] = await drizzleTransaction(sql)
+  const [raw] = await drizzleTransaction(sql)
     .select({
-      ownerId: substrateProvision.ownerId,
-      kind: substrateProvision.kind,
-      projectId: substrateProvision.projectId,
-      generation: substrateProvision.generation,
-      runtimeAttemptId: substrateProvision.runtimeAttemptId,
-      intent: query<Intent>`${substrateProvision.intent}`,
-      resources: substrateProvision.resources,
+      id: runtimeAttempt.id,
+      workspaceId: runtimeAttempt.workspaceId,
+      verificationId: runtimeAttempt.verificationId,
+      isolatedOwnerId: runtimeAttempt.isolatedOwnerId,
+      isolatedKind: runtimeAttempt.isolatedKind,
+      projectId: runtimeAttempt.projectId,
+      generation: runtimeAttempt.generation,
+      intent: query<Intent | null>`${runtimeAttempt.provisionIntent}`,
+      resources: runtimeAttempt.provisionResources,
     })
-    .from(substrateProvision)
-    .where(where);
-  if (!row || (verify && !verify(row))) throw new Error(errorMessage);
+    .from(runtimeAttempt)
+    .where(and(where, isNotNull(runtimeAttempt.provisionIntent)));
+  const ownerId = raw?.workspaceId ?? raw?.verificationId ?? raw?.isolatedOwnerId ?? null;
+  if (!raw || !ownerId || !raw.intent) throw new Error(errorMessage);
+  const row = {
+    ownerId,
+    kind: raw.isolatedKind ?? "workspace",
+    projectId: raw.projectId,
+    generation: raw.generation,
+    runtimeAttemptId: raw.id,
+    intent: raw.intent,
+    resources: raw.resources,
+  };
+  if (verify && !verify(row)) throw new Error(errorMessage);
   const retained = retainedSubstrateConfiguration(
     await resolveProjectSubstrateConfig(sql, config),
     row.intent.configuration,
@@ -134,9 +147,9 @@ const patchProvisionResourceIn = (
   patch: SQL,
 ) =>
   drizzleTransaction(sql)
-    .update(substrateProvision)
+    .update(runtimeAttempt)
     .set({
-      resources: query`jsonb_set(${substrateProvision.resources}, ARRAY[${kind}::text], COALESCE(${substrateProvision.resources} -> ${kind}::text, '{}'::jsonb) || ${patch}, true)`,
+      provisionResources: query`jsonb_set(${runtimeAttempt.provisionResources}, ARRAY[${kind}::text], COALESCE(${runtimeAttempt.provisionResources} -> ${kind}::text, '{}'::jsonb) || ${patch}, true)`,
     })
     .where(where);
 
@@ -432,6 +445,7 @@ export async function provisionOwnedSubstrateAttempt<
     dbError: string;
     config: SubstrateWorkspaceConfiguration;
     ownerID: string;
+    userID: string;
     kind: "verification" | "staging" | "publication";
     scopedProjectID?: string | undefined;
     editor: SubstrateCall;
@@ -453,29 +467,35 @@ export async function provisionOwnedSubstrateAttempt<
     }): Promise<{
       template: ReturnType<typeof renderSubstrateTemplate>;
       intent: Intent;
+      revision: string;
+      declaredApps?: string[];
       repository?: string;
-      revision?: string;
     }>;
     identity(attemptID: string): SQL | undefined;
     read(attemptID: string): Promise<Row>;
   },
 ): Promise<Row> {
   await assertCurrentSubstrateDatabase(sql, opts.config.database, opts.dbError);
+  const ownerWhere =
+    opts.kind === "verification"
+      ? and(
+          eq(runtimeAttempt.verificationId, opts.ownerID),
+          eq(runtimeAttempt.isolatedKind, "verification"),
+        )
+      : and(
+          eq(runtimeAttempt.isolatedOwnerId, opts.ownerID),
+          eq(runtimeAttempt.isolatedKind, opts.kind),
+          ...(opts.scopedProjectID ? [eq(runtimeAttempt.projectId, opts.scopedProjectID)] : []),
+        );
   const [previous] = await drizzleTransaction(sql)
     .select({
-      attemptID: query<string>`${substrateProvision.runtimeAttemptId}`,
-      generation: substrateProvision.generation,
-      intent: query<Intent>`${substrateProvision.intent}`,
+      attemptID: runtimeAttempt.id,
+      generation: runtimeAttempt.generation,
+      intent: query<Intent>`${runtimeAttempt.provisionIntent}`,
     })
-    .from(substrateProvision)
-    .where(
-      and(
-        eq(substrateProvision.ownerId, opts.ownerID),
-        eq(substrateProvision.kind, opts.kind),
-        ...(opts.scopedProjectID ? [eq(substrateProvision.projectId, opts.scopedProjectID)] : []),
-      ),
-    )
-    .orderBy(desc(substrateProvision.generation))
+    .from(runtimeAttempt)
+    .where(and(ownerWhere, isNotNull(runtimeAttempt.provisionIntent)))
+    .orderBy(desc(runtimeAttempt.generation))
     .limit(1);
   const replaced = previous ? await opts.isReplaceable(previous) : false;
   const fresh = !previous || replaced;
@@ -501,14 +521,21 @@ export async function provisionOwnedSubstrateAttempt<
     await sql.begin(async (tx) => {
       await opts.authorizeIn(tx, attemptID);
       await drizzleTransaction(tx)
-        .insert(substrateProvision)
+        .insert(runtimeAttempt)
         .values({
-          ownerId: opts.ownerID,
-          kind: opts.kind,
-          ...(opts.scopedProjectID ? { projectId: opts.scopedProjectID } : {}),
+          id: attemptID,
+          projectId: opts.config.projectID,
+          ...(opts.kind === "verification"
+            ? { verificationId: opts.ownerID }
+            : { isolatedOwnerId: opts.ownerID }),
+          isolatedKind: opts.kind,
           generation,
-          runtimeAttemptId: attemptID,
-          intent: plan.intent,
+          revision: plan.revision,
+          state: "provisioning",
+          declaredApps: plan.declaredApps ?? [],
+          createdBy: opts.userID,
+          provisionIntent: plan.intent,
+          provisionResources: {},
         });
     });
   }

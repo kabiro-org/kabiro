@@ -43,25 +43,13 @@ export async function deleteKabiroProject(
       await transaction`SELECT id FROM kabiro.project WHERE id=${projectID} FOR UPDATE NOWAIT`;
       await transaction`SELECT attempt.id FROM kabiro.runtime_attempt attempt
         WHERE attempt.project_id=${projectID} FOR UPDATE NOWAIT`;
-      await transaction`SELECT provision.owner_id FROM kabiro.substrate_provision provision
-        JOIN kabiro.development_workspace workspace ON workspace.id=provision.owner_id
-        WHERE provision.kind='workspace' AND workspace.project_id=${projectID} FOR UPDATE OF provision NOWAIT`;
       acquiringLocks = false;
       const [external] = await transaction`
         SELECT attempt.id FROM kabiro.runtime_attempt attempt
-          WHERE attempt.project_id=${projectID} AND ((attempt.meta->>'createAttemptedAt') IS NOT NULL OR attempt.actor_uid IS NOT NULL)
-        UNION ALL
-        SELECT workspace.id FROM kabiro.development_workspace workspace
-          JOIN kabiro.substrate_provision provision ON provision.owner_id=workspace.id AND provision.kind='workspace'
-          WHERE workspace.project_id=${projectID}
-        UNION ALL
-        SELECT owner.owner_id FROM kabiro.substrate_provision owner
-          WHERE owner.kind IN ('staging','publication') AND owner.project_id=${projectID}
-        UNION ALL
-        SELECT owner.owner_id FROM kabiro.substrate_provision owner
-          JOIN kabiro.verification verification ON verification.id=owner.owner_id
-          JOIN kabiro.change change ON change.id=verification.change_id
-          WHERE owner.kind='verification' AND change.project_id=${projectID}
+          WHERE attempt.project_id=${projectID}
+            AND ((attempt.meta->>'createAttemptedAt') IS NOT NULL
+              OR attempt.actor_uid IS NOT NULL
+              OR attempt.provision_intent IS NOT NULL)
         LIMIT 1`;
       if (external)
         throw Error(
@@ -88,7 +76,6 @@ export async function deleteKabiroProject(
         WHERE change_id IN (SELECT id FROM kabiro.change WHERE project_id = ${projectID})
       `;
       await transaction`DELETE FROM kabiro.runtime_attempt WHERE project_id = ${projectID}`;
-      await transaction`DELETE FROM kabiro.substrate_provision WHERE kind='workspace' AND owner_id IN (SELECT id FROM kabiro.development_workspace WHERE project_id = ${projectID})`;
       await transaction`DELETE FROM kabiro.development_workspace WHERE project_id = ${projectID}`;
       await transaction`DELETE FROM kabiro.change WHERE project_id = ${projectID}`;
       await transaction`

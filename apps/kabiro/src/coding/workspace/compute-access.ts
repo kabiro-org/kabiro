@@ -1,4 +1,4 @@
-import { desc, eq, sql as query } from "drizzle-orm";
+import { and, desc, eq, ne, sql as query } from "drizzle-orm";
 import type { createDatabase } from "#db/client";
 import { runtimeAttempt } from "#db/schema";
 import { nativeLifecycleWindowMS } from "#domain/runtime";
@@ -133,7 +133,12 @@ export function createWorkspaceComputeAccess(
       const [current] = await database.db
         .select({ id: runtimeAttempt.id, state: runtimeAttempt.state })
         .from(runtimeAttempt)
-        .where(eq(runtimeAttempt.workspaceId, workspaceID))
+        .where(
+          and(
+            eq(runtimeAttempt.workspaceId, workspaceID),
+            ne(runtimeAttempt.state, "provisioning"),
+          ),
+        )
         .orderBy(desc(runtimeAttempt.generation))
         .limit(1);
       if (current?.id !== attemptID)
@@ -175,7 +180,12 @@ export function createWorkspaceComputeAccess(
       const [latest] = await database.db
         .select({ id: runtimeAttempt.id })
         .from(runtimeAttempt)
-        .where(eq(runtimeAttempt.workspaceId, workspaceID))
+        .where(
+          and(
+            eq(runtimeAttempt.workspaceId, workspaceID),
+            ne(runtimeAttempt.state, "provisioning"),
+          ),
+        )
         .orderBy(desc(runtimeAttempt.generation))
         .limit(1);
       startedAttemptID = latest?.id;
@@ -213,7 +223,9 @@ export function createWorkspaceComputeAccess(
         computeWait: query<string | null>`${runtimeAttempt.meta}->>'computeWaitReason'`,
       })
       .from(runtimeAttempt)
-      .where(eq(runtimeAttempt.workspaceId, workspaceID))
+      .where(
+        and(eq(runtimeAttempt.workspaceId, workspaceID), ne(runtimeAttempt.state, "provisioning")),
+      )
       .orderBy(desc(runtimeAttempt.generation))
       .limit(1);
     if (expectedAttemptID && attempt?.id !== expectedAttemptID)

@@ -355,7 +355,7 @@ export async function resolvePersonalWorkspace(
       runtimeAttempt,
       and(
         eq(runtimeAttempt.workspaceId, developmentWorkspace.id),
-        notInArray(runtimeAttempt.state, ["stopping", "stopped"]),
+        notInArray(runtimeAttempt.state, ["provisioning", "stopping", "stopped"]),
       ),
     )
     .where(and(eq(developmentWorkspace.id, workspaceID), eq(developmentWorkspace.kind, "personal")))

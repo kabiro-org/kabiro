@@ -1,6 +1,6 @@
-import { and, eq, inArray, isNull } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, isNull } from "drizzle-orm";
 import type { createDatabase } from "#db/client";
-import { runtimeAttempt, substrateProvision } from "#db/schema";
+import { runtimeAttempt } from "#db/schema";
 import { runtimeIdentity, substrateRepositoryCloneURL } from "#domain/runtime";
 import { runtimeVerificationProcess } from "#runtime-kubernetes/agent-process";
 import type { SubstrateCall } from "#runtime-kubernetes/substrate-control";
@@ -88,16 +88,16 @@ export function createSubstrateVerification(
       sql,
       config,
       and(
-        eq(substrateProvision.ownerId, verificationID),
-        eq(substrateProvision.kind, "verification"),
-        eq(substrateProvision.runtimeAttemptId, attemptID),
+        eq(runtimeAttempt.id, attemptID),
+        eq(runtimeAttempt.verificationId, verificationID),
+        eq(runtimeAttempt.isolatedKind, "verification"),
       ),
       "Native Verification configuration or identity differs from saved intent",
       (r) =>
         Boolean(r.runtimeAttemptId) &&
         runtimeIdentity(verificationID, r.generation).attemptID === r.runtimeAttemptId,
     );
-    return { ...row, runtimeAttemptId: row.runtimeAttemptId as string };
+    return { ...row, runtimeAttemptId: row.runtimeAttemptId };
   }
 
   function execution(verificationID: string, row: Provision) {
@@ -116,20 +116,19 @@ export function createSubstrateVerification(
   return {
     async forAttempt(attemptID: string) {
       const [row] = await database.db
-        .select({ verificationID: substrateProvision.ownerId })
-        .from(substrateProvision)
-        .innerJoin(runtimeAttempt, eq(runtimeAttempt.id, substrateProvision.runtimeAttemptId))
+        .select({ verificationID: runtimeAttempt.verificationId })
+        .from(runtimeAttempt)
         .where(
           and(
-            eq(substrateProvision.kind, "verification"),
             eq(runtimeAttempt.id, attemptID),
             eq(runtimeAttempt.projectId, config.projectID),
-            eq(runtimeAttempt.verificationId, substrateProvision.ownerId),
             eq(runtimeAttempt.isolatedKind, "verification"),
+            isNotNull(runtimeAttempt.verificationId),
             isNull(runtimeAttempt.workspaceId),
+            isNotNull(runtimeAttempt.provisionIntent),
           ),
         );
-      return row
+      return row?.verificationID
         ? execution(row.verificationID, await saved(row.verificationID, attemptID))
         : undefined;
     },
@@ -137,16 +136,11 @@ export function createSubstrateVerification(
       const rows = await database.db
         .select({ id: runtimeAttempt.id })
         .from(runtimeAttempt)
-        .innerJoin(
-          substrateProvision,
-          and(
-            eq(substrateProvision.kind, "verification"),
-            eq(substrateProvision.runtimeAttemptId, runtimeAttempt.id),
-          ),
-        )
         .where(
           and(
             eq(runtimeAttempt.projectId, config.projectID),
+            eq(runtimeAttempt.isolatedKind, "verification"),
+            isNotNull(runtimeAttempt.provisionIntent),
             inArray(runtimeAttempt.state, ["starting", "ready"]),
           ),
         );
@@ -165,6 +159,7 @@ export function createSubstrateVerification(
           dbError: "Native Verification database differs from its configuration",
           config,
           ownerID: verificationID,
+          userID,
           kind: "verification",
           editor,
           owner,
@@ -222,6 +217,7 @@ export function createSubstrateVerification(
             });
             return {
               template,
+              revision: scope.revision,
               intent: {
                 configuration: selected,
                 revision: scope.revision,
@@ -237,9 +233,9 @@ export function createSubstrateVerification(
           },
           identity: (attemptID) =>
             and(
-              eq(substrateProvision.ownerId, verificationID),
-              eq(substrateProvision.kind, "verification"),
-              eq(substrateProvision.runtimeAttemptId, attemptID),
+              eq(runtimeAttempt.id, attemptID),
+              eq(runtimeAttempt.verificationId, verificationID),
+              eq(runtimeAttempt.isolatedKind, "verification"),
             ),
           read: (attemptID) => saved(verificationID, attemptID, database.client),
         }),

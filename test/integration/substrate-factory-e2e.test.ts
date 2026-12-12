@@ -148,7 +148,7 @@ async function factoryHarness(
   try {
     await f.controller(rpc);
     const [provision] = await sql<{ configuration: Record<string, unknown> }[]>`
-      SELECT intent->'configuration' AS configuration FROM kabiro.substrate_provision WHERE owner_id=${f.workspaceID} AND kind='workspace'`;
+      SELECT provision_intent->'configuration' AS configuration FROM kabiro.runtime_attempt WHERE workspace_id=${f.workspaceID} AND provision_intent IS NOT NULL`;
     if (!provision) throw new Error("Workspace provision missing");
     const { projectID: _project, ...configuration } = provision.configuration;
     const installation = substrateInstallationConfiguration(configuration);
