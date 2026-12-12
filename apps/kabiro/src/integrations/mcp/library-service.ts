@@ -18,6 +18,7 @@ import {
   authorizeIn,
   chooseMCPDefault,
   connectionIn,
+  decodeMCPTools,
   lockMCPKeyIn,
   type MCPDatabase,
   revisionIn,
@@ -26,10 +27,6 @@ import {
   usableIn,
   viewMCPLibraryIn,
 } from "./controller-library";
-
-export function decodeMCPTools(raw: BlobRef | MCPTool[]): Promise<MCPTool[]> {
-  return readJsonBlob<MCPTool[]>(raw);
-}
 
 async function reviewMCPConnection(
   database: MCPDatabase,
@@ -268,8 +265,13 @@ async function admitMCPTurnIn(
     }
     const full = await connectionIn(sql, connection.id);
     await usableIn(sql, full, projectId, userId);
+    if (full.version !== connection.version || full.revisionId !== connection.revisionId) {
+      throw new CommandError("conflict", "MCP connection changed during turn admission. Retry.");
+    }
     const approvedTools = connection.tools.filter((tool) =>
-      full.allowedTools.some((allowed) => allowed.name === tool.name),
+      full.allowedTools.some(
+        (allowed) => allowed.name === tool.name && allowed.digest === tool.digest,
+      ),
     );
     const payload = {
       turnId,

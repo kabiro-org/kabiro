@@ -316,7 +316,6 @@ export function resolveTicketChecksFlags(options: {
 const PROMOTION_STATE_KEYS: Readonly<Record<string, TranslationKey>> = {
   pending: "tickets.promotionStatePending",
   starting: "tickets.promotionStateStarting",
-  switching: "tickets.promotionStateSwitching",
   succeeded: "tickets.promotionStateSucceeded",
   failed: "tickets.promotionStateFailed",
   cancelled: "tickets.promotionStateCancelled",

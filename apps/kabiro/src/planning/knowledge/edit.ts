@@ -124,7 +124,11 @@ async function prepareKnowledgeEditRevisions(
   };
 }
 
-class StalePreStoredKnowledgeRevisions extends Error {}
+class StalePreStoredKnowledgeRevisions extends CommandError {
+  constructor() {
+    super("conflict", "Knowledge page changed while preparing revisions. Reload and retry.");
+  }
+}
 
 // One versioned write boundary for the editor, restoration and an explicitly
 // accepted learning edit. The surrounding command owns its atomic receipt.

@@ -430,7 +430,6 @@ export const ticketsEn = {
     "The live app update didn't start cleanly. The previous version stays live.",
   promotionStatePending: "queued",
   promotionStateStarting: "starting",
-  promotionStateSwitching: "switching traffic",
   promotionStateSucceeded: "live",
   promotionStateFailed: "failed",
   promotionStateCancelled: "cancelled",

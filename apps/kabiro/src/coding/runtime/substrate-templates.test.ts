@@ -11,7 +11,6 @@ import {
 import { createDesktopVncHandler, type DesktopVncSocketData } from "./desktop-vnc";
 import { substrateResourceReservation } from "./substrate-resources";
 import {
-  clearSubstrateBootstrapCACache,
   renderSubstrateBrowserTemplate,
   renderSubstrateTemplate,
   substrateBootstrapCA,
@@ -485,7 +484,6 @@ describe("native Actor template rendering and resources", () => {
     const prev = process.env["KABIRO_REGISTRY_CA_FILE"];
     const ca = substrateBootstrapCA;
     try {
-      clearSubstrateBootstrapCACache();
       const kabiroCA = "\n-----BEGIN CERTIFICATE-----\nkabiro-ca\n-----END CERTIFICATE-----\n\n";
       const regCA = "-----BEGIN CERTIFICATE-----\nregistry-ca\n-----END CERTIFICATE-----\n";
       const kFile = join(dir, "kabiro.pem");
@@ -499,9 +497,8 @@ describe("native Actor template rendering and resources", () => {
       }
       process.env["KABIRO_REGISTRY_CA_FILE"] = rFile;
       writeFileSync(rFile, regCA);
-      // Cached by (kabiroCAFile, registryCAFile) without hitting disk again until cleared.
-      expect(ca(kFile)).toBe(kabiroCA);
-      clearSubstrateBootstrapCACache();
+      // Stat-keyed cache reloads automatically when the CA file rotates on disk.
+      expect(ca(kFile)).toBe(`${kabiroCA.trimEnd()}\n${regCA}`);
       expect(ca(kFile)).toBe(`${kabiroCA.trimEnd()}\n${regCA}`);
       for (const kind of [
         "PRIVATE KEY",
@@ -510,27 +507,22 @@ describe("native Actor template rendering and resources", () => {
         "ENCRYPTED PRIVATE KEY",
         "OPENSSH PRIVATE KEY",
       ]) {
-        clearSubstrateBootstrapCACache();
         writeFileSync(rFile, `${regCA}-----BEGIN ${kind}-----\nnot-public`);
         expect(() => ca(kFile)).toThrow("public certificates only");
       }
-      clearSubstrateBootstrapCACache();
       writeFileSync(rFile, "not a certificate");
       expect(() => ca(kFile)).toThrow("public certificates only");
       process.env["KABIRO_REGISTRY_CA_FILE"] = join(dir, "missing.pem");
       expect(() => ca(kFile)).toThrow();
       delete process.env["KABIRO_REGISTRY_CA_FILE"];
       expect(ca(undefined)).toBe("");
-      clearSubstrateBootstrapCACache();
       process.env["KABIRO_REGISTRY_CA_FILE"] = rFile;
       writeFileSync(rFile, regCA);
       expect(ca(undefined)).toBe(regCA);
-      clearSubstrateBootstrapCACache();
       delete process.env["KABIRO_REGISTRY_CA_FILE"];
       writeFileSync(kFile, `${kabiroCA}-----BEGIN PRIVATE KEY-----\nnot-public`);
       expect(() => ca(kFile)).toThrow("public certificates only");
     } finally {
-      clearSubstrateBootstrapCACache();
       if (prev === undefined) delete process.env["KABIRO_REGISTRY_CA_FILE"];
       else process.env["KABIRO_REGISTRY_CA_FILE"] = prev;
       rmSync(dir, { recursive: true, force: true });

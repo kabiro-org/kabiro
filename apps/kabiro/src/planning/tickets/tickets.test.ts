@@ -754,7 +754,7 @@ describe("ticket section state, header planning badges, and check alerts", () =>
       expect(hasSuppressedTicketCheckAlert(details, { building: false })).toBe(expected);
     }
 
-    expect(localizePromotionState("switching")).toBe("switching traffic");
+    expect(localizePromotionState("starting")).toBe("starting");
     expect(localizePromotionState("succeeded")).toBe("live");
     expect(localizePromotionState("unexpected-backend-state")).toBe("in progress");
 

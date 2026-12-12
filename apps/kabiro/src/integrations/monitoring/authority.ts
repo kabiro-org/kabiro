@@ -9,9 +9,9 @@ import {
 import { defaultInputInstructions } from "#domain/monitoring";
 import { type MCPAssignment, type MCPTool, resolveMCPChoice } from "#domain/skills-and-mcp";
 import { projectAuthorityIn, projectDevelopmentAuthorityIn } from "../../platform/access/authority";
-import type { BlobRef } from "../../platform/storage/objects";
+import { type BlobRef, readJsonBlob } from "../../platform/storage/objects";
 import { CommandError } from "../../shared/command-error";
-import { createMCPLibrary, decodeMCPTools } from "../mcp/library-service";
+import { createMCPLibrary } from "../mcp/library-service";
 
 type Database = ReturnType<typeof createDatabase>;
 export type MonitoringAuthority = {
@@ -46,13 +46,30 @@ export async function manageMonitoringIn(
 ) {
   await projectAuthorityIn(sql, userId, projectId, true);
 }
+export type PreloadedConnectionTools = {
+  version: number;
+  credentialEpoch: string | null;
+  tools: MCPTool[];
+};
+
+export class StalePreloadedConnectionTools extends CommandError {
+  constructor() {
+    super("conflict", "MCP connection changed while preparing tools. Retry saving.");
+  }
+}
+
 export async function preloadConnectionTools(
   database: Database,
   projectId: string,
   connectionIds: readonly string[],
-): Promise<Map<string, MCPTool[]>> {
+): Promise<Map<string, PreloadedConnectionTools>> {
   const rows = await database.db
-    .select({ id: libraryItem.id, tools: libraryItem.tools })
+    .select({
+      id: libraryItem.id,
+      version: libraryItem.connectionVersion,
+      credentialEpoch: libraryItem.credentialEpoch,
+      tools: libraryItem.tools,
+    })
     .from(libraryItem)
     .where(
       and(
@@ -64,7 +81,15 @@ export async function preloadConnectionTools(
     );
   const decoded = await Promise.all(
     rows.map(
-      async (row) => [row.id, await decodeMCPTools(row.tools as BlobRef | MCPTool[])] as const,
+      async (row) =>
+        [
+          row.id,
+          {
+            version: row.version,
+            credentialEpoch: row.credentialEpoch,
+            tools: await readJsonBlob<MCPTool[]>(row.tools as BlobRef | MCPTool[]),
+          },
+        ] as const,
     ),
   );
   return new Map(decoded);
@@ -76,7 +101,7 @@ async function monitoringAssignmentIn(
   connectionId: string,
   projectId: string,
   userId: string,
-  preloadedTools?: ReadonlyMap<string, MCPTool[]>,
+  preloadedTools?: ReadonlyMap<string, PreloadedConnectionTools>,
 ): Promise<MCPAssignment> {
   const library = createMCPLibrary(database);
   const [entry] = await drizzleTransaction(sql)
@@ -93,11 +118,27 @@ async function monitoringAssignmentIn(
   const revision = await library.revisionIn(sql, connection.revisionId);
   if (!revision.content.roles.includes("planning") || !revision.content.roles.includes("build"))
     throw new CommandError("conflict", "Enable this source for both planning and Build work");
-  const allTools =
-    preloadedTools?.get(connectionId) ??
-    (Array.isArray(connection.tools) ? connection.tools : await decodeMCPTools(connection.tools));
+  const preloaded = preloadedTools?.get(connectionId);
+  const freshPreloaded =
+    preloaded &&
+    preloaded.version === connection.version &&
+    preloaded.credentialEpoch === connection.credentialEpoch
+      ? preloaded.tools
+      : undefined;
+  let allTools: MCPTool[];
+  if (freshPreloaded) {
+    allTools = freshPreloaded;
+  } else if (Array.isArray(connection.tools)) {
+    allTools = connection.tools;
+  } else if (preloadedTools) {
+    throw new StalePreloadedConnectionTools();
+  } else {
+    allTools = await readJsonBlob<MCPTool[]>(connection.tools);
+  }
   const tools = allTools.filter((tool) =>
-    connection.allowedTools.some((allowed) => allowed.name === tool.name),
+    connection.allowedTools.some(
+      (allowed) => allowed.name === tool.name && allowed.digest === tool.digest,
+    ),
   );
   if (!tools.length) throw new CommandError("conflict", "Enable at least one source tool first");
   return {
@@ -116,7 +157,7 @@ export async function inputAssignmentsIn(
   ids: string[],
   projectId: string,
   userId: string,
-  preloadedTools?: ReadonlyMap<string, MCPTool[]>,
+  preloadedTools?: ReadonlyMap<string, PreloadedConnectionTools>,
 ) {
   if (ids.length)
     return Promise.all(

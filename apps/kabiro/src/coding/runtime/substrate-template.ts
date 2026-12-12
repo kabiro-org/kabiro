@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import { z } from "zod";
 import {
   type SubstrateProjectTemplate,
@@ -73,13 +73,19 @@ type SubstrateBootstrap = {
 
 const bootstrapCACache = new Map<string, string>();
 
-export function clearSubstrateBootstrapCACache() {
-  bootstrapCACache.clear();
+function fileStatKey(file: string | undefined): string {
+  if (!file) return "";
+  const st = statSync(file);
+  return `${file}:${st.ino}:${st.size}:${st.mtimeMs}`;
 }
 
 export function substrateBootstrapCA(kabiroCAFile?: string) {
   const registryCAFile = process.env["KABIRO_REGISTRY_CA_FILE"];
-  const cacheKey = `${kabiroCAFile ?? ""}\0${registryCAFile ?? ""}`;
+  const useRegistryCA =
+    Boolean(registryCAFile) &&
+    registryCAFile !== "/etc/ssl/certs/ca-certificates.crt" &&
+    registryCAFile !== kabiroCAFile;
+  const cacheKey = `${fileStatKey(kabiroCAFile)}\0${useRegistryCA ? fileStatKey(registryCAFile) : ""}`;
   const cached = bootstrapCACache.get(cacheKey);
   if (cached !== undefined) return cached;
   const publicCA = (file: string) => {
@@ -90,11 +96,7 @@ export function substrateBootstrapCA(kabiroCAFile?: string) {
   };
   const kabiroCA = kabiroCAFile ? publicCA(kabiroCAFile) : "";
   let bundle: string;
-  if (
-    !registryCAFile ||
-    registryCAFile === "/etc/ssl/certs/ca-certificates.crt" ||
-    registryCAFile === kabiroCAFile
-  ) {
+  if (!useRegistryCA || !registryCAFile) {
     bundle = kabiroCA;
   } else {
     const registryCA = publicCA(registryCAFile).trim();
@@ -102,6 +104,7 @@ export function substrateBootstrapCA(kabiroCAFile?: string) {
     else
       bundle = kabiroCA.includes(registryCA) ? kabiroCA : `${kabiroCA.trimEnd()}\n${registryCA}\n`;
   }
+  if (bootstrapCACache.size >= 16) bootstrapCACache.clear();
   bootstrapCACache.set(cacheKey, bundle);
   return bundle;
 }

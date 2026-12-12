@@ -441,7 +441,6 @@ export const ticketsDe: MatchingTranslations<typeof ticketsEn> = {
     "Das Update der Live-App konnte nicht gestartet werden. Die vorherige Version bleibt live.",
   promotionStatePending: "in Warteschlange",
   promotionStateStarting: "wird gestartet",
-  promotionStateSwitching: "Datenverkehr wird umgestellt",
   promotionStateSucceeded: "live",
   promotionStateFailed: "fehlgeschlagen",
   promotionStateCancelled: "abgebrochen",
