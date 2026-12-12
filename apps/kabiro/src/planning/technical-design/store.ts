@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { and, desc, eq, sql as expression, notExists } from "drizzle-orm";
 import type { z } from "zod";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
+import { notifyInvalidation, ticketInvalidationEvents } from "#db/invalidation";
 import { agentTurn, requirementRevision, ticket, ticketRevision } from "#db/schema";
 import type { sourceCitationInput } from "#domain/conversation";
 import {
@@ -219,4 +220,13 @@ export async function saveTechnicalDesignIn(
       rendererVersion: diagramRendererVersion,
     },
   });
+  await notifyInvalidation(
+    sql,
+    ticketInvalidationEvents({
+      projectId: savedTicket.projectID,
+      ticketId: input.ticketID,
+      audience: "developer",
+      conversation: true,
+    }),
+  );
 }

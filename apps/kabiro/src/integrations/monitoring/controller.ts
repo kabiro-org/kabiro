@@ -2,6 +2,7 @@ import { createHmac, timingSafeEqual } from "node:crypto";
 import { and, asc, count, desc, eq, inArray, sql as query } from "drizzle-orm";
 import type { z } from "zod";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
+import { notifyInvalidation } from "#db/invalidation";
 import {
   monitoringHook,
   monitoringIncident,
@@ -252,6 +253,13 @@ async function ingestIncidentSignals(
     accepted++;
   }
 
+  if (accepted > 0 || duplicates > 0) {
+    await notifyInvalidation(db, [
+      { projectId: hook.projectId, scope: "inbox" },
+      { projectId: hook.projectId, scope: "system" },
+      { projectId: hook.projectId, scope: "inputs" },
+    ]);
+  }
   return { accepted, duplicates, ignored };
 }
 
@@ -345,6 +353,11 @@ async function ingestProductionTraces(
         OFFSET 500
       )
     `);
+    await notifyInvalidation(db, [
+      { projectId, scope: "agents" },
+      { projectId, scope: "system" },
+      { projectId, scope: "inputs" },
+    ]);
   }
   return tracesAccepted;
 }
@@ -369,6 +382,7 @@ async function upsertObservedOtelTopology(
     .update(project)
     .set({ otelTopology: mergedTopo, updatedAt: new Date() })
     .where(eq(project.id, projectId));
+  await notifyInvalidation(db, { projectId, scope: "system" });
 }
 
 async function receiveMonitoringSignals(
@@ -613,6 +627,12 @@ async function saveMonitoringHook(
           version: query<number>`${monitoringHook.version}+1`,
         })
         .where(eq(monitoringHook.id, input.id));
+      await notifyInvalidation(sql, [
+        { projectId, scope: "inbox" },
+        { projectId, scope: "agents" },
+        { projectId, scope: "system" },
+        { projectId, scope: "inputs" },
+      ]);
       return { url: null };
     }
     const secret = hookKey(deps.signingKey, input.id, input.commandId);
@@ -623,6 +643,12 @@ async function saveMonitoringHook(
       version: 1,
       secretDigest: monitoringDigest(secret),
     });
+    await notifyInvalidation(sql, [
+      { projectId, scope: "inbox" },
+      { projectId, scope: "agents" },
+      { projectId, scope: "system" },
+      { projectId, scope: "inputs" },
+    ]);
     return { url: hookWebhookUrl(deps.origin, deps.signingKey, input.id, input.commandId) };
   });
 }
@@ -658,6 +684,12 @@ async function changeMonitoringHook(
         secretDigest: action === "rotate" ? monitoringDigest(secret) : old.digest,
       })
       .where(eq(monitoringHook.id, id));
+    await notifyInvalidation(sql, [
+      { projectId, scope: "inbox" },
+      { projectId, scope: "agents" },
+      { projectId, scope: "system" },
+      { projectId, scope: "inputs" },
+    ]);
     return {
       url:
         action === "rotate"
@@ -697,6 +729,12 @@ async function ensureDefaultOtelHook(
       captureOtelPayloads: false,
       sourceAssignments: [],
     });
+    await notifyInvalidation(sql, [
+      { projectId, scope: "inbox" },
+      { projectId, scope: "agents" },
+      { projectId, scope: "system" },
+      { projectId, scope: "inputs" },
+    ]);
     return { id: hookId, version: 1 };
   });
 }

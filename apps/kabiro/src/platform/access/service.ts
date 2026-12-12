@@ -20,6 +20,11 @@ import {
   drizzleTransaction,
   isUniqueViolation,
 } from "#db/client";
+import {
+  membershipInvalidationEvents,
+  notifyInvalidation,
+  notifyUserInboxInvalidation,
+} from "#db/invalidation";
 import { accountAccess, authAccount, authSession, authUser, projectMembership } from "#db/schema";
 import type { ProjectRole } from "#domain/project";
 import { CommandError } from "../../shared/command-error";
@@ -173,6 +178,10 @@ function createAccountCommands(database: ReturnType<typeof createDatabase>) {
         if (disabled) await db.delete(authSession).where(eq(authSession.userId, userID));
         if (disabled || previous.disabledAt !== null) {
           await enqueueAccessRevocationIn(sql, [userID], userID);
+          await notifyUserInboxInvalidation(sql, userID, {
+            includeAuth: true,
+            includeShared: true,
+          });
         }
       });
     },
@@ -480,7 +489,10 @@ async function applyMembershipChangeIn(
       .where(
         and(eq(projectMembership.projectId, projectID), eq(projectMembership.userId, targetID)),
       );
-    if (previous) await enqueueAccessRevocationIn(sql, [targetID], targetID);
+    if (previous) {
+      await enqueueAccessRevocationIn(sql, [targetID], targetID);
+      await notifyInvalidation(sql, membershipInvalidationEvents(projectID, targetID));
+    }
     return null;
   }
   const [saved] = await db
@@ -509,6 +521,7 @@ async function applyMembershipChangeIn(
   if (!saved) throw new CommandError("conflict", "Project membership was not saved");
   if (!previous || previous.role !== saved.role || previous.manageProject !== saved.manageProject) {
     await enqueueAccessRevocationIn(sql, [targetID], targetID);
+    await notifyInvalidation(sql, membershipInvalidationEvents(projectID, targetID));
   }
   return saved;
 }

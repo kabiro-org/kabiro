@@ -12,6 +12,7 @@ import {
 } from "drizzle-orm";
 import type { z } from "zod";
 import { drizzleTransaction, isUniqueViolation } from "#db/client";
+import { notifyInvalidation } from "#db/invalidation";
 import { projectRelease, project as projectTable, runtimeAttempt } from "#db/schema";
 import {
   publishRelease,
@@ -281,6 +282,10 @@ export function createReleaseController(options: ReleaseControllerOptions) {
                 updatedAt: nowIso,
               },
             });
+            await notifyInvalidation(tx, [
+              { projectId: projectID, scope: "system" },
+              { projectId: projectID, scope: "releases" },
+            ]);
           });
         } catch (cause) {
           if (isUniqueViolation(cause))
@@ -317,6 +322,10 @@ export function createReleaseController(options: ReleaseControllerOptions) {
               "Publication ended by a human. Previously published content has not been rolled back; an unconfirmed outcome remains unconfirmed.",
           })
           .where(and(eq(projectRelease.id, id), ne(projectRelease.state, "published")));
+        await notifyInvalidation(sql, [
+          { projectId: projectID, scope: "system" },
+          { projectId: projectID, scope: "releases" },
+        ]);
         await cleanup(row);
       });
     },

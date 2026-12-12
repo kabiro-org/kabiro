@@ -1,6 +1,7 @@
 import { and, eq, sql as query } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
+import { notifyChangeById } from "#db/invalidation";
 import { change, ticketConversation } from "#db/schema";
 import { projectDevelopmentAuthorityIn } from "../../platform/access/authority";
 import { lockChangeIn } from "../../platform/access/workspace";
@@ -147,6 +148,7 @@ async function persistRotatedContextIn(
       )`,
     })
     .where(eq(change.id, params.changeID));
+  await notifyChangeById(sql, params.changeID);
   return id;
 }
 

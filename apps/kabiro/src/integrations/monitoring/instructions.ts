@@ -1,5 +1,6 @@
 import { eq, sql as expression } from "drizzle-orm";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
+import { notifyInvalidation } from "#db/invalidation";
 import { auditEvent, monitoringHook } from "#db/schema";
 import { inputInstructions } from "#domain/monitoring";
 import { CommandError } from "../../shared/command-error";
@@ -57,5 +58,11 @@ export async function editInputInstructionsIn(
       instructions,
     },
   });
+  await notifyInvalidation(sql, [
+    { projectId: hook.projectId, scope: "inbox" },
+    { projectId: hook.projectId, scope: "agents" },
+    { projectId: hook.projectId, scope: "system" },
+    { projectId: hook.projectId, scope: "inputs" },
+  ]);
   return { revisionId: input.revisionId, version: hook.version + 1 };
 }

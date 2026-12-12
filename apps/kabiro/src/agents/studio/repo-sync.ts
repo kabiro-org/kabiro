@@ -1,5 +1,6 @@
 import { asc, eq } from "drizzle-orm";
 import { type createDatabase, drizzleTransaction } from "#db/client";
+import { notifyInvalidation } from "#db/invalidation";
 import { project, projectAgent, projectAgentEval } from "#db/schema";
 import {
   discoverRepoTargetFolders,
@@ -259,6 +260,10 @@ export function createProjectAgentRepoSync(dependencies: {
           })),
         );
       }
+      await notifyInvalidation(sql, [
+        { projectId: projectID, scope: "agents" },
+        { projectId: projectID, scope: "system" },
+      ]);
       return inserted;
     });
 
@@ -313,6 +318,10 @@ export function createProjectAgentRepoSync(dependencies: {
       .where(eq(projectAgent.id, existing.id))
       .returning();
     if (!updated) throw new CommandError("conflict", "Failed to sync agent from repository.");
+    await notifyInvalidation(database.db, [
+      { projectId: projectID, scope: "agents" },
+      { projectId: projectID, scope: "system" },
+    ]);
     return toAgentView({
       ...updated,
       skills: assets.skills,
@@ -446,6 +455,10 @@ export function createProjectAgentRepoSync(dependencies: {
       .where(eq(projectAgent.id, agentRow.id))
       .returning();
     if (!updated) throw new CommandError("conflict", "Failed to record published agent state.");
+    await notifyInvalidation(database.db, [
+      { projectId: agentRow.projectId, scope: "agents" },
+      { projectId: agentRow.projectId, scope: "system" },
+    ]);
 
     return {
       agent: toAgentView({

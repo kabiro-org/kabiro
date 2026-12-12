@@ -14,6 +14,7 @@ import {
 } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { type createDatabase, drizzleTransaction } from "#db/client";
+import { notifyChangeById, notifyInvalidation } from "#db/invalidation";
 import {
   agentTurn,
   change,
@@ -122,7 +123,7 @@ export function createDeliveryCoordination(database: ReturnType<typeof createDat
             );
           if (!blocked) return false;
         }
-        await db
+        const claimedSlot = await db
           .update(project)
           .set({
             deliveryQueueChangeId: changeID,
@@ -133,7 +134,11 @@ export function createDeliveryCoordination(database: ReturnType<typeof createDat
               eq(project.id, projectID),
               query`${project.deliveryQueueChangeId} IS DISTINCT FROM ${changeID}`,
             ),
-          );
+          )
+          .returning({ id: project.id });
+        if (claimedSlot.length > 0) {
+          await notifyInvalidation(sql, { projectId: projectID, scope: "lifecycle" });
+        }
         return true;
       });
     },
@@ -149,7 +154,7 @@ export function createDeliveryCoordination(database: ReturnType<typeof createDat
         // A concurrent approval can persist its merge intent while this waits.
         // Check that intent in a fresh statement after acquiring the slot.
         const currentPromotion = currentPromotionSubquery(db);
-        await db
+        const released = await db
           .update(project)
           .set({
             deliveryQueueChangeId: null,
@@ -172,7 +177,11 @@ export function createDeliveryCoordination(database: ReturnType<typeof createDat
                   ),
               ),
             ),
-          );
+          )
+          .returning({ id: project.id });
+        if (released.length > 0) {
+          await notifyInvalidation(sql, { projectId: slot.projectID, scope: "lifecycle" });
+        }
       });
     },
   };
@@ -325,12 +334,14 @@ export function createChangeIntegration(
         await database.client.begin(async (sql) => {
           const locked = await lockChangeIn(sql, changeID);
           if (!locked.available || (await hasActiveCodingTurnIn(sql, changeID))) return;
-          await drizzleTransaction(sql)
+          const failedStart = await drizzleTransaction(sql)
             .update(change)
             .set({ failure })
             .where(
               and(eq(change.id, changeID), eq(change.state, "active"), eq(change.headSha, headSHA)),
-            );
+            )
+            .returning({ id: change.id });
+          if (failedStart.length > 0) await notifyChangeById(sql, changeID);
         });
       }
       return null;
@@ -388,6 +399,7 @@ export function createChangeIntegration(
           ),
         )
         .returning({ id: change.id });
+      if (rows.length === 1) await notifyChangeById(sql, input.changeID);
       return rows.length === 1;
     });
     if (!recorded || !conflict) return;
@@ -474,6 +486,7 @@ export function createChangeIntegration(
               and(eq(change.id, changeID), eq(change.state, "active"), eq(change.headSha, headSHA)),
             )
             .returning({ id: change.id });
+          if (rows.length === 1) await notifyChangeById(sql, changeID);
           return rows.length === 1;
         });
         return updated;

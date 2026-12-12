@@ -2,6 +2,7 @@ import { createHmac } from "node:crypto";
 import { and, eq, isNotNull, isNull, sql as query } from "drizzle-orm";
 import { z } from "zod";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
+import { notifyRuntimeAttemptById } from "#db/invalidation";
 import { runtimeAttempt, substrateProvision } from "#db/schema";
 import { buildBrowserResultInput } from "#domain/agent-execution";
 import { systemContract } from "#domain/system-contract";
@@ -424,6 +425,7 @@ export function createPreviewDesktopController(deps: {
           .update(runtimeAttempt)
           .set({ previewDesktop: next, updatedAt: query`clock_timestamp()` })
           .where(eq(runtimeAttempt.id, attemptID));
+        await notifyRuntimeAttemptById(sql, attemptID);
       });
     } catch (cause) {
       reportFailure("Preview Desktop state update failed", { attemptId: attemptID })(cause);
@@ -546,6 +548,7 @@ export function createPreviewDesktopController(deps: {
           updatedAt: query`clock_timestamp()`,
         })
         .where(eq(runtimeAttempt.id, attemptID));
+      await notifyRuntimeAttemptById(sql, attemptID);
     });
     let templateUid: string | undefined;
     let actorUid: string | undefined;

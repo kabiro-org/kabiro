@@ -1,5 +1,6 @@
 import { and, eq, inArray, isNotNull, isNull } from "drizzle-orm";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
+import { mcpSourceInvalidationEvents, notifyInvalidation } from "#db/invalidation";
 import { libraryItem } from "#db/schema";
 import { type LibraryCoverKey, libraryCoverState } from "#domain/skills-and-mcp";
 import { CommandError } from "../../shared/command-error";
@@ -36,12 +37,29 @@ export async function initializeLibraryCoverIn(
   key: LibraryCoverKey,
   userId: string,
 ) {
-  await drizzleTransaction(sql)
+  const [updated] = await drizzleTransaction(sql)
     .update(libraryItem)
     .set({ coverKey: key, coverVersion: 1, coverUpdatedBy: userId })
     .where(
       and(eq(libraryItem.kind, kind), eq(libraryItem.id, libraryId), isNull(libraryItem.coverKey)),
+    )
+    .returning({
+      scope: libraryItem.scope,
+      projectId: libraryItem.projectId,
+      ownerId: libraryItem.ownerId,
+      projectGrants: libraryItem.projectGrants,
+    });
+  if (kind === "mcp" && updated) {
+    await notifyInvalidation(
+      sql,
+      mcpSourceInvalidationEvents({
+        scope: updated.scope,
+        projectId: updated.projectId,
+        ownerId: updated.ownerId,
+        grantedProjectIds: Object.keys(updated.projectGrants ?? {}),
+      }),
     );
+  }
 }
 
 // Callers authorize the owning library and hold its existing write lock.
@@ -72,13 +90,30 @@ export async function saveLibraryCoverIn(
     throw new CommandError("conflict", "This cover changed elsewhere. Reload before saving.");
   }
   if (current?.key === input.key) return { saved: true };
-  await db
+  const [updated] = await db
     .update(libraryItem)
     .set({
       coverKey: input.key,
       coverVersion: input.expectedVersion + 1,
       coverUpdatedBy: userId,
     })
-    .where(and(eq(libraryItem.kind, kind), eq(libraryItem.id, input.libraryId)));
+    .where(and(eq(libraryItem.kind, kind), eq(libraryItem.id, input.libraryId)))
+    .returning({
+      scope: libraryItem.scope,
+      projectId: libraryItem.projectId,
+      ownerId: libraryItem.ownerId,
+      projectGrants: libraryItem.projectGrants,
+    });
+  if (kind === "mcp" && updated) {
+    await notifyInvalidation(
+      sql,
+      mcpSourceInvalidationEvents({
+        scope: updated.scope,
+        projectId: updated.projectId,
+        ownerId: updated.ownerId,
+        grantedProjectIds: Object.keys(updated.projectGrants ?? {}),
+      }),
+    );
+  }
   return { saved: true };
 }

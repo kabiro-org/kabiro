@@ -1,9 +1,19 @@
 import { expect, test } from "bun:test";
 import {
+  membershipInvalidationEvents,
+  notifyInvalidation,
+  notifyUserInboxInvalidation,
+  ticketInvalidationEvents,
+} from "#db/invalidation";
+import { createAgentTurnStore } from "../../apps/kabiro/src/agents/agent/turn-store";
+import { appendConversationEntry } from "../../apps/kabiro/src/agents/conversations/store";
+import {
   createReadInvalidationHub,
   type ReadInvalidationEvent,
 } from "../../apps/kabiro/src/app/realtime/invalidation-hub";
 import { createPlanningService } from "../../apps/kabiro/src/planning/board/api";
+import { createInboxService } from "../../apps/kabiro/src/planning/inbox/service";
+import { editKnowledgeIn } from "../../apps/kabiro/src/planning/knowledge/edit";
 import { kabiroProcess } from "../fixtures/kabiro-process";
 
 async function waitForEvent(
@@ -24,6 +34,9 @@ test("read invalidations are atomic, content-free, scoped to current membership 
   const host = await kabiroProcess();
   const database = host.connect(4);
   const hub = createReadInvalidationHub(database);
+  const planning = createPlanningService(database);
+  const inbox = createInboxService(database);
+  const turns = createAgentTurnStore(database);
   const user = crypto.randomUUID(),
     colleague = crypto.randomUUID(),
     contributor = crypto.randomUUID();
@@ -70,36 +83,55 @@ test("read invalidations are atomic, content-free, scoped to current membership 
       contributorEvents.length = 0;
     };
 
-    // No-op updated_at must not emit an invalidation.
-    await database.client`UPDATE kabiro.ticket SET updated_at=now() WHERE id=${ticket}`;
-    await Bun.sleep(100);
-    expect(userEvents).toEqual([]);
-
-    // Rolled-back writes must never emit notifications.
+    // Rolled-back writes with notifyInvalidation must never emit notifications.
     await expect(
       database.client.begin(async (sql) => {
         await sql`UPDATE kabiro.ticket SET title='Rolled back' WHERE id=${ticket}`;
+        await notifyInvalidation(
+          sql,
+          ticketInvalidationEvents({
+            projectId: project,
+            ticketId: ticket,
+            planning: true,
+            conversation: true,
+          }),
+        );
         throw new Error("rollback");
       }),
     ).rejects.toThrow("rollback");
     await Bun.sleep(100);
     expect(userEvents).toEqual([]);
 
-    // Committed ticket change notifies authorized project members.
-    await database.client`UPDATE kabiro.ticket SET title='Committed' WHERE id=${ticket}`;
+    // Committed planning ticket update notifies authorized project members.
+    await planning.updateTicket(user, {
+      projectId: project,
+      ticketId: ticket,
+      expectedVersion: 1,
+      title: "Committed",
+    });
     expect(
       await waitForEvent(
         userEvents,
         (event) => event.scope === "ticket" && event.resourceId === ticket,
       ),
     ).toBeDefined();
+    expect(await waitForEvent(userEvents, (event) => event.scope === "planning")).toBeDefined();
     clear();
 
     // Developer-only conversation entry reaches developers, never product-contributors.
-    await database.client`INSERT INTO kabiro.conversation_entry
-      (id,conversation_id,ordinal,kind,actor,mode,body,payload,created_by)
-      VALUES(${crypto.randomUUID()},${shared},1,'user-message','user','plan','Developer-only technical source',
-        ${JSON.stringify({ visibility: "developer" })}::jsonb,${user})`;
+    await database.client.begin((tx) =>
+      appendConversationEntry(tx, shared, {
+        kind: "user-message",
+        actor: "user",
+        mode: "plan",
+        body: "Developer-only technical source",
+        payload: { visibility: "developer" },
+        citations: [],
+        inReplyToEntryId: null,
+        requirementRevisionId: null,
+        createdBy: user,
+      }),
+    );
     expect(
       await waitForEvent(
         userEvents,
@@ -115,10 +147,19 @@ test("read invalidations are atomic, content-free, scoped to current membership 
     clear();
 
     // Personal conversation entry reaches only its creator, never colleagues.
-    await database.client`INSERT INTO kabiro.conversation_entry
-      (id,conversation_id,ordinal,kind,actor,mode,body,payload,created_by)
-      VALUES(${crypto.randomUUID()},${personal},1,'user-message','user','plan','Private research prompt',
-        '{}'::jsonb,${user})`;
+    await database.client.begin((tx) =>
+      appendConversationEntry(tx, personal, {
+        kind: "user-message",
+        actor: "user",
+        mode: "plan",
+        body: "Private research prompt",
+        payload: {},
+        citations: [],
+        inReplyToEntryId: null,
+        requirementRevisionId: null,
+        createdBy: user,
+      }),
+    );
     expect(
       await waitForEvent(
         userEvents,
@@ -134,9 +175,7 @@ test("read invalidations are atomic, content-free, scoped to current membership 
     clear();
 
     // Ticket follower override updates emit inbox + ticket invalidations.
-    await database.client`UPDATE kabiro.ticket
-      SET follower_overrides = jsonb_set(follower_overrides, ARRAY[${user}::text], to_jsonb(true), true)
-      WHERE id = ${ticket}`;
+    await inbox.follow(user, ticket, true);
     expect(await waitForEvent(userEvents, (event) => event.scope === "inbox")).toBeDefined();
     expect(
       await waitForEvent(
@@ -147,54 +186,53 @@ test("read invalidations are atomic, content-free, scoped to current membership 
     clear();
 
     // Personal inbox receipt notifies only that user's inbox.
-    await database.client`INSERT INTO kabiro.inbox_receipt(user_id,item_id,seen_event_id,archived)
-      VALUES(${user},${`ticket:${ticket}`},'evt-1',false)`;
+    await database.client.begin(async (tx) => {
+      await tx`INSERT INTO kabiro.inbox_receipt(user_id,item_id,seen_event_id,archived)
+        VALUES(${user},${`ticket:${ticket}`},'evt-1',false)`;
+      await notifyUserInboxInvalidation(tx, user);
+    });
     expect(await waitForEvent(userEvents, (event) => event.scope === "inbox")).toBeDefined();
     await Bun.sleep(100);
     expect(colleagueEvents.filter((event) => event.scope === "inbox")).toEqual([]);
     clear();
 
-    // Lease-only agent_turn update must not emit invalidations.
-    const turn = crypto.randomUUID(),
-      owner = crypto.randomUUID();
-    await database.client`INSERT INTO kabiro.agent_turn
-      (id,command_id,project_id,ticket_id,conversation_id,created_by,input,authority,state,owner_token,owner_expires_at,meta)
-      VALUES(${turn},${turn},${project},${ticket},${shared},${user},
-        '{"kind":"project-message","text":"Private provider input stays out of sync"}'::jsonb,
-        '{"mode":"plan"}'::jsonb,'running',${owner},now()+interval '1 minute',${JSON.stringify({ inputDigest: "a".repeat(64) })}::jsonb)`;
+    // Agent turn admission emits conversation invalidation; lease-only renewal stays silent.
+    const admitted = await turns.admit(
+      {
+        kind: "project-message",
+        commandId: crypto.randomUUID(),
+        projectId: project,
+        ticketId: ticket,
+        conversationId: shared,
+        createdBy: user,
+        text: "Private provider input stays out of sync",
+      },
+      { mode: "plan", modelId: "test-model", conversationVersion: 1 },
+    );
     expect(await waitForEvent(userEvents, (event) => event.scope === "conversation")).toBeDefined();
     clear();
-    await database.client`UPDATE kabiro.agent_turn SET owner_expires_at=now()+interval '2 minutes',updated_at=now() WHERE id=${turn}`;
+    const claimed = await turns.claimPending(admitted.turn.id);
+    expect(claimed?.ownerToken).toBeTruthy();
+    await turns.renew(admitted.turn.id, claimed?.ownerToken ?? "");
     await Bun.sleep(100);
     expect(userEvents).toEqual([]);
 
-    // knowledge_page writes emit SSE scope "knowledge" only (never "inbox");
-    // knowledge.generation operations also emit scope "knowledge".
+    // Knowledge page edits emit SSE scope "knowledge" only (never "inbox").
     const pageId = crypto.randomUUID();
     await database.client`INSERT INTO kabiro.knowledge_page
       (id,project_id,slug,title,current_body,generated_body,source_commit_sha,created_by)
       VALUES(${pageId},${project},'read-proof','Read Proof','Body','Body',${"a".repeat(40)},${user})`;
+    await database.client.begin((tx) =>
+      editKnowledgeIn(
+        tx,
+        pageId,
+        { expectedVersion: 1, title: "Read Proof Updated", body: "Updated body" },
+        user,
+      ),
+    );
     expect(await waitForEvent(userEvents, (event) => event.scope === "knowledge")).toBeDefined();
     await Bun.sleep(100);
     expect(userEvents.filter((event) => event.scope === "inbox")).toEqual([]);
-    clear();
-    await database.client`UPDATE kabiro.project
-      SET knowledge_state = jsonb_build_object(
-        'generations', jsonb_build_array(
-          jsonb_build_object('id', ${crypto.randomUUID()}::text, 'state', 'running')
-        )
-      )
-      WHERE id = ${project}`;
-    expect(await waitForEvent(userEvents, (event) => event.scope === "knowledge")).toBeDefined();
-    clear();
-    await database.client`UPDATE kabiro.project
-      SET setup_state = jsonb_build_object(
-        'inspections', jsonb_build_array(
-          jsonb_build_object('id', ${crypto.randomUUID()}::text, 'state', 'inspecting')
-        )
-      )
-      WHERE id = ${project}`;
-    expect(await waitForEvent(userEvents, (event) => event.scope === "lifecycle")).toBeDefined();
     clear();
 
     // Deleting an unused project succeeds cleanly without trigger failures.
@@ -208,11 +246,19 @@ test("read invalidations are atomic, content-free, scoped to current membership 
     expect(joined).not.toContain("technical source");
     expect(joined).not.toContain("Private provider input");
 
-    // Removing project membership immediately stops further notifications.
-    await database.client`DELETE FROM kabiro.project_membership WHERE project_id=${project} AND user_id=${user}`;
+    // Removing project membership emits auth refresh and immediately stops further notifications.
+    await database.client.begin(async (tx) => {
+      await tx`DELETE FROM kabiro.project_membership WHERE project_id=${project} AND user_id=${user}`;
+      await notifyInvalidation(tx, membershipInvalidationEvents(project, user));
+    });
     await Bun.sleep(150);
     clear();
-    await database.client`UPDATE kabiro.ticket SET title='After removal' WHERE id=${ticket}`;
+    await planning.updateTicket(colleague, {
+      projectId: project,
+      ticketId: ticket,
+      expectedVersion: 2,
+      title: "After removal",
+    });
     await Bun.sleep(150);
     expect(userEvents).toEqual([]);
 

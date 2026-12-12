@@ -1,6 +1,11 @@
 import { and, desc, eq, inArray, sql as query } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
+import {
+  agentTurnInvalidationEvents,
+  notifyChangeById,
+  notifyInvalidation,
+} from "#db/invalidation";
 import { agentTurn, change as changeTable, runtimeAttempt, ticket } from "#db/schema";
 import type { RuntimeHub } from "../../coding/runtime/api";
 import type { RuntimeAttemptView } from "../../coding/runtime/types";
@@ -72,7 +77,7 @@ async function settleStopTurnIn(
   origin?: StopOrigin,
 ): Promise<void> {
   if (!turnID) return;
-  await drizzleTransaction(sql)
+  const stopped = await drizzleTransaction(sql)
     .update(agentTurn)
     .set({
       state: "stopped",
@@ -87,7 +92,9 @@ async function settleStopTurnIn(
         eq(agentTurn.changeId, changeID),
         inArray(agentTurn.state, [...ACTIVE_TURN_STATES]),
       ),
-    );
+    )
+    .returning();
+  if (stopped[0]) await notifyInvalidation(sql, agentTurnInvalidationEvents(stopped[0]));
 }
 
 async function publishStopBarrierIn(
@@ -130,7 +137,17 @@ async function publishStopBarrierIn(
     !locked.stopPending &&
     locked.activeTurnId !== pending.id
   ) {
-    const cancelled = await sql<{ id: string }[]>`
+    const cancelled = await sql<
+      Array<{
+        id: string;
+        projectId: string;
+        ticketId: string | null;
+        changeId: string | null;
+        createdBy: string;
+        authority: Record<string, unknown>;
+        input: Record<string, unknown>;
+      }>
+    >`
       UPDATE kabiro.agent_turn
       SET state = 'stopped',
           owner_token = NULL,
@@ -146,8 +163,10 @@ async function publishStopBarrierIn(
           AND coding_runtime_attempt_id IS NULL
         FOR UPDATE SKIP LOCKED
       )
-      RETURNING id`;
-    if (cancelled.length === 1) {
+      RETURNING id, project_id AS "projectId", ticket_id AS "ticketId", change_id AS "changeId",
+        created_by AS "createdBy", authority, input`;
+    if (cancelled[0]) {
+      await notifyInvalidation(sql, agentTurnInvalidationEvents(cancelled[0]));
       return { stopID: null, turnID: pending.id, pendingTurnID: null };
     }
   }
@@ -176,6 +195,7 @@ async function publishStopBarrierIn(
       AND c.session_state IS NOT NULL
       AND (c.session_stop_pending OR c.session_state <> 'stopped' OR ${pending?.id ?? null}::uuid IS NOT NULL)
     RETURNING c.meta->>'sessionStopId' AS "stopID", c.meta->>'sessionStopTurnId' AS "turnID"`;
+  if (row) await notifyChangeById(sql, changeID);
   return {
     ...(row ?? { stopID: null, turnID: pending?.id ?? null }),
     pendingTurnID: pending?.id ?? null,
@@ -277,6 +297,7 @@ async function interruptAndSettleLiveStop(
     )
     .returning({ id: changeTable.id });
   if (!claimed[0]) return { confirmed: false, absent: false };
+  await notifyChangeById(database.db, changeID);
 
   const interruption = await interruptOpenCodeSession(client, current.sessionID);
   if (interruption === "unconfirmed") return { confirmed: false, absent: false };
@@ -405,6 +426,7 @@ async function commitStopConfirmation(
         ),
       )
       .returning({ id: changeTable.id });
+    if (confirmed.length === 1) await notifyChangeById(sql, changeID);
     return confirmed.length === 1;
   });
 }
@@ -519,6 +541,7 @@ export function createChangeAgentStop(
           AND (c.meta->>'sessionStopId')::uuid = ${target.stopID}::uuid
           AND c.session_runtime_attempt_id = ${target.attemptID}
           AND c.opencode_session_id IS NOT DISTINCT FROM ${target.sessionID ?? null}`;
+      await notifyChangeById(database.client, changeID);
     },
 
     async confirm(changeID: string, expectedStopID?: string, mode: StopConfirmMode = "interrupt") {

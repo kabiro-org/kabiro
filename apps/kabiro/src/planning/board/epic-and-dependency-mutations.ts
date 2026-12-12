@@ -1,5 +1,6 @@
 import { and, eq, sql } from "drizzle-orm";
 import type { z } from "zod";
+import { notifyInvalidation, ticketInvalidationEvents } from "#db/invalidation";
 import { epic, ticket, ticketDependency } from "#db/schema";
 import { dependencyWouldCycle, epicParentWouldCycle } from "#domain/ticket";
 import { CommandError } from "../../shared/command-error";
@@ -66,6 +67,7 @@ export async function createEpic(
     .values({ ...args, createdBy: userID })
     .returning(epicFields);
   if (!inserted) throw new CommandError("conflict", "Epic creation failed");
+  await notifyInvalidation(tx, { projectId: args.projectId, scope: "planning" });
   return mapEpic(inserted);
 }
 
@@ -107,6 +109,7 @@ export async function updateEpic(
     )
     .returning(epicFields);
   if (!updated) throw new CommandError("conflict", "Epic version conflict");
+  await notifyInvalidation(tx, { projectId: args.projectId, scope: "planning" });
   return mapEpic(updated);
 }
 
@@ -172,6 +175,15 @@ export async function addTicketDependency(
     .update(ticket)
     .set({ version: nextVersion, updatedAt: new Date() })
     .where(eq(ticket.id, args.ticketId));
+  await notifyInvalidation(
+    tx,
+    ticketInvalidationEvents({
+      projectId: args.projectId,
+      ticketId: args.ticketId,
+      planning: true,
+      conversation: true,
+    }),
+  );
   return { dependency: mapDependency(inserted), version: nextVersion };
 }
 
@@ -199,6 +211,15 @@ export async function removeTicketDependency(
     .update(ticket)
     .set({ version: nextVersion, updatedAt: new Date() })
     .where(eq(ticket.id, args.ticketId));
+  await notifyInvalidation(
+    tx,
+    ticketInvalidationEvents({
+      projectId: args.projectId,
+      ticketId: args.ticketId,
+      planning: true,
+      conversation: true,
+    }),
+  );
   return {
     ticketId: args.ticketId,
     prerequisiteId: args.prerequisiteId,

@@ -1,6 +1,7 @@
 import { and, asc, desc, eq } from "drizzle-orm";
 import { z } from "zod";
 import { drizzleTransaction } from "#db/client";
+import { notifyInvalidation } from "#db/invalidation";
 import {
   monitoringHook,
   project,
@@ -380,6 +381,10 @@ export function createProjectAgentsController(dependencies: ProjectAgentsControl
           .where(eq(projectAgent.id, locked.id))
           .returning();
         if (!updated) throw new CommandError("conflict", failMessage);
+        await notifyInvalidation(sql, [
+          { projectId: projectID, scope: "agents" },
+          { projectId: projectID, scope: "system" },
+        ]);
         return toAgentView({
           ...updated,
           skills: snapshot.skills,
@@ -444,6 +449,10 @@ export function createProjectAgentsController(dependencies: ProjectAgentsControl
           })
           .returning();
         if (!created) throw new CommandError("conflict", "Failed to create agent.");
+        await notifyInvalidation(sql, [
+          { projectId: projectID, scope: "agents" },
+          { projectId: projectID, scope: "system" },
+        ]);
         return toAgentView({
           ...created,
           skills: input.skills,
@@ -495,6 +504,10 @@ export function createProjectAgentsController(dependencies: ProjectAgentsControl
             .where(eq(projectAgent.id, locked.id))
             .returning();
           if (!updated) throw new CommandError("conflict", "Failed to update agent.");
+          await notifyInvalidation(sql, [
+            { projectId: projectID, scope: "agents" },
+            { projectId: projectID, scope: "system" },
+          ]);
           return toAgentView({
             ...updated,
             skills: nextSkills,
@@ -508,9 +521,16 @@ export function createProjectAgentsController(dependencies: ProjectAgentsControl
     },
     async deleteAgent(userID: string, projectID: string, agentID: string) {
       await requireDeveloperOrManager(userID, projectID);
-      await database.db
+      const deleted = await database.db
         .delete(projectAgent)
-        .where(and(eq(projectAgent.id, agentID), eq(projectAgent.projectId, projectID)));
+        .where(and(eq(projectAgent.id, agentID), eq(projectAgent.projectId, projectID)))
+        .returning({ id: projectAgent.id });
+      if (deleted.length > 0) {
+        await notifyInvalidation(database.db, [
+          { projectId: projectID, scope: "agents" },
+          { projectId: projectID, scope: "system" },
+        ]);
+      }
       return { ok: true as const };
     },
     async uploadKnowledge(

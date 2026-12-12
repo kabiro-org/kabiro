@@ -1,5 +1,6 @@
 import { and, eq, inArray, isNull, notInArray, or, sql as query } from "drizzle-orm";
 import { type createDatabase, drizzleTransaction } from "#db/client";
+import { notifyChangeById } from "#db/invalidation";
 import {
   change as changeTable,
   runtimeAttempt,
@@ -87,6 +88,7 @@ export async function retryVerificationBootstrap(
         updatedAt: query`now()`,
       })
       .where(eq(verificationTable.id, verificationID));
+    await notifyChangeById(sql, changeID);
     return true;
   });
 }
@@ -169,7 +171,7 @@ export function createDeliveryVerification(
     if (verification.runnerID) {
       try {
         await forge.deleteRunner(repository, Number(verification.runnerID));
-        await db
+        const [cleared] = await db
           .update(verificationTable)
           .set({
             meta: query`${verificationTable.meta} || jsonb_build_object('runnerId', NULL::bigint)`,
@@ -180,7 +182,9 @@ export function createDeliveryVerification(
               eq(verificationTable.id, verification.id),
               query`(${verificationTable.meta}->>'runnerId')::bigint = ${verification.runnerID}::bigint`,
             ),
-          );
+          )
+          .returning({ changeId: verificationTable.changeId });
+        if (cleared) await notifyChangeById(db, cleared.changeId);
       } catch {
         // The retained runner identity lets cancellation retry revocation.
       }
@@ -267,7 +271,7 @@ export function createDeliveryVerification(
         FOR UPDATE OF change, ticket
       `;
       if (!active[0]) return;
-      await drizzleTransaction(sql)
+      const inserted = await drizzleTransaction(sql)
         .insert(verificationTable)
         .values({
           id: verificationID,
@@ -278,7 +282,9 @@ export function createDeliveryVerification(
         })
         .onConflictDoNothing({
           target: [verificationTable.changeId, verificationTable.commitSha],
-        });
+        })
+        .returning({ id: verificationTable.id });
+      if (inserted.length > 0) await notifyChangeById(sql, change.id);
     });
     return (await readVerification(change.id, commitSHA))[0];
   }
@@ -288,14 +294,16 @@ export function createDeliveryVerification(
     actionRun: ForgeActionRun,
   ): Promise<void> {
     if (verification.actionRunID) return;
-    await db
+    const [bound] = await db
       .update(verificationTable)
       .set({
         actionRunId: actionRun.id,
         actionRunUrl: actionRun.url,
         updatedAt: query`now()`,
       })
-      .where(and(eq(verificationTable.id, verification.id), isNull(verificationTable.actionRunId)));
+      .where(and(eq(verificationTable.id, verification.id), isNull(verificationTable.actionRunId)))
+      .returning({ changeId: verificationTable.changeId });
+    if (bound) await notifyChangeById(db, bound.changeId);
     verification.actionRunID = String(actionRun.id);
   }
 
@@ -385,7 +393,7 @@ export function createDeliveryVerification(
       verification.id,
       true,
     );
-    await db
+    const repaired = await db
       .update(verificationTable)
       .set({
         meta: query`${verificationTable.meta} || jsonb_build_object('repairPromptedAt', now()::text)`,
@@ -396,7 +404,9 @@ export function createDeliveryVerification(
           eq(verificationTable.id, verification.id),
           query`(${verificationTable.meta}->>'repairPromptedAt') IS NULL`,
         ),
-      );
+      )
+      .returning({ id: verificationTable.id });
+    if (repaired.length > 0) await notifyChangeById(db, change.id);
   }
 
   async function resolveActionRunDiagnosis(
@@ -443,8 +453,10 @@ export function createDeliveryVerification(
         ),
       )
       .returning({
+        changeId: verificationTable.changeId,
         diagnosis: query<unknown>`NULLIF(${verificationTable.meta}->'diagnosis', 'null'::jsonb)`,
       });
+    if (recorded) await notifyChangeById(db, recorded.changeId);
     return recorded;
   }
 
@@ -566,7 +578,7 @@ export function createDeliveryVerification(
       ...(actionRunStatus === "waiting" ? { runtimeAttemptId: verification.runtimeAttemptID } : {}),
       jobs: [],
     });
-    await db
+    const [failed] = await db
       .update(verificationTable)
       .set({
         state: "failed",
@@ -581,7 +593,9 @@ export function createDeliveryVerification(
           eq(verificationTable.runtimeAttemptId, verification.runtimeAttemptID),
           inArray(verificationTable.state, ["pending", "runner-starting", "running"]),
         ),
-      );
+      )
+      .returning({ changeId: verificationTable.changeId });
+    if (failed) await notifyChangeById(db, failed.changeId);
     await stopVerification(repository, verification);
   }
 
@@ -619,6 +633,7 @@ export function createDeliveryVerification(
             AND change.session_state IS DISTINCT FROM 'stopped' AND NOT change.session_stop_pending)`,
         ),
       );
+    if (saved.count === 1) await notifyChangeById(db, change.id);
     if (saved.count !== 1) {
       // Retain a late external outcome so cancellation can retry revocation.
       await db
@@ -717,7 +732,7 @@ export function createDeliveryVerification(
     // This also settles its completed Coding predecessor after process restart;
     // startVerification cannot implicitly replace a stopped/failed Attempt.
     await runtime.startVerification(verification.id, change.userID);
-    await db
+    const started = await db
       .update(verificationTable)
       .set({
         state: actionRunStatus === "running" ? "running" : "runner-starting",
@@ -728,7 +743,9 @@ export function createDeliveryVerification(
           eq(verificationTable.id, verification.id),
           inArray(verificationTable.state, ["pending", "runner-starting", "running"]),
         ),
-      );
+      )
+      .returning({ id: verificationTable.id });
+    if (started.length > 0) await notifyChangeById(db, change.id);
   }
 
   async function ensureVerification(
@@ -796,6 +813,7 @@ export function createDeliveryVerification(
         runtimeAttemptID: verificationTable.runtimeAttemptId,
         runnerID: query<string | null>`${verificationTable.meta}->>'runnerId'`,
       });
+    if (verifications.length > 0) await notifyChangeById(db, changeID);
     for (const verification of verifications) await stopVerification(repository, verification);
   }
 

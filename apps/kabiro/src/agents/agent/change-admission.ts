@@ -2,6 +2,7 @@ import { and, desc, eq, isNotNull, sql as query } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
+import { notifyChangeById } from "#db/invalidation";
 import {
   agentTurn,
   change,
@@ -443,10 +444,12 @@ async function recordAdmissionSideEffectsIn(
   const db = drizzleTransaction(transaction);
   // A new human command owns recovery. The failed attempt and turn remain
   // immutable; runtime startup admits a new generation after safe cleanup.
-  await db
+  const restarted = await db
     .update(change)
     .set({ state: "starting", failure: null, version: query`${change.version}+1` })
-    .where(and(eq(change.id, changeID), eq(change.state, "failed")));
+    .where(and(eq(change.id, changeID), eq(change.state, "failed")))
+    .returning({ id: change.id });
+  if (restarted.length > 0) await notifyChangeById(transaction, changeID);
   const userPrompt =
     input.kind === "change-start"
       ? [

@@ -1,5 +1,6 @@
 import { and, asc, desc, eq, sql as expression, inArray } from "drizzle-orm";
 import { drizzleTransaction } from "#db/client";
+import { notifyInvalidation } from "#db/invalidation";
 import {
   authUser,
   type KnowledgeRevisionRecord,
@@ -280,6 +281,7 @@ export function createKnowledgePages(
           .returning({ id: knowledgePage.id });
         if (!rows[0])
           throw new CommandError("conflict", "Wiki page changed. Refresh before archiving.");
+        await notifyInvalidation(db, { projectId: scope.projectId, scope: "knowledge" });
         return rows[0];
       });
     },

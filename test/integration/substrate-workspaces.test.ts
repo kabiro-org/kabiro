@@ -3,6 +3,7 @@ import { cp, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import type { ServerWebSocket } from "bun";
+import { notifyPersonalWorkspaceInvalidation } from "#db/invalidation";
 import { runtimeIdentity } from "#domain/runtime";
 import { defaultExecutionPolicy } from "#domain/usage";
 import {
@@ -824,9 +825,7 @@ test(
         );
         const writes: Promise<unknown>[] = [];
         unsub = f.hub.onConnectivityChange((id) => {
-          writes.push(
-            sql`SELECT kabiro.notify_read_invalidation(w.project_id,'personal-coding',w.id,w.owner_user_id::text) FROM kabiro.runtime_attempt a JOIN kabiro.development_workspace w ON w.id=a.workspace_id WHERE a.id=${id}::uuid AND w.kind='personal' AND w.owner_user_id IS NOT NULL`,
-          );
+          writes.push(notifyPersonalWorkspaceInvalidation(sql, { attemptId: id }));
         });
         const parentSocket = {
           data: { kind: "connector", role: "parent", attemptID: gen2AttemptID, generation: 2 },

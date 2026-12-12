@@ -2,6 +2,12 @@ import { and, eq, inArray, isNotNull, isNull, sql as query, type SQL } from "dri
 import { alias } from "drizzle-orm/pg-core";
 import { type createDatabase, drizzleTransaction } from "#db/client";
 import {
+  changeInvalidationEvents,
+  notifyChangeById,
+  notifyInvalidation,
+  ticketInvalidationEvents,
+} from "#db/invalidation";
+import {
   change as changeModel,
   project,
   runtimeAttempt,
@@ -202,6 +208,7 @@ export async function retryPromotion(
         stagingPromotions: appendStagingPromotion(change.stagingPromotions, record),
       })
       .where(eq(changeModel.id, changeID));
+    await notifyChangeById(db, changeID, { releases: true });
     return true;
   });
 }
@@ -234,6 +241,7 @@ export function createDeliveryPromotion(
       .update(changeModel)
       .set({ stagingPromotions: patchPromotion(promotionID, patch) })
       .where(eq(changeModel.id, changeID));
+    await notifyChangeById(database.db, changeID, { releases: true });
   }
 
   async function syncRuntimeCleanup(
@@ -282,15 +290,16 @@ export function createDeliveryPromotion(
         steps.push(runtime.stop(recorded.runtimeAttemptID));
       if (!recorded.runnerID) continue;
       steps.push(
-        forge.deleteRunner(repository, Number(recorded.runnerID)).then(() =>
-          database.db
+        forge.deleteRunner(repository, Number(recorded.runnerID)).then(async () => {
+          await database.db
             .update(verification)
             .set({
               meta: query`${verification.meta} || jsonb_build_object('runnerId', NULL::bigint)`,
               updatedAt: query`now()`,
             })
-            .where(eq(verification.id, recorded.id)),
-        ),
+            .where(eq(verification.id, recorded.id));
+          await notifyChangeById(database.db, changeID);
+        }),
       );
     }
     return steps;
@@ -467,6 +476,20 @@ export function createDeliveryPromotion(
         },
         broadcastPhraser,
       );
+      await notifyInvalidation(transaction, [
+        ...changeInvalidationEvents({
+          projectId: change.projectID,
+          changeId: change.id,
+          ticketId: change.ticketID,
+          releases: true,
+        }),
+        ...ticketInvalidationEvents({
+          projectId: change.projectID,
+          ticketId: change.ticketID,
+          planning: true,
+          conversation: true,
+        }),
+      ]);
       return true;
     });
     if (transitioned) await cleanupDelivery(change, repository, promotion);

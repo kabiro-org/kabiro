@@ -1,6 +1,7 @@
 import { eq, sql } from "drizzle-orm";
 import type { z } from "zod";
 import type { createDatabase } from "#db/client";
+import { notifyInvalidation } from "#db/invalidation";
 import { knowledgePage } from "#db/schema";
 import { movePageOrder } from "#domain/knowledge";
 import { CommandError } from "../../shared/command-error";
@@ -59,6 +60,7 @@ export async function moveKnowledgePage(
     throw classifyMovePageError(cause);
   }
   let nextMetadataVersion = current.metadataVersion;
+  let moved = false;
   for (const [sortOrder, id] of order.entries()) {
     const page = pages.find((item) => item.id === id);
     if (page && (page.sortOrder !== sortOrder || page.parentId !== args.parentId)) {
@@ -67,9 +69,11 @@ export async function moveKnowledgePage(
         .update(knowledgePage)
         .set({ parentId: args.parentId, sortOrder, metadataVersion: bumped })
         .where(eq(knowledgePage.id, id));
+      moved = true;
       if (id === args.pageId) nextMetadataVersion = bumped;
     }
   }
+  if (moved) await notifyInvalidation(db, { projectId: args.projectId, scope: "knowledge" });
   return { pageId: args.pageId, parentId: args.parentId, metadataVersion: nextMetadataVersion };
 }
 
@@ -93,6 +97,7 @@ export async function setKnowledgePageIcon(
       .update(knowledgePage)
       .set({ icon: args.icon, metadataVersion: nextVersion })
       .where(eq(knowledgePage.id, page.id));
+    await notifyInvalidation(db, { projectId: args.projectId, scope: "knowledge" });
     return { pageId: page.id, icon: args.icon, metadataVersion: nextVersion };
   }
   return { pageId: page.id, icon: args.icon, metadataVersion: page.metadataVersion };

@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { and, asc, eq, sql as expression, isNotNull, ne, or } from "drizzle-orm";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
+import { mcpSourceInvalidationEvents, notifyInvalidation } from "#db/invalidation";
 import {
   accountAccess,
   auditEvent,
@@ -467,6 +468,15 @@ async function ensureMCPLibraryEntryIn(
       defaultLibraryCover(input.libraryId),
       userId,
     );
+  await notifyInvalidation(
+    sql,
+    mcpSourceInvalidationEvents({
+      scope: inserted.scope,
+      projectId: inserted.projectId,
+      ownerId: inserted.ownerId,
+      grantedProjectIds: Object.keys(inserted.projectGrants ?? {}),
+    }),
+  );
   return inserted;
 }
 
@@ -528,8 +538,23 @@ export async function saveMCPLibraryEntry(database: MCPDatabase, value: unknown,
           eq(libraryItem.latestRevision, input.expectedRevision),
         ),
       )
-      .returning({ id: libraryItem.id });
+      .returning({
+        id: libraryItem.id,
+        scope: libraryItem.scope,
+        projectId: libraryItem.projectId,
+        ownerId: libraryItem.ownerId,
+        projectGrants: libraryItem.projectGrants,
+      });
     if (!updated) throw new CommandError("conflict", "The MCP entry changed. Reload before saving");
+    await notifyInvalidation(
+      sql,
+      mcpSourceInvalidationEvents({
+        scope: updated.scope,
+        projectId: updated.projectId,
+        ownerId: updated.ownerId,
+        grantedProjectIds: Object.keys(updated.projectGrants ?? {}),
+      }),
+    );
     return { saved: true };
   });
 }
@@ -618,12 +643,29 @@ export async function chooseMCPDefault(database: MCPDatabase, value: unknown, us
       createdAt: current?.createdAt ?? now,
       updatedAt: now,
     };
-    await db
+    const [updated] = await db
       .update(libraryItem)
       .set({
         choices: expression`jsonb_set(${libraryItem.choices}, ARRAY[${key}::text], ${JSON.stringify(nextChoice)}::jsonb, true)`,
       })
-      .where(and(eq(libraryItem.kind, "mcp"), eq(libraryItem.id, input.libraryId)));
+      .where(and(eq(libraryItem.kind, "mcp"), eq(libraryItem.id, input.libraryId)))
+      .returning({
+        scope: libraryItem.scope,
+        projectId: libraryItem.projectId,
+        ownerId: libraryItem.ownerId,
+        projectGrants: libraryItem.projectGrants,
+      });
+    if (updated) {
+      await notifyInvalidation(
+        sql,
+        mcpSourceInvalidationEvents({
+          scope: updated.scope,
+          projectId: updated.projectId,
+          ownerId: updated.ownerId,
+          grantedProjectIds: Object.keys(updated.projectGrants ?? {}),
+        }),
+      );
+    }
     return { saved: true };
   });
 }

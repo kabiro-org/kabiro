@@ -1,6 +1,7 @@
 import { eq, sql } from "drizzle-orm";
 import { z } from "zod";
 import type { createDatabase } from "#db/client";
+import { notifyInvalidation } from "#db/invalidation";
 import { project as projectTable } from "#db/schema";
 import { getKabiroMastraRuntime } from "../../agents/mastra/api";
 import { nativeAgentPolicy, nativeStepGuard } from "../../agents/models/execution-policy";
@@ -209,6 +210,7 @@ export async function wireProjectLifecycle({
           )`,
         })
         .where(eq(projectTable.id, projectID));
+      await notifyInvalidation(database.db, { projectId: projectID, scope: "lifecycle" });
       void setupReadiness
         .start(projectID, userID, false)
         .catch(reportFailure("Confirmed Project preparation needs attention"));

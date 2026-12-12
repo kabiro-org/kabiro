@@ -1,6 +1,7 @@
 import { createHmac } from "node:crypto";
 import { and, eq, sql as expression, or } from "drizzle-orm";
 import { type createDatabase, drizzleTransaction } from "#db/client";
+import { notifyInvalidation } from "#db/invalidation";
 import { type ProjectSetupReadinessEntry, project, runtimeAttempt } from "#db/schema";
 import { type SetupTask, setupTask } from "#domain/project";
 import type { createEnvironmentController } from "../../coding/environments/api";
@@ -168,6 +169,7 @@ export function createSetupReadiness(input: {
           setupReadiness: expression`jsonb_set(${project.setupReadiness}, '{wiki}', ${JSON.stringify(updated)}::jsonb)`,
         })
         .where(eq(project.id, projectID));
+      await notifyInvalidation(transaction, { projectId: projectID, scope: "lifecycle" });
     });
   }
 
@@ -191,7 +193,7 @@ export function createSetupReadiness(input: {
       ]),
     );
     const serialized = JSON.stringify(defaults);
-    await db
+    const updated = await db
       .update(project)
       .set({ setupReadiness: expression`${serialized}::jsonb || ${project.setupReadiness}` })
       .where(
@@ -199,7 +201,11 @@ export function createSetupReadiness(input: {
           eq(project.id, projectID),
           expression`(${serialized}::jsonb || ${project.setupReadiness}) IS DISTINCT FROM ${project.setupReadiness}`,
         ),
-      );
+      )
+      .returning({ id: project.id });
+    if (updated.length > 0) {
+      await notifyInvalidation(db, { projectId: projectID, scope: "lifecycle" });
+    }
   }
 
   async function failInterrupted(projectID: string) {
@@ -226,8 +232,10 @@ export function createSetupReadiness(input: {
           };
         } else next[key] = entry;
       }
-      if (changed)
+      if (changed) {
         await tx.update(project).set({ setupReadiness: next }).where(eq(project.id, projectID));
+        await notifyInvalidation(transaction, { projectId: projectID, scope: "lifecycle" });
+      }
     });
   }
 
@@ -248,6 +256,7 @@ export function createSetupReadiness(input: {
       commandID: expression<string>`${project.setupReadiness}->${name}::text->'payload'->>'commandId'`,
     });
     if (!claim) return;
+    await notifyInvalidation(db, { projectId: projectID, scope: "lifecycle" });
     const owned = [
       expression`${project.setupReadiness}->${name}::text->'payload'->>'commandId' = ${claim.commandID}`,
       expression`${project.setupReadiness}->${name}::text->>'state' = 'running'`,
@@ -265,6 +274,7 @@ export function createSetupReadiness(input: {
         },
         ...owned,
       );
+      await notifyInvalidation(db, { projectId: projectID, scope: "lifecycle" });
     } catch {
       await patchTask(
         projectID,
@@ -272,6 +282,7 @@ export function createSetupReadiness(input: {
         { state: "failed", error: failure, completedAt: new Date().toISOString() },
         ...owned,
       );
+      await notifyInvalidation(db, { projectId: projectID, scope: "lifecycle" });
     }
   }
 
@@ -420,6 +431,7 @@ export function createSetupReadiness(input: {
         ? expression`(${project.setupReadiness}->${name}::text->>'state' = 'failed' OR (${project.setupReadiness}->${name}::text->>'state' = 'running' AND ${project.setupReadiness}->${name}::text->'result'->>'operationId' = ${observed.operationID}))`
         : expression`${project.setupReadiness}->${name}::text->>'state' = 'failed'`,
     );
+    await notifyInvalidation(db, { projectId: projectID, scope: "lifecycle" });
     await start(projectID, userID, starter, false, name === "wiki");
   }
 

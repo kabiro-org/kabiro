@@ -13,6 +13,7 @@ import {
 } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import type { createDatabase } from "#db/client";
+import { notifyChangeById, notifyRuntimeAttemptById } from "#db/invalidation";
 import {
   accountAccess,
   change as changeModel,
@@ -294,12 +295,15 @@ export function createStatusObserver(
       )
       .returning({ id: runtimeAttempt.id });
     if (changed.length !== 1) return;
+    await notifyRuntimeAttemptById(database.db, attemptID);
     if (ready) {
       clearReconnect(attemptID);
-      await database.db
+      const activated = await database.db
         .update(changeModel)
         .set({ state: "active", version: query`${changeModel.version} + 1` })
-        .where(and(eq(changeModel.runtimeAttemptId, attemptID), eq(changeModel.state, "starting")));
+        .where(and(eq(changeModel.runtimeAttemptId, attemptID), eq(changeModel.state, "starting")))
+        .returning({ id: changeModel.id });
+      for (const row of activated) await notifyChangeById(database.db, row.id);
     } else if (kind === "failed") {
       clearReconnect(attemptID);
     } else if (reconnecting && allowReconnectFollowUp && phase === "reconnecting") {
@@ -324,7 +328,10 @@ export function createStatusObserver(
           query`NOT ${runtimeAttempt.appReadyAt} ? ${app}`,
         ),
       )
-      .execute()
+      .returning({ id: runtimeAttempt.id })
+      .then((rows) =>
+        rows.length > 0 ? notifyRuntimeAttemptById(database.db, attemptID) : undefined,
+      )
       .catch(reportFailure("App readiness timestamp is unavailable"));
   });
 

@@ -2,6 +2,7 @@ import type { FormField, FormInfo, FormOption } from "@opencode/client";
 import { and, desc, eq, isNull, sql as query } from "drizzle-orm";
 import { z } from "zod";
 import { type createDatabase, drizzleTransaction } from "#db/client";
+import { notifyInvalidation, notifyPersonalWorkspaceInvalidation } from "#db/invalidation";
 import {
   developmentWorkspace,
   modelSettings as modelSettingsTable,
@@ -187,7 +188,12 @@ function eventMatchesSession(event: unknown, opencodeSessionID: string): boolean
 
 async function notifyPersonalCodingInvalidation(database: Database, scope: WatcherScope) {
   try {
-    await database.client`SELECT kabiro.notify_read_invalidation(${scope.projectID}::uuid, 'personal-coding', ${scope.workspaceID}::uuid, ${scope.userID}::text)`;
+    await notifyInvalidation(database.client, {
+      projectId: scope.projectID,
+      scope: "personal-coding",
+      resourceId: scope.workspaceID,
+      audience: scope.userID,
+    });
   } catch (cause) {
     console.warn("personal-coding: personal-coding read invalidation failed", cause);
   }
@@ -195,7 +201,10 @@ async function notifyPersonalCodingInvalidation(database: Database, scope: Watch
 
 async function notifyStudioInvalidation(database: Database, projectID: string) {
   try {
-    await database.client`SELECT kabiro.notify_read_invalidation(${projectID}::uuid, s, ${projectID}::uuid, 'shared') FROM unnest(ARRAY['agents', 'system']) AS s`;
+    await notifyInvalidation(database.client, [
+      { projectId: projectID, scope: "agents" },
+      { projectId: projectID, scope: "system" },
+    ]);
   } catch (cause) {
     console.warn("personal-coding: studio read invalidation failed", cause);
   }
@@ -493,6 +502,21 @@ export async function ensureOpenCodeSession(
   }
 }
 
+async function markSessionIdleFallback(database: Database, rowID: string) {
+  try {
+    const [idled] = await database.db
+      .update(workspaceCodingSession)
+      .set({ state: "idle", activePromptId: null, updatedAt: query`now()` })
+      .where(eq(workspaceCodingSession.id, rowID))
+      .returning({ workspaceId: workspaceCodingSession.workspaceId });
+    if (idled) {
+      await notifyPersonalWorkspaceInvalidation(database.db, { workspaceId: idled.workspaceId });
+    }
+  } catch (cause) {
+    console.warn("personal-coding: fallback idle update failed", cause);
+  }
+}
+
 export async function syncSessionMessages(
   database: Database,
   client: OpenCodeClient,
@@ -528,7 +552,7 @@ export async function syncSessionMessages(
     const shouldPersist = options.persist !== false || Boolean(options.markIdle);
     if (shouldPersist && (live.length > 0 || options.markIdle) && (changed || options.markIdle)) {
       const storedMessages = await storeJsonBlob("workspace-coding-messages", nextCached);
-      await database.db
+      const [updatedSession] = await database.db
         .update(workspaceCodingSession)
         .set({
           ...(options.markIdle ? { state: "idle", activePromptId: null } : {}),
@@ -536,20 +560,17 @@ export async function syncSessionMessages(
           ...(nextCheckpoint ? { lastCheckpointTree: nextCheckpoint } : {}),
           updatedAt: query`now()`,
         })
-        .where(eq(workspaceCodingSession.id, rowID));
+        .where(eq(workspaceCodingSession.id, rowID))
+        .returning({ workspaceId: workspaceCodingSession.workspaceId });
+      if (updatedSession && (options.markIdle || nextCheckpoint)) {
+        await notifyPersonalWorkspaceInvalidation(database.db, {
+          workspaceId: updatedSession.workspaceId,
+        });
+      }
     }
     return { messages: nextCached, checkpoint: nextCheckpoint };
   } catch {
-    if (options.markIdle) {
-      try {
-        await database.db
-          .update(workspaceCodingSession)
-          .set({ state: "idle", activePromptId: null, updatedAt: query`now()` })
-          .where(eq(workspaceCodingSession.id, rowID));
-      } catch (cause) {
-        console.warn("personal-coding: fallback idle update failed", cause);
-      }
-    }
+    if (options.markIdle) await markSessionIdleFallback(database, rowID);
     return { messages: cached, checkpoint: fallbackCheckpoint };
   }
 }
@@ -578,7 +599,7 @@ export function createPersonalCodingStream(
         signal: AbortSignal.timeout(4_000),
       });
       if (active[opencodeSessionID]) return "working";
-      await database.db
+      const [idled] = await database.db
         .update(workspaceCodingSession)
         .set({ state: "idle", activePromptId: null, updatedAt: query`now()` })
         .where(
@@ -586,7 +607,13 @@ export function createPersonalCodingStream(
             eq(workspaceCodingSession.id, sessionRowID),
             eq(workspaceCodingSession.state, "working"),
           ),
-        );
+        )
+        .returning({ workspaceId: workspaceCodingSession.workspaceId });
+      if (idled) {
+        await notifyPersonalWorkspaceInvalidation(database.db, {
+          workspaceId: idled.workspaceId,
+        });
+      }
       return "idle";
     } catch {
       return "working";
@@ -760,6 +787,7 @@ export async function upsertCodingSession(
       space: params.space,
       ...fields,
     });
+  await notifyPersonalWorkspaceInvalidation(database.db, { workspaceId: params.workspaceID });
 }
 
 export async function readPersonalGitStatus(git: PersonalGit, workspaceID: string, userID: string) {

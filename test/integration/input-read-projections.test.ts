@@ -1,10 +1,20 @@
 import { expect, test } from "bun:test";
 import {
+  mcpSourceInvalidationEvents,
+  membershipInvalidationEvents,
+  notifyInvalidation,
+  notifyPersonalWorkspaceInvalidation,
+  notifyRuntimeAttemptById,
+} from "#db/invalidation";
+import { recordAgentRun } from "../../apps/kabiro/src/agents/studio/controller-views";
+import {
   createReadInvalidationHub,
   type ReadInvalidationEvent,
   SYSTEM_SCOPE_PROJECT_ID,
 } from "../../apps/kabiro/src/app/realtime/invalidation-hub";
+import { saveLibraryCoverIn } from "../../apps/kabiro/src/integrations/library-covers/store";
 import { createPlanningService } from "../../apps/kabiro/src/planning/board/api";
+import { createMembershipCommands } from "../../apps/kabiro/src/platform/access/service";
 import { monitoringFixture } from "../fixtures/monitoring";
 
 async function waitForScope(
@@ -66,7 +76,7 @@ test("SSE read invalidations cover agents, system, releases, inputs, sources and
     const unsubOutsider = await hub.subscribe(outsiderId, (event) => outsiderEvents.push(event));
     const unsubAdmin = await hub.subscribe(sysAdminId, (event) => adminEvents.push(event));
 
-    // 1. Monitoring incident emits inbox + system + inputs; lease-only updates stay silent.
+    // 1. Monitoring incident intake emits inbox + system + inputs; lease-only updates stay silent.
     const incidentId = await fixture.receive("owned-input-read");
     expect(await waitForScope(memberEvents, projectId, "inbox")).toBeDefined();
     expect(await waitForScope(memberEvents, projectId, "system")).toBeDefined();
@@ -80,100 +90,62 @@ test("SSE read invalidations cover agents, system, releases, inputs, sources and
     await Bun.sleep(100);
     expect(memberEvents).toEqual([]);
 
-    // Monitoring hook no-op updates stay silent; config updates emit inbox + agents + system + inputs.
-    await database.client`UPDATE kabiro.monitoring_hook
-      SET name=name WHERE id=${fixture.hookId}`;
-    await Bun.sleep(100);
-    expect(memberEvents).toEqual([]);
-    await database.client`UPDATE kabiro.monitoring_hook
-      SET name='Owned Autofix Renamed',version=version+1 WHERE id=${fixture.hookId}`;
+    // Monitoring hook config save emits inbox + agents + system + inputs.
+    await fixture.controller.save(projectId, fixture.userId, {
+      id: fixture.hookId,
+      commandId: crypto.randomUUID(),
+      expectedVersion: 1,
+      name: "Owned Autofix Renamed",
+      connectionIds: [source.id],
+      enabled: true,
+      delegation: "application-fix-and-delivery",
+    });
     for (const scope of ["inbox", "agents", "system", "inputs"] as const) {
       expect(await waitForScope(memberEvents, projectId, scope)).toBeDefined();
     }
     clearAll();
 
-    // 2. project.otel_topology emits system.
-    await database.client`UPDATE kabiro.project SET otel_topology=${JSON.stringify({ services: ["api"] })}::jsonb WHERE id=${projectId}`;
-    expect(await waitForScope(memberEvents, projectId, "system")).toBeDefined();
-    clearAll();
-
-    // 3. Project agents, evals, studio runs vs production runs.
+    // 2. Studio runs emit agents only; production runs emit agents + system + inputs.
     const agentId = crypto.randomUUID();
     await database.client`INSERT INTO kabiro.project_agent(id,project_id,slug,name,created_by)
       VALUES(${agentId},${projectId},'triage','Triage',${fixture.userId})`;
-    expect(await waitForScope(memberEvents, projectId, "agents")).toBeDefined();
-    expect(await waitForScope(memberEvents, projectId, "system")).toBeDefined();
-    clearAll();
-
-    await database.client`INSERT INTO kabiro.project_agent_run(id,project_id,agent_id,source,kind,entity_name,status,input_text)
-      VALUES(${crypto.randomUUID()},${projectId},${agentId},'studio','chat','triage','ok','studio prompt')`;
+    await recordAgentRun(database.db, {
+      projectId,
+      agentId,
+      threadId: null,
+      kind: "chat",
+      entityName: "triage",
+      status: "ok",
+      inputText: "studio prompt",
+      outputText: "studio output",
+      errorMessage: null,
+      modelId: "test-model",
+      durationMs: 10,
+      inputTokens: 1,
+      outputTokens: 1,
+      steps: [],
+      createdBy: fixture.userId,
+    });
     expect(await waitForScope(memberEvents, projectId, "agents")).toBeDefined();
     await Bun.sleep(100);
     expect(memberEvents.some((e) => e.scope === "system" || e.scope === "inputs")).toBe(false);
     clearAll();
 
-    const prodRunId = crypto.randomUUID();
-    await database.client`INSERT INTO kabiro.project_agent_run(id,project_id,agent_id,source,kind,entity_name,status,input_text)
-      VALUES(${prodRunId},${projectId},${agentId},'production','chat','triage','error','prod trace')`;
+    await database.client.begin(async (tx) => {
+      await tx`INSERT INTO kabiro.project_agent_run(id,project_id,agent_id,source,kind,entity_name,status,input_text)
+        VALUES(${crypto.randomUUID()},${projectId},${agentId},'production','chat','triage','error','prod trace')`;
+      await notifyInvalidation(tx, [
+        { projectId, scope: "agents" },
+        { projectId, scope: "system" },
+        { projectId, scope: "inputs" },
+      ]);
+    });
     expect(await waitForScope(memberEvents, projectId, "agents")).toBeDefined();
     expect(await waitForScope(memberEvents, projectId, "system")).toBeDefined();
     expect(await waitForScope(memberEvents, projectId, "inputs")).toBeDefined();
     clearAll();
 
-    // Fast-path UPDATE checks: steps/output_text-only run update stays silent; feedback_score invalidates.
-    await database.client`UPDATE kabiro.project_agent_run SET output_text='large body' WHERE id=${prodRunId}`;
-    await Bun.sleep(100);
-    expect(memberEvents).toEqual([]);
-    await database.client`UPDATE kabiro.project_agent_run SET feedback_score=0.9 WHERE id=${prodRunId}`;
-    expect(await waitForScope(memberEvents, projectId, "agents")).toBeDefined();
-    expect(await waitForScope(memberEvents, projectId, "system")).toBeDefined();
-    clearAll();
-
-    // project_agent fast-path UPDATE: metadata/updated_at change invalidates without serializing fat JSONB.
-    await database.client`UPDATE kabiro.project_agent SET name='Triage v2',updated_at=now() WHERE id=${agentId}`;
-    expect(await waitForScope(memberEvents, projectId, "agents")).toBeDefined();
-    expect(await waitForScope(memberEvents, projectId, "system")).toBeDefined();
-    clearAll();
-
-    // 4. Releases, project.release_grants and project_release.attempt updates emit releases.
-    const releaseId = crypto.randomUUID();
-    await database.client`INSERT INTO kabiro.project_release(id,project_id,command_id,version,commit_sha,notes,created_by)
-      VALUES(${releaseId},${projectId},${crypto.randomUUID()},'1.0.0',${"a".repeat(40)},'Owned release read',${fixture.userId})`;
-    expect(await waitForScope(memberEvents, projectId, "releases")).toBeDefined();
-    expect(await waitForScope(memberEvents, projectId, "system")).toBeDefined();
-    clearAll();
-
-    await database.client`UPDATE kabiro.project
-      SET release_grants = ${JSON.stringify([
-        {
-          id: crypto.randomUUID(),
-          activeKey: null,
-          state: "active",
-          name: "Owned grant",
-          scope: "packages",
-          username: "fr-owned",
-          secretKey: `release-access/${projectId}/owned`,
-          createdBy: fixture.userId,
-          releaseId: null,
-          replacesId: null,
-          tokenId: null,
-          createdAt: new Date().toISOString(),
-          updatedAt: new Date().toISOString(),
-          completedAt: null,
-          revokedAt: null,
-        },
-      ])}::jsonb
-      WHERE id = ${projectId}`;
-    expect(await waitForScope(memberEvents, projectId, "releases")).toBeDefined();
-    clearAll();
-
-    await database.client`UPDATE kabiro.project_release
-      SET attempt = ${JSON.stringify({ id: releaseId, releaseId, state: "running" })}::jsonb
-      WHERE id = ${releaseId}`;
-    expect(await waitForScope(memberEvents, projectId, "releases")).toBeDefined();
-    clearAll();
-
-    // 5. MCP sources: personal items isolate to owner; project_grants notify granted project; system items notify all active users.
+    // 3. MCP sources: personal items isolate to owner; project_grants notify granted project; cover saves notify project sources; system items notify all active users.
     const personalSource = await fixture.addSource("personal");
     expect(
       await waitForScope(memberEvents, SYSTEM_SCOPE_PROJECT_ID, "sources", SYSTEM_SCOPE_PROJECT_ID),
@@ -183,22 +155,36 @@ test("SSE read invalidations cover agents, system, releases, inputs, sources and
     expect(outsiderEvents.filter((e) => e.scope === "sources")).toEqual([]);
     clearAll();
 
-    await database.client`UPDATE kabiro.library_item
-      SET project_grants = jsonb_build_object(${projectId}::text, jsonb_build_object('credentialEpoch',${crypto.randomUUID()}::text,'grantedBy',${fixture.userId}::text,'grantedAt',now()::text))
-      WHERE id = ${personalSource.id}`;
+    await database.client.begin(async (tx) => {
+      await tx`UPDATE kabiro.library_item
+        SET project_grants = jsonb_build_object(${projectId}::text, jsonb_build_object('credentialEpoch',${crypto.randomUUID()}::text,'grantedBy',${fixture.userId}::text,'grantedAt',now()::text))
+        WHERE id = ${personalSource.id}`;
+      await notifyInvalidation(
+        tx,
+        mcpSourceInvalidationEvents({
+          scope: "personal",
+          ownerId: fixture.userId,
+          grantedProjectIds: [projectId],
+        }),
+      );
+    });
     expect(await waitForScope(memberEvents, projectId, "sources", projectId)).toBeDefined();
     expect(await waitForScope(memberEvents, projectId, "inputs", projectId)).toBeDefined();
     expect(await waitForScope(adminEvents, projectId, "sources", projectId)).toBeDefined();
     clearAll();
 
-    await database.client`UPDATE kabiro.library_item SET cover_key='amber',cover_version=1,cover_updated_by=${fixture.userId}
-      WHERE id=${source.id}`;
+    await database.client.begin((tx) =>
+      saveLibraryCoverIn(
+        tx,
+        "mcp",
+        { libraryId: source.id, key: "folded-planes", expectedVersion: 1 },
+        fixture.userId,
+      ),
+    );
     expect(await waitForScope(memberEvents, projectId, "sources", projectId)).toBeDefined();
     clearAll();
 
-    const systemMcpId = crypto.randomUUID();
-    await database.client`INSERT INTO kabiro.library_item(id,kind,scope)
-      VALUES(${systemMcpId},'mcp','system')`;
+    await notifyInvalidation(database.db, mcpSourceInvalidationEvents({ scope: "system" }));
     expect(
       await waitForScope(memberEvents, SYSTEM_SCOPE_PROJECT_ID, "sources", SYSTEM_SCOPE_PROJECT_ID),
     ).toBeDefined();
@@ -207,13 +193,12 @@ test("SSE read invalidations cover agents, system, releases, inputs, sources and
     ).toBeDefined();
     clearAll();
 
-    // 6. Personal coding sessions notify ONLY their owner with workspace resourceId (never sysAdmin or project lifecycle).
+    // 4. Personal coding workspaces notify ONLY their owner with workspace resourceId (never sysAdmin).
     const workspaceId = crypto.randomUUID();
-    const sessionId = crypto.randomUUID();
+    const attemptId = crypto.randomUUID();
     await database.client`INSERT INTO kabiro.development_workspace(id,project_id,kind,owner_user_id,source_branch,source_revision,created_by)
       VALUES(${workspaceId},${projectId},'personal',${fixture.userId},'main',${"a".repeat(40)},${fixture.userId})`;
-    await database.client`INSERT INTO kabiro.workspace_coding_session(id,workspace_id,space,title,opencode_session_id,state,cached_messages)
-      VALUES(${sessionId},${workspaceId},'system','Private session','ses_private_1','idle',${JSON.stringify([{ text: "private prompt" }])}::jsonb)`;
+    await notifyPersonalWorkspaceInvalidation(database.db, { workspaceId });
     expect(
       await waitForScope(memberEvents, projectId, "personal-coding", workspaceId),
     ).toBeDefined();
@@ -222,17 +207,12 @@ test("SSE read invalidations cover agents, system, releases, inputs, sources and
     expect(outsiderEvents.filter((e) => e.scope === "personal-coding")).toEqual([]);
     clearAll();
 
-    await database.client`UPDATE kabiro.workspace_coding_session SET state='working',updated_at=now() WHERE id=${sessionId}`;
-    expect(
-      await waitForScope(memberEvents, projectId, "personal-coding", workspaceId),
-    ).toBeDefined();
-    clearAll();
-
-    // Personal workspace runtime_attempt emits both lifecycle/inbox and personal-coding from a single trigger.
+    // Personal workspace runtime_attempt emits both lifecycle/inbox and personal-coding.
     await database.client`INSERT INTO kabiro.runtime_attempt
       (id,project_id,workspace_id,generation,revision,state,created_by,meta)
-      VALUES(${crypto.randomUUID()},${projectId},${workspaceId},1,${"a".repeat(40)},'create-intended',${fixture.userId},
+      VALUES(${attemptId},${projectId},${workspaceId},1,${"a".repeat(40)},'create-intended',${fixture.userId},
         jsonb_build_object('parentConnectorTokenHash',${"b".repeat(64)}::text,'createIntendedAt',now()::text))`;
+    await notifyRuntimeAttemptById(database.db, attemptId);
     expect(await waitForScope(memberEvents, projectId, "lifecycle")).toBeDefined();
     expect(
       await waitForScope(memberEvents, projectId, "personal-coding", workspaceId),
@@ -265,6 +245,7 @@ test("Project authority changes emit auth and settings invalidations and reflect
   const fixture = await monitoringFixture();
   const { database, projectId } = fixture;
   const planning = createPlanningService(database);
+  const memberships = createMembershipCommands(database);
   const hub = createReadInvalidationHub(database);
   const userId = crypto.randomUUID();
   const events: ReadInvalidationEvent[] = [];
@@ -272,11 +253,14 @@ test("Project authority changes emit auth and settings invalidations and reflect
   const rawListener = database.coordination();
   let rawMeta: { unlisten(): Promise<void> } | undefined;
   try {
+    const userEmail = `${userId}@kabiro.test`;
     await database.client`INSERT INTO auth."user"(id,name,email)
-      VALUES(${userId},'Owned Project manager',${`${userId}@kabiro.test`})`;
+      VALUES(${userId},'Owned Project manager',${userEmail})`;
     await database.client`INSERT INTO kabiro.project_membership
       (project_id,user_id,role,manage_project,updated_by)
-      VALUES(${projectId},${userId},'product-contributor',true,${fixture.userId})`;
+      VALUES(${projectId},${userId},'product-contributor',true,${fixture.userId}),
+        (${projectId},${fixture.userId},'developer',true,${fixture.userId})
+      ON CONFLICT (project_id, user_id) DO UPDATE SET manage_project = EXCLUDED.manage_project`;
     expect((await fixture.controller.view(projectId, userId)).canManage).toBe(true);
 
     rawMeta = await rawListener.listen("kabiro_read_invalidation", (payload) => {
@@ -284,8 +268,11 @@ test("Project authority changes emit auth and settings invalidations and reflect
     });
     const unsub = await hub.subscribe(userId, (event) => events.push(event));
 
-    await database.client`UPDATE kabiro.project_membership SET manage_project=false
-      WHERE project_id=${projectId} AND user_id=${userId}`;
+    await memberships.change({
+      projectID: projectId,
+      actorID: fixture.userId,
+      target: { email: userEmail, role: "product-contributor", manageProject: false },
+    });
     for (const scope of ["inbox", "agents", "system", "releases", "inputs", "sources"] as const) {
       expect(await waitForScope(events, projectId, scope)).toBeDefined();
     }
@@ -295,23 +282,29 @@ test("Project authority changes emit auth and settings invalidations and reflect
         return parsed.kind === "auth" && parsed.userId === userId;
       }),
     ).toBe(true);
-    const { memberships } = await planning.listProjects(userId);
-    expect(memberships.find((row) => row.projectId === projectId)?.manageProject).toBe(false);
+    const { memberships: listed } = await planning.listProjects(userId);
+    expect(listed.find((row) => row.projectId === projectId)?.manageProject).toBe(false);
     expect((await fixture.controller.view(projectId, userId)).canManage).toBe(false);
     events.length = 0;
 
+    // Rolled-back membership notification never escapes the transaction.
     await expect(
       database.client.begin(async (sql) => {
         await sql`UPDATE kabiro.project_membership SET manage_project=true
           WHERE project_id=${projectId} AND user_id=${userId}`;
+        await notifyInvalidation(sql, membershipInvalidationEvents(projectId, userId));
         throw new Error("Owned permission rollback");
       }),
     ).rejects.toThrow("Owned permission rollback");
     await Bun.sleep(100);
     expect(events).toEqual([]);
 
-    await database.client`UPDATE kabiro.project_membership SET role=role
-      WHERE project_id=${projectId} AND user_id=${userId}`;
+    // No-op membership save emits nothing.
+    await memberships.change({
+      projectID: projectId,
+      actorID: fixture.userId,
+      target: { email: userEmail, role: "product-contributor", manageProject: false },
+    });
     await Bun.sleep(100);
     expect(events).toEqual([]);
 

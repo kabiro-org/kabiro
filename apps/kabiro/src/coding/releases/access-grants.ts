@@ -2,6 +2,7 @@ import { and, eq, isNotNull, sql as query } from "drizzle-orm";
 import { parse } from "yaml";
 import { z } from "zod";
 import { type createDatabase, drizzleTransaction } from "#db/client";
+import { notifyInvalidation } from "#db/invalidation";
 import { projectRelease, project as projectTable, type ReleaseAccessGrantRecord } from "#db/schema";
 import {
   externalAccessInput,
@@ -254,6 +255,10 @@ export function createReleaseAccessGrants(options: ReleaseControllerOptions) {
           attempt: nextAttempt,
         })
         .where(eq(projectRelease.id, row.id));
+      await notifyInvalidation(db, [
+        { projectId: row.projectID, scope: "system" },
+        { projectId: row.projectID, scope: "releases" },
+      ]);
     });
     row.state = next;
     row.attemptState = next;
@@ -291,6 +296,7 @@ export function createReleaseAccessGrants(options: ReleaseControllerOptions) {
         .update(projectTable)
         .set({ releaseGrants: pruneReleaseGrants(outcome.grants), updatedAt: query`now()` })
         .where(eq(projectTable.id, projectID));
+      await notifyInvalidation(db, { projectId: projectID, scope: "releases" });
       return outcome.result;
     };
     return tx ? run(tx) : database.client.begin((t) => run(drizzleTransaction(t)));
@@ -460,6 +466,10 @@ export function createReleaseAccessGrants(options: ReleaseControllerOptions) {
           },
         })
         .where(eq(projectRelease.id, row.id));
+      await notifyInvalidation(db, [
+        { projectId: row.projectID, scope: "system" },
+        { projectId: row.projectID, scope: "releases" },
+      ]);
     });
   }
 

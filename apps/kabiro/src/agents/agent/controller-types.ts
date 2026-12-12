@@ -1,5 +1,6 @@
 import { and, eq, sql as expression, isNotNull, ne, not } from "drizzle-orm";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
+import { notifyChangeById } from "#db/invalidation";
 import { agentTurn, change as changeTable, runtimeAttempt, ticket } from "#db/schema";
 import type { createRuntimeController, RuntimeHub } from "../../coding/runtime/api";
 import type { RuntimeAttemptView } from "../../coding/runtime/types";
@@ -181,6 +182,7 @@ export async function confirmNativeSession(
     .returning({ id: changeTable.id });
   if (confirmed.length !== 1)
     throw new CommandError("conflict", "Native Session confirmation no longer matches this Build");
+  await notifyChangeById(database.db, changeID);
 }
 
 export async function readCurrentChange(database: Database, changeID: string) {

@@ -1,5 +1,6 @@
 import { and, asc, desc, eq, inArray, isNull, ne, sql as query } from "drizzle-orm";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
+import { notifyInvalidation, ticketInvalidationEvents } from "#db/invalidation";
 import {
   agentTurn,
   requirementRevision,
@@ -133,6 +134,15 @@ export async function ensureImplementationApprovalIn(
       updatedAt: query`now()`,
     })
     .where(and(eq(ticketConversation.ticketId, ticketID), ne(ticketConversation.mode, "build")));
+  await notifyInvalidation(
+    sql,
+    ticketInvalidationEvents({
+      projectId: projectID,
+      ticketId: ticketID,
+      planning: true,
+      conversation: true,
+    }),
+  );
 }
 
 export async function admitChangeBuildIn(

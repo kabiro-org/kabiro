@@ -7,6 +7,7 @@ import type {
 import { and, eq, sql as expression, gt, isNotNull, ne } from "drizzle-orm";
 import { z } from "zod";
 import { type createDatabase, drizzleTransaction } from "#db/client";
+import { mcpSourceInvalidationEvents, notifyInvalidation } from "#db/invalidation";
 import { libraryItem } from "#db/schema";
 import { createTypedOpenBaoStore, type OpenBaoOptions } from "../../platform/secrets/openbao";
 import { CommandError } from "../../shared/command-error";
@@ -90,7 +91,7 @@ export async function markConnectionReconnect(
   epoch: string,
   onlyState?: "authorizing",
 ) {
-  await db
+  const [reconnecting] = await db
     .update(libraryItem)
     .set({ connectionState: "reconnect" })
     .where(
@@ -102,7 +103,24 @@ export async function markConnectionReconnect(
           ? eq(libraryItem.connectionState, onlyState)
           : and(isNotNull(libraryItem.connectionState), ne(libraryItem.connectionState, "revoked")),
       ),
+    )
+    .returning({
+      scope: libraryItem.scope,
+      projectId: libraryItem.projectId,
+      ownerId: libraryItem.ownerId,
+      projectGrants: libraryItem.projectGrants,
+    });
+  if (reconnecting) {
+    await notifyInvalidation(
+      db,
+      mcpSourceInvalidationEvents({
+        scope: reconnecting.scope,
+        projectId: reconnecting.projectId,
+        ownerId: reconnecting.ownerId,
+        grantedProjectIds: Object.keys(reconnecting.projectGrants ?? {}),
+      }),
     );
+  }
 }
 
 export async function readMaterial(
@@ -178,7 +196,13 @@ export async function persistMaterial(
           ne(libraryItem.connectionState, "revoked"),
         ),
       )
-      .returning({ id: libraryItem.id });
+      .returning({
+        id: libraryItem.id,
+        scope: libraryItem.scope,
+        projectId: libraryItem.projectId,
+        ownerId: libraryItem.ownerId,
+        projectGrants: libraryItem.projectGrants,
+      });
     if (updated.length && tokenRefresh) {
       await db
         .update(libraryItem)
@@ -192,6 +216,17 @@ export async function persistMaterial(
             gt(expression<number>`jsonb_array_length(${libraryItem.allowedTools})`, 0),
           ),
         );
+    }
+    if (updated[0]) {
+      await notifyInvalidation(
+        sql,
+        mcpSourceInvalidationEvents({
+          scope: updated[0].scope,
+          projectId: updated[0].projectId,
+          ownerId: updated[0].ownerId,
+          grantedProjectIds: Object.keys(updated[0].projectGrants ?? {}),
+        }),
+      );
     }
     return updated.length > 0;
   });

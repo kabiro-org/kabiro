@@ -1,5 +1,6 @@
 import { and, eq, inArray, isNull, sql as query } from "drizzle-orm";
 import type { createDatabase } from "#db/client";
+import { changeInvalidationEvents, notifyInvalidation } from "#db/invalidation";
 import { change as changeTable } from "#db/schema";
 import type { createForgejoClient } from "#forge/forge";
 import { reportFailure } from "../../platform/server/failure-log";
@@ -49,7 +50,7 @@ export function createChangeController(
         // Runtime recovery observes the recorded attempt itself. Reopening a
         // Change cannot commission a replacement generation after Stop/failure.
         if (change.state === "starting" && !change.runtimeAttemptID) {
-          await database.db
+          const [updated] = await database.db
             .update(changeTable)
             .set({ state: "active", version: query`${changeTable.version} + 1` })
             .where(
@@ -58,7 +59,22 @@ export function createChangeController(
                 eq(changeTable.state, "starting"),
                 isNull(changeTable.runtimeAttemptId),
               ),
+            )
+            .returning({
+              id: changeTable.id,
+              projectId: changeTable.projectId,
+              ticketId: changeTable.ticketId,
+            });
+          if (updated) {
+            await notifyInvalidation(
+              database.db,
+              changeInvalidationEvents({
+                projectId: updated.projectId,
+                changeId: updated.id,
+                ticketId: updated.ticketId,
+              }),
             );
+          }
         }
         if (change.state === "cancelling") {
           if (change.runtimeAttemptID) {

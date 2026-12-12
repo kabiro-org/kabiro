@@ -1,6 +1,7 @@
 import { and, eq, sql as expression } from "drizzle-orm";
 import { bindAttachmentReferencesIn } from "#db/attachment-binding";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
+import { notifyInvalidation } from "#db/invalidation";
 import { type KnowledgeRevisionRecord, knowledgePage } from "#db/schema";
 import { knowledgeEditInput } from "#domain/knowledge";
 import { projectAuthorityIn } from "../../platform/access/authority";
@@ -154,6 +155,7 @@ export async function editKnowledgeIn(
       updatedAt: expression`now()`,
     })
     .where(and(eq(knowledgePage.id, pageID), eq(knowledgePage.version, value.expectedVersion)));
+  await notifyInvalidation(db, { projectId: scope.projectId, scope: "knowledge" });
   return {
     id: pageID,
     version: page.version + 1,

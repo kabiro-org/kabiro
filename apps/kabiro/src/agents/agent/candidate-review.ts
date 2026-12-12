@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { and, eq, isNull, sql as query } from "drizzle-orm";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
+import { notifyChangeById } from "#db/invalidation";
 import { candidateReview } from "#db/schema";
 import type { BuildBrowserCall, BuildBrowserResult } from "#domain/agent-execution";
 import {
@@ -277,10 +278,12 @@ async function settlePrimaryReviewIn(
       throw new CommandError("conflict", "User-facing changes need actual App review");
     }
   }
-  await db
+  const [saved] = await db
     .update(candidateReview)
     .set({ result, uiRequired })
-    .where(and(eq(candidateReview.id, current.id), isNull(candidateReview.result)));
+    .where(and(eq(candidateReview.id, current.id), isNull(candidateReview.result)))
+    .returning({ changeId: candidateReview.changeId });
+  if (saved) await notifyChangeById(db, saved.changeId);
 }
 
 export function createCandidateReviewController(

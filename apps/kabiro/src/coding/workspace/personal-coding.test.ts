@@ -116,6 +116,7 @@ function createFakeDatabase() {
     return Promise.resolve([]);
   };
   const db = {
+    execute: () => Promise.resolve([]),
     insert: () => ({
       values: () => Promise.resolve([]),
     }),
@@ -123,7 +124,10 @@ function createFakeDatabase() {
       set: (values: Record<string, unknown>) => {
         updates.push(values);
         return {
-          where: () => Promise.resolve([]),
+          where: () =>
+            Object.assign(Promise.resolve([]), {
+              returning: () => Promise.resolve([{ workspaceId: WORKSPACE_ID }]),
+            }),
         };
       },
     }),
@@ -402,15 +406,37 @@ describe("watcher form and filesystem live invalidation", () => {
     await Bun.sleep(15);
     stream.stopWatcher(ROW_ID);
 
-    const personalNotifs = notifications.filter((n) => n.sql.includes("'personal-coding'"));
-    const studioNotifs = notifications.filter((n) => n.sql.includes("ARRAY['agents', 'system']"));
+    const parsedNotifs = notifications.map((n) => ({
+      channel: n.values[0],
+      payloads: Array.isArray(n.values[1])
+        ? n.values[1].map((item) => JSON.parse(String(item)) as Record<string, unknown>)
+        : [],
+    }));
+    const personalNotifs = parsedNotifs.filter((n) =>
+      n.payloads.some((p) => p["scope"] === "personal-coding"),
+    );
+    const studioNotifs = parsedNotifs.filter((n) =>
+      n.payloads.some((p) => p["scope"] === "agents"),
+    );
     expect(personalNotifs).toHaveLength(expectedPersonalCodingCount);
     expect(studioNotifs).toHaveLength(expectedStudioCount);
     for (const notif of personalNotifs) {
-      expect(notif.values).toEqual([PROJECT_ID, WORKSPACE_ID, USER_ID]);
+      expect(notif.channel).toBe("kabiro_read_invalidation");
+      expect(notif.payloads).toEqual([
+        {
+          projectId: PROJECT_ID,
+          scope: "personal-coding",
+          resourceId: WORKSPACE_ID,
+          audience: USER_ID,
+        },
+      ]);
     }
     for (const notif of studioNotifs) {
-      expect(notif.values).toEqual([PROJECT_ID, PROJECT_ID]);
+      expect(notif.channel).toBe("kabiro_read_invalidation");
+      expect(notif.payloads).toEqual([
+        { projectId: PROJECT_ID, scope: "agents", resourceId: PROJECT_ID, audience: "shared" },
+        { projectId: PROJECT_ID, scope: "system", resourceId: PROJECT_ID, audience: "shared" },
+      ]);
     }
   });
 });

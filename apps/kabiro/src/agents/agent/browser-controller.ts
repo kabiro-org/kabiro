@@ -2,6 +2,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { and, eq, inArray, isNotNull, sql as query } from "drizzle-orm";
 import { z } from "zod";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
+import { notifyChangeById } from "#db/invalidation";
 import { type BuildBrowserSessionRecord, candidateReview, reviewMedia } from "#db/schema";
 import {
   type BuildBrowserResult,
@@ -97,11 +98,17 @@ async function interruptRecordings(
             WHERE attempt.browser_sessions @> jsonb_build_array(jsonb_build_object('turnId', ${target.turnID}::text))
               AND session->>'turnId' = ${target.turnID}
           )`;
-  await database.db
+  const interrupted = await database.db
     .update(reviewMedia)
     .set({ state: "unavailable", reason })
     .where(and(scopeFilter, inArray(reviewMedia.state, LIVE_RECORDING_STATES)))
-    .catch(() => {});
+    .returning({ changeId: reviewMedia.changeId })
+    .catch(() => []);
+  for (const changeId of new Set(interrupted.map((row) => row.changeId))) {
+    await notifyChangeById(database.db, changeId).catch(() => {
+      // Best-effort invalidation after recording interruption.
+    });
+  }
 }
 
 async function insertRecordingIntent(
@@ -140,8 +147,15 @@ async function insertRecordingIntent(
           .where(eq(candidateReview.turnId, session.turnID)),
       )
       .onConflictDoNothing()
-      .returning({ id: reviewMedia.id, state: reviewMedia.state });
-    if (intent && intent.state === "intended") id = intent.id;
+      .returning({
+        id: reviewMedia.id,
+        state: reviewMedia.state,
+        changeId: reviewMedia.changeId,
+      });
+    if (intent && intent.state === "intended") {
+      id = intent.id;
+      await notifyChangeById(sql, intent.changeId);
+    }
   });
   return allowed ? id : undefined;
 }
@@ -180,10 +194,12 @@ async function beginBrowserRecording(
     if (!id) return;
     const output = await ctx.dispatch(session, ownerToken, "browser-recording-start");
     const started = z.object({ startedAt: z.iso.datetime() }).parse(JSON.parse(output.data ?? ""));
-    await ctx.database.db
+    const [recording] = await ctx.database.db
       .update(reviewMedia)
       .set({ state: "recording", createdAt: query`${started.startedAt}::timestamptz` })
-      .where(and(eq(reviewMedia.id, id), eq(reviewMedia.state, "intended")));
+      .where(and(eq(reviewMedia.id, id), eq(reviewMedia.state, "intended")))
+      .returning({ changeId: reviewMedia.changeId });
+    if (recording) await notifyChangeById(ctx.database.db, recording.changeId);
   } catch {
     if (id) {
       await interruptRecordings(

@@ -12,6 +12,7 @@ import {
   or,
 } from "drizzle-orm";
 import { drizzleTransaction } from "#db/client";
+import { notifyChangeById } from "#db/invalidation";
 import { agentTurn, change as changeTable } from "#db/schema";
 import { nativeLifecycleWindowMS } from "#domain/runtime";
 import type { RuntimeHub } from "../../coding/runtime/api";
@@ -149,6 +150,7 @@ function createExternalTurnRecovery(deps: ExternalTurnRecoveryDeps) {
         ),
       )
       .returning({ id: changeTable.id });
+    if (rows.length === 1) await notifyChangeById(db, ctx.changeID);
     return rows.length === 1;
   }
 
@@ -424,6 +426,7 @@ function createExternalTurnRecovery(deps: ExternalTurnRecoveryDeps) {
                 ),
               ),
             );
+          await notifyChangeById(database.db, owned.command.changeId);
         }
       }
     } finally {
@@ -521,7 +524,7 @@ async function reconcileFailedSessionProjections(database: Database): Promise<vo
   // Failure settlement and its Session projection can lose their connection
   // independently. Restore only the exact failed Turn's diagnostic state;
   // this neither executes work nor resolves uncertain external outcomes.
-  await database.db
+  const reconciled = await database.db
     .update(changeTable)
     .set({
       sessionState: "failed",
@@ -552,7 +555,9 @@ async function reconcileFailedSessionProjections(database: Database): Promise<vo
           ),
         ),
       ),
-    );
+    )
+    .returning({ id: changeTable.id });
+  for (const row of reconciled) await notifyChangeById(database.db, row.id);
 }
 
 export function createAgentRecovery(deps: AgentRecoveryDeps) {

@@ -1,6 +1,7 @@
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import { and, eq, inArray, isNotNull, sql as query } from "drizzle-orm";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
+import { notifyRuntimeAttemptById } from "#db/invalidation";
 import { agentTurn, type BuildBrowserSessionRecord, runtimeAttempt } from "#db/schema";
 import type { BuildBrowserCall, DesktopCall } from "#domain/agent-execution";
 import {
@@ -342,6 +343,7 @@ export async function mutateBrowserSessionById(
       .update(runtimeAttempt)
       .set({ browserSessions: next, updatedAt: query`clock_timestamp()` })
       .where(eq(runtimeAttempt.id, row.id));
+    await notifyRuntimeAttemptById(db, row.id);
     return { attemptID: row.id, session: updated };
   });
 }
@@ -502,6 +504,7 @@ export async function prepareBrowserSession(
       .update(runtimeAttempt)
       .set({ browserSessions: next, updatedAt: query`clock_timestamp()` })
       .where(eq(runtimeAttempt.id, attempt.id));
+    await notifyRuntimeAttemptById(sql, attempt.id);
   });
   const session = await requireLiveBrowserSession(
     ctx.database,
@@ -667,6 +670,7 @@ export async function reopenBrowserSession(
       .update(runtimeAttempt)
       .set({ browserSessions: next, updatedAt: query`clock_timestamp()` })
       .where(eq(runtimeAttempt.id, previous.attemptID));
+    await notifyRuntimeAttemptById(sql, previous.attemptID);
   });
   return requireLiveBrowserSession(
     ctx.database,

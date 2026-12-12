@@ -1,5 +1,6 @@
 import { eq, sql as expression } from "drizzle-orm";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
+import { notifyInvalidation } from "#db/invalidation";
 import { auditEvent, project as projectTable } from "#db/schema";
 import {
   type SetupInspectionOutput,
@@ -300,6 +301,7 @@ export function createSetupInspection(input: {
         .update(projectTable)
         .set({ setupState: { ...parsed.raw, inspections: next.slice(-MAX_RETAINED_INSPECTIONS) } })
         .where(eq(projectTable.id, projectID));
+      await notifyInvalidation(runner, { projectId: projectID, scope: "lifecycle" });
     };
     if (tx) await run(tx);
     else await sql.begin((transaction) => run(drizzleTransaction(transaction)));
@@ -575,6 +577,7 @@ export function createSetupInspection(input: {
           },
         })
         .where(eq(projectTable.id, projectID));
+      await notifyInvalidation(tx, { projectId: projectID, scope: "lifecycle" });
       return record;
     });
     if (created) {

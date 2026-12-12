@@ -1,4 +1,5 @@
 import type { createDatabase, DatabaseTransaction } from "#db/client";
+import { notifyChangeById } from "#db/invalidation";
 import { lockChangeIn } from "../../platform/access/workspace";
 
 export const noChangesToSubmit = "This turn changed no files, so there is nothing new to submit.";
@@ -14,7 +15,7 @@ export async function publishWorkspaceCandidate(
     if (!locked.available) return;
     // The exact human receipt authorizes checks, not another Coding turn.
     // A delayed acknowledgement cannot reopen a newer Stop or Session.
-    await sql`UPDATE kabiro.change session
+    const updated = await sql<{ id: string }[]>`UPDATE kabiro.change session
       SET session_state='committed',
         meta=session.meta || jsonb_build_object('sessionLastError', NULL::text),
         session_updated_at=now()
@@ -32,7 +33,9 @@ export async function publishWorkspaceCandidate(
             AND workspace.change_id = session.id
         )
         AND NOT EXISTS (SELECT 1 FROM kabiro.agent_turn WHERE change_id=session.id
-          AND state IN ('pending','dispatching','running','uncertain'))`;
+          AND state IN ('pending','dispatching','running','uncertain'))
+      RETURNING session.id`;
+    if (updated.length > 0) await notifyChangeById(sql, changeID);
   });
 }
 

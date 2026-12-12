@@ -2,6 +2,7 @@ import { and, eq, sql as expression, gt, isNull, ne, or } from "drizzle-orm";
 import { z } from "zod";
 import { emergencyAdministratorID } from "#auth/policy";
 import type { createDatabase } from "#db/client";
+import { notifyPersonalWorkspaceInvalidation } from "#db/invalidation";
 import { accountAccess, authSession, runtimeAttempt } from "#db/schema";
 import { createForgejoAccess } from "#forge/access";
 import { createForgejoClient } from "#forge/forge";
@@ -249,19 +250,14 @@ export async function wireRuntime({
   runtimeHub.onConnectivityChange((attemptID, event) => {
     if (event !== "connected" && event !== "disconnected") return;
     if (!z.uuid().safeParse(attemptID).success) return;
-    void database.client`
-      SELECT kabiro.notify_read_invalidation(w.project_id, 'personal-coding', w.id, w.owner_user_id::text)
-      FROM kabiro.runtime_attempt a
-      JOIN kabiro.development_workspace w ON w.id = a.workspace_id
-      WHERE a.id = ${attemptID}::uuid
-        AND w.kind = 'personal'
-        AND w.owner_user_id IS NOT NULL
-    `.catch((cause) => {
-      logFailure("Runtime connectivity SSE invalidation failed", cause, {
-        component: "runtime-hub",
-        attemptId: attemptID,
-      });
-    });
+    void notifyPersonalWorkspaceInvalidation(database.client, { attemptId: attemptID }).catch(
+      (cause) => {
+        logFailure("Runtime connectivity SSE invalidation failed", cause, {
+          component: "runtime-hub",
+          attemptId: attemptID,
+        });
+      },
+    );
   });
 
   const runtimeEnvironmentEndpoint = createRuntimeEnvironmentEndpoint(

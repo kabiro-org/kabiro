@@ -11,6 +11,7 @@ import {
   sql as query,
 } from "drizzle-orm";
 import type { createDatabase, DatabaseTransaction } from "#db/client";
+import { notifyRuntimeAttemptById } from "#db/invalidation";
 import {
   agentTurn,
   change as changeModel,
@@ -251,7 +252,7 @@ async function pauseRuntimeAttempt(
       .trim()
       .slice(0, 2_000);
     const message = detail || "Native Pause is unconfirmed";
-    await database.db
+    const marked = await database.db
       .update(runtimeAttempt)
       .set({
         failure: query`coalesce(${runtimeAttempt.failure}, ${message})`,
@@ -263,7 +264,9 @@ async function pauseRuntimeAttempt(
           eq(runtimeAttempt.state, "pausing"),
           isNull(runtimeAttempt.stopIntendedAt),
         ),
-      );
+      )
+      .returning({ id: runtimeAttempt.id });
+    if (marked.length > 0) await notifyRuntimeAttemptById(database.db, attemptID);
     throw cause;
   }
 }

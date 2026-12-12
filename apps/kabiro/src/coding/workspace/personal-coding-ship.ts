@@ -2,6 +2,11 @@ import { and, eq } from "drizzle-orm";
 import { bindAttachmentReferencesIn } from "#db/attachment-binding";
 import { type createDatabase, drizzleTransaction } from "#db/client";
 import {
+  changeInvalidationEvents,
+  notifyInvalidation,
+  ticketInvalidationEvents,
+} from "#db/invalidation";
+import {
   change,
   developmentWorkspace,
   project as projectTable,
@@ -130,7 +135,20 @@ async function persistShippedWorkspace(database: Database, r: ShippedWorkspaceRe
       baseSha: r.baseSha,
       state: "active",
     });
-    await tx`SELECT kabiro.notify_read_invalidation(${r.projectID}::uuid, 'review', ${r.ticketId}::uuid)`;
+    await notifyInvalidation(tx, [
+      ...ticketInvalidationEvents({
+        projectId: r.projectID,
+        ticketId: r.ticketId,
+        planning: true,
+        conversation: true,
+      }),
+      ...changeInvalidationEvents({
+        projectId: r.projectID,
+        changeId: r.changeId,
+        ticketId: r.ticketId,
+      }),
+      { projectId: r.projectID, scope: "review", resourceId: r.ticketId },
+    ]);
   });
 }
 

@@ -1,6 +1,11 @@
 import { and, desc, eq, inArray, isNotNull, sql as query } from "drizzle-orm";
 import { type createDatabase, drizzleTransaction } from "#db/client";
 import {
+  changeInvalidationEvents,
+  notifyInvalidation,
+  ticketInvalidationEvents,
+} from "#db/invalidation";
+import {
   change as changeTable,
   project,
   requirementRevision,
@@ -140,6 +145,19 @@ async function createCommissionedChangeIn(
         inArray(ticketTable.state, ["inbox", "backlog", "ready"]),
       ),
     );
+  await notifyInvalidation(db, [
+    ...changeInvalidationEvents({
+      projectId: params.projectID,
+      changeId: identity.changeID,
+      ticketId: params.ticketID,
+    }),
+    ...ticketInvalidationEvents({
+      projectId: params.projectID,
+      ticketId: params.ticketID,
+      planning: true,
+      conversation: true,
+    }),
+  ]);
   return identity.changeID;
 }
 

@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { and, eq, sql as expression, gt, inArray, isNull } from "drizzle-orm";
 import { z } from "zod";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
+import { notifyInvalidation, ticketInvalidationEvents } from "#db/invalidation";
 import { agentTurn, conversationEntry, epic, ticket } from "#db/schema";
 import { createPlanningTicketIn } from "#db/ticket-authoring";
 import type { AgentTurnRecord } from "../../agents/agent/turn-record";
@@ -364,6 +365,7 @@ export function createKabiroEpicCommand(database: ReturnType<typeof createDataba
         description: input.description,
         createdBy: turn.command.createdBy,
       });
+      await notifyInvalidation(db, { projectId: turn.command.projectId, scope: "planning" });
       return {
         outcome: { id, projectId: turn.command.projectId, title: input.title, parentId },
         body: `Created Epic **${escapeMarkdown(input.title)}**.[^1]`,
@@ -392,6 +394,15 @@ export function assignKabiroEpicCommand(database: ReturnType<typeof createDataba
           updatedAt: expression`now()`,
         })
         .where(and(eq(ticket.id, targetTicket.id), eq(ticket.projectId, turn.command.projectId)));
+      await notifyInvalidation(
+        db,
+        ticketInvalidationEvents({
+          projectId: turn.command.projectId,
+          ticketId: targetTicket.id,
+          planning: true,
+          conversation: true,
+        }),
+      );
       return {
         outcome: {
           ticketId: targetTicket.id,
@@ -441,6 +452,15 @@ export function updateKabiroTicketCommand(database: ReturnType<typeof createData
           updatedAt: expression`now()`,
         })
         .where(and(eq(ticket.id, targetTicket.id), eq(ticket.projectId, turn.command.projectId)));
+      await notifyInvalidation(
+        db,
+        ticketInvalidationEvents({
+          projectId: turn.command.projectId,
+          ticketId: targetTicket.id,
+          planning: true,
+          conversation: true,
+        }),
+      );
       return {
         outcome: {
           id: targetTicket.id,

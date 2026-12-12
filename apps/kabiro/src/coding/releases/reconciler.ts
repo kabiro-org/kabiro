@@ -1,6 +1,7 @@
 import { timingSafeEqual } from "node:crypto";
 import { and, eq, inArray, isNotNull, isNull, sql as query } from "drizzle-orm";
 import { drizzleTransaction } from "#db/client";
+import { notifyInvalidation } from "#db/invalidation";
 import { projectRelease, runtimeAttempt } from "#db/schema";
 import { type ReleaseArtifact, releaseArtifact, releasePackageOwner } from "#domain/project";
 import { runtimePublicationToken } from "#domain/runtime";
@@ -88,7 +89,7 @@ async function updateAttempt(
   await sql.begin(async (tx) => {
     const db = drizzleTransaction(tx);
     const [locked] = await db
-      .select({ attempt: projectRelease.attempt })
+      .select({ projectId: projectRelease.projectId, attempt: projectRelease.attempt })
       .from(projectRelease)
       .where(eq(projectRelease.id, releaseID))
       .for("no key update");
@@ -99,6 +100,10 @@ async function updateAttempt(
       .update(projectRelease)
       .set({ attempt: { ...next, updatedAt: new Date().toISOString() } })
       .where(eq(projectRelease.id, releaseID));
+    await notifyInvalidation(tx, [
+      { projectId: locked.projectId, scope: "system" },
+      { projectId: locked.projectId, scope: "releases" },
+    ]);
   });
 }
 
@@ -159,6 +164,10 @@ async function dispatchPublicationRun(
           },
         })
         .where(eq(projectRelease.id, row.id));
+      await notifyInvalidation(tx, [
+        { projectId: row.projectID, scope: "system" },
+        { projectId: row.projectID, scope: "releases" },
+      ]);
     }
   });
   const admitted = await publication.dispatch(
@@ -332,8 +341,13 @@ async function verifyContractArtifacts(
     JSON.stringify(releaseArtifact.array().parse(row.artifacts)) !== JSON.stringify(artifacts)
   )
     throw new Error("Published artifact references changed after their identities were recorded");
-  if (!row.artifacts.length)
+  if (!row.artifacts.length) {
     await db.update(projectRelease).set({ artifacts }).where(eq(projectRelease.id, row.id));
+    await notifyInvalidation(db, [
+      { projectId: row.projectID, scope: "system" },
+      { projectId: row.projectID, scope: "releases" },
+    ]);
+  }
   row.artifacts = artifacts;
 }
 
@@ -359,6 +373,10 @@ async function reconcileContractPublication(
     .update(projectRelease)
     .set({ runId: observed.id, runUrl: observed.html_url })
     .where(eq(projectRelease.id, row.id));
+  await notifyInvalidation(db, [
+    { projectId: row.projectID, scope: "system" },
+    { projectId: row.projectID, scope: "releases" },
+  ]);
   if (["failure", "cancelled", "skipped"].includes(observed.status)) {
     await grants.state(
       row,
@@ -419,6 +437,10 @@ async function publishFinalRelease(
           : {}),
       })
       .where(eq(projectRelease.id, row.id));
+    await notifyInvalidation(tx, [
+      { projectId: row.projectID, scope: "system" },
+      { projectId: row.projectID, scope: "releases" },
+    ]);
   });
   row.state = "published";
   await grants.cleanup(row);

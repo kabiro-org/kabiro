@@ -1,5 +1,6 @@
 import { and, eq, exists, inArray, isNotNull, sql as query } from "drizzle-orm";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
+import { notifyChangeById } from "#db/invalidation";
 import { agentTurn, change, project, runtimeAttempt, ticket, ticketConversation } from "#db/schema";
 import { RuntimeParentOperationError, substrateRepositoryCloneURL } from "#domain/runtime";
 import type { RuntimeHub } from "../../coding/runtime/api";
@@ -142,7 +143,7 @@ export function createAgentCandidates(
           })
           .where(eq(agentTurn.id, row.id));
         if (!current) return;
-        await db
+        const committed = await db
           .update(change)
           .set({
             headSha: commitSHA,
@@ -164,7 +165,9 @@ export function createAgentCandidates(
               inArray(change.state, ["starting", "active"]),
               query`COALESCE(${change.headSha}, ${change.baseSha}) = ${expectedParentSHA}`,
             ),
-          );
+          )
+          .returning({ id: change.id });
+        if (committed.length > 0) await notifyChangeById(transaction, row.changeID);
       });
     } catch (cause) {
       const emptyCheckout =
@@ -181,7 +184,7 @@ export function createAgentCandidates(
               meta: query`${agentTurn.meta} || jsonb_build_object('emptyCommitSummary', ${diagnostic}::text)`,
             })
             .where(eq(agentTurn.id, row.id));
-          await db
+          const waited = await db
             .update(change)
             .set({
               sessionState: "waiting",
@@ -191,14 +194,16 @@ export function createAgentCandidates(
               )`,
               sessionUpdatedAt: query`now()`,
             })
-            .where(waitingSessionForTurn(db, target));
+            .where(waitingSessionForTurn(db, target))
+            .returning({ id: change.id });
+          if (waited.length > 0) await notifyChangeById(transaction, row.changeID);
         });
         return;
       }
       const detail = bounded(readableError(cause), 2_000);
       await turns.observeCommit(row.id, async (transaction) => {
         const db = drizzleTransaction(transaction);
-        await db
+        const failed = await db
           .update(change)
           .set({
             failure: detail,
@@ -206,7 +211,9 @@ export function createAgentCandidates(
             meta: query`${change.meta} || jsonb_build_object('sessionLastError', ${detail}::text)`,
             sessionUpdatedAt: query`now()`,
           })
-          .where(waitingSessionForTurn(db, target, true));
+          .where(waitingSessionForTurn(db, target, true))
+          .returning({ id: change.id });
+        if (failed.length > 0) await notifyChangeById(transaction, row.changeID);
       });
     }
   }

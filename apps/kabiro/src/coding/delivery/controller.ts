@@ -1,6 +1,7 @@
 import { and, desc, eq, notInArray, sql as query } from "drizzle-orm";
 import type { z } from "zod";
 import { drizzleTransaction } from "#db/client";
+import { notifyChangeById } from "#db/invalidation";
 import {
   candidateReview,
   change as changeTable,
@@ -241,7 +242,7 @@ export function createDeliveryController(
       .orderBy(desc(candidateReview.createdAt), desc(candidateReview.ordinal))
       .limit(1);
     if (review?.state === "passed") {
-      await db
+      const updated = await db
         .update(changeTable)
         .set({
           meta: query`${changeTable.meta} || jsonb_build_object('deliveryWaitingSha', ${change.commitSHA}::text)`,
@@ -252,7 +253,9 @@ export function createDeliveryController(
             eq(changeTable.state, "active"),
             query`(${changeTable.meta}->>'deliveryWaitingSha') IS DISTINCT FROM ${change.commitSHA}::text`,
           ),
-        );
+        )
+        .returning({ id: changeTable.id });
+      if (updated.length > 0) await notifyChangeById(db, change.id);
       await coordination.release(change.id);
     } else if (review && !["pending", "running"].includes(review.state)) {
       await coordination.release(change.id);
@@ -303,7 +306,7 @@ export function createDeliveryController(
     } catch (cause) {
       if (integration) await coordination.release(changeID);
       const message = failureMessage(cause, "Delivery failed");
-      await db
+      const failed = await db
         .update(changeTable)
         .set({ failure: message, version: query`${changeTable.version}+1` })
         .where(
@@ -312,7 +315,9 @@ export function createDeliveryController(
             notInArray(changeTable.state, ["cancelled", "delivered"]),
             query`${changeTable.failure} IS DISTINCT FROM ${message}`,
           ),
-        );
+        )
+        .returning({ id: changeTable.id });
+      if (failed.length > 0) await notifyChangeById(db, changeID);
     }
   }
 

@@ -2,6 +2,7 @@ import { createHmac } from "node:crypto";
 import { eq, sql as query } from "drizzle-orm";
 import type { z } from "zod";
 import { drizzleTransaction } from "#db/client";
+import { notifyRuntimeAttemptById } from "#db/invalidation";
 import {
   type BuildBrowserNativeState,
   type BuildBrowserSessionRecord,
@@ -148,6 +149,7 @@ export function createSubstrateBrowsers(
         .update(runtimeAttempt)
         .set({ browserSessions: next, updatedAt: query`clock_timestamp()` })
         .where(eq(runtimeAttempt.id, scope.attemptID));
+      await notifyRuntimeAttemptById(sql, scope.attemptID);
     });
   }
 
@@ -276,6 +278,7 @@ export function createSubstrateBrowsers(
         .update(runtimeAttempt)
         .set({ browserSessions: next, updatedAt: query`clock_timestamp()` })
         .where(eq(runtimeAttempt.id, scope.attemptID));
+      await notifyRuntimeAttemptById(sql, scope.attemptID);
     });
     if (!created) throw new Error("Native Browser intent was not retained");
     return created;

@@ -1,5 +1,6 @@
 import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
+import { conversationInvalidationEvents, notifyInvalidation } from "#db/invalidation";
 import { change, conversationEntry, ticket, ticketConversation } from "#db/schema";
 import type { ResolvedModelConnection } from "../models/inference-contracts";
 import { nativeModel } from "../models/native";
@@ -334,10 +335,32 @@ export function createBroadcastPhraser(deps: {
         });
         const phrased = sanitizePhrasedBody(response.text ?? "");
         if (!phrased) return;
-        await deps.database.db
+        const updated = await deps.database.db
           .update(conversationEntry)
           .set({ body: phrased })
-          .where(inArray(conversationEntry.id, [...input.entryIds]));
+          .where(inArray(conversationEntry.id, [...input.entryIds]))
+          .returning({ conversationId: conversationEntry.conversationId });
+        const conversationIds = [...new Set(updated.map((row) => row.conversationId))];
+        if (conversationIds.length > 0) {
+          const convs = await deps.database.db
+            .select({
+              projectId: ticketConversation.projectId,
+              ticketId: ticketConversation.ticketId,
+              createdBy: ticketConversation.createdBy,
+            })
+            .from(ticketConversation)
+            .where(inArray(ticketConversation.id, conversationIds));
+          await notifyInvalidation(
+            deps.database.db,
+            convs.flatMap((conv) =>
+              conversationInvalidationEvents({
+                projectId: conv.projectId,
+                ticketId: conv.ticketId,
+                audience: conv.ticketId === null ? conv.createdBy : "shared",
+              }),
+            ),
+          );
+        }
       } catch {
         // Keep the instant warm fallback copy already persisted in Postgres.
       }

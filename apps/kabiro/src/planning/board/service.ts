@@ -18,6 +18,7 @@ import {
 import { z } from "zod";
 import { bindAttachmentReferencesIn } from "#db/attachment-binding";
 import type { createDatabase } from "#db/client";
+import { notifyInvalidation, ticketInvalidationEvents } from "#db/invalidation";
 import {
   accountAccess,
   epic,
@@ -144,6 +145,15 @@ async function casUpdateTicket(
     )
     .returning(ticketFields);
   if (!updated) throw new CommandError("conflict", conflictMessage);
+  await notifyInvalidation(
+    tx,
+    ticketInvalidationEvents({
+      projectId,
+      ticketId,
+      planning: true,
+      conversation: true,
+    }),
+  );
   return mapTicket(updated);
 }
 
@@ -388,6 +398,7 @@ export function createPlanningService(
           .where(eq(project.id, args.projectId))
           .returning(projectFields);
         if (!updated) throw new CommandError("not-found", "Project not found");
+        await notifyInvalidation(tx, { projectId: args.projectId, scope: "projects" });
         return mapProject(updated);
       });
     },

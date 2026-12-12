@@ -3,6 +3,7 @@ import { APIError, type DBTransactionAdapter } from "better-auth";
 import { drizzleAdapter } from "better-auth/adapters/drizzle";
 import { eq, sql as expression } from "drizzle-orm";
 import type { createDatabase } from "#db/client";
+import { notifyUserInboxInvalidation } from "#db/invalidation";
 import {
   type AccountExternalIdentityRecord,
   accountAccess,
@@ -295,6 +296,10 @@ export function createInstallationBridgedAdapter(db: AuthDatabase["db"]) {
       await activeDB.execute(
         expression`SELECT pg_notify('kabiro_access_revoked', ${userId}::text)`,
       );
+      await notifyUserInboxInvalidation(activeDB, userId, {
+        includeAuth: true,
+        includeShared: true,
+      });
     } else if (current.disabledAt !== null) {
       await activeDB.delete(authSession).where(eq(authSession.userId, userId));
     }

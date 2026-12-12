@@ -2,6 +2,7 @@ import { and, eq, inArray, isNotNull, isNull, sql as query } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
 import { type createDatabase, drizzleTransaction } from "#db/client";
+import { notifyChangeById } from "#db/invalidation";
 import {
   agentTurn,
   authUser,
@@ -340,6 +341,7 @@ export function createWorkspaceSubmission(
               inArray(change.state, ["starting", "failed"]),
             ),
           );
+      await notifyChangeById(sql, saved.changeID);
     });
   }
 
@@ -393,6 +395,7 @@ export function createWorkspaceSubmission(
           ),
         )
         .returning({ id: change.id });
+      if (rows.length === 1) await notifyChangeById(sql, saved.changeID);
       return rows.length === 1 ? ("recorded" as const) : ("head-changed" as const);
     });
     if (outcome === "preserve") throw new CommandError("conflict", message);

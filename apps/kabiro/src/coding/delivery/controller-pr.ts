@@ -1,5 +1,6 @@
 import { and, eq, isNull, sql as query, type SQL } from "drizzle-orm";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
+import { notifyChangeById, notifyInvalidation } from "#db/invalidation";
 import { change as changeTable, project, type StagingPromotionRecord } from "#db/schema";
 import type { ForgeRepository } from "#forge/contracts";
 import { ForgeAmbiguousWriteError } from "#forge/forge";
@@ -47,7 +48,7 @@ async function updateChangeMetaEntry(
   const timestamps = options?.completedAtNow
     ? query`jsonb_build_object('completedAt', now()::text, 'updatedAt', now()::text)`
     : query`jsonb_build_object('updatedAt', now()::text)`;
-  await db
+  const updated = await db
     .update(changeTable)
     .set({
       meta: query`jsonb_set(
@@ -62,7 +63,9 @@ async function updateChangeMetaEntry(
         query`${changeTable.meta}->${field}->>'id' = ${entryID}::text`,
         options?.extraWhere,
       ),
-    );
+    )
+    .returning({ id: changeTable.id });
+  if (updated.length > 0) await notifyChangeById(db, changeID);
 }
 
 export async function recoverDeliveryOperations(db: DrizzleDB) {
@@ -135,6 +138,7 @@ export async function ensurePullRequest(
         and(eq(changeTable.id, change.id), query`(${changeTable.meta}->'pullRequest') IS NULL`),
       )
       .returning(selection);
+    if (inserted) await notifyChangeById(db, change.id);
     operation = inserted?.entry ?? (await readEntry());
   }
   if (!operation) throw new Error("Pull request intent was not created");
@@ -284,6 +288,7 @@ export async function reconcileMerge(
         .update(project)
         .set({ stagingPreview, updatedAt: query`now()` })
         .where(and(eq(project.id, change.projectID), isNull(project.stagingPreview)));
+      await notifyInvalidation(transaction, { projectId: change.projectID, scope: "lifecycle" });
     }
     const activeKey = `${DELIVERY_PROMOTION_KIND}:${change.projectID}`;
     const idempotencyKey = `${DELIVERY_PROMOTION_KIND}:${change.id}:1`;
@@ -332,6 +337,7 @@ export async function reconcileMerge(
         stagingPromotions: appendStagingPromotion(lockedChange.stagingPromotions, record),
       })
       .where(eq(changeTable.id, change.id));
+    await notifyChangeById(transaction, change.id, { releases: true });
   };
   if (operation.state === "succeeded") {
     // Continue the confirmed outcome without repeating its external merge.

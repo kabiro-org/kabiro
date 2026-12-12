@@ -1,5 +1,6 @@
 import { and, eq, isNull, sql as query } from "drizzle-orm";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
+import { notifyChangeById } from "#db/invalidation";
 import { agentTurn, candidateReview, change as changes, reviewFeedback } from "#db/schema";
 import { agentTurnAuthorityInput, buildBrowserInstructions } from "#domain/agent-execution";
 import type { ModelConnectionReference } from "#domain/models";
@@ -164,6 +165,7 @@ async function persistAdmittedReviewIntentIn(
         eq(candidateReview.state, "pending"),
       ),
     );
+  await notifyChangeById(db, changeID);
 }
 
 export function createReviewAdmission(

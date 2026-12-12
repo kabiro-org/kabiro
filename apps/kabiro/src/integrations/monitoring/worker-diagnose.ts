@@ -2,6 +2,7 @@ import { and, eq, gt, inArray, sql as query } from "drizzle-orm";
 import { z } from "zod";
 import { bindAttachmentReferencesIn } from "#db/attachment-binding";
 import { type createDatabase, drizzleTransaction } from "#db/client";
+import { notifyInvalidation, ticketInvalidationEvents } from "#db/invalidation";
 import {
   auditEvent,
   monitoringIncident,
@@ -126,7 +127,7 @@ async function settleIncidentFailure(
   options: { token?: string; allowedFrom?: readonly IncidentState[] } = {},
 ): Promise<void> {
   const allowedFrom = options.allowedFrom ?? ACTIVE_INCIDENT_STATES;
-  await database.db
+  const settled = await database.db
     .update(monitoringIncident)
     .set({
       state,
@@ -141,7 +142,15 @@ async function settleIncidentFailure(
         inArray(monitoringIncident.state, [...allowedFrom]),
         options.token === undefined ? undefined : eq(monitoringIncident.ownerToken, options.token),
       ),
-    );
+    )
+    .returning({ projectId: monitoringIncident.projectId });
+  if (settled[0]) {
+    await notifyInvalidation(database.db, [
+      { projectId: settled[0].projectId, scope: "inbox" },
+      { projectId: settled[0].projectId, scope: "system" },
+      { projectId: settled[0].projectId, scope: "inputs" },
+    ]);
+  }
 }
 
 function createIncidentLease(
@@ -383,6 +392,11 @@ export function createIncidentDiagnoser(database: Database, deps: DiagnosisDeps)
           .returning({ id: monitoringIncident.id });
         if (!claimed)
           throw new CommandError("conflict", "Monitoring diagnosis already has an owner");
+        await notifyInvalidation(sql, [
+          { projectId: incident.projectId, scope: "inbox" },
+          { projectId: incident.projectId, scope: "system" },
+          { projectId: incident.projectId, scope: "inputs" },
+        ]);
         return { modelId, reference, skillAssignment };
       });
     } catch (cause) {
@@ -450,6 +464,11 @@ export function createIncidentDiagnoser(database: Database, deps: DiagnosisDeps)
             settledAt: query<Date>`now()`,
           })
           .where(eq(monitoringIncident.id, incident.id));
+        await notifyInvalidation(sql, [
+          { projectId: incident.projectId, scope: "inbox" },
+          { projectId: incident.projectId, scope: "system" },
+          { projectId: incident.projectId, scope: "inputs" },
+        ]);
         return;
       }
       const ticketId = await insertClarifiedTicketIn(db, {
@@ -480,6 +499,16 @@ export function createIncidentDiagnoser(database: Database, deps: DiagnosisDeps)
         },
         deps.broadcastPhraser,
       );
+      await notifyInvalidation(sql, [
+        ...ticketInvalidationEvents({
+          projectId: incident.projectId,
+          ticketId,
+          planning: true,
+          conversation: true,
+        }),
+        { projectId: incident.projectId, scope: "system" },
+        { projectId: incident.projectId, scope: "inputs" },
+      ]);
     });
   }
 

@@ -1,6 +1,7 @@
 import { eq, sql as query } from "drizzle-orm";
 import type { z } from "zod";
 import type { createDatabase } from "#db/client";
+import { notifyInvalidation } from "#db/invalidation";
 import { workspaceCodingSession } from "#db/schema";
 import { createOpenCodeClient, readOpenCodeWorkspace } from "../../agents/agent/api";
 import { createModelSettingsController } from "../../agents/models/api";
@@ -326,6 +327,12 @@ async function promptPersonalCoding(
         updatedAt: query`now()`,
       })
       .where(eq(workspaceCodingSession.id, rowID));
+    await notifyInvalidation(ctx.database.db, {
+      projectId: target.projectID,
+      scope: "personal-coding",
+      resourceId: workspaceID,
+      audience: userID,
+    });
     throw new CommandError("unavailable", message);
   }
 
@@ -378,6 +385,12 @@ async function resumeAfterFormInteraction(
     .update(workspaceCodingSession)
     .set({ state: "working", lastError: null, updatedAt: query`now()` })
     .where(eq(workspaceCodingSession.id, params.session.id));
+  await notifyInvalidation(ctx.database.db, {
+    projectId: params.projectID,
+    scope: "personal-coding",
+    resourceId: params.workspaceID,
+    audience: params.userID,
+  });
   ctx.stream.startWatcher(
     params.session.id,
     params.attemptID,
@@ -503,6 +516,12 @@ async function stopPersonalCodingSession(
         .update(workspaceCodingSession)
         .set({ state: "idle", activePromptId: null, updatedAt: query`now()` })
         .where(eq(workspaceCodingSession.id, session.id));
+      await notifyInvalidation(ctx.database.db, {
+        projectId: target.projectID,
+        scope: "personal-coding",
+        resourceId: workspaceID,
+        audience: userID,
+      });
     }
   }
   return readPersonalCodingView(ctx, userID, workspaceID, {
@@ -530,6 +549,12 @@ async function resetPersonalCodingSession(
     opencodeSessionId: newSessionID(),
     state: "idle",
     cachedMessages: [],
+  });
+  await notifyInvalidation(ctx.database.db, {
+    projectId: target.projectID,
+    scope: "personal-coding",
+    resourceId: workspaceID,
+    audience: userID,
   });
   return readPersonalCodingView(ctx, userID, workspaceID, { space, sessionId: newRowID });
 }
@@ -566,6 +591,12 @@ async function undoLastPersonalTurn(
     .update(workspaceCodingSession)
     .set({ lastCheckpointTree: null, updatedAt: query`now()` })
     .where(eq(workspaceCodingSession.id, session.id));
+  await notifyInvalidation(ctx.database.db, {
+    projectId: target.projectID,
+    scope: "personal-coding",
+    resourceId: workspaceID,
+    audience: userID,
+  });
   return readPersonalCodingView(ctx, userID, workspaceID, { space, sessionId: session.id }, true);
 }
 

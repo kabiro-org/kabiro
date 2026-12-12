@@ -3,6 +3,7 @@ import { parseCookies } from "better-auth/cookies";
 import { constantTimeEqual, makeSignature } from "better-auth/crypto";
 import { and, DrizzleQueryError, eq, sql as expression, ne } from "drizzle-orm";
 import { drizzleTransaction } from "#db/client";
+import { notifyUserInboxInvalidation } from "#db/invalidation";
 import { accountAccess, authAccount, authSession, authUser } from "#db/schema";
 import type { AuthDatabase } from "./adapter-bridge";
 import {
@@ -139,6 +140,10 @@ export function createSessionAccessHelpers(deps: {
             administratorSince: expression`COALESCE(${accountAccess.administratorSince}, now())`,
           },
         });
+      await notifyUserInboxInvalidation(db, targetUserId, {
+        includeAuth: true,
+        includeShared: true,
+      });
     },
 
     async createManagedUser(input: { name: string; email: string; password: string }) {

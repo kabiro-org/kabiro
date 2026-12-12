@@ -1,5 +1,6 @@
 import { expect, type Page } from "@playwright/test";
 import { createDatabase } from "#db/client";
+import { notifyInvalidation, type ReadInvalidationScope } from "#db/invalidation";
 import type {
   PersonalCodingMessage,
   PersonalCodingView,
@@ -97,12 +98,11 @@ async function addProject(name: string, slug: string) {
     VALUES(${id},${`${slug}-${id.slice(0, 8)}`},${name},'https://example.invalid/personal-coding.git','main','.kabiro/actor-template.json',${userID},'seaport-at-sunrise')`;
   return id;
 }
-async function notify(projectID: string, scope: string, resourceID: string, targetUser?: string) {
+const notify = (p: string, s: ReadInvalidationScope, r: string, a = "shared") => {
   if (!database) throw new Error("Database not initialized");
-  await (targetUser
-    ? database.client`SELECT kabiro.notify_read_invalidation(${projectID}::uuid,${scope},${resourceID}::uuid,${targetUser}::text)`
-    : database.client`SELECT kabiro.notify_read_invalidation(${projectID}::uuid,${scope},${resourceID}::uuid)`);
-}
+  const ev = { projectId: p, scope: s, resourceId: r, audience: a };
+  return notifyInvalidation(database.client, ev);
+};
 
 async function mountCodingStore(
   page: Page,

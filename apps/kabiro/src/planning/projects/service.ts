@@ -1,5 +1,6 @@
 import { and, desc, eq, exists, isNotNull, notExists, or, sql } from "drizzle-orm";
 import { type createDatabase, drizzleTransaction, isUniqueViolation } from "#db/client";
+import { membershipInvalidationEvents, notifyInvalidation } from "#db/invalidation";
 import { accountAccess, installationSetting, project, projectMembership } from "#db/schema";
 import { createRegisterProjectInput, type RegisterProjectInput } from "#domain/project";
 import { enqueueAccessRevocationIn, enqueueProjectAccessIn } from "../../platform/access/api";
@@ -174,6 +175,10 @@ export function createProjectService(dependencies: ProjectServiceDependencies) {
               },
             })
             .where(eq(project.id, id));
+          await notifyInvalidation(client, [
+            ...membershipInvalidationEvents(id, userID),
+            { projectId: id, scope: "lifecycle" },
+          ]);
           return { rows: created, skippedAdmins: deferredAdmins };
         });
         const registered = rows[0];

@@ -4,6 +4,7 @@ import { createTool } from "@mastra/core/tools";
 import { and, eq } from "drizzle-orm";
 import { z } from "zod";
 import type { createDatabase, drizzleTransaction } from "#db/client";
+import { notifyInvalidation } from "#db/invalidation";
 import { projectAgent, projectAgentEval, projectAgentRun } from "#db/schema";
 import {
   type AgentReasoningEffort,
@@ -299,6 +300,9 @@ export async function insertAgentEvalRow(
       updatedAt: now,
     })
     .returning();
+  if (created) {
+    await notifyInvalidation(db, { projectId: values.projectId, scope: "agents" });
+  }
   return created;
 }
 
@@ -435,6 +439,17 @@ export async function recordAgentRun(
       createdAt: values.createdAt ?? new Date(),
     })
     .returning();
+  if (saved) {
+    await notifyInvalidation(db, [
+      { projectId: values.projectId, scope: "agents" },
+      ...(saved.source === "production"
+        ? ([
+            { projectId: values.projectId, scope: "system" },
+            { projectId: values.projectId, scope: "inputs" },
+          ] as const)
+        : []),
+    ]);
+  }
   return saved ? { ...saved, outputText: values.outputText, steps: values.steps } : undefined;
 }
 

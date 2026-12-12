@@ -2,33 +2,22 @@ import { eq } from "drizzle-orm";
 import type postgres from "postgres";
 import { z } from "zod";
 import type { createDatabase } from "#db/client";
+import {
+  INVALIDATION_CHANNEL,
+  READ_INVALIDATION_SCOPES,
+  type ReadInvalidationScope,
+  SYSTEM_PROJECT_ID,
+} from "#db/invalidation";
 import { accountAccess, projectMembership } from "#db/schema";
 import { json } from "../../platform/server/http";
 
-const CHANNEL = "kabiro_read_invalidation";
+const CHANNEL = INVALIDATION_CHANNEL;
 const KEEPALIVE_MS = 25_000;
 const DEFAULT_COALESCE_MS = 15;
 const EVENT_BUFFER_SIZE = 256;
-export const SYSTEM_SCOPE_PROJECT_ID = "00000000-0000-0000-0000-000000000000";
+export const SYSTEM_SCOPE_PROJECT_ID = SYSTEM_PROJECT_ID;
 
-const readInvalidationScope = z.enum([
-  "lifecycle",
-  "ticket",
-  "conversation",
-  "review",
-  "inbox",
-  "knowledge",
-  "agents",
-  "system",
-  "releases",
-  "inputs",
-  "sources",
-  "personal-coding",
-  "planning",
-  "projects",
-]);
-
-type ReadInvalidationScope = z.infer<typeof readInvalidationScope>;
+const readInvalidationScope = z.enum(READ_INVALIDATION_SCOPES);
 
 export type ReadInvalidationEvent = {
   readonly projectId: string;

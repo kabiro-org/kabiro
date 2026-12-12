@@ -2,6 +2,7 @@ import { and, desc, eq, gt, inArray, isNull, notExists, sql as query } from "dri
 import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
+import { notifyInvalidation, ticketInvalidationEvents } from "#db/invalidation";
 import {
   auditEvent,
   change,
@@ -255,7 +256,7 @@ async function writeDocumentSaveIn(
       ...(input.proposalEntryId ? { proposalEntryId: input.proposalEntryId } : {}),
     },
   });
-  await db
+  const [updatedTicket] = await db
     .update(ticketTable)
     .set({
       title: input.title,
@@ -267,7 +268,19 @@ async function writeDocumentSaveIn(
       version: query`${ticketTable.version} + 1`,
       updatedAt: query`now()`,
     })
-    .where(eq(ticketTable.id, ticketID));
+    .where(eq(ticketTable.id, ticketID))
+    .returning({ projectId: ticketTable.projectId });
+  if (updatedTicket) {
+    await notifyInvalidation(
+      db,
+      ticketInvalidationEvents({
+        projectId: updatedTicket.projectId,
+        ticketId: ticketID,
+        planning: true,
+        conversation: true,
+      }),
+    );
+  }
   return revisionID;
 }
 

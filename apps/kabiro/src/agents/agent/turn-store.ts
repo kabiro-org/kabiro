@@ -11,6 +11,7 @@ import {
 } from "drizzle-orm";
 import type { z } from "zod";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
+import { agentTurnInvalidationEvents, notifyInvalidation } from "#db/invalidation";
 import { agentTurn, change } from "#db/schema";
 import {
   type AgentTurnCommand,
@@ -208,6 +209,7 @@ async function admitTurnIn(
   await bindAdmittedTurnMcpIn(database, transaction, record);
   await persistInput?.(transaction, record);
   await freezeAttachmentContextIn(transaction, record);
+  await notifyInvalidation(transaction, agentTurnInvalidationEvents(inserted));
   return { turn: record, replayed: false };
 }
 
@@ -354,6 +356,9 @@ export function createAgentTurnStore(database: Database) {
             ),
           )
           .returning({ id: agentTurn.id });
+        if (failed.length === 1) {
+          await notifyInvalidation(sql, agentTurnInvalidationEvents(owned));
+        }
         return failed.length === 1;
       });
     },
@@ -371,6 +376,7 @@ export function createAgentTurnStore(database: Database) {
           .set({ state: "dispatching", updatedAt: expression`now()` })
           .where(livePending)
           .returning();
+        if (rows[0]) await notifyInvalidation(sql, agentTurnInvalidationEvents(rows[0]));
         return rows[0] ? toTurnRecord(rows[0]) : null;
       });
     },
@@ -402,6 +408,7 @@ export function createAgentTurnStore(database: Database) {
           ),
         )
         .returning();
+      if (rows[0]) await notifyInvalidation(database.db, agentTurnInvalidationEvents(rows[0]));
       return rows[0] ? toTurnRecord(rows[0]) : null;
     },
 
@@ -445,7 +452,8 @@ export function createAgentTurnStore(database: Database) {
         .update(agentTurn)
         .set(settledFields("failed", summary))
         .where(turnLeasePredicate(id, "pending", { kind: "live", ownerToken }))
-        .returning({ id: agentTurn.id });
+        .returning();
+      if (rows[0]) await notifyInvalidation(database.db, agentTurnInvalidationEvents(rows[0]));
       return rows.length === 1;
     },
 
@@ -483,6 +491,9 @@ export function createAgentTurnStore(database: Database) {
                 AND c.session_active_turn_id IS DISTINCT FROM turn.id
                 AND NOT c.session_stop_pending)
           RETURNING turn.id`;
+        if (failed.length === 1) {
+          await notifyInvalidation(sql, agentTurnInvalidationEvents(owned));
+        }
         return failed.length === 1;
       });
     },
@@ -512,6 +523,7 @@ export function createAgentTurnStore(database: Database) {
           .where(turnLeasePredicate(id, "running", { kind: "live", ownerToken }));
         if (!owned[0])
           throw new CommandError("conflict", "Agent ownership expired while recording dispatch");
+        await notifyInvalidation(sql, agentTurnInvalidationEvents(admitted[0]));
         return true;
       });
     },
@@ -551,6 +563,7 @@ export function createAgentTurnStore(database: Database) {
           // Throwing rolls back effects if ownership expired while the transaction ran.
           throw new CommandError("conflict", "Agent turn ownership expired before settlement");
         }
+        await notifyInvalidation(transaction, agentTurnInvalidationEvents(owned[0]));
         return true;
       });
     },

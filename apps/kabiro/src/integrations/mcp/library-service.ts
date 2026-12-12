@@ -1,6 +1,7 @@
 import { and, eq, sql as expression, isNotNull } from "drizzle-orm";
 import { z } from "zod";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
+import { mcpSourceInvalidationEvents, notifyInvalidation } from "#db/invalidation";
 import { agentTurn, auditEvent, libraryItem, type MCPProjectGrantRecord } from "#db/schema";
 import {
   type MCPAssignment,
@@ -64,7 +65,7 @@ async function reviewMCPConnection(
         tools: selectApprovedTools(connection.tools, selected),
       },
     });
-    await db
+    const [updated] = await db
       .update(libraryItem)
       .set({
         connectionState: "ready",
@@ -78,7 +79,24 @@ async function reviewMCPConnection(
           eq(libraryItem.id, id),
           isNotNull(libraryItem.connectionState),
         ),
+      )
+      .returning({
+        scope: libraryItem.scope,
+        projectId: libraryItem.projectId,
+        ownerId: libraryItem.ownerId,
+        projectGrants: libraryItem.projectGrants,
+      });
+    if (updated) {
+      await notifyInvalidation(
+        sql,
+        mcpSourceInvalidationEvents({
+          scope: updated.scope,
+          projectId: updated.projectId,
+          ownerId: updated.ownerId,
+          grantedProjectIds: Object.keys(updated.projectGrants ?? {}),
+        }),
       );
+    }
   });
   return { saved: true };
 }
@@ -119,29 +137,49 @@ async function grantMCPConnection(
       throw new CommandError("not-found", "MCP connection not found");
     if (enabled && (connection.state !== "ready" || connection.version !== expectedVersion))
       throw new CommandError("conflict", "Connect this MCP server before granting Project access");
+    let updatedGrants:
+      | {
+          scope: "system" | "project" | "personal";
+          projectId: string | null;
+          ownerId: string | null;
+          projectGrants: Record<string, MCPProjectGrantRecord>;
+        }
+      | undefined;
     if (enabled) {
       const grantPayload: MCPProjectGrantRecord = {
         credentialEpoch: connection.credentialEpoch,
         grantedBy: userId,
         grantedAt: new Date().toISOString(),
       };
-      await db
+      [updatedGrants] = await db
         .update(libraryItem)
         .set({
           projectGrants: expression<
             Record<string, MCPProjectGrantRecord>
           >`jsonb_set(${libraryItem.projectGrants}, ARRAY[${projectId}::text], ${JSON.stringify(grantPayload)}::jsonb, true)`,
         })
-        .where(and(eq(libraryItem.kind, "mcp"), eq(libraryItem.id, id)));
+        .where(and(eq(libraryItem.kind, "mcp"), eq(libraryItem.id, id)))
+        .returning({
+          scope: libraryItem.scope,
+          projectId: libraryItem.projectId,
+          ownerId: libraryItem.ownerId,
+          projectGrants: libraryItem.projectGrants,
+        });
     } else {
-      await db
+      [updatedGrants] = await db
         .update(libraryItem)
         .set({
           projectGrants: expression<
             Record<string, MCPProjectGrantRecord>
           >`${libraryItem.projectGrants} - ${projectId}::text`,
         })
-        .where(and(eq(libraryItem.kind, "mcp"), eq(libraryItem.id, id)));
+        .where(and(eq(libraryItem.kind, "mcp"), eq(libraryItem.id, id)))
+        .returning({
+          scope: libraryItem.scope,
+          projectId: libraryItem.projectId,
+          ownerId: libraryItem.ownerId,
+          projectGrants: libraryItem.projectGrants,
+        });
     }
     await recordAccessDecisionIn(sql, {
       connectionId: id,
@@ -150,6 +188,20 @@ async function grantMCPConnection(
       projectId,
       action: enabled ? "grant" : "revoke",
     });
+    if (updatedGrants) {
+      await notifyInvalidation(
+        sql,
+        mcpSourceInvalidationEvents({
+          scope: updatedGrants.scope,
+          projectId: updatedGrants.projectId,
+          ownerId: updatedGrants.ownerId,
+          grantedProjectIds: new Set([
+            ...Object.keys(updatedGrants.projectGrants ?? {}),
+            projectId,
+          ]),
+        }),
+      );
+    }
   });
   return { saved: true };
 }
@@ -158,7 +210,7 @@ async function disconnectMCPConnection(database: MCPDatabase, id: string, userId
   await database.client.begin(async (sql) => {
     const db = drizzleTransaction(sql);
     await authorizeIn(sql, id, userId);
-    await db
+    const [disconnected] = await db
       .update(libraryItem)
       .set({
         connectionState: "revoked",
@@ -173,7 +225,24 @@ async function disconnectMCPConnection(database: MCPDatabase, id: string, userId
           eq(libraryItem.id, id),
           isNotNull(libraryItem.connectionState),
         ),
+      )
+      .returning({
+        scope: libraryItem.scope,
+        projectId: libraryItem.projectId,
+        ownerId: libraryItem.ownerId,
+        projectGrants: libraryItem.projectGrants,
+      });
+    if (disconnected) {
+      await notifyInvalidation(
+        sql,
+        mcpSourceInvalidationEvents({
+          scope: disconnected.scope,
+          projectId: disconnected.projectId,
+          ownerId: disconnected.ownerId,
+          grantedProjectIds: Object.keys(disconnected.projectGrants ?? {}),
+        }),
       );
+    }
     const [connection] = await db
       .select({ epoch: libraryItem.credentialEpoch })
       .from(libraryItem)

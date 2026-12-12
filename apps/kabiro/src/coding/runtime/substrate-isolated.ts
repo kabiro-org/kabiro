@@ -1,5 +1,6 @@
 import { and, eq, inArray, isNotNull, isNull, sql as query } from "drizzle-orm";
 import { type createDatabase, drizzleTransaction } from "#db/client";
+import { notifyInvalidation, notifyRuntimeAttemptById } from "#db/invalidation";
 import { project, runtimeAttempt, substrateProvision } from "#db/schema";
 import {
   runtimeIdentity,
@@ -135,7 +136,7 @@ async function recordStagingCapacityFailure(
       await editor("GetActor", { actor: { atespace: binding.atespace, name: meta.actorName } }),
     );
     if (!isUnstartedSuspendedActor(actor, binding.actorUid, observed.data.metadata.version)) return;
-    await db
+    const failed = await db
       .update(runtimeAttempt)
       .set({
         state: "failed",
@@ -150,7 +151,9 @@ async function recordStagingCapacityFailure(
           isNull(runtimeAttempt.readyAt),
           isNull(runtimeAttempt.stopIntendedAt),
         ),
-      );
+      )
+      .returning({ id: runtimeAttempt.id });
+    if (failed.length > 0) await notifyRuntimeAttemptById(sql, row.runtimeAttemptId);
   });
 }
 
@@ -377,13 +380,17 @@ export function createSubstrateIsolated(
       await readContract(proj.repository, revision);
       await sql.begin(async (tx) => {
         await projectAuthorityIn(tx, userID, config.projectID);
-        await drizzleTransaction(tx)
+        const inserted = await drizzleTransaction(tx)
           .update(project)
           .set({
             stagingPreview: { state: "pending", revision, runtimeAttemptId: null },
             updatedAt: query`now()`,
           })
-          .where(and(eq(project.id, config.projectID), isNull(project.stagingPreview)));
+          .where(and(eq(project.id, config.projectID), isNull(project.stagingPreview)))
+          .returning({ id: project.id });
+        if (inserted.length > 0) {
+          await notifyInvalidation(tx, { projectId: config.projectID, scope: "lifecycle" });
+        }
       });
     }
     return null;

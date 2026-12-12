@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, or, sql as query } from "drizzle-orm";
 import { z } from "zod";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
+import { notifyInvalidation, ticketInvalidationEvents } from "#db/invalidation";
 import {
   agentTurn,
   auditEvent,
@@ -372,6 +373,25 @@ export function createEpicConfirmation(database: ReturnType<typeof createDatabas
           members,
         },
       });
+      await notifyInvalidation(db, [
+        { projectId: projectID, scope: "planning" },
+        ...reused.flatMap((ticketId) =>
+          ticketInvalidationEvents({
+            projectId: projectID,
+            ticketId,
+            planning: true,
+            conversation: true,
+          }),
+        ),
+        ...(convertOrigin && entry.ticketID
+          ? ticketInvalidationEvents({
+              projectId: projectID,
+              ticketId: entry.ticketID,
+              planning: true,
+              conversation: true,
+            })
+          : []),
+      ]);
       return { epicId: epicID, ticketIds: members };
     });
   };

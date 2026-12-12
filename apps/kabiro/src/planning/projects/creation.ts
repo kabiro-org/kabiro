@@ -1,5 +1,6 @@
 import { and, count, eq, exists, or, isNotNull } from "drizzle-orm";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
+import { notifyInvalidation, projectCreatedInvalidationEvents } from "#db/invalidation";
 import { project, projectMembership, accountAccess } from "#db/schema";
 import { desktopBackgroundKeys } from "#domain/interface";
 
@@ -64,5 +65,9 @@ export async function createProjectIn(
     .values({ ...input, desktopBackgroundKey: background })
     .returning(projectFields);
   if (!rows[0]) throw new Error("Project insert returned no row");
+  await notifyInvalidation(
+    transaction,
+    projectCreatedInvalidationEvents(rows[0].id, input.createdBy),
+  );
   return rows;
 }

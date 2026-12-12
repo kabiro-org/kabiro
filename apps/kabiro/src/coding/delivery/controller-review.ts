@@ -12,6 +12,7 @@ import {
 } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
+import { notifyChangeById, notifyInvalidation } from "#db/invalidation";
 import {
   agentTurn,
   candidateReview,
@@ -125,7 +126,7 @@ export async function ensureCandidateReview(
     )
     .orderBy(desc(candidateReview.createdAt), desc(candidateReview.ordinal))
     .limit(1);
-  await db
+  const insertedReview = await db
     .insert(candidateReview)
     .values({
       id: crypto.randomUUID(),
@@ -136,7 +137,9 @@ export async function ensureCandidateReview(
       createdBy: change.userID,
       focusReviewId: query<string | null>`(${focusReview})`,
     })
-    .onConflictDoNothing({ target: [candidateReview.verificationId, candidateReview.ordinal] });
+    .onConflictDoNothing({ target: [candidateReview.verificationId, candidateReview.ordinal] })
+    .returning({ id: candidateReview.id });
+  if (insertedReview.length > 0) await notifyChangeById(db, change.id);
   const [review] = await db
     .select({
       id: candidateReview.id,
@@ -190,10 +193,12 @@ export async function ensureCandidateReview(
     review.repairCommandID,
     true,
   );
-  await db
+  const updatedRepair = await db
     .update(candidateReview)
     .set({ repairPromptedAt: query`now()` })
-    .where(and(eq(candidateReview.id, review.id), isNull(candidateReview.repairPromptedAt)));
+    .where(and(eq(candidateReview.id, review.id), isNull(candidateReview.repairPromptedAt)))
+    .returning({ id: candidateReview.id });
+  if (updatedRepair.length > 0) await notifyChangeById(db, change.id);
 }
 
 export async function resumeDeliveryChecks(
@@ -256,6 +261,7 @@ export async function resumeDeliveryChecks(
         sessionUpdatedAt: query`now()`,
       })
       .where(eq(changeTable.id, changeID));
+    await notifyChangeById(sql, changeID);
   });
 }
 
@@ -355,6 +361,7 @@ export async function retryCandidateReview(
         .from(candidateReview)
         .where(eq(candidateReview.id, previousReviewID)),
     );
+    await notifyChangeById(sql, changeID);
   });
   await agent.review(changeID, commandID, userID);
 }
@@ -363,13 +370,17 @@ async function reclaimDeliveryQueueSlotIn(tx: ApprovalTx, projectID: string, cha
   // A waiting reconciler may release our first claim during Forge reads.
   // Reclaim only a vacant slot, then keep it locked through admission.
   // Project-before-Change matches claim's lock order.
-  await tx
+  const reclaimed = await tx
     .update(project)
     .set({
       deliveryQueueChangeId: changeID,
       updatedAt: query`now()`,
     })
-    .where(and(eq(project.id, projectID), isNull(project.deliveryQueueChangeId)));
+    .where(and(eq(project.id, projectID), isNull(project.deliveryQueueChangeId)))
+    .returning({ id: project.id });
+  if (reclaimed.length > 0) {
+    await notifyInvalidation(tx, { projectId: projectID, scope: "lifecycle" });
+  }
   const [slot] = await tx
     .select({ projectId: project.id })
     .from(project)
@@ -589,6 +600,7 @@ export async function approveDelivery(
           : {}),
       })
       .where(and(eq(changeTable.id, changeID), eq(changeTable.state, "active")));
+    await notifyChangeById(transaction, changeID);
   });
   void reconcile(changeID);
 }

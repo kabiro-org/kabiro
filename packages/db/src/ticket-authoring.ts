@@ -2,6 +2,7 @@ import { and, eq, sql } from "drizzle-orm";
 import { z } from "zod";
 import { bindAttachmentReferencesIn } from "#db/attachment-binding";
 import type { createDatabase } from "#db/client";
+import { notifyInvalidation, ticketInvalidationEvents } from "#db/invalidation";
 import { requirementRevision, ticket, ticketRevision } from "#db/schema";
 import { attachmentIDs } from "#domain/conversation";
 import { requirementDigest } from "#domain/digests";
@@ -17,7 +18,7 @@ type DocumentAuthor = {
 
 /** Write immutable authoring snapshots after the caller checks authority, scope and revision bases. */
 export async function appendTicketAuthoringIn(
-  db: Pick<Database, "insert" | "select">,
+  db: Pick<Database, "insert" | "select" | "execute">,
   input: {
     projectId?: string;
     ticketId: string;
@@ -99,11 +100,21 @@ export async function appendTicketAuthoringIn(
         shared: true,
       });
   }
+  if (input.requirement || input.document) {
+    await notifyInvalidation(
+      db,
+      ticketInvalidationEvents({
+        projectId: await resolveProjectId(),
+        ticketId: input.ticketId,
+        conversation: true,
+      }),
+    );
+  }
 }
 
 /** Initial Ticket authoring only. Callers retain command replay, provenance and approval decisions. */
 export async function insertInitialTicketIn(
-  db: Pick<Database, "insert" | "select">,
+  db: Pick<Database, "insert" | "select" | "execute">,
   input: {
     id: string;
     projectId: string;
@@ -163,6 +174,15 @@ export async function insertInitialTicketIn(
             }
           : {}),
       });
+    await notifyInvalidation(
+      db,
+      ticketInvalidationEvents({
+        projectId: input.projectId,
+        ticketId: input.id,
+        planning: true,
+        conversation: true,
+      }),
+    );
   }
   return created;
 }

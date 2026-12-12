@@ -2,6 +2,7 @@ import { createHmac } from "node:crypto";
 import { and, eq, sql as expression, isNotNull, isNull, or } from "drizzle-orm";
 import { z } from "zod";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
+import { membershipInvalidationEvents, notifyInvalidation } from "#db/invalidation";
 import {
   accountAccess,
   installationSetting,
@@ -367,12 +368,15 @@ export function createProjectSetupController(options: {
           ),
         )
         .returning({ id: project.id });
-      if (!updated.length)
+      if (updated.length) {
+        await notifyInvalidation(transaction, { projectId: row.projectID, scope: "lifecycle" });
+      } else {
         await mutatePending(tx, row.commandID, (e) =>
           e.credentialRemovedAt === null
             ? { ...e, credentialRemovedAt: removedAt, updatedAt: removedAt }
             : null,
         );
+      }
     });
   }
 
@@ -461,6 +465,10 @@ export function createProjectSetupController(options: {
         { state: "created", projectID: row.projectID, failure: null, completedAt: now },
         expression`${accountAccess.setupDraft}->>'commandID' = ${row.commandID}`,
       );
+      await notifyInvalidation(transaction, [
+        ...membershipInvalidationEvents(row.projectID, row.userID),
+        { projectId: row.projectID, scope: "lifecycle" },
+      ]);
     });
     if (skippedAdmins.length > 0) {
       void sql

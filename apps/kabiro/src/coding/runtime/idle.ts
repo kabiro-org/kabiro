@@ -13,6 +13,7 @@ import {
 } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { type createDatabase, drizzleTransaction } from "#db/client";
+import { notifyRuntimeAttemptById } from "#db/invalidation";
 import { agentTurn, change, runtimeAttempt, ticket, verification } from "#db/schema";
 import { reportFailure } from "../../platform/server/failure-log";
 import type { RuntimeHub } from "./hub";
@@ -207,10 +208,12 @@ export function createIdleCompute(
           claimed = true;
           // Idle is Pause, never an implicit destructive Stop. Official
           // Substrate owns snapshot retention; no Kabirobox pause cap applies.
-          await db
+          const pausing = await db
             .update(runtimeAttempt)
             .set({ state: "pausing", updatedAt: expression`now()` })
-            .where(and(eq(runtimeAttempt.id, attempt.id), eq(runtimeAttempt.state, "ready")));
+            .where(and(eq(runtimeAttempt.id, attempt.id), eq(runtimeAttempt.state, "ready")))
+            .returning({ id: runtimeAttempt.id });
+          if (pausing.length > 0) await notifyRuntimeAttemptById(sql, attempt.id);
           return true;
         });
         return { claimed, recorded };
@@ -226,10 +229,12 @@ export function createIdleCompute(
     // otherwise leave state = 'pausing' so recovery can finish the pause.
     const revoked = hub.connected ? !hub.connected(attemptID) : true;
     if (revoked) return;
-    await database.db
+    const restored = await database.db
       .update(runtimeAttempt)
       .set({ state: "ready", updatedAt: expression`now()` })
-      .where(and(eq(runtimeAttempt.id, attemptID), eq(runtimeAttempt.state, "pausing")));
+      .where(and(eq(runtimeAttempt.id, attemptID), eq(runtimeAttempt.state, "pausing")))
+      .returning({ id: runtimeAttempt.id });
+    if (restored.length > 0) await notifyRuntimeAttemptById(database.db, attemptID);
     hub.releaseIdle(attemptID);
   }
 

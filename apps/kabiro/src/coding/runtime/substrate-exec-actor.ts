@@ -3,6 +3,7 @@ import { and, eq, sql as expression, inArray, isNotNull, isNull, or, type SQL } 
 import type { PgUpdateSetSource } from "drizzle-orm/pg-core";
 import { z } from "zod";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
+import { notifyRuntimeAttemptById } from "#db/invalidation";
 import { runtimeAttempt } from "#db/schema";
 import {
   hashConnectorToken,
@@ -227,16 +228,37 @@ export function createSubstrateExecContext(
 export const isRetiredBinding = (saved: LoadedBinding) =>
   saved.stopping || saved.deleting || saved.deleted;
 
-export function updateAttemptIn(
+const NOTIFIED_ATTEMPT_COLUMNS = [
+  "state",
+  "failure",
+  "readyAt",
+  "appReadyAt",
+  "declaredApps",
+  "stopIntendedAt",
+  "deletedAt",
+  "revision",
+  "browserSessions",
+  "previewDesktop",
+] as const;
+
+export async function updateAttemptIn(
   sql: Database["client"] | DatabaseTransaction,
   attemptID: string,
   values: PgUpdateSetSource<typeof runtimeAttempt>,
   extraWhere: SQL[] = [],
+  forceNotify = false,
 ) {
-  return drizzleTransaction(sql)
+  const updated = await drizzleTransaction(sql)
     .update(runtimeAttempt)
     .set(values)
-    .where(and(eq(runtimeAttempt.id, attemptID), ...extraWhere));
+    .where(and(eq(runtimeAttempt.id, attemptID), ...extraWhere))
+    .returning({ id: runtimeAttempt.id });
+  if (
+    updated.length > 0 &&
+    (forceNotify || NOTIFIED_ATTEMPT_COLUMNS.some((column) => column in values))
+  ) {
+    await notifyRuntimeAttemptById(sql, attemptID);
+  }
 }
 
 export function patchAttemptMetaIn(
@@ -245,12 +267,14 @@ export function patchAttemptMetaIn(
   metaExpr: SQL,
   extraWhere: SQL[] = [],
   touchUpdatedAt = false,
+  notify = false,
 ) {
   return updateAttemptIn(
     sql,
     attemptID,
     { meta: metaExpr, ...(touchUpdatedAt ? { updatedAt: expression`now()` } : {}) },
     extraWhere,
+    notify,
   );
 }
 
@@ -474,6 +498,7 @@ export async function insertAttemptIntentIn(
       ...(fields.sourceOnlyStart ? { sourceOnlyStart: true } : {}),
     },
   });
+  await notifyRuntimeAttemptById(tx, ctx.attemptID);
 }
 
 export const egress = (ctx: SubstrateExecContext) =>
@@ -636,6 +661,7 @@ export async function observe(
         inArray(runtimeAttempt.state, ["starting", "ready"]),
         isNull(runtimeAttempt.stopIntendedAt),
       ],
+      true,
       true,
     );
   }

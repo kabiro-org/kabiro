@@ -1,5 +1,6 @@
 import { and, eq, exists, sql as expression, inArray } from "drizzle-orm";
 import { drizzleTransaction } from "#db/client";
+import { notifyChangeById } from "#db/invalidation";
 import { agentTurn, candidateReview, change } from "#db/schema";
 import { candidateReviewResultInput } from "#domain/review";
 import { nativeLifecycleWindowMS } from "#domain/runtime";
@@ -186,7 +187,7 @@ export function createAgentMonitor(deps: AgentMonitorDeps): {
     await usageJournal.settle(turnID, "failed");
     const summary = bounded(readableError(error), 2_000);
     await turns.settle(turnID, ownerToken, "failed", summary);
-    await database.db
+    const failedSession = await database.db
       .update(change)
       .set({
         sessionState: "failed",
@@ -203,7 +204,9 @@ export function createAgentMonitor(deps: AgentMonitorDeps): {
               .where(and(eq(agentTurn.id, turnID), eq(agentTurn.state, "failed"))),
           ),
         ),
-      );
+      )
+      .returning({ id: change.id });
+    if (failedSession.length > 0) await notifyChangeById(database.db, changeID);
   }
 
   async function settleSucceededTurn(ctx: StepContext, summaryText?: string) {
@@ -257,6 +260,7 @@ export function createAgentMonitor(deps: AgentMonitorDeps): {
               sessionUpdatedAt: expression`now()`,
             })
             .where(workingSessionWhere(changeID, turnID, session.activeInboxID));
+          await notifyChangeById(sql, changeID);
         },
       );
       if (!settled)
@@ -285,6 +289,7 @@ export function createAgentMonitor(deps: AgentMonitorDeps): {
         if (!accepted[0])
           throw new CommandError("conflict", "Build outcome no longer owns this session");
         await candidates.assertCommitAuthority(sql, turnID);
+        await notifyChangeById(sql, changeID);
       },
     );
     if (!settled)

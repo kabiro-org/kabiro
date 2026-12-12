@@ -1,5 +1,10 @@
 import { and, asc, eq, sql as expression, inArray, isNotNull, isNull, lte, or } from "drizzle-orm";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
+import {
+  agentTurnInvalidationEvents,
+  changeInvalidationEvents,
+  notifyInvalidation,
+} from "#db/invalidation";
 import { agentTurn, change, installationSetting, runtimeAttempt } from "#db/schema";
 import { createKeyedQueue } from "../../shared/singleflight";
 import { createUsageJournal } from "../usage/api";
@@ -76,7 +81,8 @@ export async function quarantineExpiredProjectTurn(
         ),
       ),
     )
-    .returning({ id: agentTurn.id });
+    .returning();
+  if (rows[0]) await notifyInvalidation(database.db, agentTurnInvalidationEvents(rows[0]));
   return rows.length === 1;
 }
 
@@ -128,7 +134,7 @@ export async function confirmUndispatchedReviewStopsIn(
   try {
     for (const candidate of candidates) {
       if (!tryLockRuntimeWorkspace(candidate.workspaceID, localLocks)) continue;
-      const confirmed = await sql<{ changeID: string }[]>`
+      const confirmed = await sql<{ changeID: string; projectID: string; ticketID: string }[]>`
         UPDATE kabiro.change c
         SET session_stop_pending = false,
             meta = c.meta || jsonb_build_object('sessionStopDispatched', false, 'sessionLastError', NULL::text),
@@ -155,7 +161,17 @@ export async function confirmUndispatchedReviewStopsIn(
               AND other.id <> t.id
               AND other.state IN ('pending', 'dispatching', 'running', 'uncertain')
           )
-        RETURNING c.id AS "changeID"`;
+        RETURNING c.id AS "changeID", c.project_id AS "projectID", c.ticket_id AS "ticketID"`;
+      if (confirmed[0]) {
+        await notifyInvalidation(
+          sql,
+          changeInvalidationEvents({
+            projectId: confirmed[0].projectID,
+            changeId: confirmed[0].changeID,
+            ticketId: confirmed[0].ticketID,
+          }),
+        );
+      }
       count += confirmed.length;
     }
   } finally {

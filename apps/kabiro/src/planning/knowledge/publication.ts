@@ -2,6 +2,7 @@ import { and, asc, eq, sql as expression } from "drizzle-orm";
 import { kabiroSigningSecret } from "#auth/signing-secret";
 import { bindAttachmentReferencesIn } from "#db/attachment-binding";
 import { type createDatabase, drizzleTransaction } from "#db/client";
+import { notifyInvalidation } from "#db/invalidation";
 import { type KnowledgeRevisionRecord, knowledgePage, project } from "#db/schema";
 import {
   mergeGeneratedDocument,
@@ -148,6 +149,7 @@ export async function resolveGenerationConnection(
       .update(project)
       .set({ knowledgeState: pruneKnowledgeState(nextState) })
       .where(eq(project.id, generation.projectID));
+    await notifyInvalidation(db, { projectId: generation.projectID, scope: "knowledge" });
     return pinned;
   });
   const connection = reference
@@ -579,6 +581,7 @@ export async function publishWikiPackage(
       .update(project)
       .set({ knowledgeState: pruneKnowledgeState(nextState) })
       .where(eq(project.id, input.projectID));
+    await notifyInvalidation(db, { projectId: input.projectID, scope: "knowledge" });
     return selectRawPublicationSnapshotsIn(db, input.projectID);
   });
   if (!rawSnapshots) return false;

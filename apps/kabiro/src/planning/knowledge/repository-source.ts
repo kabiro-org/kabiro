@@ -1,5 +1,6 @@
 import { eq } from "drizzle-orm";
 import { type createDatabase, drizzleTransaction } from "#db/client";
+import { notifyInvalidation } from "#db/invalidation";
 import { project as projectTable } from "#db/schema";
 import type { WikiPageSnapshot } from "#domain/knowledge";
 import type { createForgejoClient } from "#forge/forge";
@@ -307,6 +308,7 @@ export async function mutateProjectKnowledgeState<T>(
       .update(projectTable)
       .set({ knowledgeState: pruneKnowledgeState(outcome.state) })
       .where(eq(projectTable.id, projectID));
+    await notifyInvalidation(db, { projectId: projectID, scope: "knowledge" });
     return outcome.result;
   };
   return options?.tx

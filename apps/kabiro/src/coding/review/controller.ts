@@ -2,6 +2,7 @@ import { and, desc, eq, inArray, sql as query } from "drizzle-orm";
 import { z } from "zod";
 import { bindAttachmentReferencesIn } from "#db/attachment-binding";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
+import { notifyChangeById } from "#db/invalidation";
 import {
   agentTurn,
   candidateReview,
@@ -207,6 +208,7 @@ async function executeFeedbackToolInTx(
       .update(reviewFeedback)
       .set({ state: "implemented", version: query`${reviewFeedback.version}+1` })
       .where(eq(reviewFeedback.id, selected.id));
+    await notifyChangeById(db, bundle.changeID);
   }
   return {
     content: [
@@ -351,6 +353,7 @@ async function updateFeedbackInTx(params: {
         version: query`${reviewFeedback.version}+1`,
       })
       .where(eq(reviewFeedback.id, input.feedbackId));
+    await notifyChangeById(sql, changeID);
     return { feedbackId: input.feedbackId };
   }
   if (!input.body) throw new CommandError("conflict", "Reply cannot be empty");
@@ -377,6 +380,7 @@ async function updateFeedbackInTx(params: {
     content: input.body,
     shared: true,
   });
+  await notifyChangeById(sql, changeID);
   return { feedbackId: input.feedbackId };
 }
 
@@ -580,6 +584,7 @@ export function createVisualReviewController(
           content: input.body,
           shared: true,
         });
+        await notifyChangeById(sql, changeID);
         return { feedbackId: id };
       });
     },

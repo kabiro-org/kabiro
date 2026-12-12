@@ -2,6 +2,12 @@ import { and, eq, inArray, isNotNull, isNull, ne, or, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { type createDatabase, drizzleTransaction } from "#db/client";
 import {
+  agentTurnInvalidationEvents,
+  changeInvalidationEvents,
+  notifyInvalidation,
+  ticketInvalidationEvents,
+} from "#db/invalidation";
+import {
   agentTurn,
   change,
   developmentWorkspace,
@@ -56,7 +62,7 @@ export function createTicketTrashController(
 
   async function stopTicketWork(ticketID: string) {
     // Outside the Ticket transaction: Turn settlement locks Turn before Ticket.
-    await database.db
+    const stoppedTurns = await database.db
       .update(agentTurn)
       .set({
         state: "stopped",
@@ -71,7 +77,14 @@ export function createTicketTrashController(
           isNull(agentTurn.changeId),
           inArray(agentTurn.state, ["pending", "dispatching", "running"]),
         ),
+      )
+      .returning();
+    if (stoppedTurns.length > 0) {
+      await notifyInvalidation(
+        database.db,
+        stoppedTurns.flatMap((row) => agentTurnInvalidationEvents(row)),
       );
+    }
     const changes = await database.db
       .select({ id: change.id })
       .from(change)
@@ -90,10 +103,22 @@ export function createTicketTrashController(
     for (let observation = 0; observation < 60 && !closed; observation += 1) {
       const [work] = await unstoppedAttempts(ticketID).limit(1);
       if (!work) {
-        await database.db
+        const [cleared] = await database.db
           .update(ticket)
           .set({ trashStopPending: false, trashError: null })
-          .where(and(eq(ticket.id, ticketID), isNotNull(ticket.trashedAt)));
+          .where(and(eq(ticket.id, ticketID), isNotNull(ticket.trashedAt)))
+          .returning({ projectId: ticket.projectId });
+        if (cleared) {
+          await notifyInvalidation(
+            database.db,
+            ticketInvalidationEvents({
+              projectId: cleared.projectId,
+              ticketId: ticketID,
+              planning: true,
+              conversation: true,
+            }),
+          );
+        }
         return;
       }
       await Bun.sleep(1_000);
@@ -109,11 +134,24 @@ export function createTicketTrashController(
       await stopTicketWork(ticketID);
       await confirmAttemptsStopped(ticketID);
     } catch {
-      if (!closed)
-        await database.db
+      if (!closed) {
+        const [errored] = await database.db
           .update(ticket)
           .set({ trashError: "Workspace stop is not confirmed. Retry stopping before restoring." })
-          .where(and(eq(ticket.id, ticketID), isNotNull(ticket.trashedAt)));
+          .where(and(eq(ticket.id, ticketID), isNotNull(ticket.trashedAt)))
+          .returning({ projectId: ticket.projectId });
+        if (errored) {
+          await notifyInvalidation(
+            database.db,
+            ticketInvalidationEvents({
+              projectId: errored.projectId,
+              ticketId: ticketID,
+              planning: true,
+              conversation: true,
+            }),
+          );
+        }
+      }
     } finally {
       running.delete(ticketID);
     }
@@ -159,7 +197,7 @@ export function createTicketTrashController(
             updatedAt: sql<Date>`now()`,
           })
           .where(eq(ticket.id, ticketID));
-        await db
+        const cancelledVerifications = await db
           .update(verificationRecord)
           .set({
             state: "cancelled",
@@ -174,7 +212,23 @@ export function createTicketTrashController(
               ),
               inArray(verificationRecord.state, ["pending", "runner-starting", "running"]),
             ),
-          );
+          )
+          .returning({ changeId: verificationRecord.changeId });
+        await notifyInvalidation(transaction, [
+          ...ticketInvalidationEvents({
+            projectId: savedTicket.projectID,
+            ticketId: ticketID,
+            planning: true,
+            conversation: true,
+          }),
+          ...cancelledVerifications.flatMap((row) =>
+            changeInvalidationEvents({
+              projectId: savedTicket.projectID,
+              changeId: row.changeId,
+              ticketId: ticketID,
+            }),
+          ),
+        ]);
       });
       void reconcile(ticketID);
     },
@@ -209,6 +263,15 @@ export function createTicketTrashController(
             updatedAt: sql<Date>`now()`,
           })
           .where(and(eq(ticket.id, ticketID), isNotNull(ticket.trashedAt)));
+        await notifyInvalidation(
+          transaction,
+          ticketInvalidationEvents({
+            projectId: savedTicket.projectID,
+            ticketId: ticketID,
+            planning: true,
+            conversation: true,
+          }),
+        );
       });
     },
     async recover() {

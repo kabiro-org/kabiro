@@ -1,5 +1,6 @@
 import { and, asc, eq, gt, lt, lte, type SQL, sql as query } from "drizzle-orm";
 import { drizzleTransaction } from "#db/client";
+import { notifyInvalidation } from "#db/invalidation";
 import { monitoringIncident, projectAgentRun } from "#db/schema";
 import type { createAgentController } from "../../agents/agent/api";
 import type { BroadcastPhraser } from "../../agents/conversations/api";
@@ -26,7 +27,7 @@ import {
 } from "./worker-diagnose";
 
 async function expireStaleDiagnoses(database: Database): Promise<{ id: string }[]> {
-  return database.db
+  const expired = await database.db
     .update(monitoringIncident)
     .set({
       state: "uncertain",
@@ -42,7 +43,18 @@ async function expireStaleDiagnoses(database: Database): Promise<{ id: string }[
         lt(monitoringIncident.ownerExpiresAt, query`now()`),
       ),
     )
-    .returning({ id: monitoringIncident.id });
+    .returning({ id: monitoringIncident.id, projectId: monitoringIncident.projectId });
+  if (expired.length > 0) {
+    await notifyInvalidation(
+      database.db,
+      expired.flatMap((row) => [
+        { projectId: row.projectId, scope: "inbox" as const },
+        { projectId: row.projectId, scope: "system" as const },
+        { projectId: row.projectId, scope: "inputs" as const },
+      ]),
+    );
+  }
+  return expired;
 }
 
 export function createMonitoringWorker(
@@ -170,7 +182,7 @@ export function createMonitoringWorker(
       const now = Date.now();
       if (now - lastOtelPruneAt >= 10 * 60_000) {
         lastOtelPruneAt = now;
-        await database.db
+        const pruned = await database.db
           .delete(projectAgentRun)
           .where(
             and(
@@ -178,7 +190,21 @@ export function createMonitoringWorker(
               lt(projectAgentRun.createdAt, query`now() - interval '14 days'`),
             ),
           )
-          .catch(reportFailure("Production trace retention cleanup"));
+          .returning({ projectId: projectAgentRun.projectId })
+          .catch((cause) => {
+            reportFailure("Production trace retention cleanup")(cause);
+            return [];
+          });
+        if (pruned.length > 0) {
+          await notifyInvalidation(
+            database.db,
+            pruned.flatMap((row) => [
+              { projectId: row.projectId, scope: "agents" as const },
+              { projectId: row.projectId, scope: "system" as const },
+              { projectId: row.projectId, scope: "inputs" as const },
+            ]),
+          ).catch(reportFailure("Production trace retention invalidation"));
+        }
       }
       return expired.length > 0 || projects.length > 0 || running.size > 0;
     } finally {

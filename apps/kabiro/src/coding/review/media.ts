@@ -14,6 +14,7 @@ import {
 import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
+import { notifyChangeById } from "#db/invalidation";
 import {
   candidateReview,
   change,
@@ -246,9 +247,10 @@ export function createReviewMedia(
           or(isNull(reviewMedia.sha256), eq(reviewMedia.sha256, sha)),
         ),
       )
-      .returning({ id: reviewMedia.id });
+      .returning({ id: reviewMedia.id, changeId: reviewMedia.changeId });
     if (!claimed)
       throw new CommandError("conflict", "Media publication changed its original content");
+    await notifyChangeById(database.db, claimed.changeId);
     await objects.put(await key(id), data, recordingContentType(intent?.kind ?? "recording"));
     return proof;
   }
@@ -260,7 +262,7 @@ export function createReviewMedia(
   ) {
     const db = drizzleTransaction(sql);
     const [intent] = await db
-      .select({ state: reviewMedia.state, sha: reviewMedia.sha256 })
+      .select({ state: reviewMedia.state, sha: reviewMedia.sha256, changeId: reviewMedia.changeId })
       .from(reviewMedia)
       .where(eq(reviewMedia.id, proof.id))
       .for("update");
@@ -276,6 +278,7 @@ export function createReviewMedia(
         completedAt: expression`now()`,
       })
       .where(eq(reviewMedia.id, proof.id));
+    if (intent) await notifyChangeById(sql, intent.changeId);
   }
   async function publish(id: string, data: Uint8Array, durationMs?: number) {
     const proof = await stage(id, data);
@@ -374,7 +377,9 @@ export function createReviewMedia(
           })
           .onConflictDoNothing()
           .returning({ id: reviewMedia.id });
-        if (!inserted) {
+        if (inserted) {
+          await notifyChangeById(sql, changeID);
+        } else {
           const [raced] = await db
             .select(previousSelect)
             .from(reviewMedia)
@@ -484,7 +489,7 @@ export function createReviewMedia(
       // expired media or removes annotation stills.
       const db = database.db;
       const newer = alias(reviewMedia, "newer");
-      await db
+      const expiredRecordings = await db
         .update(reviewMedia)
         .set({ state: "deleted", deletedAt: expression`now()` })
         .where(
@@ -519,7 +524,11 @@ export function createReviewMedia(
               ),
             ),
           ),
-        );
+        )
+        .returning({ changeId: reviewMedia.changeId });
+      for (const changeId of new Set(expiredRecordings.map((row) => row.changeId))) {
+        await notifyChangeById(db, changeId);
+      }
       const unattached = await db
         .select({ id: reviewMedia.id, changeID: reviewMedia.changeId })
         .from(reviewMedia)
@@ -541,7 +550,7 @@ export function createReviewMedia(
             .from(change)
             .where(eq(change.id, item.changeID))
             .for("update");
-          await db
+          const deleted = await db
             .update(reviewMedia)
             .set({ state: "deleted", deletedAt: expression`now()` })
             .where(
@@ -550,10 +559,12 @@ export function createReviewMedia(
                 inArray(reviewMedia.state, ["intended", "complete"]),
                 unattachedStillPredicate(db),
               ),
-            );
+            )
+            .returning({ id: reviewMedia.id });
+          if (deleted.length > 0) await notifyChangeById(sql, item.changeID);
         });
       // Interrupted publications are recovered as unavailable, never replayed.
-      await db
+      const interruptedRecordings = await db
         .update(reviewMedia)
         .set({
           state: "unavailable",
@@ -576,7 +587,11 @@ export function createReviewMedia(
                 AND turn.owner_expires_at > now()
             )`,
           ),
-        );
+        )
+        .returning({ changeId: reviewMedia.changeId });
+      for (const changeId of new Set(interruptedRecordings.map((row) => row.changeId))) {
+        await notifyChangeById(db, changeId);
+      }
       const deleted = await db
         .select({ id: reviewMedia.id })
         .from(reviewMedia)

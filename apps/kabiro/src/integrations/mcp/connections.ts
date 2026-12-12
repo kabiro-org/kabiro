@@ -3,6 +3,7 @@ import { type FetchLike, UnauthorizedError } from "@modelcontextprotocol/client"
 import { and, eq, sql as expression } from "drizzle-orm";
 import type { z } from "zod";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
+import { mcpSourceInvalidationEvents, notifyInvalidation } from "#db/invalidation";
 import { libraryItem } from "#db/schema";
 import {
   libraryCoverInput,
@@ -56,7 +57,7 @@ async function markConnectionReady(
   storedTools: Awaited<ReturnType<typeof storeJsonBlob>>,
   allowedTools: Array<{ name: string; digest: string }>,
 ) {
-  await db
+  const [ready] = await db
     .update(libraryItem)
     .set({
       connectionState: "ready",
@@ -72,7 +73,24 @@ async function markConnectionReady(
         eq(libraryItem.connectionState, "authorizing"),
         eq(libraryItem.credentialEpoch, epoch),
       ),
+    )
+    .returning({
+      scope: libraryItem.scope,
+      projectId: libraryItem.projectId,
+      ownerId: libraryItem.ownerId,
+      projectGrants: libraryItem.projectGrants,
+    });
+  if (ready) {
+    await notifyInvalidation(
+      db,
+      mcpSourceInvalidationEvents({
+        scope: ready.scope,
+        projectId: ready.projectId,
+        ownerId: ready.ownerId,
+        grantedProjectIds: Object.keys(ready.projectGrants ?? {}),
+      }),
     );
+  }
 }
 
 type ConnectInput = typeof mcpConnectInput._output;
@@ -119,7 +137,7 @@ async function admitConnection(
       .where(and(eq(libraryItem.kind, "mcp"), eq(libraryItem.id, id)))
       .for("no key update");
     const revision = await validateConnectRevisionIn(sql, ctx, id, input, existing);
-    await db
+    const [admitted] = await db
       .update(libraryItem)
       .set({
         connectionRevisionId: input.revisionId,
@@ -132,7 +150,24 @@ async function admitConnection(
         credentialEpoch: input.commandId,
         connectionUpdatedAt: expression<Date>`now()`,
       })
-      .where(and(eq(libraryItem.kind, "mcp"), eq(libraryItem.id, id)));
+      .where(and(eq(libraryItem.kind, "mcp"), eq(libraryItem.id, id)))
+      .returning({
+        scope: libraryItem.scope,
+        projectId: libraryItem.projectId,
+        ownerId: libraryItem.ownerId,
+        projectGrants: libraryItem.projectGrants,
+      });
+    if (admitted) {
+      await notifyInvalidation(
+        sql,
+        mcpSourceInvalidationEvents({
+          scope: admitted.scope,
+          projectId: admitted.projectId,
+          ownerId: admitted.ownerId,
+          grantedProjectIds: Object.keys(admitted.projectGrants ?? {}),
+        }),
+      );
+    }
     return revision.content.authentication;
   });
   clearConnectionFlows(ctx, id);

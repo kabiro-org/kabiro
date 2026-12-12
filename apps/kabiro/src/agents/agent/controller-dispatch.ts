@@ -1,6 +1,7 @@
 import { and, eq, sql as expression, gt, inArray, isNotNull, isNull, notExists } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { drizzleTransaction } from "#db/client";
+import { notifyChangeById } from "#db/invalidation";
 import { agentTurn, candidateReview, change as changeTable, runtimeAttempt } from "#db/schema";
 import { candidateReviewPermissions } from "#domain/review";
 import { nativeLifecycleWindowMS } from "#domain/runtime";
@@ -240,6 +241,7 @@ export function createAgentDispatcher(deps: AgentDispatchDeps): {
           )`,
         })
         .where(eq(changeTable.id, changeID));
+      await notifyChangeById(sql, changeID);
       return true;
     });
   }
@@ -305,6 +307,7 @@ export function createAgentDispatcher(deps: AgentDispatchDeps): {
           inArray(changeTable.sessionState, ["starting", "working"]),
         ),
       );
+    await notifyChangeById(database.db, owned.command.changeId);
   }
 
   async function prepareRuntimeAttempt(
@@ -481,6 +484,7 @@ export function createAgentDispatcher(deps: AgentDispatchDeps): {
               eq(candidateReview.state, "pending"),
             ),
           );
+      await notifyChangeById(sql, changeID);
     });
     if (!running) {
       // The accepted prompt may still be running, or Stop may already have

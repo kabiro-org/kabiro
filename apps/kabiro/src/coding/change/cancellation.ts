@@ -1,5 +1,6 @@
 import { and, eq, inArray, sql as query } from "drizzle-orm";
 import type { createDatabase } from "#db/client";
+import { changeInvalidationEvents, notifyInvalidation } from "#db/invalidation";
 import { change as changeTable, runtimeAttempt } from "#db/schema";
 import type { RuntimeAttemptView } from "../runtime/types";
 
@@ -17,10 +18,21 @@ export function createChangeCancellation(database: Database, runtime: RuntimeCon
       | { state: "cancelled"; cancelledAt: ReturnType<typeof query> }
       | { state: "failed"; failure: string },
   ) {
-    await database.db
+    const [updated] = await database.db
       .update(changeTable)
       .set({ ...values, version: query`${changeTable.version} + 1` })
-      .where(and(eq(changeTable.id, changeID), eq(changeTable.state, "cancelling")));
+      .where(and(eq(changeTable.id, changeID), eq(changeTable.state, "cancelling")))
+      .returning({ projectId: changeTable.projectId, ticketId: changeTable.ticketId });
+    if (updated) {
+      await notifyInvalidation(
+        database.db,
+        changeInvalidationEvents({
+          projectId: updated.projectId,
+          changeId: changeID,
+          ticketId: updated.ticketId,
+        }),
+      );
+    }
   }
 
   function observeCancellation(changeID: string) {
@@ -96,8 +108,20 @@ export function createChangeCancellation(database: Database, runtime: RuntimeCon
           inArray(changeTable.state, ["branch-pending", "starting", "active", "failed"]),
         ),
       )
-      .returning({ attemptID: changeTable.runtimeAttemptId });
+      .returning({
+        attemptID: changeTable.runtimeAttemptId,
+        projectId: changeTable.projectId,
+        ticketId: changeTable.ticketId,
+      });
     if (!change) return;
+    await notifyInvalidation(
+      database.db,
+      changeInvalidationEvents({
+        projectId: change.projectId,
+        changeId: changeID,
+        ticketId: change.ticketId,
+      }),
+    );
     if (change.attemptID) await runtime.stop(change.attemptID);
     observeCancellation(changeID);
   }

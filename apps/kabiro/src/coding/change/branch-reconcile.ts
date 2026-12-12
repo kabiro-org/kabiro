@@ -1,5 +1,6 @@
 import { and, DrizzleQueryError, eq, sql as query } from "drizzle-orm";
 import { type createDatabase, drizzleTransaction } from "#db/client";
+import { changeInvalidationEvents, notifyInvalidation } from "#db/invalidation";
 import { change as changeTable } from "#db/schema";
 import {
   type createForgejoClient,
@@ -65,7 +66,7 @@ export function createBranchReconciler(options: {
       delaySeconds > 0
         ? query`(now() + (${delaySeconds} * interval '1 second'))::text`
         : query`now()::text`;
-    await database.db
+    const [updated] = await database.db
       .update(changeTable)
       .set({
         meta: query`jsonb_set(
@@ -82,7 +83,18 @@ export function createBranchReconciler(options: {
           )
         )`,
       })
-      .where(executingBranchCreate(changeID, operationID));
+      .where(executingBranchCreate(changeID, operationID))
+      .returning({ projectId: changeTable.projectId, ticketId: changeTable.ticketId });
+    if (updated) {
+      await notifyInvalidation(
+        database.db,
+        changeInvalidationEvents({
+          projectId: updated.projectId,
+          changeId: changeID,
+          ticketId: updated.ticketId,
+        }),
+      );
+    }
     retry(changeID, Math.max(delaySeconds, 1) * 1_000);
   }
 
@@ -175,8 +187,8 @@ export function createBranchReconciler(options: {
     const message = cause instanceof Error ? cause.message : "branch creation failed";
     await database.client.begin(async (tx) => {
       const db = drizzleTransaction(tx);
-      await db
-        .select({ id: changeTable.id })
+      const [locked] = await db
+        .select({ projectId: changeTable.projectId, ticketId: changeTable.ticketId })
         .from(changeTable)
         .where(eq(changeTable.id, changeID))
         .for("update");
@@ -206,6 +218,16 @@ export function createBranchReconciler(options: {
           version: query`${changeTable.version} + 1`,
         })
         .where(and(eq(changeTable.id, changeID), eq(changeTable.state, "branch-pending")));
+      if (locked) {
+        await notifyInvalidation(
+          tx,
+          changeInvalidationEvents({
+            projectId: locked.projectId,
+            changeId: changeID,
+            ticketId: locked.ticketId,
+          }),
+        );
+      }
     });
   }
 
@@ -217,8 +239,8 @@ export function createBranchReconciler(options: {
     try {
       await database.client.begin(async (tx) => {
         const db = drizzleTransaction(tx);
-        await db
-          .select({ id: changeTable.id })
+        const [locked] = await db
+          .select({ projectId: changeTable.projectId, ticketId: changeTable.ticketId })
           .from(changeTable)
           .where(eq(changeTable.id, changeID))
           .for("update");
@@ -245,6 +267,16 @@ export function createBranchReconciler(options: {
           .update(changeTable)
           .set({ state: "active", version: query`${changeTable.version} + 1` })
           .where(and(eq(changeTable.id, changeID), eq(changeTable.state, "branch-pending")));
+        if (locked) {
+          await notifyInvalidation(
+            tx,
+            changeInvalidationEvents({
+              projectId: locked.projectId,
+              changeId: changeID,
+              ticketId: locked.ticketId,
+            }),
+          );
+        }
       });
       return true;
     } catch (cause) {

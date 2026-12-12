@@ -2,6 +2,7 @@ import { and, asc, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
 import type { z } from "zod";
 import { bindAttachmentReferencesIn } from "#db/attachment-binding";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
+import { conversationInvalidationEvents, notifyInvalidation } from "#db/invalidation";
 import {
   agentTurn,
   type ConversationContextRecord,
@@ -175,7 +176,17 @@ export async function ensureConversationIn(
       ...conversationFields,
       activeCodingContextId: ticketConversation.activeCodingContextId,
     });
-  if (created) return created;
+  if (created) {
+    await notifyInvalidation(
+      transaction,
+      conversationInvalidationEvents({
+        projectId: created.projectId,
+        ticketId: created.ticketId,
+        audience: created.ticketId ? "shared" : userID,
+      }),
+    );
+    return created;
+  }
   const [raced] = await selectConversation();
   if (!raced) throw new Error("Conversation could not be created");
   return raced;
@@ -225,7 +236,7 @@ export async function appendConversationEntry(
     .returning(entryFields);
   const created = rows[0];
   if (!created) throw new Error("Conversation Entry could not be created");
-  if (conv)
+  if (conv) {
     await bindAttachmentReferencesIn(db, {
       projectId: conv.projectId,
       actorId: entry.createdBy ?? conv.createdBy,
@@ -234,6 +245,17 @@ export async function appendConversationEntry(
       content: entry.body,
       shared: conv.ticketId !== null,
     });
+    const devOnly = entry.payload?.["visibility"] === "developer";
+    const audience = conv.ticketId === null ? conv.createdBy : devOnly ? "developer" : "shared";
+    await notifyInvalidation(
+      transaction,
+      conversationInvalidationEvents({
+        projectId: conv.projectId,
+        ticketId: conv.ticketId,
+        audience,
+      }),
+    );
+  }
   return { ...created, createdAt: created.createdAt.toISOString() };
 }
 
@@ -539,6 +561,9 @@ export async function insertContextIn(transaction: DatabaseTransaction, context:
   const db = drizzleTransaction(transaction);
   const [row] = await db
     .select({
+      projectId: ticketConversation.projectId,
+      ticketId: ticketConversation.ticketId,
+      createdBy: ticketConversation.createdBy,
       contexts: ticketConversation.contexts,
       activeCodingContextId: ticketConversation.activeCodingContextId,
     })
@@ -579,6 +604,14 @@ export async function insertContextIn(transaction: DatabaseTransaction, context:
       contexts: capArchivedContexts([...row.contexts, record], row.activeCodingContextId),
     })
     .where(eq(ticketConversation.id, context.conversationID));
+  await notifyInvalidation(
+    transaction,
+    conversationInvalidationEvents({
+      projectId: row.projectId,
+      ticketId: row.ticketId,
+      audience: row.ticketId === null ? row.createdBy : "shared",
+    }),
+  );
 }
 
 export async function archiveContextIn(
@@ -590,6 +623,9 @@ export async function archiveContextIn(
   const db = drizzleTransaction(transaction);
   const [row] = await db
     .select({
+      projectId: ticketConversation.projectId,
+      ticketId: ticketConversation.ticketId,
+      createdBy: ticketConversation.createdBy,
       contexts: ticketConversation.contexts,
       activeCodingContextId: ticketConversation.activeCodingContextId,
     })
@@ -621,6 +657,14 @@ export async function archiveContextIn(
     .update(ticketConversation)
     .set({ contexts: capArchivedContexts(updated, retainedActiveId) })
     .where(eq(ticketConversation.id, conversationID));
+  await notifyInvalidation(
+    transaction,
+    conversationInvalidationEvents({
+      projectId: row.projectId,
+      ticketId: row.ticketId,
+      audience: row.ticketId === null ? row.createdBy : "shared",
+    }),
+  );
 }
 
 export async function activateCodingContextIn(
@@ -629,8 +673,23 @@ export async function activateCodingContextIn(
   contextID: string,
 ) {
   // Context rotation does not change the Conversation version.
-  await drizzleTransaction(transaction)
+  const [updated] = await drizzleTransaction(transaction)
     .update(ticketConversation)
     .set({ activeCodingContextId: contextID, updatedAt: sql<Date>`now()` })
-    .where(eq(ticketConversation.id, conversationID));
+    .where(eq(ticketConversation.id, conversationID))
+    .returning({
+      projectId: ticketConversation.projectId,
+      ticketId: ticketConversation.ticketId,
+      createdBy: ticketConversation.createdBy,
+    });
+  if (updated) {
+    await notifyInvalidation(
+      transaction,
+      conversationInvalidationEvents({
+        projectId: updated.projectId,
+        ticketId: updated.ticketId,
+        audience: updated.ticketId === null ? updated.createdBy : "shared",
+      }),
+    );
+  }
 }

@@ -1,5 +1,6 @@
 import { and, asc, eq } from "drizzle-orm";
 import type { createDatabase } from "#db/client";
+import { notifyInvalidation } from "#db/invalidation";
 import { projectAgent, projectAgentEval } from "#db/schema";
 import {
   normalizeProjectAgentCapabilities,
@@ -376,6 +377,9 @@ async function runSingleEvalCase(
       .set({ ...rest, lastRunAt: now, updatedAt: now })
       .where(eq(projectAgentEval.id, testCase.id))
       .returning();
+    if (updated) {
+      await notifyInvalidation(database.db, { projectId: projectID, scope: "agents" });
+    }
     return updated;
   };
 
@@ -480,6 +484,10 @@ async function stampLatestRevisionEvalSummary(
     .update(projectAgent)
     .set({ revisions: storedRevisions })
     .where(eq(projectAgent.id, agentRow.id));
+  await notifyInvalidation(database.db, [
+    { projectId: agentRow.projectId, scope: "agents" },
+    { projectId: agentRow.projectId, scope: "system" },
+  ]);
 }
 
 export function createEvalOperations(ctx: ProjectAgentsContext) {
@@ -507,9 +515,13 @@ export function createEvalOperations(ctx: ProjectAgentsContext) {
 
     async deleteEval(userID: string, projectID: string, evalID: string) {
       await requireDeveloperOrManagerAuthority(ctx.requireMember, userID, projectID);
-      await ctx.database.db
+      const deleted = await ctx.database.db
         .delete(projectAgentEval)
-        .where(and(eq(projectAgentEval.id, evalID), eq(projectAgentEval.projectId, projectID)));
+        .where(and(eq(projectAgentEval.id, evalID), eq(projectAgentEval.projectId, projectID)))
+        .returning({ id: projectAgentEval.id });
+      if (deleted.length > 0) {
+        await notifyInvalidation(ctx.database.db, { projectId: projectID, scope: "agents" });
+      }
       return { ok: true as const };
     },
 

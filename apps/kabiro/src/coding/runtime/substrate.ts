@@ -11,6 +11,7 @@ import {
 } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
+import { notifyChangeById, notifyInvalidation } from "#db/invalidation";
 import {
   agentTurn,
   change,
@@ -164,27 +165,24 @@ async function createStartIntentIn(
       revision: grant.revision,
       userID,
     });
-    await db
+    const [bound] = await db
       .update(verification)
       .set({
         runtimeAttemptId: ctx.attemptID,
         state: "runner-starting",
         updatedAt: expression`now()`,
       })
-      .where(and(eq(verification.id, ctx.verificationID), isNull(verification.runtimeAttemptId)));
+      .where(and(eq(verification.id, ctx.verificationID), isNull(verification.runtimeAttemptId)))
+      .returning({ changeId: verification.changeId });
+    if (bound) await notifyChangeById(tx, bound.changeId);
     return;
   }
   if (ctx.isolated) {
     const isolated = ctx.isolated;
-    const grant = await substrateIsolatedGrantIn(
-      tx,
-      ctx.config.projectID,
-      isolated,
-      ctx.attemptID,
-      userID,
-    );
+    const projectId = ctx.config.projectID;
+    const grant = await substrateIsolatedGrantIn(tx, projectId, isolated, ctx.attemptID, userID);
     await insertAttemptIntentIn(ctx, tx, {
-      projectId: ctx.config.projectID,
+      projectId,
       isolatedKind: isolated.isolatedKind,
       revision: grant.revision,
       userID,
@@ -206,6 +204,11 @@ async function createStartIntentIn(
         .returning({ id: projectRelease.id });
       if (linked.length !== 1)
         throw new Error("Publication execution owner changed before binding");
+      const pid = ctx.config.projectID;
+      await notifyInvalidation(tx, [
+        { projectId: pid, scope: "system" },
+        { projectId: pid, scope: "releases" },
+      ]);
     } else if (isolated.promotionID) {
       const linked = await db
         .update(change)
@@ -231,6 +234,7 @@ async function createStartIntentIn(
         )
         .returning({ id: change.id });
       if (linked.length !== 1) throw new Error("Promotion execution owner changed before binding");
+      if (linked[0]) await notifyChangeById(tx, linked[0].id, { releases: true });
     } else {
       const predecessor = alias(runtimeAttempt, "predecessor");
       const linked = await db
@@ -266,6 +270,7 @@ async function createStartIntentIn(
         )
         .returning({ projectID: project.id });
       if (linked.length !== 1) throw new Error("Staging Preview changed before binding");
+      await notifyInvalidation(tx, { projectId: ctx.config.projectID, scope: "lifecycle" });
     }
     return;
   }
@@ -314,7 +319,7 @@ async function persistInitialStartIntentIn(
   await assertWorkspaceSuccessorEligible(ctx, sql);
   await sql.begin(async (tx) => {
     await createStartIntentIn(ctx, tx, userID, sourceOnly);
-    if (changeID)
+    if (changeID) {
       await drizzleTransaction(tx)
         .update(change)
         .set({
@@ -324,6 +329,8 @@ async function persistInitialStartIntentIn(
           version: expression`${change.version}+1`,
         })
         .where(eq(change.id, changeID));
+      await notifyChangeById(tx, changeID);
+    }
   });
 }
 
@@ -449,6 +456,7 @@ async function recordCapacityWaitOnExhausted(
         ctx.attemptID,
         expression`${runtimeAttempt.meta} || '{"computeWaitReason":"compute-capacity"}'::jsonb`,
         [expression`(${runtimeAttempt.meta}->>'computeWaitReason') IS NULL`],
+        true,
         true,
       );
       const [hold] = await db

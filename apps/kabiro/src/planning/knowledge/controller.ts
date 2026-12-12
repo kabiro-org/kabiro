@@ -1,6 +1,7 @@
 import { and, asc, eq, sql as expression, inArray, isNotNull, isNull } from "drizzle-orm";
 import { z } from "zod";
 import { drizzleTransaction } from "#db/client";
+import { notifyInvalidation } from "#db/invalidation";
 import {
   accountAccess,
   projectMembership,
@@ -246,6 +247,7 @@ export function createKnowledgeController(
             }),
           })
           .where(eq(projectTable.id, projectID));
+        await notifyInvalidation(db, { projectId: projectID, scope: "knowledge" });
         return id;
       });
       if (id) void runGeneration(id);

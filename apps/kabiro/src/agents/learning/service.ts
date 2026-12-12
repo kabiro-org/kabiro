@@ -1,6 +1,7 @@
 import { and, count, eq, isNotNull, sql as typedSQL } from "drizzle-orm";
 import { z } from "zod";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
+import { conversationInvalidationEvents, notifyInvalidation } from "#db/invalidation";
 import {
   auditEvent,
   learningCase as caseRecord,
@@ -254,6 +255,14 @@ async function createProposalTicket(
     mode: "plan",
     createdBy: userId,
   });
+  await notifyInvalidation(
+    db,
+    conversationInvalidationEvents({
+      projectId: proposal.projectId,
+      ticketId,
+      audience: "shared",
+    }),
+  );
   return ticketId;
 }
 

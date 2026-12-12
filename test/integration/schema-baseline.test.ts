@@ -547,31 +547,16 @@ test("fresh concurrent initialization and repeated startup preserve the native s
       { version: 1, source_digest: await fingerprint() },
     ]);
     expect(await sql`SELECT pubname FROM pg_publication`).toHaveLength(0);
-    const planningTriggers = await sql<{ table: string }[]>`
-      SELECT n.nspname || '.' || c.relname AS "table"
+    const retiredProjectionTriggers = await sql<{ table: string; name: string }[]>`
+      SELECT n.nspname || '.' || c.relname AS "table", t.tgname AS name
       FROM pg_trigger t
       JOIN pg_class c ON c.oid = t.tgrelid
       JOIN pg_namespace n ON n.oid = c.relnamespace
       WHERE NOT t.tgisinternal
-        AND t.tgname = 'read_version'
+        AND t.tgname IN ('read_version', 'settings_read_version')
         AND n.nspname = 'kabiro'
-        AND c.relname IN (
-          'epic',
-          'knowledge_page',
-          'project',
-          'project_membership',
-          'ticket',
-          'ticket_dependency'
-        )
-      ORDER BY n.nspname, c.relname`;
-    expect(planningTriggers.map((row) => row.table)).toEqual([
-      "kabiro.epic",
-      "kabiro.knowledge_page",
-      "kabiro.project",
-      "kabiro.project_membership",
-      "kabiro.ticket",
-      "kabiro.ticket_dependency",
-    ]);
+      ORDER BY n.nspname, c.relname, t.tgname`;
+    expect([...retiredProjectionTriggers]).toEqual([]);
     const modeledColumns: string[] = [];
     const modeledForeignKeys: string[] = [];
     for (const table of Object.values(schema)) {

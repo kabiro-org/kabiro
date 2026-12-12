@@ -1,6 +1,7 @@
 import { and, desc, eq, inArray, isNotNull, isNull, ne, sql } from "drizzle-orm";
 import type { z } from "zod";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
+import { notifyUserInboxInvalidation } from "#db/invalidation";
 import {
   accountAccess,
   agentTurn,
@@ -657,6 +658,7 @@ async function saveReceiptIn(
         updatedAt: sql`now()`,
       },
     });
+  await notifyUserInboxInvalidation(transaction, userID);
 }
 
 export function createInboxService(database: InboxDatabase) {

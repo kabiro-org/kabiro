@@ -1,6 +1,7 @@
 import { and, eq, exists, inArray, isNull, or, sql } from "drizzle-orm";
 import type { z } from "zod";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
+import { notifyInvalidation, ticketInvalidationEvents } from "#db/invalidation";
 import {
   accountAccess,
   agentTurn,
@@ -258,6 +259,15 @@ export async function updateResponsibilityIn(
   });
   if (input.responsibleId && input.responsibleId !== current.view.responsibleId)
     await setTicketFollowIn(db, ticketID, input.responsibleId, true);
+  await notifyInvalidation(
+    transaction,
+    ticketInvalidationEvents({
+      projectId: current.projectID,
+      ticketId: ticketID,
+      planning: true,
+      conversation: true,
+    }),
+  );
   return (await readTicketAttentionIn(transaction, userID, ticketID)).view;
 }
 
@@ -267,7 +277,11 @@ export async function updateFollowIn(
   ticketID: string,
   following: boolean,
 ) {
-  await readTicketAttentionIn(transaction, userID, ticketID, true);
+  const current = await readTicketAttentionIn(transaction, userID, ticketID, true);
   await setTicketFollowIn(drizzleTransaction(transaction), ticketID, userID, following);
+  await notifyInvalidation(
+    transaction,
+    ticketInvalidationEvents({ projectId: current.projectID, ticketId: ticketID }),
+  );
   return (await readTicketAttentionIn(transaction, userID, ticketID)).view;
 }
