@@ -696,8 +696,14 @@ export const substrateActorView = (actor: {
   portable: false as const,
 });
 
-export function invalidateVerifiedSubstrateMetadata(atespace: string, name?: string) {
-  for (const map of [verifiedProfileCache, verifiedEgressCache]) {
+export function invalidateVerifiedSubstrateMetadata(
+  atespace: string,
+  name?: string,
+  kind: "actor" | "template" | "all" = "all",
+) {
+  const maps =
+    kind === "actor" ? [verifiedEgressCache] : [verifiedProfileCache, verifiedEgressCache];
+  for (const map of maps) {
     for (const [key, entry] of map) {
       if (
         entry.atespace === atespace &&
@@ -727,7 +733,7 @@ export async function deleteNativeResource(
     req,
   ).catch(() => undefined)) as { metadata?: { uid?: string; version?: string } } | null | undefined;
   if (observed === null) {
-    invalidateVerifiedSubstrateMetadata(ref.atespace, ref.name);
+    invalidateVerifiedSubstrateMetadata(ref.atespace, ref.name, kind);
     return true;
   }
   const { uid, version } = observed?.metadata ?? {};
@@ -738,11 +744,11 @@ export async function deleteNativeResource(
       ...req,
       options: { uid, version },
     });
-    invalidateVerifiedSubstrateMetadata(ref.atespace, ref.name);
+    invalidateVerifiedSubstrateMetadata(ref.atespace, ref.name, kind);
     return true;
   } catch (cause) {
     if (isNotFoundRPC(cause)) {
-      invalidateVerifiedSubstrateMetadata(ref.atespace, ref.name);
+      invalidateVerifiedSubstrateMetadata(ref.atespace, ref.name, kind);
       return true;
     }
     return false;

@@ -1,5 +1,4 @@
 import { createSignal, For, Show } from "solid-js";
-import type { ProjectAgentCapabilities } from "#domain/project-agents";
 import { t } from "../../app/i18n/client";
 import { createLiveQuery } from "../../app/realtime/reads";
 import { Button } from "../../app/ui/button";
@@ -16,17 +15,13 @@ import { errorText } from "./agent-detail-helpers";
 export interface AgentSessionActionProps {
   projectID: string;
   space?: "agents" | "system" | undefined;
+  active?: boolean | undefined;
   personalWorkspaceID?: string | undefined;
   agentName: string;
-  agentSlug: string;
-  mastraRoot: string;
   hasMastraInRepo: boolean;
   canPublishToRepo: boolean;
   hasDraftChanges?: boolean | undefined;
   publishing: boolean;
-  capabilities: ProjectAgentCapabilities;
-  installedMastraPackages: readonly string[];
-  configuredEnvKeys: readonly string[];
   evalSummary?: { passed: number; total: number } | undefined;
   onPublishFastPath: () => Promise<void>;
   onOpenIntegrate: () => void;
@@ -42,7 +37,8 @@ export function AgentSessionAction(props: AgentSessionActionProps) {
   const [shipped, setShipped] = createSignal<{ ticketId: string; branch: string } | null>(null);
 
   const codingQuery = createLiveQuery<PersonalCodingView>({
-    scope: () => props.personalWorkspaceID || undefined,
+    scope: () =>
+      props.active !== false && props.personalWorkspaceID ? props.personalWorkspaceID : undefined,
     readSource: (workspaceID) => ({
       projectId: props.projectID,
       scope: "personal-coding",

@@ -1,12 +1,12 @@
-import { createMemo, createSignal, For, Show } from "solid-js";
+import { createMemo, createSignal, For, lazy, Show } from "solid-js";
 import { workspacePresence } from "#domain/interface";
 import { t } from "../../app/i18n/client";
 import { createChangeEffect } from "../../app/realtime/reads";
 import { Button } from "../../app/ui/button";
+import { PaneBoundary } from "../../app/ui/feedback";
 import { createWaitElapsed, waitLabel } from "../../app/ui/wait-elapsed";
 import { plainErrorMessage } from "../../shared/command-error";
 import type { WorkspaceTab } from "../../shared/workspace-tabs";
-import { VncStage } from "../review/vnc-stage";
 import type { AppPreview, RuntimeAttempt } from "./contracts";
 import { AttachedRuntimeFrame, type RuntimeReviewContext } from "./runtime-workspace-preview";
 import {
@@ -18,6 +18,8 @@ import {
   runtimeReconnecting,
   runtimeWorkspaceURL,
 } from "./runtime-workspace-state";
+
+const VncStage = lazy(() => import("../review/vnc-stage").then((m) => ({ default: m.VncStage })));
 
 const STARTING_STATES = new Set(["create-intended", "starting", "pausing", "paused", "resuming"]);
 
@@ -314,11 +316,13 @@ function RuntimeWorkspace(props: {
               </div>
             }
           >
-            <VncStage
-              url={`${location.protocol === "https:" ? "wss:" : "ws:"}//${location.host}/runtime/${encodeURIComponent(props.attemptID ?? "")}/desktop/vnc`}
-              mode="preview"
-              active={props.active !== false}
-            />
+            <PaneBoundary>
+              <VncStage
+                url={`${location.protocol === "https:" ? "wss:" : "ws:"}//${location.host}/runtime/${encodeURIComponent(props.attemptID ?? "")}/desktop/vnc`}
+                mode="preview"
+                active={props.active !== false}
+              />
+            </PaneBoundary>
           </Show>
         }
       >

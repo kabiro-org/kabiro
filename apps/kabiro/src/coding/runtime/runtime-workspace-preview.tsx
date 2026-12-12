@@ -1,15 +1,18 @@
-import { createEffect, createSignal, For, Show, untrack } from "solid-js";
+import { createEffect, createSignal, For, lazy, Show, untrack } from "solid-js";
 import { t } from "../../app/i18n/client";
 import { createChangeEffect } from "../../app/realtime/reads";
+import { PaneBoundary } from "../../app/ui/feedback";
 import { Icon } from "../../app/ui/icon";
 import { Input } from "../../app/ui/input";
 import { createWaitElapsed, waitLabel } from "../../app/ui/wait-elapsed";
 import { appRuntimeOrigin } from "../../shared/runtime-origins";
 import { ReviewPanel } from "../review/panel";
 import { PreviewReview } from "../review/preview";
-import { type VncConnectionState, VncStage } from "../review/vnc-stage";
+import type { VncConnectionState } from "../review/vnc-stage";
 import type { AppPreview, RuntimeAttempt } from "./contracts";
 import { appProcessCause, appResponseNotice, previewStatus } from "./runtime-workspace-state";
+
+const VncStage = lazy(() => import("../review/vnc-stage").then((m) => ({ default: m.VncStage })));
 
 export interface RuntimeReviewContext {
   projectID?: string | undefined;
@@ -695,28 +698,30 @@ export function AttachedRuntimeFrame(props: {
         <Show when={previewSurface() === "desktop" && props.attemptID}>
           {(attemptID) => (
             <div class="relative flex-1 min-w-0 min-h-0 w-full h-full">
-              <VncStage
-                url={buildPreviewVncURL(attemptID())}
-                mode="preview"
-                active={props.active !== false}
-                connectAttempt={vncAttempt()}
-                onStatusChange={setVncStatus}
-                onRegisterCapture={(fn) => {
-                  captureVncFrame = fn;
-                }}
-                onCaptureFrame={(captured) => {
-                  setVncCapture({
-                    id: crypto.randomUUID(),
-                    frame: captured,
-                    context: {
-                      source: "preview",
-                      attemptId: attemptID(),
-                      representation: "original",
-                    },
-                    page: `Remote Desktop · ${routePath()}`,
-                  });
-                }}
-              />
+              <PaneBoundary>
+                <VncStage
+                  url={buildPreviewVncURL(attemptID())}
+                  mode="preview"
+                  active={props.active !== false}
+                  connectAttempt={vncAttempt()}
+                  onStatusChange={setVncStatus}
+                  onRegisterCapture={(fn) => {
+                    captureVncFrame = fn;
+                  }}
+                  onCaptureFrame={(captured) => {
+                    setVncCapture({
+                      id: crypto.randomUUID(),
+                      frame: captured,
+                      context: {
+                        source: "preview",
+                        attemptId: attemptID(),
+                        representation: "original",
+                      },
+                      page: `Remote Desktop · ${routePath()}`,
+                    });
+                  }}
+                />
+              </PaneBoundary>
               <Show when={props.review && vncCapture()}>
                 {(capture) => (
                   <section

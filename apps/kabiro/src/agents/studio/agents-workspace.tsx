@@ -499,7 +499,10 @@ export function AgentsWorkspace(props: AgentsWorkspaceProps) {
         if (match?.path && props.onOpenIDE) {
           lastAppliedTargetKey = targetKey;
           props.onOpenIDE({ path: match.path });
-        } else {
+        } else if (
+          HYDRATED_SLICE_CACHE.has(snap.projectId) ||
+          (Boolean(match) && !props.onOpenIDE)
+        ) {
           lastAppliedTargetKey = targetKey;
           setSection("agents");
         }
@@ -619,6 +622,7 @@ export function AgentsWorkspace(props: AgentsWorkspaceProps) {
                   {(entry) => (
                     <AgentStudioDetail
                       projectID={props.projectID}
+                      active={props.active}
                       agent={entry().agent}
                       repoAgent={entry().repoAgent}
                       allAgents={snap().agents}

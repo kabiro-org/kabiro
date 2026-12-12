@@ -178,19 +178,14 @@ func ensureRevisionPresent(ctx context.Context, checkout, branch, revision strin
 	}
 
 	// Fallback: widen fetch refspec on detached clones (commit may live on a
-	// non-default branch) and unshallow so deep-history checkouts never fail.
+	// non-default branch) so non-default branch checkouts never fail.
 	if branch == "" {
 		if _, err := initGit(ctx, checkout, "config", "--local", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*"); err != nil {
 			return errors.New("source origin configuration failed")
 		}
 	}
-	fetchArgs := []string{"fetch", "--no-write-fetch-head"}
-	if _, err := os.Lstat(filepath.Join(checkout, ".git", "shallow")); err == nil {
-		fetchArgs = append(fetchArgs, "--unshallow")
-	}
-	fetchArgs = append(fetchArgs, "origin")
 	return retryTransientSource(ctx, sourceConnectDelays, func() error {
-		_, err := initGit(ctx, checkout, fetchArgs...)
+		_, err := initGit(ctx, checkout, "fetch", "--no-write-fetch-head", "origin")
 		return err
 	})
 }
@@ -390,7 +385,7 @@ func initialize(ctx context.Context, parent string, input Initialization, uid, g
 		return errors.New("source initialization checkout is unavailable")
 	}
 	if !preparedCheckout(ctx, checkout, input.ProjectID) {
-		cloneArgs := []string{"clone", "--no-checkout", "--no-hardlinks", "--single-branch", "--depth", "50"}
+		cloneArgs := []string{"clone", "--no-checkout", "--no-hardlinks", "--single-branch"}
 		if input.Branch != "" {
 			cloneArgs = append(cloneArgs, "--branch", input.Branch)
 		}

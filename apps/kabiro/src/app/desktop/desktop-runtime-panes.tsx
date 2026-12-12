@@ -171,6 +171,13 @@ export function DesktopRuntimePanes(props: {
   };
 
   const hasMountedPreview = () => doc.workspaceTabs().some((tab) => tab.view === "preview");
+  const [previewMounted, setPreviewMounted] = createSignal(false);
+  createEffect(
+    () => props.paneVisible("preview") || hasMountedPreview(),
+    (wanted) => {
+      if (wanted) setPreviewMounted(true);
+    },
+  );
 
   // Unified IDE tab resolution: respects explicit pane context pick, active IDE tab, or Ticket context.
   const resolvedIDETab = createMemo(() => {
@@ -649,30 +656,33 @@ export function DesktopRuntimePanes(props: {
           onContextMenu={(event) => props.onHeaderContextMenu(event, "preview")}
         />
         <div class="workspace-view-body runtime-pane-body flex min-h-0 min-w-0 flex-1 flex-col [&>.runtime-workspace-tab]:flex [&>.runtime-workspace-tab]:min-h-0 [&>.runtime-workspace-tab]:min-w-0 [&>.runtime-workspace-tab]:flex-1 [&>.runtime-workspace-tab[hidden]]:hidden">
-          <PaneBoundary>
-            <RuntimeWorkspaceTabs
-              projectID={doc.selectedProjectID() ?? ""}
-              tabs={doc.workspaceTabs()}
-              activeTabID={props.paneVisible("preview") ? resolvedPreviewTab()?.id : undefined}
-              prewarm={idleWarm()}
-              attempts={doc.attempts()}
-              previews={doc.appPreviews()}
-              pending={doc.pending()}
-              userID={doc.bootstrap.session.user.id}
-              canDevelop={doc.canDevelopProject()}
-              onRetryMainPreview={doc.retryMainPreview}
-              onViewLogsInIDE={doc.canDevelopProject() ? openLogsInIDE : undefined}
-              onOpenTicket={(changeID) => {
-                const change = doc
-                  .changes()
-                  .find(
-                    (candidate) =>
-                      candidate.id === changeID && candidate.projectId === doc.selectedProjectID(),
-                  );
-                if (change) doc.selectTicket(change.ticketId);
-              }}
-            />
-          </PaneBoundary>
+          <Show when={previewMounted()}>
+            <PaneBoundary>
+              <RuntimeWorkspaceTabs
+                projectID={doc.selectedProjectID() ?? ""}
+                tabs={doc.workspaceTabs()}
+                activeTabID={props.paneVisible("preview") ? resolvedPreviewTab()?.id : undefined}
+                prewarm={idleWarm()}
+                attempts={doc.attempts()}
+                previews={doc.appPreviews()}
+                pending={doc.pending()}
+                userID={doc.bootstrap.session.user.id}
+                canDevelop={doc.canDevelopProject()}
+                onRetryMainPreview={doc.retryMainPreview}
+                onViewLogsInIDE={doc.canDevelopProject() ? openLogsInIDE : undefined}
+                onOpenTicket={(changeID) => {
+                  const change = doc
+                    .changes()
+                    .find(
+                      (candidate) =>
+                        candidate.id === changeID &&
+                        candidate.projectId === doc.selectedProjectID(),
+                    );
+                  if (change) doc.selectTicket(change.ticketId);
+                }}
+              />
+            </PaneBoundary>
+          </Show>
         </div>
       </section>
     </>

@@ -39,6 +39,7 @@ export interface UnifiedAgentOption {
 
 export interface AgentStudioDetailProps {
   projectID: string;
+  active?: boolean | undefined;
   agent: ProjectAgentView | undefined;
   repoAgent: RepoAgentSummary | undefined;
   allAgents: readonly ProjectAgentView[];
@@ -251,22 +252,13 @@ function AgentDetailHeader(props: {
           </Show>
           <AgentSessionAction
             projectID={dp().projectID}
+            active={dp().active}
             personalWorkspaceID={dp().personalWorkspaceID}
             agentName={draft().name()}
-            agentSlug={dp().agent?.slug ?? slugifyAgentName(draft().name())}
-            mastraRoot={
-              dp().repoAgent?.mastraRoot ||
-              draft().selectedMastraRoot() ||
-              dp().mastraRoots[0] ||
-              "src/mastra"
-            }
             hasMastraInRepo={hasMastraInRepo()}
             canPublishToRepo={dp().canPublishToRepo}
             hasDraftChanges={!props.isPublished || props.hasRepoDrift}
             publishing={props.repoActions.publishing()}
-            capabilities={draft().capabilities()}
-            installedMastraPackages={dp().installedMastraPackages}
-            configuredEnvKeys={dp().configuredEnvKeys}
             evalSummary={
               props.evalCount > 0
                 ? { passed: props.evalPassedCount, total: props.evalCount }

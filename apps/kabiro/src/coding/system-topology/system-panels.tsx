@@ -1,5 +1,5 @@
 import type { JSX } from "@solidjs/web";
-import { createMemo, For, Show } from "solid-js";
+import { createMemo, For, lazy, Show } from "solid-js";
 import type {
   ObservedOtelService,
   SystemTopologyIncidentRef,
@@ -7,12 +7,26 @@ import type {
 } from "#domain/system-topology-discovery";
 import { formatTime, t } from "../../app/i18n/client";
 import { createLiveQuery } from "../../app/realtime/reads";
+import { PaneBoundary } from "../../app/ui/feedback";
 import { Icon } from "../../app/ui/icon";
-import { MonitoringSettings } from "../../integrations/monitoring/settings";
 import { serverCall } from "../../platform/server-functions/result";
 import { getProjectSystemTopology } from "../../platform/server-functions/system-topology";
-import { ReleaseSettings } from "../releases/settings";
 import type { StudioOrchestratorHandoff } from "./system-studio-workspace";
+
+const MonitoringSettings = lazy(() =>
+  import("../../integrations/monitoring/settings").then((m) => ({ default: m.MonitoringSettings })),
+);
+const ReleaseSettings = lazy(() =>
+  import("../releases/settings").then((m) => ({ default: m.ReleaseSettings })),
+);
+
+const OPEN_INCIDENT_STATUSES = new Set([
+  "queued",
+  "diagnosing",
+  "prepared",
+  "blocked",
+  "uncertain",
+]);
 
 type ObservedEnvironmentGroup = {
   environment: string;
@@ -201,7 +215,9 @@ export function SystemReleasesPanel(props: {
 
           {/* Immutable Release Ledger & Access */}
           <div class="px-6 py-4">
-            <ReleaseSettings projectID={props.projectID} active={props.active} embedded />
+            <PaneBoundary>
+              <ReleaseSettings projectID={props.projectID} active={props.active} embedded />
+            </PaneBoundary>
           </div>
         </div>
       </div>
@@ -214,18 +230,16 @@ export function SystemSignalsPanel(props: {
   projectName: string;
   headerNav?: JSX.Element | undefined;
   active: boolean;
-  sharedIncidents?: readonly SystemTopologyIncidentRef[] | undefined;
+  sharedIncidents?: readonly SystemTopologyIncidentRef[] | null | undefined;
   onOpenStudioOrchestrator?: ((handoff: StudioOrchestratorHandoff) => void) | undefined;
   onOpenMCP: () => void;
   onOpenTicket?: ((ticketID: string, projectID: string) => void) | undefined;
   onBuildWithOrchestrator: (input: { title: string; prompt: string }) => void;
   onCloseWindow?: (() => void) | undefined;
 }) {
+  const isControlled = () => props.sharedIncidents !== undefined;
   const localQuery = createLiveQuery<SystemTopologyIncidentRef[]>({
-    scope: () =>
-      props.sharedIncidents === undefined && props.projectID && props.active
-        ? props.projectID
-        : undefined,
+    scope: () => (!isControlled() && props.projectID && props.active ? props.projectID : undefined),
     readSource: (projectId) => ({ projectId, scope: "system", resourceId: projectId }),
     staleCacheKey: (projectId) => `system-signals:${projectId}`,
     fetch: async (projectID, signal) => {
@@ -241,103 +255,108 @@ export function SystemSignalsPanel(props: {
     fallbackError: "",
   });
 
-  const incidents = createMemo(() => props.sharedIncidents ?? localQuery.data() ?? []);
+  const incidents = createMemo(() =>
+    isControlled() ? (props.sharedIncidents ?? []) : (localQuery.data() ?? []),
+  );
 
   return (
-    <MonitoringSettings
-      active={props.active}
-      embedded
-      headerNav={props.headerNav}
-      onCloseWindow={props.onCloseWindow}
-      project={{ id: props.projectID, name: props.projectName }}
-      onOpenMCP={props.onOpenMCP}
-      onOpenTicket={props.onOpenTicket}
-      topContent={
-        <Show when={incidents().length > 0}>
-          <section class="grid border-b border-line-subtle">
-            <div class="px-6 pt-4 pb-2">
-              <h2 class="m-0 font-sans text-xs font-semibold tracking-[0.04em] text-ink-faint uppercase">
-                {t("desktop.systemRecentSignalsTitle")}
-              </h2>
-            </div>
-            <div class="divide-y divide-line-subtle border-t border-line-subtle">
-              <For each={incidents().slice(0, 10)}>
-                {(inc) => {
-                  const isOpen = () =>
-                    ["queued", "diagnosing", "implementing"].includes(inc.status);
-                  return (
-                    <div class="flex flex-wrap items-center justify-between gap-3 px-6 py-2.5 text-xs hover:bg-[color-mix(in_srgb,var(--color-ink)_2%,transparent)]">
-                      <div class="flex min-w-0 flex-wrap items-center gap-2">
-                        <span
-                          class={`size-1.5 flex-none rounded-full ${
-                            isOpen() ? "bg-[var(--color-danger)]" : "bg-ink-faint"
-                          }`}
-                        />
-                        <strong class="truncate text-ink">{inc.title}</strong>
-                        <span class="font-mono text-[10.5px] text-ink-faint">{inc.service}</span>
-                        <Show when={inc.version}>
-                          <span class="font-mono text-[10.5px] text-ink-muted">{inc.version}</span>
-                        </Show>
-                        <Show when={inc.route}>
-                          <span class="font-mono text-[10.5px] text-ink-faint">{inc.route}</span>
-                        </Show>
-                      </div>
-                      <div class="flex flex-none items-center gap-2.5">
-                        <span class="font-mono text-[10.5px] tabular-nums text-ink-faint">
-                          {formatTime(inc.createdAt)}
-                        </span>
-                        <Show when={inc.ticketId && props.onOpenTicket}>
+    <PaneBoundary>
+      <MonitoringSettings
+        active={props.active}
+        embedded
+        headerNav={props.headerNav}
+        onCloseWindow={props.onCloseWindow}
+        project={{ id: props.projectID, name: props.projectName }}
+        onOpenMCP={props.onOpenMCP}
+        onOpenTicket={props.onOpenTicket}
+        topContent={
+          <Show when={incidents().length > 0}>
+            <section class="grid border-b border-line-subtle">
+              <div class="px-6 pt-4 pb-2">
+                <h2 class="m-0 font-sans text-xs font-semibold tracking-[0.04em] text-ink-faint uppercase">
+                  {t("desktop.systemRecentSignalsTitle")}
+                </h2>
+              </div>
+              <div class="divide-y divide-line-subtle border-t border-line-subtle">
+                <For each={incidents().slice(0, 10)}>
+                  {(inc) => {
+                    const isOpen = () => OPEN_INCIDENT_STATUSES.has(inc.status);
+                    return (
+                      <div class="flex flex-wrap items-center justify-between gap-3 px-6 py-2.5 text-xs hover:bg-[color-mix(in_srgb,var(--color-ink)_2%,transparent)]">
+                        <div class="flex min-w-0 flex-wrap items-center gap-2">
+                          <span
+                            class={`size-1.5 flex-none rounded-full ${
+                              isOpen() ? "bg-[var(--color-danger)]" : "bg-ink-faint"
+                            }`}
+                          />
+                          <strong class="truncate text-ink">{inc.title}</strong>
+                          <span class="font-mono text-[10.5px] text-ink-faint">{inc.service}</span>
+                          <Show when={inc.version}>
+                            <span class="font-mono text-[10.5px] text-ink-muted">
+                              {inc.version}
+                            </span>
+                          </Show>
+                          <Show when={inc.route}>
+                            <span class="font-mono text-[10.5px] text-ink-faint">{inc.route}</span>
+                          </Show>
+                        </div>
+                        <div class="flex flex-none items-center gap-2.5">
+                          <span class="font-mono text-[10.5px] tabular-nums text-ink-faint">
+                            {formatTime(inc.createdAt)}
+                          </span>
+                          <Show when={inc.ticketId && props.onOpenTicket}>
+                            <button
+                              type="button"
+                              class="cursor-pointer rounded-xs border-0 bg-transparent px-2 py-1 text-xs font-medium text-river-deep hover:bg-code"
+                              onClick={() =>
+                                props.onOpenTicket?.(inc.ticketId ?? "", props.projectID)
+                              }
+                            >
+                              {t("desktop.systemOpenTicket")}
+                            </button>
+                          </Show>
                           <button
                             type="button"
-                            class="cursor-pointer rounded-xs border-0 bg-transparent px-2 py-1 text-xs font-medium text-river-deep hover:bg-code"
-                            onClick={() =>
-                              props.onOpenTicket?.(inc.ticketId ?? "", props.projectID)
-                            }
-                          >
-                            {t("desktop.systemOpenTicket")}
-                          </button>
-                        </Show>
-                        <button
-                          type="button"
-                          class="cursor-pointer rounded-pill border border-line-subtle bg-card px-2.5 py-1 text-[11px] font-medium text-ink-soft hover:border-line-accent hover:text-ink"
-                          onClick={() => {
-                            if (props.onOpenStudioOrchestrator) {
-                              props.onOpenStudioOrchestrator({
-                                focus: {
-                                  studio: "system",
-                                  kind: "incident",
-                                  id: inc.id,
-                                  label: inc.service,
-                                  subtitle: inc.version || inc.route || inc.status,
-                                  meta: {
-                                    incidentId: inc.id,
-                                    title: inc.title.slice(0, 200),
-                                    ...(inc.route ? { route: inc.route } : {}),
-                                    ...(inc.version ? { version: inc.version } : {}),
+                            class="cursor-pointer rounded-pill border border-line-subtle bg-card px-2.5 py-1 text-[11px] font-medium text-ink-soft hover:border-line-accent hover:text-ink"
+                            onClick={() => {
+                              if (props.onOpenStudioOrchestrator) {
+                                props.onOpenStudioOrchestrator({
+                                  focus: {
+                                    studio: "system",
+                                    kind: "incident",
+                                    id: inc.id,
+                                    label: inc.service,
+                                    subtitle: inc.version || inc.route || inc.status,
+                                    meta: {
+                                      incidentId: inc.id,
+                                      title: inc.title.slice(0, 200),
+                                      ...(inc.route ? { route: inc.route } : {}),
+                                      ...(inc.version ? { version: inc.version } : {}),
+                                    },
                                   },
-                                },
-                                message: `Investigate and help fix "${inc.title}" on ${inc.service}.`,
-                                autoSend: true,
+                                  message: `Investigate and help fix "${inc.title}" on ${inc.service}.`,
+                                  autoSend: true,
+                                });
+                                return;
+                              }
+                              props.onBuildWithOrchestrator({
+                                title: `Fix: ${inc.title}`,
+                                prompt: `Investigate and fix "${inc.title}" on ${inc.service}.`,
                               });
-                              return;
-                            }
-                            props.onBuildWithOrchestrator({
-                              title: `Fix: ${inc.title}`,
-                              prompt: `Investigate and fix "${inc.title}" on ${inc.service}.`,
-                            });
-                          }}
-                        >
-                          {t("desktop.systemFixInThread")}
-                        </button>
+                            }}
+                          >
+                            {t("desktop.systemFixInThread")}
+                          </button>
+                        </div>
                       </div>
-                    </div>
-                  );
-                }}
-              </For>
-            </div>
-          </section>
-        </Show>
-      }
-    />
+                    );
+                  }}
+                </For>
+              </div>
+            </section>
+          </Show>
+        }
+      />
+    </PaneBoundary>
   );
 }

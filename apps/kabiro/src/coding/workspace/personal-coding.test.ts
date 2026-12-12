@@ -14,10 +14,9 @@ import {
   ensureOpenCodeSession,
   mapPendingForm,
   readPendingForm,
-  type ShippedWorkspaceRecord,
-  shipWorkspaceToReview,
   type WatcherScope,
 } from "./personal-coding-sessions";
+import { type ShippedWorkspaceRecord, shipWorkspaceToReview } from "./personal-coding-ship";
 import type { createPersonalGit } from "./personal-git";
 import { createWorkspaceService } from "./service";
 
@@ -117,6 +116,9 @@ function createFakeDatabase() {
     return Promise.resolve([]);
   };
   const db = {
+    insert: () => ({
+      values: () => Promise.resolve([]),
+    }),
     update: () => ({
       set: (values: Record<string, unknown>) => {
         updates.push(values);
@@ -719,12 +721,13 @@ describe("replyPersonalCodingForm, cancelPersonalCodingForm, and view hydration"
 
 describe("shipWorkspaceToReview branch contract and canonical requirement JSON", () => {
   const CHANGE_BRANCH_RE = /^kabiro\/change-[0-9a-f]{12}$/;
+  const BASE_SHA = "9".repeat(40);
   const HEAD_SHA = "a".repeat(40);
   const COMMIT_SHA = "b".repeat(40);
 
   test.each([
     {
-      name: "creates kabiro/change-<12hex> branch when starting on default main branch",
+      name: "creates kabiro/change-<12hex> branch and stages all files in 1 batch RPC on default main branch",
       initialBranch: "main",
       expectBranchCreate: true,
       space: "system" as const,
@@ -732,6 +735,11 @@ describe("shipWorkspaceToReview branch contract and canonical requirement JSON",
         { path: ".kabiro/actor-template.json", status: "M" },
         { path: "src/index.ts", status: "??" },
       ],
+      commits: [{ sha: HEAD_SHA, message: "init" }],
+      expectedStageCount: 1,
+      expectedCommitCount: 1,
+      expectedBaseSha: HEAD_SHA,
+      expectedCommitSha: COMMIT_SHA,
     },
     {
       name: "creates kabiro/change-<12hex> branch when starting on non-matching feature branch",
@@ -739,6 +747,11 @@ describe("shipWorkspaceToReview branch contract and canonical requirement JSON",
       expectBranchCreate: true,
       space: "agents" as const,
       files: [{ path: "src/mastra/agents/support.ts", status: "A" }],
+      commits: [{ sha: HEAD_SHA, message: "init" }],
+      expectedStageCount: 1,
+      expectedCommitCount: 1,
+      expectedBaseSha: HEAD_SHA,
+      expectedCommitSha: COMMIT_SHA,
     },
     {
       name: "mints a fresh kabiro/change-<12hex> branch when already on a prior change branch",
@@ -746,70 +759,225 @@ describe("shipWorkspaceToReview branch contract and canonical requirement JSON",
       expectBranchCreate: true,
       space: "ide" as const,
       files: [{ path: "README.md", status: "M" }],
+      commits: [{ sha: HEAD_SHA, message: "init" }],
+      expectedStageCount: 1,
+      expectedCommitCount: 1,
+      expectedBaseSha: HEAD_SHA,
+      expectedCommitSha: COMMIT_SHA,
     },
-  ])("$name", async ({ initialBranch, expectBranchCreate, space, files }) => {
-    const mutations: Array<{ action: string; payload: Record<string, unknown> }> = [];
-    const persisted: ShippedWorkspaceRecord[] = [];
-    let currentBranch: string = initialBranch;
-    let currentHead: string = HEAD_SHA;
+    {
+      name: "resolves distinct ancestor baseSha when shipping already-committed clean feature branch",
+      initialBranch: "feature/already-committed",
+      expectBranchCreate: true,
+      space: "ide" as const,
+      files: [],
+      commits: [
+        { sha: HEAD_SHA, message: "feature commit" },
+        { sha: BASE_SHA, message: "main base commit" },
+      ],
+      expectedStageCount: 0,
+      expectedCommitCount: 0,
+      expectedBaseSha: BASE_SHA,
+      expectedCommitSha: HEAD_SHA,
+    },
+  ])(
+    "$name",
+    async ({
+      initialBranch,
+      expectBranchCreate,
+      space,
+      files,
+      commits,
+      expectedStageCount,
+      expectedCommitCount,
+      expectedBaseSha,
+      expectedCommitSha,
+    }) => {
+      const mutations: Array<{ action: string; payload: Record<string, unknown> }> = [];
+      const persisted: ShippedWorkspaceRecord[] = [];
+      let currentBranch: string = initialBranch;
+      let currentHead: string = HEAD_SHA;
 
-    const database = {} as unknown as Database;
+      const database = {} as unknown as Database;
 
-    const git = {
-      read: async () => ({
-        branch: currentBranch,
-        head: currentHead,
-        files,
-        commits: [{ sha: currentHead, message: "init" }],
-      }),
-      mutate: async (
-        _workspaceID: string,
-        _userID: string,
-        action: string,
-        payload: Record<string, unknown>,
-      ) => {
-        mutations.push({ action, payload });
-        if (action === "branch-create" && typeof payload["targetBranch"] === "string") {
-          currentBranch = payload["targetBranch"];
-        }
-        if (action === "commit") {
-          currentHead = COMMIT_SHA;
-        }
+      const git = {
+        read: async () => ({
+          branch: currentBranch,
+          head: currentHead,
+          files,
+          commits,
+        }),
+        mutate: async (
+          _workspaceID: string,
+          _userID: string,
+          action: string,
+          payload: Record<string, unknown>,
+        ) => {
+          mutations.push({ action, payload });
+          if (action === "branch-create" && typeof payload["targetBranch"] === "string") {
+            currentBranch = payload["targetBranch"];
+          }
+          if (action === "commit") {
+            currentHead = COMMIT_SHA;
+          }
+        },
+      } as unknown as ReturnType<typeof createPersonalGit>;
+
+      const result = await shipWorkspaceToReview(
+        database,
+        git,
+        {
+          userID: USER_ID,
+          workspaceID: WORKSPACE_ID,
+          projectID: PROJECT_ID,
+          space,
+          requestedTitle: "Ship studio update",
+        },
+        async (record) => {
+          persisted.push(record);
+        },
+      );
+
+      expect(result.branch).toMatch(CHANGE_BRANCH_RE);
+      expect(result.commitSha).toBe(expectedCommitSha);
+      const branchCreates = mutations.filter((m) => m.action === "branch-create");
+      expect(branchCreates).toHaveLength(expectBranchCreate ? 1 : 0);
+      expect(result.branch).not.toBe(initialBranch);
+
+      const stageCalls = mutations.filter((m) => m.action === "stage");
+      expect(stageCalls).toHaveLength(expectedStageCount);
+      for (const stageCall of stageCalls) {
+        expect(stageCall.payload["path"]).toBeUndefined();
+      }
+      expect(mutations.filter((m) => m.action === "commit")).toHaveLength(expectedCommitCount);
+
+      expect(persisted).toHaveLength(1);
+      const record = persisted[0];
+      expect(record?.branch).toBe(result.branch);
+      expect(record?.branch).toMatch(CHANGE_BRANCH_RE);
+      expect(record?.baseSha).toBe(expectedBaseSha);
+      expect(record?.baseSha).not.toBe(result.commitSha);
+
+      const parsedCanonical = requirementContentInput.safeParse(
+        JSON.parse(record?.canonicalSpec ?? ""),
+      );
+      expect(parsedCanonical.success).toBe(true);
+      if (parsedCanonical.success) {
+        expect(parsedCanonical.data.acceptanceCriteria.length).toBeGreaterThanOrEqual(1);
+        expect(parsedCanonical.data.summary).toContain(result.branch);
+      }
+    },
+  );
+});
+
+describe("promptPersonalCoding fast-path RPC count and fallback", () => {
+  test.each([
+    {
+      name: "existing OpenCode session uses 2 Actor RPCs (session.update + session.prompt) without location/model/get",
+      existingSessions: [makeSessionRow({ state: "idle" })],
+      updateFails: false,
+      expectedPromptRPCs: ["session.update", "session.prompt"],
+    },
+    {
+      name: "existing OpenCode session falls back to full ensureOpenCodeSession when session.update fails with 404",
+      existingSessions: [makeSessionRow({ state: "idle" })],
+      updateFails: true,
+      expectedPromptRPCs: [
+        "session.update",
+        "location.get",
+        "model.list",
+        "session.get",
+        "session.create",
+        "session.prompt",
+      ],
+    },
+    {
+      name: "brand-new session runs full ensureOpenCodeSession cold path",
+      existingSessions: [],
+      updateFails: false,
+      expectedPromptRPCs: [
+        "location.get",
+        "model.list",
+        "session.get",
+        "session.create",
+        "session.prompt",
+      ],
+    },
+  ])("$name", async ({ existingSessions, updateFails, expectedPromptRPCs }) => {
+    const { database } = createFakeDatabase();
+    const promptRPCs: string[] = [];
+    const client = {
+      location: {
+        get: async () => {
+          promptRPCs.push("location.get");
+          return {
+            directory: "/workspace/project",
+            project: { directory: "/workspace/project" },
+          };
+        },
       },
-    } as unknown as ReturnType<typeof createPersonalGit>;
+      model: {
+        list: async () => {
+          promptRPCs.push("model.list");
+          return { data: [{ providerID: "kabiro", id: "kabiro-coding-model" }] };
+        },
+      },
+      session: {
+        get: async () => {
+          promptRPCs.push("session.get");
+          throw new Error("404 not found");
+        },
+        update: async () => {
+          promptRPCs.push("session.update");
+          if (updateFails) throw new Error("404 session missing");
+        },
+        create: async () => {
+          promptRPCs.push("session.create");
+        },
+        prompt: async () => {
+          promptRPCs.push("session.prompt");
+        },
+        active: async () => ({}),
+        form: { list: async () => [] },
+      },
+      message: { list: async () => ({ data: [] }) },
+    } as unknown as OpenCodeClient;
 
-    const result = await shipWorkspaceToReview(
+    const personalCoding = createPersonalCoding(
       database,
-      git,
       {
-        userID: USER_ID,
-        workspaceID: WORKSPACE_ID,
-        projectID: PROJECT_ID,
-        space,
-        requestedTitle: "Ship studio update",
+        connected: () => true,
+        request: async () => new Response(),
+        parentOperation: (async () => ({})) as never,
       },
-      async (record) => {
-        persisted.push(record);
+      {
+        clientFor: () => client,
+        resolveWorkspace: async () => ({
+          workspaceID: WORKSPACE_ID,
+          projectID: PROJECT_ID,
+          attemptID: ATTEMPT_ID,
+          attemptState: "ready",
+        }),
+        resolveModel: async () => ({
+          modelId: "kabiro-coding-model",
+          modelConnection: { connectionID: "conn-1", version: 1 },
+        }),
+        loadSessions: async () => existingSessions as never,
+        readGitStatus: async () => null,
+        stream: {
+          stopWatcher: () => {},
+          syncRunningState: async () => "working",
+          startWatcher: () => {},
+        },
       },
     );
 
-    expect(result.branch).toMatch(CHANGE_BRANCH_RE);
-    const branchCreates = mutations.filter((m) => m.action === "branch-create");
-    expect(branchCreates).toHaveLength(expectBranchCreate ? 1 : 0);
-    expect(result.branch).not.toBe(initialBranch);
+    await personalCoding.prompt(USER_ID, WORKSPACE_ID, {
+      space: "agents",
+      text: "Update the agent prompt",
+      mode: "build",
+    });
 
-    expect(persisted).toHaveLength(1);
-    const record = persisted[0];
-    expect(record?.branch).toBe(result.branch);
-    expect(record?.branch).toMatch(CHANGE_BRANCH_RE);
-
-    const parsedCanonical = requirementContentInput.safeParse(
-      JSON.parse(record?.canonicalSpec ?? ""),
-    );
-    expect(parsedCanonical.success).toBe(true);
-    if (parsedCanonical.success) {
-      expect(parsedCanonical.data.acceptanceCriteria.length).toBeGreaterThanOrEqual(1);
-      expect(parsedCanonical.data.summary).toContain(result.branch);
-    }
+    expect(promptRPCs).toEqual([...expectedPromptRPCs]);
   });
 });

@@ -342,7 +342,7 @@ async function createNativeActorOnce(
     [expression`(${runtimeAttempt.meta}->>'createAttemptedAt') IS NULL`],
   );
   const saved = await binding(ctx, sql);
-  invalidateVerifiedSubstrateMetadata(ctx.atespace, ctx.actorName);
+  invalidateVerifiedSubstrateMetadata(ctx.atespace, ctx.actorName, "actor");
   let created: unknown;
   try {
     created = await ctx.call("CreateActor", {

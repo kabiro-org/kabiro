@@ -186,7 +186,7 @@ export function createProjectAgentRepoSync(dependencies: {
     projectID: string,
     repoAgentId: string,
   ): Promise<ProjectAgentView> {
-    const repoInfo = await inspectProjectRepository(projectID);
+    const repoInfo = await inspectProjectRepository(projectID, userID);
     const target = repoInfo.repoAgents.find(
       (candidate) => candidate.id === repoAgentId || candidate.name === repoAgentId,
     );

@@ -237,3 +237,35 @@ test.each<[string, string[], SystemDeliveryArtifact[]]>([
 ])("detectRepoDeliveryArtifacts detects %s", (_label, paths, want) => {
   expect(detectRepoDeliveryArtifacts(paths)).toEqual(want);
 });
+
+test.each<[string, number, SystemNodeHealth]>([
+  ["queued", 1, "error"],
+  ["diagnosing", 1, "error"],
+  ["prepared", 1, "error"],
+  ["blocked", 1, "error"],
+  ["uncertain", 1, "error"],
+  ["insufficient-context", 0, "degraded"],
+  ["not-application-defect", 0, "degraded"],
+  ["implementing", 0, "degraded"],
+])("incident status %s maps to openIncidents=%d and health=%s", (status, wantOpen, wantHealth) => {
+  const snap = topo({
+    hasMonitoringHook: true,
+    incidents: [
+      {
+        id: `inc-${status}`,
+        title: `Incident (${status})`,
+        status,
+        context: JSON.stringify({
+          source: "opentelemetry",
+          service: "orders-api",
+          environment: "production",
+        }),
+        ticketId: null,
+        createdAt: "2026-12-06T09:00:00.000Z",
+      },
+    ],
+  });
+  expect(snap.summary.openIncidents).toBe(wantOpen);
+  expect(nd(snap, "service:orders-api")?.metrics.openIncidents).toBe(wantOpen);
+  expect(nd(snap, "service:orders-api")?.health).toBe(wantHealth);
+});

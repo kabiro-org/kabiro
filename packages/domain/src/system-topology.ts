@@ -217,6 +217,14 @@ function overlayObservedEdges(
   }
 }
 
+const OPEN_INCIDENT_STATUSES = new Set([
+  "queued",
+  "diagnosing",
+  "prepared",
+  "blocked",
+  "uncertain",
+]);
+
 function overlayIncidents(
   builder: TopologyGraphBuilder,
   incidents: SystemTopologyInput["incidents"],
@@ -225,7 +233,7 @@ function overlayIncidents(
   const recentIncidents: SystemTopologyIncidentRef[] = [];
 
   for (const inc of incidents) {
-    const isOpen = ["queued", "diagnosing", "implementing"].includes(inc.status);
+    const isOpen = OPEN_INCIDENT_STATUSES.has(inc.status);
     if (isOpen) totalOpenIncidents += 1;
     const parsed = parseOtelIncidentContext(inc.context);
     const service = parsed?.service || "app";

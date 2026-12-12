@@ -89,7 +89,7 @@ exec %s "$@"
 		must(t, err)
 		observed := strings.Split(strings.TrimSuffix(string(args), "\x00"), "\x00")
 		expected := []string{"-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "core.logAllRefUpdates=false", "-c", "safe.directory=",
-			"clone", "--no-checkout", "--no-hardlinks", "--single-branch", "--depth", "50", "--", intent.RepositoryURL, filepath.Join(parent, ".kabiro-source-init-"+intent.WorkspaceID, "checkout")}
+			"clone", "--no-checkout", "--no-hardlinks", "--single-branch", "--", intent.RepositoryURL, filepath.Join(parent, ".kabiro-source-init-"+intent.WorkspaceID, "checkout")}
 		for range count {
 			check(t, len(observed) >= len(expected) && reflect.DeepEqual(observed[:len(expected)], expected), "retry changed clone request")
 			observed = observed[len(expected):]
@@ -465,10 +465,10 @@ func TestSourceInitializationResetWaitHonorsCancellation(t *testing.T) {
 	}
 }
 
-func TestSourceInitializationShallowCloneAndFallbackCheckout(t *testing.T) {
+func TestSourceInitializationFullCloneAndFallbackCheckout(t *testing.T) {
 	ctx := context.Background()
 	repo, firstRev := initTestRepo(t, "source.txt", "commit-0")
-	// Add 55 commits so commit-0 falls outside --depth 50.
+	// Add 55 commits so history exceeds old shallow boundaries and push/merge ancestry is preserved.
 	for i := 1; i <= 55; i++ {
 		must(t, os.WriteFile(filepath.Join(repo, "source.txt"), fmt.Appendf(nil, "commit-%d", i), 0644))
 		_, err := initGit(ctx, repo, "add", "source.txt")
@@ -497,21 +497,20 @@ func TestSourceInitializationShallowCloneAndFallbackCheckout(t *testing.T) {
 		revision        string
 		branch          string
 		expectedContent string
-		requireShallow  bool
 	}{
-		{"tip-shallow-detached", tipRev, "", "commit-55", true},
-		{"tip-shallow-branch", tipRev, "main", "commit-55", true},
-		{"deep-history-fallback", firstRev, "", "commit-0", false},
-		{"non-default-branch-detached-fallback", sideRev, "", "side-branch", false},
+		{"tip-full-detached", tipRev, "", "commit-55"},
+		{"tip-full-branch", tipRev, "main", "commit-55"},
+		{"deep-history-present", firstRev, "", "commit-0"},
+		{"non-default-branch-detached-fallback", sideRev, "", "side-branch"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			parent := t.TempDir()
 			intent := Initialization{
 				WorkspaceID:   "ws-" + tc.name,
-				ProjectID:     "project-shallow",
+				ProjectID:     "project-full-history",
 				Revision:      tc.revision,
 				RepositoryURL: "file://" + repo,
-				OriginURL:     "https://forge.kabiro.invalid/shallow.git",
+				OriginURL:     "https://forge.kabiro.invalid/full-history.git",
 				Branch:        tc.branch,
 			}
 			must(t, initialize(ctx, parent, intent, os.Geteuid(), os.Getegid(), nil))
@@ -520,10 +519,8 @@ func TestSourceInitializationShallowCloneAndFallbackCheckout(t *testing.T) {
 			check(t, rErr == nil && string(content) == tc.expectedContent, "unexpected checkout content", string(content))
 			head, hErr := initGit(ctx, canonical, "rev-parse", "HEAD")
 			check(t, hErr == nil && head == tc.revision, "unexpected HEAD", head)
-			if tc.requireShallow {
-				_, shallowErr := os.Lstat(filepath.Join(canonical, ".git", "shallow"))
-				check(t, shallowErr == nil, "expected shallow clone marker", shallowErr)
-			}
+			_, shallowErr := os.Lstat(filepath.Join(canonical, ".git", "shallow"))
+			check(t, os.IsNotExist(shallowErr), "unexpected shallow clone marker", shallowErr)
 			// Verify clone-only URL never leaks into .git metadata (including after fallback fetches).
 			must(t, filepath.WalkDir(filepath.Join(canonical, ".git"), func(name string, entry os.DirEntry, err error) error {
 				if err != nil || !entry.Type().IsRegular() {

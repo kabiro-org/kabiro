@@ -146,8 +146,6 @@ type WorkspaceProvisionPhase =
       startRecorded: boolean;
     };
 
-const agentModelID = process.env["KABIRO_AGENT_MODEL_ID"]?.trim() || "kabiro-coding-model";
-
 async function agentConfiguration(
   database: SubstrateDatabase,
   changeID: string | null,
@@ -186,7 +184,8 @@ async function agentConfiguration(
         .orderBy(asc(agentTurn.createdAt), asc(agentTurn.id))
         .limit(1)
     : [];
-  const modelID = admitted?.modelID ?? agentModelID;
+  const defaultAgentModelID = process.env["KABIRO_AGENT_MODEL_ID"]?.trim() || "kabiro-coding-model";
+  const modelID = admitted?.modelID ?? defaultAgentModelID;
   return {
     modelBaseURL: substrateKabiroURL(`/internal/model/${attemptID}/v1`, binding),
     modelToken: runtimeModelToken(secret, attemptID, generation),

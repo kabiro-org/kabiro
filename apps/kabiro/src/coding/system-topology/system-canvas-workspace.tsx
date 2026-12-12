@@ -257,25 +257,12 @@ export function SystemCanvasWorkspace(props: SystemCanvasWorkspaceProps) {
             <AgentSessionAction
               projectID={props.projectID}
               space="system"
+              active={props.active}
               personalWorkspaceID={props.personalWorkspaceID}
               agentName={props.projectName}
-              agentSlug={props.projectSlug ?? props.projectID}
-              mastraRoot="infra"
               hasMastraInRepo={true}
               canPublishToRepo={false}
               publishing={false}
-              capabilities={{
-                tools: [],
-                mcpServers: [],
-                voice: null,
-                channels: [],
-                guardrails: { pii: [], promptInjection: false, customProcessors: [] },
-                scorers: [],
-                schedules: [],
-                a2a: { enabled: false },
-              }}
-              installedMastraPackages={[]}
-              configuredEnvKeys={[]}
               onPublishFastPath={async () => {}}
               onOpenIntegrate={() => {}}
               onViewOrchestrator={() =>

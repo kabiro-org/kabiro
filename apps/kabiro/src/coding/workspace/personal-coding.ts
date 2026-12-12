@@ -31,10 +31,11 @@ import {
   resolveCodingModel,
   resolveOpenCodeModelID,
   resolvePersonalWorkspace,
-  shipWorkspaceToReview,
+  sessionPermissionsForMode,
   syncSessionMessages,
   upsertCodingSession,
 } from "./personal-coding-sessions";
+import { shipWorkspaceToReview } from "./personal-coding-ship";
 import { createPersonalGit } from "./personal-git";
 
 export type { PersonalCodingView } from "./contracts";
@@ -57,6 +58,7 @@ type PersonalCodingContext = {
   clientFor: (attemptID: string) => ReturnType<typeof createOpenCodeClient>;
   stream: ReturnType<typeof createPersonalCodingStream>;
   resolveWorkspace: typeof resolvePersonalWorkspace;
+  resolveModel: typeof resolveCodingModel;
   loadSessions: (
     database: Database,
     workspaceID: string,
@@ -68,7 +70,7 @@ type PersonalCodingContext = {
 export type PersonalCodingDeps = Partial<
   Pick<
     PersonalCodingContext,
-    "clientFor" | "resolveWorkspace" | "loadSessions" | "readGitStatus" | "stream"
+    "clientFor" | "resolveWorkspace" | "resolveModel" | "loadSessions" | "readGitStatus" | "stream"
   >
 >;
 
@@ -191,39 +193,30 @@ async function readPersonalCodingView(
   };
 }
 
-async function promptPersonalCoding(
-  ctx: PersonalCodingContext,
-  userID: string,
-  workspaceID: string,
-  raw: z.input<typeof personalCodingPromptInput>,
-): Promise<PersonalCodingView> {
-  const input = personalCodingPromptInput.parse(raw);
-  const space: PersonalCodingSpace = input.space ?? "ide";
-  const target = await resolvePersonalWorkspace(ctx.database, workspaceID, userID, true);
-  if (
-    !target.attemptID ||
-    target.attemptState !== "ready" ||
-    !ctx.hub.connected(target.attemptID)
-  ) {
-    throw new CommandError("unavailable", "Workspace is waking up — please retry in a moment.");
+async function ensureSessionReadyForPrompt(
+  client: ReturnType<typeof createOpenCodeClient>,
+  params: {
+    hasExistingSession: boolean;
+    sessionID: string;
+    title: string;
+    modelId: string;
+    mode: "build" | "plan";
+  },
+) {
+  if (params.hasExistingSession) {
+    try {
+      await client.session.update(
+        {
+          sessionID: params.sessionID,
+          permissions: sessionPermissionsForMode(params.mode),
+        },
+        { signal: AbortSignal.timeout(4_000) },
+      );
+      return;
+    } catch {
+      // Fall back to full session creation when the session is absent or restarted.
+    }
   }
-
-  const resolvedModel = await resolveCodingModel(
-    ctx.database,
-    ctx.modelSettings,
-    target.projectID,
-    userID,
-  );
-  const existingList = await loadPersonalSessions(ctx.database, workspaceID, space);
-  const existing =
-    (input.sessionId ? existingList.find((s) => s.id === input.sessionId) : undefined) ??
-    existingList[0];
-
-  const rowID = existing?.id ?? crypto.randomUUID();
-  const sessionID = existing?.opencodeSessionId ?? newSessionID();
-  const promptID = newPromptID();
-  const client = ctx.clientFor(target.attemptID);
-
   let location: { directory: string };
   try {
     location = (await readOpenCodeWorkspace(client)).location;
@@ -233,13 +226,54 @@ async function promptPersonalCoding(
       "Coding Agent is starting in your Personal Workspace. Retry in a moment.",
     );
   }
-
-  const openCodeModelID = await resolveOpenCodeModelID(client, resolvedModel.modelId);
+  const openCodeModelID = await resolveOpenCodeModelID(client, params.modelId);
   await ensureOpenCodeSession(client, {
-    sessionID,
-    title: existing?.title || `Kabiro ${space}`,
+    sessionID: params.sessionID,
+    title: params.title,
     location,
     modelID: openCodeModelID,
+    mode: params.mode,
+  });
+}
+
+async function promptPersonalCoding(
+  ctx: PersonalCodingContext,
+  userID: string,
+  workspaceID: string,
+  raw: z.input<typeof personalCodingPromptInput>,
+): Promise<PersonalCodingView> {
+  const input = personalCodingPromptInput.parse(raw);
+  const space: PersonalCodingSpace = input.space ?? "ide";
+  const target = await ctx.resolveWorkspace(ctx.database, workspaceID, userID, true);
+  if (
+    !target.attemptID ||
+    target.attemptState !== "ready" ||
+    !ctx.hub.connected(target.attemptID)
+  ) {
+    throw new CommandError("unavailable", "Workspace is waking up — please retry in a moment.");
+  }
+
+  const resolvedModel = await ctx.resolveModel(
+    ctx.database,
+    ctx.modelSettings,
+    target.projectID,
+    userID,
+  );
+  const existingList = await ctx.loadSessions(ctx.database, workspaceID, space);
+  const existing =
+    (input.sessionId ? existingList.find((s) => s.id === input.sessionId) : undefined) ??
+    existingList[0];
+
+  const rowID = existing?.id ?? crypto.randomUUID();
+  const sessionID = existing?.opencodeSessionId ?? newSessionID();
+  const promptID = newPromptID();
+  const client = ctx.clientFor(target.attemptID);
+
+  await ensureSessionReadyForPrompt(client, {
+    hasExistingSession: Boolean(existing?.opencodeSessionId),
+    sessionID,
+    title: existing?.title || `Kabiro ${space}`,
+    modelId: resolvedModel.modelId,
     mode: input.mode,
   });
 
@@ -437,8 +471,8 @@ async function stopPersonalCodingSession(
 ): Promise<PersonalCodingView> {
   const options = personalCodingViewInput.parse(rawOptions ?? {});
   const space: PersonalCodingSpace = options.space ?? "ide";
-  const target = await resolvePersonalWorkspace(ctx.database, workspaceID, userID, true);
-  const sessions = await loadPersonalSessions(ctx.database, workspaceID, space);
+  const target = await ctx.resolveWorkspace(ctx.database, workspaceID, userID, true);
+  const sessions = await ctx.loadSessions(ctx.database, workspaceID, space);
   const session =
     (options.sessionId ? sessions.find((s) => s.id === options.sessionId) : undefined) ??
     sessions[0];
@@ -485,7 +519,7 @@ async function resetPersonalCodingSession(
 ): Promise<PersonalCodingView> {
   const options = personalCodingViewInput.parse(rawOptions ?? {});
   const space: PersonalCodingSpace = options.space ?? "ide";
-  const target = await resolvePersonalWorkspace(ctx.database, workspaceID, userID, true);
+  const target = await ctx.resolveWorkspace(ctx.database, workspaceID, userID, true);
   const newRowID = crypto.randomUUID();
   await ctx.database.db.insert(workspaceCodingSession).values({
     id: newRowID,
@@ -508,11 +542,11 @@ async function undoLastPersonalTurn(
 ): Promise<PersonalCodingView> {
   const options = personalCodingViewInput.parse(rawOptions ?? {});
   const space: PersonalCodingSpace = options.space ?? "ide";
-  const target = await resolvePersonalWorkspace(ctx.database, workspaceID, userID, true);
+  const target = await ctx.resolveWorkspace(ctx.database, workspaceID, userID, true);
   if (!target.attemptID || !ctx.hub.connected(target.attemptID)) {
     throw new CommandError("unavailable", "Workspace must be awake to undo the last turn.");
   }
-  const sessions = await loadPersonalSessions(ctx.database, workspaceID, space);
+  const sessions = await ctx.loadSessions(ctx.database, workspaceID, space);
   const session =
     (options.sessionId ? sessions.find((s) => s.id === options.sessionId) : undefined) ??
     sessions[0];
@@ -544,14 +578,14 @@ async function discardPersonalChanges(
 ): Promise<PersonalCodingView> {
   const options = personalCodingViewInput.parse(rawOptions ?? {});
   const space: PersonalCodingSpace = options.space ?? "ide";
-  await resolvePersonalWorkspace(ctx.database, workspaceID, userID, true);
+  await ctx.resolveWorkspace(ctx.database, workspaceID, userID, true);
   if (path) {
     await ctx.git.mutate(workspaceID, userID, "discard", {
       commandID: crypto.randomUUID(),
       path,
     });
   } else {
-    const status = await readPersonalGitStatus(ctx.git, workspaceID, userID);
+    const status = await ctx.readGitStatus(ctx.git, workspaceID, userID);
     for (const item of status?.files ?? []) {
       await ctx.git.mutate(workspaceID, userID, "discard", {
         commandID: crypto.randomUUID(),
@@ -582,6 +616,7 @@ export function createPersonalCoding(
     clientFor,
     stream: deps?.stream ?? createPersonalCodingStream(database, clientFor),
     resolveWorkspace: deps?.resolveWorkspace ?? resolvePersonalWorkspace,
+    resolveModel: deps?.resolveModel ?? resolveCodingModel,
     loadSessions: deps?.loadSessions ?? loadPersonalSessions,
     readGitStatus: deps?.readGitStatus ?? readPersonalGitStatus,
   };
@@ -624,7 +659,7 @@ export function createPersonalCoding(
       workspaceID: string,
       path: string,
     ): Promise<{ path: string; diff: string }> => {
-      await resolvePersonalWorkspace(database, workspaceID, userID, false);
+      await ctx.resolveWorkspace(database, workspaceID, userID, false);
       const res = await ctx.git.diff(workspaceID, userID, path);
       return { path, diff: res.diff };
     },
@@ -641,7 +676,7 @@ export function createPersonalCoding(
     ): Promise<{ ticketId: string; changeId: string; branch: string; commitSha: string }> => {
       const input = personalCodingShipInput.parse(rawInput ?? {});
       const space: PersonalCodingSpace = input.space ?? "system";
-      const target = await resolvePersonalWorkspace(database, workspaceID, userID, true);
+      const target = await ctx.resolveWorkspace(database, workspaceID, userID, true);
       if (!target.attemptID || !hub.connected(target.attemptID)) {
         throw new CommandError("unavailable", "Workspace must be awake to ship changes.");
       }

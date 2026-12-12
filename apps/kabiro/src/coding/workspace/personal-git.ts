@@ -415,8 +415,6 @@ export async function readPersonalWorkspaceOverlay(
         .filter((c) => !c.status.includes("D") && shouldInclude(c.path))
         .map((c) => c.path),
     );
-    if ("commits" in status && (status.commits?.length ?? 0) > 0 && shouldInclude("infra/index.ts"))
-      candidates.add("infra/index.ts");
     const paths = [...candidates].slice(0, 30);
     const files: Array<{ path: string; content: string }> = [];
     for (let i = 0; i < paths.length; i += 8) {
@@ -432,7 +430,7 @@ export async function readPersonalWorkspaceOverlay(
                   workspaceID: ws.workspaceID,
                   path: `project/${relPath}`,
                   offset: 0,
-                  limit: 16_384,
+                  limit: 128_000,
                 }),
               },
               async (send) => send(),

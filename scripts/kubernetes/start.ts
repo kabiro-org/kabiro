@@ -518,6 +518,7 @@ printf '%s\n%s\n' "$MUTATION_TOKEN" "$ADMIN_TOKEN"`);
   process.once("SIGINT", onSignal);
 
   let startupError: unknown;
+  let shutdownExitCode: number | undefined;
   try {
     const loopback = `http://127.0.0.1:${process.env["KABIRO_PORT"] ?? "3000"}`;
     await waitForKabiro({
@@ -627,20 +628,28 @@ printf '%s\n%s\n' "$MUTATION_TOKEN" "$ADMIN_TOKEN"`);
       console.log(
         `Kabiro Kubernetes installation is ready in ${((Date.now() - bootStart) / 1000).toFixed(1)}s`,
       );
-      process.exitCode = await shutdownRequested.promise;
+      shutdownExitCode = await shutdownRequested.promise;
+      process.exitCode = shutdownExitCode;
+    } else if (exitCode !== null) {
+      shutdownExitCode = exitCode;
+      process.exitCode = exitCode;
     }
   } catch (cause) {
     if (!stopping) {
       startupError = cause;
       throw cause;
     }
+    if (exitCode !== null) {
+      shutdownExitCode = exitCode;
+      process.exitCode = exitCode;
+    }
   } finally {
     process.off("SIGTERM", onSignal);
     process.off("SIGINT", onSignal);
     await rm(readyFile, { force: true });
     await stop(startupError ? 1 : 0);
+    if (shutdownExitCode !== undefined) process.exit(shutdownExitCode);
   }
-  process.exit(0);
 }
 
 if (import.meta.main) await startKubernetesInstallation();

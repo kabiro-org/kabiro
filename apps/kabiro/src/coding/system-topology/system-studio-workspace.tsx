@@ -230,7 +230,7 @@ export function SystemStudioWorkspace(props: SystemStudioWorkspaceProps) {
       readSource: (projectId) => ({ projectId, scope: "system", resourceId: projectId }),
       staleCacheKey: (projectId) => `system-studio:${projectId}`,
       fetch: async (projectID, signal): Promise<SystemTopologySnapshot | null> => {
-        const full = forceFullNextFetch;
+        const full = forceFullNextFetch || !HYDRATED_TOPOLOGY_CACHE.has(projectID);
         forceFullNextFetch = false;
         lastFetchWasFull = full;
         if (full) abortEnrichment();
@@ -260,6 +260,7 @@ export function SystemStudioWorkspace(props: SystemStudioWorkspaceProps) {
               }
             }
           }
+          lastFetchWasFull = full;
           return mergedTopology ?? previous ?? null;
         } finally {
           studioFetchInFlight = Math.max(0, studioFetchInFlight - 1);
@@ -399,7 +400,7 @@ export function SystemStudioWorkspace(props: SystemStudioWorkspaceProps) {
           projectName={props.projectName}
           headerNav={renderTabBar()}
           active={props.active !== false && activeTab() === "signals"}
-          sharedIncidents={topology()?.recentIncidents}
+          sharedIncidents={topology()?.recentIncidents ?? null}
           onOpenStudioOrchestrator={props.onOpenStudioOrchestrator}
           onOpenMCP={() => props.onOpenSettings?.()}
           onOpenTicket={(ticketID, projectID) => props.onOpenTicket?.(ticketID, projectID)}
