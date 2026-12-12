@@ -79,7 +79,6 @@ export const project = kabiroSchema.table(
       .$type<DesktopBackgroundKey>()
       .default("seaport-at-sunrise")
       .notNull(),
-    systemLayout: jsonb("system_layout").$type<Record<string, unknown>>(),
     otelTopology: jsonb("otel_topology").$type<Record<string, unknown>>(),
     deliveryQueueChangeId: uuid("delivery_queue_change_id"),
     stagingPreview: jsonb("staging_preview").$type<ProjectStagingPreview | null>(),

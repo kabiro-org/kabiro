@@ -10,11 +10,9 @@ import {
 } from "#db/schema";
 import { isMastraCandidatePath } from "#domain/project-agents";
 import { synthesizeSystemTopology } from "#domain/system-topology";
-import {
-  isPulumiInfraPath,
-  type SystemNodePosition,
-  type SystemTopologyReleaseSummary,
-  type SystemTopologySnapshot,
+import type {
+  SystemTopologyReleaseSummary,
+  SystemTopologySnapshot,
 } from "#domain/system-topology-discovery";
 import type { createForgejoClient } from "#forge/forge";
 import type { createMCPConnections } from "../../integrations/mcp/api";
@@ -33,7 +31,9 @@ function repositoryNameFromURL(rawUrl: string): string | null {
 
 function isTopologyCandidatePath(path: string): boolean {
   return (
-    isMastraCandidatePath(path) || isPulumiInfraPath(path) || path === ".kabiro/actor-template.json"
+    isMastraCandidatePath(path) ||
+    path === ".kabiro/actor-template.json" ||
+    path === ".kabiro/system.json"
   );
 }
 
@@ -69,8 +69,8 @@ export function createSystemTopologyController(dependencies: {
   }
 
   async function requireSystemAuthority(userID: string, projectID: string) {
-    const access = await database.client.begin(async (sql) =>
-      projectAccessIn(sql, userID, projectID),
+    const access = await database.client.begin(async (tx) =>
+      projectAccessIn(tx, userID, projectID),
     );
     if (!access.develop && !access.manage) {
       throw new CommandError(
@@ -197,7 +197,6 @@ export function createSystemTopologyController(dependencies: {
               id: project.id,
               name: project.name,
               repositoryUrl: project.repositoryUrl,
-              systemLayout: project.systemLayout,
               otelTopology: project.otelTopology,
             })
             .from(project)
@@ -302,11 +301,6 @@ export function createSystemTopologyController(dependencies: {
         }));
       const latestRelease = releaseSummaries[0] ?? null;
 
-      const rawLayout = (proj?.systemLayout ?? {}) as {
-        positions?: Record<string, SystemNodePosition>;
-      };
-      const nodePositions =
-        rawLayout.positions && typeof rawLayout.positions === "object" ? rawLayout.positions : {};
       const rawOtelTopo = (proj?.otelTopology ?? {}) as {
         services?: Parameters<typeof synthesizeSystemTopology>[0]["observedServices"];
         edges?: Parameters<typeof synthesizeSystemTopology>[0]["observedEdges"];
@@ -319,7 +313,6 @@ export function createSystemTopologyController(dependencies: {
         repoPaths,
         repoFiles,
         workspaceOverlayPaths,
-        nodePositions,
         releases: releaseSummaries,
         observedServices: Array.isArray(rawOtelTopo.services) ? rawOtelTopo.services : [],
         observedEdges: Array.isArray(rawOtelTopo.edges) ? rawOtelTopo.edges : [],
@@ -336,35 +329,6 @@ export function createSystemTopologyController(dependencies: {
         mcps,
         latestRelease,
       });
-    },
-
-    async saveLayout(
-      userID: string,
-      projectID: string,
-      positions: Record<string, SystemNodePosition>,
-    ): Promise<{ saved: true; positions: Record<string, SystemNodePosition> }> {
-      await requireSystemAuthority(userID, projectID);
-      const sanitized: Record<string, SystemNodePosition> = {};
-      for (const [key, pos] of Object.entries(positions).slice(0, 200)) {
-        if (
-          key.length > 0 &&
-          key.length <= 160 &&
-          Number.isFinite(pos.x) &&
-          Number.isFinite(pos.y)
-        ) {
-          sanitized[key] = {
-            x: Math.max(0, Math.min(8000, Math.round(pos.x))),
-            y: Math.max(0, Math.min(8000, Math.round(pos.y))),
-          };
-        }
-      }
-
-      await database.db
-        .update(project)
-        .set({ systemLayout: { positions: sanitized }, updatedAt: new Date() })
-        .where(eq(project.id, projectID));
-
-      return { saved: true, positions: sanitized };
     },
   };
 }

@@ -25,7 +25,7 @@ export type WorkspaceTab = {
   settingsProject?: { id: string; name: string };
   settingsSelection?: {
     scope: "personal" | "project" | "system";
-    category: "people" | "security" | "monitoring" | "deployTargets" | "environment";
+    category: "people" | "security" | "monitoring" | "environment";
   };
   proposalID?: string;
 };

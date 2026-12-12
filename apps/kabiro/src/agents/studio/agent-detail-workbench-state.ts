@@ -15,7 +15,6 @@ import {
   deleteProjectAgent,
   deleteProjectAgentEval,
   deleteProjectAgentKnowledge,
-  generateProjectAgentEvals,
   publishProjectAgentToRepo,
   runProjectAgentEvals,
   syncProjectAgentFromRepo,
@@ -146,7 +145,6 @@ export function useAgentWorkbenchState(
   const [evalPrompt, setEvalPrompt] = createSignal("");
   const [evalExpected, setEvalExpected] = createSignal("");
   const [runningEvals, setRunningEvals] = createSignal(false);
-  const [generatingEvals, setGeneratingEvals] = createSignal(false);
 
   const ensureAndFlush = async () => {
     const target = props.agent ?? (await props.onEnsureMaterialized());
@@ -447,7 +445,6 @@ export function useAgentWorkbenchState(
     evalExpected,
     setEvalExpected,
     runningEvals,
-    generatingEvals,
     addEval,
     runEvals: (evalID?: string) =>
       runGuardedAction(runningEvals, setRunningEvals, draft.setError, async () => {
@@ -457,12 +454,6 @@ export function useAgentWorkbenchState(
             data: evalID ? [props.projectID, target.id, evalID] : [props.projectID, target.id],
           }),
         );
-        await props.onChanged();
-      }),
-    generateEvals: () =>
-      runGuardedAction(generatingEvals, setGeneratingEvals, draft.setError, async () => {
-        const target = await ensureAndFlush();
-        await serverCall(generateProjectAgentEvals({ data: [props.projectID, target.id] }));
         await props.onChanged();
       }),
     async removeEval(evalID: string) {
@@ -486,7 +477,6 @@ export type PersistOverrides = {
   modelId?: string | null;
   reasoningEffort?: AgentReasoningEffort | null;
   memoryEnabled?: boolean;
-  mcpConnectionIds?: string[];
   subAgentIds?: string[];
   skills?: ProjectAgentSkill[];
   capabilities?: ProjectAgentCapabilities;
@@ -512,7 +502,6 @@ function readInitialDraftValues(props: AgentStudioDetailProps) {
         : "",
     reasoningEffort: (reasoning ?? "") as "" | AgentReasoningEffort,
     memoryEnabled: props.agent?.memoryEnabled ?? true,
-    mcpIds: props.agent?.mcpConnectionIds ?? [],
     subAgentIds: props.agent?.subAgentIds ?? [],
     skills: props.agent?.skills ?? props.repoAgent?.skills ?? [],
     capabilities: normalizeProjectAgentCapabilities(
@@ -534,7 +523,6 @@ export function useAgentDraftState(props: AgentStudioDetailProps) {
     init.reasoningEffort,
   );
   const [memoryEnabled, setMemoryEnabled] = createSignal(init.memoryEnabled);
-  const [mcpIds, setMcpIds] = createSignal<string[]>(init.mcpIds);
   const [subAgentIds, setSubAgentIds] = createSignal<string[]>(init.subAgentIds);
   const [skills, setSkills] = createSignal<ProjectAgentSkill[]>(init.skills);
   const [capabilities, setCapabilities] = createSignal<ProjectAgentCapabilities>(init.capabilities);
@@ -562,7 +550,6 @@ export function useAgentDraftState(props: AgentStudioDetailProps) {
     setModelId(next.modelId);
     setReasoningEffort(next.reasoningEffort);
     setMemoryEnabled(next.memoryEnabled);
-    setMcpIds(next.mcpIds);
     setSubAgentIds(next.subAgentIds);
     setSkills(next.skills);
     setCapabilities(next.capabilities);
@@ -605,7 +592,6 @@ export function useAgentDraftState(props: AgentStudioDetailProps) {
           ? overrides.reasoningEffort
           : reasoningEffort() || null,
       memoryEnabled: overrides?.memoryEnabled ?? memoryEnabled(),
-      mcpConnectionIds: overrides?.mcpConnectionIds ?? mcpIds(),
       subAgentIds: overrides?.subAgentIds ?? subAgentIds(),
       skills: overrides?.skills ?? skills(),
       capabilities: overrides?.capabilities ?? capabilities(),
@@ -665,8 +651,6 @@ export function useAgentDraftState(props: AgentStudioDetailProps) {
     setReasoningEffort,
     memoryEnabled,
     setMemoryEnabled,
-    mcpIds,
-    setMcpIds,
     subAgentIds,
     setSubAgentIds,
     skills,

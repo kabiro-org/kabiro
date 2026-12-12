@@ -118,16 +118,12 @@ export async function wireServerServices({
       runtime,
     });
 
-  const { systemTopologyController, deployOidcIssuer, deployTargetsController } =
-    wireCodingSurfaces({
-      config,
-      database,
-      runtimeSecret,
-      platform,
-      runtime,
-      ensureDefaultOtelHook: (projectID, userID) =>
-        product.monitoringController.ensureDefaultOtelHook(projectID, userID),
-    });
+  const { systemTopologyController } = wireCodingSurfaces({
+    config,
+    database,
+    platform,
+    runtime,
+  });
 
   const ticketService = createTicketService({
     database,
@@ -156,7 +152,6 @@ export async function wireServerServices({
       projectService: product.projectService,
       studio: projectAgentsController,
       topology: systemTopologyController,
-      deployTargets: deployTargetsController,
       releases: runtime.releaseController,
       tickets: ticketService,
       setup: setupService,
@@ -241,7 +236,6 @@ export async function wireServerServices({
       }),
       projectAgents: projectAgentsController,
       systemTopology: systemTopologyController,
-      deployTargets: deployTargetsController,
       tickets: ticketService,
       usage: platform.usageService,
       models: platform.modelService,
@@ -292,8 +286,6 @@ export async function wireServerServices({
   });
 
   return {
-    deployOidcIssuer,
-    deployTargetsController,
     externalMCP,
     projectAgentRoutes,
     agentVoiceLiveHandler,

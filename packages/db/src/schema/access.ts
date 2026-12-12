@@ -54,7 +54,6 @@ export const accountAccess = kabiroSchema.table(
     disabledBy: uuid("disabled_by"),
     administratorSince: timestamp("administrator_since", { withTimezone: true }),
     setupDraft: jsonb("setup_draft").$type<ProjectSetupDraftRecord | null>(),
-    developerIde: jsonb("developer_ide").$type<Record<string, unknown> | null>(),
     revocation: jsonb("revocation").$type<AccountAccessRevocationRecord | null>(),
     externalIdentities: jsonb("external_identities")
       .$type<AccountExternalIdentityRecord[]>()

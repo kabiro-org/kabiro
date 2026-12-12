@@ -22,7 +22,6 @@ import {
 import type { createForgejoClient } from "#forge/forge";
 import type { RuntimeHub } from "../../coding/runtime/api";
 import type { createWorkspaceCommands } from "../../coding/workspace/api";
-import type { createMCPConnections } from "../../integrations/mcp/api";
 import type { projectAccessIn } from "../../platform/access/authority";
 import {
   type BlobRef,
@@ -37,10 +36,7 @@ import type { createModelConnections, createModelSettingsController } from "../m
 import { nativeAgentPolicy } from "../models/execution-policy";
 import type { ResolvedModelConnection } from "../models/inference-contracts";
 import { modelProviderOptions, nativeModel } from "../models/native";
-import type {
-  createWorkspaceAgentExecutor,
-  createWorkspaceStepExecutor,
-} from "./agent-workspace-exec";
+import type { createWorkspaceAgentExecutor } from "./agent-workspace-exec";
 import type { createProjectAgentRepoSync } from "./repo-sync";
 
 export type AgentRow = typeof projectAgent.$inferSelect;
@@ -84,7 +80,7 @@ function readAgentRevisions(
   return readJsonColumn(stored, []);
 }
 
-export function storeAgentRunSteps(steps: RunRow["steps"]): Promise<RunRow["steps"]> {
+function storeAgentRunSteps(steps: RunRow["steps"]): Promise<RunRow["steps"]> {
   return storeJsonColumn("agent-run-steps", steps);
 }
 
@@ -92,7 +88,7 @@ function readAgentRunSteps(stored: RunRow["steps"] | null | undefined): Promise<
   return readJsonColumn(stored, []);
 }
 
-export function storeAgentRunOutput(outputText: string): Promise<string> {
+function storeAgentRunOutput(outputText: string): Promise<string> {
   return storeTextBlob("agent-run-output", outputText);
 }
 
@@ -122,7 +118,8 @@ export type ProjectAgentsControllerDependencies = {
   forgeOwner?: string | undefined;
   modelSettings?: ReturnType<typeof createModelSettingsController> | undefined;
   modelConnections?: ReturnType<typeof createModelConnections> | undefined;
-  mcpConnections?: ReturnType<typeof createMCPConnections> | undefined;
+  /** @deprecated Unused; retained for wiring compatibility. */
+  mcpConnections?: unknown | undefined;
   fallbackModelConnection?: (() => ResolvedModelConnection | undefined) | undefined;
   convertDocument?:
     | ((data: Uint8Array, mediaType: string) => Promise<{ text: string }>)
@@ -155,14 +152,12 @@ export type ProjectAgentsContext = {
     depth?: number;
   }) => Promise<RuntimeToolBinding[]>;
   executeWorkspaceAgent: ReturnType<typeof createWorkspaceAgentExecutor> | undefined;
-  executeWorkspaceStep: ReturnType<typeof createWorkspaceStepExecutor> | undefined;
 };
 
 export function toAgentView(row: AgentRow): ProjectAgentView {
-  const { createdBy: _, ...rest } = row;
+  const { createdBy: _, mcpConnectionIds: _mcp, ...rest } = row;
   return {
     ...rest,
-    mcpConnectionIds: row.mcpConnectionIds ?? [],
     subAgentIds: row.subAgentIds ?? [],
     skills: row.skills ?? [],
     knowledgeDocs: row.knowledgeDocs ?? [],
@@ -775,53 +770,4 @@ export async function gradeAgentEvalResponse(input: {
     throw new Error("Evaluation judge did not produce a verdict.");
   }
   return runResult.analyzeStepResult;
-}
-
-const generatedEvalSuiteSchema = z.object({
-  cases: z
-    .array(
-      z.object({
-        name: z.string().trim().min(1).max(120),
-        prompt: z.string().trim().min(1).max(2000),
-        expected: z.string().trim().min(1).max(2000),
-      }),
-    )
-    .min(2)
-    .max(5),
-});
-
-export async function generateAgentEvalsWithModel(input: {
-  name: string;
-  description: string;
-  instructions: string;
-  skills: readonly ProjectAgentSkill[];
-  knowledgeDocs: readonly ProjectAgentKnowledgeDoc[];
-  existingEvalNames: readonly string[];
-  modelId: string;
-  connection: ResolvedModelConnection;
-  signal?: AbortSignal | undefined;
-}): Promise<Array<{ name: string; prompt: string; expected: string }>> {
-  const result = await runStructuredMastraAgent({
-    id: "kabiro-agent-eval-generator",
-    name: "Eval Suite Generator",
-    instructions:
-      "You create concise, realistic QA evaluation test cases for an AI agent. Write 4 distinct test cases covering: (1) core happy path, (2) concrete detail from attached knowledge/skills, (3) boundary or escalation case, and (4) refusal/guardrail against inventing facts. Match the exact language (e.g., German or English) used in the agent's instructions. Do not duplicate existing test names.",
-    payload: {
-      agentName: input.name,
-      description: input.description,
-      instructions: input.instructions.slice(0, 8_000),
-      skills: input.skills.map((s) => ({ name: s.name, content: s.content.slice(0, 1_500) })),
-      knowledgeDocs: input.knowledgeDocs.map((d) => ({
-        name: d.name,
-        excerpt: d.content.slice(0, 3_000),
-      })),
-      existingEvalNames: input.existingEvalNames,
-    },
-    schema: generatedEvalSuiteSchema,
-    maxOutputTokens: 2_000,
-    modelId: input.modelId,
-    connection: input.connection,
-    signal: timeoutSignal(input.signal, 45_000),
-  });
-  return result.cases;
 }

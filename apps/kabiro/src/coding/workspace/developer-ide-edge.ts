@@ -166,10 +166,7 @@ function createDeveloperIDEAccess(
     if (!sessions.length) return false;
     try {
       const current = await editors.get(grant.userID);
-      return (
-        current.epoch === grant.epoch &&
-        (current.state === "ready" || current.state === "preparing")
-      );
+      return current.epoch === grant.epoch && current.state === "ready";
     } catch (cause) {
       if (cause instanceof CommandError) return false;
       throw cause;
@@ -621,7 +618,7 @@ export function createDeveloperIDEEdge(
       if (!authorized) return json({ error: "Editor access required" }, 401);
       if (suffix !== "/socket.io/") return json({ error: "Editor socket is unavailable" }, 404);
       const target = new URL(`${suffix}${url.search}`, await editors.connection(userID, epoch));
-      target.protocol = "ws:";
+      target.protocol = target.protocol === "https:" ? "wss:" : "ws:";
       const connectionToken = theiaConnectionToken(request.headers);
       return {
         kind: "developer-editor",

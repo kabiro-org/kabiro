@@ -23,7 +23,6 @@ import { observe, pinnedOpenCode } from "../fixtures/pinned-opencode";
 
 // No fixture may inherit the retained installation's forge token or artifacts.
 const runtimeConfiguration = {
-  KABIRO_RUNTIME_HOST_IMAGE: `example.invalid/owned-runtime@sha256:${"a".repeat(64)}`,
   KABIRO_BROWSER_TOOLS_IMAGE: `example.invalid/owned-browser@sha256:${"d".repeat(64)}`,
   KABIRO_FORGEJO_API_URL: "http://127.0.0.1:1/api/v1",
   KABIRO_FORGEJO_TOKEN: "owned-mocked-forge-token",

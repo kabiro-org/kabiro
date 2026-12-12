@@ -41,19 +41,6 @@ export type ExternalMCPTopologyPort = {
   snapshot(userID: string, projectID: string): Promise<unknown>;
 };
 
-export type ExternalMCPDeployTargetsPort = {
-  list(userID: string, projectID: string): Promise<unknown>;
-  scaffoldInfra(userID: string, projectID: string, targetID: string): Promise<unknown>;
-  plan(userID: string, projectID: string, targetID: string, releaseID?: string): Promise<unknown>;
-  reconcile(userID: string, projectID: string, promotionID: string): Promise<unknown>;
-  approveAndApply(
-    userID: string,
-    projectID: string,
-    promotionID: string,
-    expectedPlanHash: string,
-  ): Promise<unknown>;
-};
-
 export type ExternalMCPReleasesPort = {
   view(userID: string, projectID: string): Promise<unknown>;
   publish(
@@ -91,7 +78,6 @@ export type ExternalMCPServices = {
   projects: ReturnType<typeof createProjectService>;
   studio?: ExternalMCPStudioPort;
   topology?: ExternalMCPTopologyPort;
-  deployTargets?: ExternalMCPDeployTargetsPort;
   releases?: ExternalMCPReleasesPort;
   tickets?: ExternalMCPTicketsPort;
   setup?: ExternalMCPSetupPort;
@@ -120,11 +106,11 @@ export type ExternalToolContext = {
 };
 
 const KABIRO_MCP_INSTRUCTIONS = [
-  "Kabiro is a Software Factory owning Projects, Tickets & Requirements, Wiki, Substrate Workspaces, Agents Studio, System Topology, Deploy Targets, Verification, Review, and immutable Releases.",
-  "Start with projects({ action: 'overview', projectID }) for a 1-call snapshot of active Tickets, Wiki, Workspaces, Agents, Deploy Targets, Releases, and Incidents.",
+  "Kabiro is a Software Factory owning Projects, Tickets & Requirements, Wiki, Substrate Workspaces, Agents Studio, System Topology, Verification, Review, and immutable Releases.",
+  "Start with projects({ action: 'overview', projectID }) for a 1-call snapshot of active Tickets, Wiki, Workspaces, Agents, Releases, and Incidents.",
   "For coding and interactive shells inside a Workspace, use native OpenSSH via workspace({ action: 'ssh', workspaceID }) — or workspace({ action: 'exec' | 'execRead' | 'execCancel' }) for headless commands.",
-  "To adopt an existing repository onto Kabiro (ActorTemplate, Verification, Pulumi IaC, Agents Studio), use setup({ action: 'scan', projectID }) and setup({ action: 'validate', files }).",
-  "Respect Kabiro authority: never invent credentials, production deploy promotions always require human approval in Kabiro UI, and keep requirement drafts explicit.",
+  "To adopt an existing repository onto Kabiro (ActorTemplate, Verification, GitOps IaC/CI, Agents Studio), use setup({ action: 'scan', projectID }) and setup({ action: 'validate', files }).",
+  "Respect Kabiro authority: never invent credentials, author production IaC and CI/CD workflows cleanly in Git (GitOps handover), and keep requirement drafts explicit.",
 ].join(" ");
 
 function formatToolError(cause: unknown): { code: string; message: string } {

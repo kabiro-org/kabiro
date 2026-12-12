@@ -17,54 +17,6 @@ import {
   slugifyAgentName,
 } from "./project-agents";
 
-const NUM_OPS: Record<string, (a: number, b: number) => boolean> = {
-  ">": (a, b) => a > b,
-  ">=": (a, b) => a >= b,
-  "<": (a, b) => a < b,
-  "<=": (a, b) => a <= b,
-  "==": (a, b) => a === b,
-  "===": (a, b) => a === b,
-  "!=": (a, b) => a !== b,
-  "!==": (a, b) => a !== b,
-};
-
-/** Safely evaluate a simple human-readable workflow branch label against JSON input (no eval()). */
-export function evaluateWorkflowBranchLabel(
-  label: string | undefined,
-  payload: Record<string, unknown>,
-): boolean | null {
-  if (!label) return null;
-  const trimmed = label.trim();
-  if (!trimmed || /^(?:default|fallback|else|auto-resolve)$/i.test(trimmed)) return null;
-
-  const numCmp = trimmed.match(/^(?:([A-Za-z_]\w*)\s*)?(>=|<=|>|<|===?|!==?)\s*(-?\d+(?:\.\d+)?)/);
-  if (numCmp) {
-    const field = numCmp[1];
-    const candidate =
-      field && typeof payload[field] === "number"
-        ? payload[field]
-        : Object.values(payload).find((v): v is number => typeof v === "number");
-    const threshold = Number(numCmp[3]);
-    const op = NUM_OPS[numCmp[2] ?? ""];
-    if (candidate === undefined || !Number.isFinite(threshold)) return null;
-    if (op) return op(candidate, threshold);
-  }
-
-  const strCmp = trimmed.match(/^([A-Za-z_]\w*)\s*(===?|!==?)\s*['"]?([^'"]+)['"]?$/);
-  if (strCmp) {
-    const actual = String(payload[strCmp[1] ?? ""] ?? "")
-      .trim()
-      .toLowerCase();
-    const expected = (strCmp[3] ?? "").trim().toLowerCase();
-    return (strCmp[2] ?? "===").startsWith("!") ? actual !== expected : actual === expected;
-  }
-
-  const needle = trimmed.toLowerCase();
-  return Object.values(payload).some(
-    (v) => typeof v === "string" && v.toLowerCase().includes(needle),
-  );
-}
-
 const lineNumberAt = (source: string, index: number): number =>
   source.slice(0, index).split("\n").length;
 
@@ -367,7 +319,6 @@ function parseFileBasedRepoAgent(
   mastraRoot: string,
   files: readonly RepoFile[],
   fileMap: ReadonlyMap<string, string>,
-  explicitCapabilitiesAgentIds: Set<string>,
 ): RepoAgentSummary {
   const folderPrefix = file.path.replace(/config\.(?:ts|js|mjs)$/, "");
   const id = strField(file.content, "id") ?? folder;
@@ -412,7 +363,6 @@ function parseFileBasedRepoAgent(
       const parsed = safeParseJson(candidate.content);
       if (parsed !== undefined) {
         capabilities = normalizeProjectAgentCapabilities(parsed);
-        explicitCapabilitiesAgentIds.add(id);
       }
     }
   }
@@ -562,83 +512,9 @@ function parseRepoTools(file: RepoFile, mastraRoot: string): RepoToolSummary[] {
   );
 }
 
-function matchReferencedIds(
-  items: readonly { id: string }[],
-  indexSource: string,
-  suffix: string,
-): string[] {
-  return items
-    .filter((item) => {
-      const camel = item.id.replace(/-([a-z0-9])/g, (_, ch: string) => ch.toUpperCase());
-      return (
-        indexSource.includes(item.id) ||
-        indexSource.includes(`${camel}${suffix}`) ||
-        indexSource.includes(camel)
-      );
-    })
-    .map((item) => item.id);
-}
-
-const CHANNEL_ADAPTER_PATTERNS: ReadonlyArray<
-  readonly [kind: "slack" | "teams" | "discord", pattern: RegExp]
-> = [
-  ["slack", /@chat-adapter\/slack/],
-  ["teams", /@chat-adapter\/teams/],
-  ["discord", /@chat-adapter\/discord/],
-];
-
-function inferVoiceFromIndex(indexSource: string): ProjectAgentCapabilities["voice"] {
-  if (/@mastra\/voice-google-gemini-live/.test(indexSource))
-    return { mode: "realtime", provider: "google-gemini-live" };
-  if (/@mastra\/voice-openai-realtime/.test(indexSource))
-    return { mode: "realtime", provider: "openai-realtime" };
-  if (!/CompositeVoice|@mastra\/core\/voice|@mastra\/voice-/.test(indexSource)) return null;
-  return {
-    mode: "composite",
-    inputProvider: /voice-deepgram/.test(indexSource)
-      ? "deepgram"
-      : /voice-openai/.test(indexSource)
-        ? "openai"
-        : "in-cluster-whisper",
-    outputProvider: /voice-elevenlabs/.test(indexSource)
-      ? "elevenlabs"
-      : /voice-cartesia/.test(indexSource)
-        ? "cartesia"
-        : "openai",
-  };
-}
-
-function inferCapabilitiesFromIndex(
-  agent: RepoAgentSummary,
-  indexSource: string,
-  repoTools: readonly RepoToolSummary[],
-  repoProcessors: readonly RepoProcessorSummary[],
-  repoScorers: readonly RepoScorerSummary[],
-): ProjectAgentCapabilities {
-  const byRoot = <T extends { mastraRoot: string }>(items: readonly T[]) =>
-    items.filter((item) => item.mastraRoot === agent.mastraRoot);
-  const channels = CHANNEL_ADAPTER_PATTERNS.filter(([, re]) => re.test(indexSource)).map(
-    ([kind]) => ({ kind, enabled: true }),
-  );
-  return normalizeProjectAgentCapabilities({
-    tools: matchReferencedIds(byRoot(repoTools), indexSource, "Tool"),
-    voice: inferVoiceFromIndex(indexSource),
-    channels,
-    guardrails: {
-      pii: [],
-      promptInjection: false,
-      customProcessors: matchReferencedIds(byRoot(repoProcessors), indexSource, "Processor"),
-    },
-    scorers: matchReferencedIds(byRoot(repoScorers), indexSource, "Scorer"),
-    schedules: [],
-    a2a: { enabled: /@mastra\/core\/a2a/.test(indexSource) },
-  });
-}
-
 /**
  * Statically parses Mastra files from a project repository (`src/mastra/**`) to populate
- * the Agent-IDE views (Repo Agents, Interactive Workflow DAGs with node code, and Custom Tools)
- * in 0 seconds without booting a workspace container.
+ * the Agents Studio catalog and read-only repo inventory in 0 seconds without booting a workspace.
  */
 export function parseMastraRepoFiles(files: readonly RepoFile[]): {
   mastraRoots: string[];
@@ -656,7 +532,6 @@ export function parseMastraRepoFiles(files: readonly RepoFile[]): {
   const repoTools: RepoToolSummary[] = [];
   const repoProcessors: RepoProcessorSummary[] = [];
   const repoScorers: RepoScorerSummary[] = [];
-  const explicitCapabilitiesAgentIds = new Set<string>();
   const fileMap = new Map(files.map((f) => [f.path, f.content]));
 
   for (const file of files) {
@@ -668,14 +543,7 @@ export function parseMastraRepoFiles(files: readonly RepoFile[]): {
     );
     if (configMatch) {
       repoAgents.push(
-        parseFileBasedRepoAgent(
-          file,
-          configMatch[1] ?? "agent",
-          mastraRoot,
-          files,
-          fileMap,
-          explicitCapabilitiesAgentIds,
-        ),
+        parseFileBasedRepoAgent(file, configMatch[1] ?? "agent", mastraRoot, files, fileMap),
       );
       continue;
     }
@@ -684,23 +552,6 @@ export function parseMastraRepoFiles(files: readonly RepoFile[]): {
     repoScorers.push(...parseRepoScorers(file, mastraRoot, repoScorers));
     repoTools.push(...parseRepoTools(file, mastraRoot));
     repoWorkflows.push(...parseWorkflowsFromFile(file, mastraRoot));
-  }
-
-  for (const agent of repoAgents) {
-    if (explicitCapabilitiesAgentIds.has(agent.id)) continue;
-    const indexSource =
-      fileMap.get(`${agent.mastraRoot}/index.ts`) ??
-      fileMap.get(`${agent.mastraRoot}/index.js`) ??
-      "";
-    if (indexSource) {
-      agent.capabilities = inferCapabilitiesFromIndex(
-        agent,
-        indexSource,
-        repoTools,
-        repoProcessors,
-        repoScorers,
-      );
-    }
   }
 
   return {

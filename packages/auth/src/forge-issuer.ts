@@ -188,20 +188,26 @@ export function kabiroForgeIssuer(
   ] as const;
 }
 
+const LOCAL_DEV_ISSUER_HOSTS = new Set(["host.orb.internal", "host.docker.internal"]);
+
 export function requireLocalForgeIssuer(
   baseURL: string,
   issuerOverride: string | undefined,
   development: boolean,
-  issuerHost = "host.orb.internal",
+  issuerHost?: string,
 ) {
   const publicIssuer = `${baseURL.replace(/\/$/, "")}/api/auth`;
   const internalIssuer =
     issuerOverride && issuerOverride !== publicIssuer ? new URL(issuerOverride) : undefined;
+  const hostAllowed =
+    issuerHost !== undefined
+      ? internalIssuer?.hostname === issuerHost
+      : internalIssuer !== undefined && LOCAL_DEV_ISSUER_HOSTS.has(internalIssuer.hostname);
   if (
     internalIssuer &&
     (!development ||
       !["localhost", "127.0.0.1", "[::1]"].includes(new URL(baseURL).hostname) ||
-      internalIssuer.hostname !== issuerHost ||
+      !hostAllowed ||
       internalIssuer.protocol !== "http:" ||
       internalIssuer.port !== new URL(baseURL).port ||
       internalIssuer.pathname !== "/api/auth" ||

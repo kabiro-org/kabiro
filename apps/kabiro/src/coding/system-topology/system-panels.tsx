@@ -1,101 +1,96 @@
 import type { JSX } from "@solidjs/web";
-import { createMemo, createSignal, For, Show } from "solid-js";
-import type { DeployPromotionView, DeployTargetView } from "#domain/deploy-targets";
+import { createMemo, For, Show } from "solid-js";
 import type {
+  ObservedOtelService,
   SystemTopologyIncidentRef,
-  SystemTopologyReleaseSummary,
   SystemTopologySnapshot,
 } from "#domain/system-topology-discovery";
 import { formatTime, t } from "../../app/i18n/client";
-import { createChangeEffect } from "../../app/realtime/reads";
+import { createLiveQuery } from "../../app/realtime/reads";
 import { Icon } from "../../app/ui/icon";
-import { Menu, MenuContent, MenuItem, MenuTrigger } from "../../app/ui/menu";
 import { MonitoringSettings } from "../../integrations/monitoring/settings";
-import {
-  listProjectDeployTargets,
-  planProjectDeployPromotion,
-} from "../../platform/server-functions/deploy-targets";
 import { serverCall } from "../../platform/server-functions/result";
 import { getProjectSystemTopology } from "../../platform/server-functions/system-topology";
-import { plainErrorMessage } from "../../shared/command-error";
-import { ProviderIcon } from "../deploy-targets/provider-icon";
 import { ReleaseSettings } from "../releases/settings";
-import type { StudioOrchestratorHandoff, SystemDeployData } from "./system-studio-workspace";
+import type { StudioOrchestratorHandoff } from "./system-studio-workspace";
+
+type ObservedEnvironmentGroup = {
+  environment: string;
+  services: ObservedOtelService[];
+};
+
+function groupObservedByEnvironment(
+  snapshot: SystemTopologySnapshot | null,
+): ObservedEnvironmentGroup[] {
+  if (!snapshot) return [];
+  const byEnv = new Map<string, ObservedOtelService[]>();
+  const add = (env: string, svc: ObservedOtelService) => {
+    const list = byEnv.get(env) ?? [];
+    if (!list.some((s) => s.name === svc.name && s.version === svc.version)) {
+      list.push(svc);
+    }
+    byEnv.set(env, list);
+  };
+  for (const svc of snapshot.observedServices) {
+    add(svc.environment || "default", svc);
+  }
+  if (byEnv.size === 0) {
+    for (const node of snapshot.nodes) {
+      if (
+        (node.kind === "service" || node.kind === "agent") &&
+        (node.environment || node.version)
+      ) {
+        add(node.environment || "default", {
+          name: node.label,
+          version: node.version,
+          environment: node.environment,
+          runs: node.metrics.runs,
+          errors: node.metrics.errors,
+          avgDurationMs: node.metrics.avgDurationMs ?? 0,
+          lastSeenAt: "",
+        });
+      }
+    }
+  }
+  return [...byEnv.entries()]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([environment, services]) => ({ environment, services }));
+}
 
 export function SystemReleasesPanel(props: {
   projectID: string;
   headerNav?: JSX.Element | undefined;
   active: boolean;
   sharedTopology?: SystemTopologySnapshot | null | undefined;
-  sharedDeployData?: SystemDeployData | null | undefined;
   onRefresh?: (() => Promise<void> | void) | undefined;
-  onPlanReady?: ((targetID: string) => void) | undefined;
+  onOpenSignals?: (() => void) | undefined;
   onCloseWindow?: (() => void) | undefined;
 }) {
-  const [localTargets, setLocalTargets] = createSignal<DeployTargetView[]>([]);
-  const [localPromotions, setLocalPromotions] = createSignal<DeployPromotionView[]>([]);
-  const [localReleases, setLocalReleases] = createSignal<SystemTopologyReleaseSummary[]>([]);
-  const [planningKey, setPlanningKey] = createSignal<string | null>(null);
-  const [error, setError] = createSignal("");
-
   const isControlled = () => props.onRefresh !== undefined;
-  const targets = createMemo(() =>
-    isControlled() ? (props.sharedDeployData?.targets ?? []) : localTargets(),
+  const localQuery = createLiveQuery<SystemTopologySnapshot | null>({
+    scope: () => (!isControlled() && props.projectID && props.active ? props.projectID : undefined),
+    readSource: (projectId) => ({ projectId, scope: "system", resourceId: projectId }),
+    staleCacheKey: (projectId) => `system-releases:${projectId}`,
+    fetch: (projectID, signal) =>
+      serverCall(
+        getProjectSystemTopology({ data: [projectID], ...(signal ? { signal } : {}) }),
+      ).catch(() => null),
+    fallbackError: "",
+  });
+
+  const snapshot = createMemo(() =>
+    isControlled() ? (props.sharedTopology ?? null) : (localQuery.data() ?? null),
   );
-  const promotions = createMemo(() =>
-    isControlled() ? (props.sharedDeployData?.promotions ?? []) : localPromotions(),
-  );
-  const releases = createMemo(() =>
-    isControlled() ? (props.sharedTopology?.releases ?? []) : localReleases(),
-  );
+  const envGroups = createMemo(() => groupObservedByEnvironment(snapshot()));
 
   async function refresh() {
     if (!props.projectID) return;
-    setError("");
     if (props.onRefresh) {
       await props.onRefresh();
       return;
     }
-    try {
-      const [deployData, topo] = await Promise.all([
-        serverCall(listProjectDeployTargets({ data: [props.projectID] })),
-        serverCall(getProjectSystemTopology({ data: [props.projectID] })),
-      ]);
-      setLocalTargets(deployData.targets);
-      setLocalPromotions(deployData.promotions);
-      setLocalReleases(topo.releases ?? []);
-    } catch (cause) {
-      setError(plainErrorMessage(cause instanceof Error ? cause.message : String(cause)));
-    }
+    await localQuery.reload();
   }
-
-  createChangeEffect(
-    () => [props.projectID, props.active] as const,
-    ([id, active]) => {
-      if (!id || !active || isControlled()) return;
-      void refresh();
-    },
-  );
-
-  async function planReleaseOnTarget(targetID: string, releaseID: string) {
-    const key = `${targetID}:${releaseID}`;
-    setPlanningKey(key);
-    setError("");
-    try {
-      await serverCall(
-        planProjectDeployPromotion({ data: [props.projectID, targetID, releaseID] }),
-      );
-      await refresh();
-      props.onPlanReady?.(targetID);
-    } catch (cause) {
-      setError(plainErrorMessage(cause instanceof Error ? cause.message : String(cause)));
-    } finally {
-      setPlanningKey(null);
-    }
-  }
-
-  const targetById = (id: string) => targets().find((tgt) => tgt.id === id);
-  const targetNameById = (id: string) => targetById(id)?.name ?? id.slice(0, 8);
 
   return (
     <div class="flex h-full min-h-0 flex-col bg-transparent text-ink">
@@ -139,213 +134,72 @@ export function SystemReleasesPanel(props: {
 
       <div class="min-h-0 flex-1 overflow-y-auto">
         <div class="grid w-full">
-          <Show when={error()}>
-            {(msg) => (
-              <div class="border-b border-line-danger bg-danger-surface px-6 py-2.5 text-xs text-danger">
-                {msg()}
-              </div>
-            )}
-          </Show>
-
-          {/* Live Environments Status Strip (1-click Promote Latest & Rollback Previous) */}
-          <Show when={targets().length > 0}>
-            <section class="grid border-b border-line-subtle">
-              <div class="flex items-center justify-between bg-[color-mix(in_srgb,var(--color-ink)_2%,transparent)] px-6 py-1.5 font-mono text-[10.5px] font-medium tracking-[0.04em] text-ink-faint uppercase">
-                <span>{t("desktop.systemEnvMatrixTitle")}</span>
-                <span>{t("desktop.systemNavReleases")}</span>
-              </div>
+          {/* Live OTLP Observed Versions per Environment (zero cloud credentials required) */}
+          <section class="grid border-b border-line-subtle">
+            <div class="flex items-center justify-between bg-[color-mix(in_srgb,var(--color-ink)_2%,transparent)] px-6 py-1.5 font-mono text-[10.5px] font-medium tracking-[0.04em] text-ink-faint uppercase">
+              <span>{t("desktop.systemObservedVersionsTitle")}</span>
+              <span>{t("desktop.systemEnvMatrixTitle")}</span>
+            </div>
+            <Show
+              when={envGroups().length > 0}
+              fallback={
+                <div class="flex flex-wrap items-center justify-between gap-3 border-t border-line-subtle px-6 py-3 text-xs text-ink-muted">
+                  <span>{t("desktop.systemObservedVersionsEmpty")}</span>
+                  <Show when={props.onOpenSignals}>
+                    {(openSignals) => (
+                      <button
+                        type="button"
+                        class="cursor-pointer border-0 bg-transparent p-0 text-xs font-medium text-river-deep hover:underline"
+                        onClick={() => openSignals()()}
+                      >
+                        {t("desktop.systemConnectOtel")} →
+                      </button>
+                    )}
+                  </Show>
+                </div>
+              }
+            >
               <div class="divide-y divide-line-subtle border-t border-line-subtle">
-                <For each={targets()}>
-                  {(target) => {
-                    const latestRel = () => releases()[0];
-                    const previousRel = () =>
-                      releases().find((r) => r.version !== target.lastReleaseVersion);
-                    const needsPromote = () =>
-                      Boolean(latestRel() && latestRel()?.version !== target.lastReleaseVersion);
-                    const rollbackTarget = () =>
-                      target.lastReleaseVersion && previousRel() ? previousRel() : undefined;
-                    return (
-                      <div class="flex flex-wrap items-center justify-between gap-4 px-6 py-3 text-xs hover:bg-[color-mix(in_srgb,var(--color-ink)_2%,transparent)]">
-                        <div class="flex min-w-0 flex-wrap items-center gap-2.5">
-                          <span
-                            class={`size-2 flex-none rounded-full ${
-                              target.lastDeployedAt ? "bg-[var(--color-success)]" : "bg-ink-faint"
-                            }`}
-                          />
-                          <ProviderIcon provider={target.provider} size={16} />
-                          <strong class="text-[13px] font-medium text-ink">{target.name}</strong>
-                          <span class="rounded-pill bg-accent px-2 py-0.5 font-mono text-[10px] font-medium text-river-deep">
-                            {target.environment}
-                          </span>
-                          <span class="font-mono text-[11px] text-ink-muted">
-                            {target.lastReleaseVersion ? `v${target.lastReleaseVersion}` : "—"}
-                          </span>
-                          <Show when={target.lastDeployedAt}>
-                            {(at) => (
-                              <span class="font-mono text-[11px] text-ink-faint">
-                                · {formatTime(at())}
-                              </span>
-                            )}
-                          </Show>
-                        </div>
-
-                        <div class="flex flex-none items-center gap-2">
-                          <Show when={needsPromote() && latestRel()}>
-                            {(rel) => (
-                              <button
-                                type="button"
-                                disabled={planningKey() === `${target.id}:${rel().id}`}
-                                class="inline-flex h-7 cursor-pointer items-center rounded-[6px] border border-line-subtle bg-transparent px-2.5 text-xs font-medium text-ink shadow-none transition-colors hover:border-line-strong hover:bg-code disabled:opacity-50"
-                                onClick={() => void planReleaseOnTarget(target.id, rel().id)}
-                              >
-                                {t("desktop.systemPromoteToTarget", {
-                                  target: `v${rel().version}`,
-                                })}
-                              </button>
-                            )}
-                          </Show>
-                          <Show when={rollbackTarget()}>
-                            {(rel) => (
-                              <button
-                                type="button"
-                                disabled={planningKey() === `${target.id}:${rel().id}`}
-                                class="inline-flex h-7 cursor-pointer items-center rounded-[6px] border border-line-subtle bg-transparent px-2.5 text-xs font-medium text-ink-muted shadow-none transition-colors hover:border-line-strong hover:bg-code hover:text-ink disabled:opacity-50"
-                                onClick={() => void planReleaseOnTarget(target.id, rel().id)}
-                              >
-                                {t("desktop.systemRollbackTo", { version: rel().version })}
-                              </button>
-                            )}
-                          </Show>
-                        </div>
-                      </div>
-                    );
-                  }}
-                </For>
-              </div>
-            </section>
-          </Show>
-
-          {/* Compact Release History with Live Chips + On-Demand Target Picker */}
-          <Show when={targets().length > 0 && releases().length > 0}>
-            <section class="grid border-b border-line-subtle">
-              <div class="px-6 pt-4 pb-2">
-                <h2 class="m-0 font-sans text-xs font-semibold tracking-[0.04em] text-ink-faint uppercase">
-                  {t("desktop.systemStagePromotions")}
-                </h2>
-              </div>
-              <div class="divide-y divide-line-subtle border-t border-line-subtle">
-                <For each={releases().slice(0, 8)}>
-                  {(rel) => {
-                    const liveTargets = () =>
-                      targets().filter((tgt) => tgt.lastReleaseVersion === rel.version);
-                    const promotableTargets = () =>
-                      targets().filter((tgt) => tgt.lastReleaseVersion !== rel.version);
-                    return (
-                      <div class="flex flex-wrap items-center justify-between gap-3 px-6 py-2.5 text-xs hover:bg-[color-mix(in_srgb,var(--color-ink)_2%,transparent)]">
-                        <div class="flex flex-wrap items-center gap-2.5">
-                          <strong class="font-mono text-ink">v{rel.version}</strong>
-                          <span class="font-mono text-[11px] text-ink-faint">
-                            {rel.commitSha.slice(0, 7)}
-                          </span>
-                          <span class="text-ink-faint">·</span>
-                          <span class="text-ink-muted">{formatTime(rel.publishedAt)}</span>
-                          <For each={liveTargets()}>
-                            {(tgt) => (
-                              <span class="inline-flex items-center gap-1 rounded-pill bg-success-surface px-2 py-0.5 font-mono text-[10px] font-medium text-[var(--color-success)]">
-                                <span class="size-1.5 rounded-full bg-[var(--color-success)]" />
-                                <span>{tgt.name}</span>
-                              </span>
-                            )}
-                          </For>
-                        </div>
-
-                        <Show when={promotableTargets().length > 0}>
-                          <Menu>
-                            <MenuTrigger class="inline-flex h-7 cursor-pointer items-center gap-1 rounded-[6px] border border-line-subtle bg-transparent px-2.5 text-[11px] font-medium text-ink-muted transition-colors hover:border-line-strong hover:bg-code hover:text-ink [&_svg]:size-3">
-                              <span>{t("desktop.deployTargetsPlan")}</span>
-                              <Icon name="chevron" />
-                            </MenuTrigger>
-                            <MenuContent align="end" class="w-48">
-                              <For each={promotableTargets()}>
-                                {(tgt) => (
-                                  <MenuItem
-                                    value={tgt.id}
-                                    disabled={planningKey() === `${tgt.id}:${rel.id}`}
-                                    onSelect={() => void planReleaseOnTarget(tgt.id, rel.id)}
-                                  >
-                                    <span class="inline-flex items-center gap-2">
-                                      <ProviderIcon provider={tgt.provider} size={13} />
-                                      <span>{tgt.name}</span>
-                                    </span>
-                                  </MenuItem>
-                                )}
-                              </For>
-                            </MenuContent>
-                          </Menu>
-                        </Show>
-                      </div>
-                    );
-                  }}
-                </For>
-              </div>
-            </section>
-          </Show>
-
-          {/* Promotion Audit Trail */}
-          <Show when={promotions().length > 0}>
-            <section class="grid border-b border-line-subtle">
-              <div class="px-6 pt-4 pb-2">
-                <h2 class="m-0 font-sans text-xs font-semibold tracking-[0.04em] text-ink-faint uppercase">
-                  {t("desktop.systemAuditTrail")}
-                </h2>
-              </div>
-              <div class="divide-y divide-line-subtle border-t border-line-subtle">
-                <For each={promotions().slice(0, 12)}>
-                  {(promo) => (
-                    <div class="flex flex-wrap items-center justify-between gap-4 px-6 py-2.5 text-xs hover:bg-[color-mix(in_srgb,var(--color-ink)_2%,transparent)]">
+                <For each={envGroups()}>
+                  {(group) => (
+                    <div class="flex flex-wrap items-center justify-between gap-4 px-6 py-3 text-xs hover:bg-[color-mix(in_srgb,var(--color-ink)_2%,transparent)]">
                       <div class="flex min-w-0 flex-wrap items-center gap-2.5">
-                        <span
-                          class={`size-1.5 flex-none rounded-full ${
-                            promo.state === "succeeded"
-                              ? "bg-[var(--color-success)]"
-                              : promo.state === "plan_ready" ||
-                                  promo.state === "planning" ||
-                                  promo.state === "applying"
-                                ? "bg-river-deep"
-                                : promo.state === "uncertain" ||
-                                    promo.state === "failed" ||
-                                    promo.state === "plan_failed"
-                                  ? "bg-[var(--color-danger)]"
-                                  : "bg-ink-faint"
-                          }`}
-                        />
-                        <Show when={targetById(promo.targetId)}>
-                          {(tgt) => <ProviderIcon provider={tgt().provider} size={14} />}
-                        </Show>
-                        <strong class="font-medium text-ink">
-                          {targetNameById(promo.targetId)}
-                        </strong>
-                        <span class="font-mono text-[11px] text-ink-muted">
-                          v{promo.releaseVersion}
+                        <span class="rounded-pill bg-accent px-2 py-0.5 font-mono text-[10px] font-medium text-river-deep">
+                          {group.environment}
                         </span>
-                        <span class="rounded-pill bg-card-subtle px-2 py-0.5 font-mono text-[10px] text-ink-soft">
-                          {promo.state}
-                        </span>
-                        <Show when={promo.summaryMessage}>
-                          <span class="truncate text-ink-muted">{promo.summaryMessage}</span>
-                        </Show>
+                        <For each={group.services}>
+                          {(svc) => (
+                            <span class="inline-flex items-center gap-1.5 rounded-md border border-line-subtle bg-card px-2 py-0.5 font-mono text-[11px] text-ink">
+                              <span
+                                class={`size-1.5 rounded-full ${
+                                  svc.errors > 0
+                                    ? "bg-[var(--color-warning)]"
+                                    : "bg-[var(--color-success)]"
+                                }`}
+                              />
+                              <span>{svc.name}</span>
+                              <Show when={svc.version}>
+                                {(ver) => <span class="text-ink-muted">{ver()}</span>}
+                              </Show>
+                            </span>
+                          )}
+                        </For>
                       </div>
-                      <span class="flex-none font-mono text-[11px] tabular-nums text-ink-faint">
-                        {formatTime(promo.updatedAt)}
-                      </span>
+                      <Show when={group.services[0]?.lastSeenAt}>
+                        {(at) => (
+                          <span class="font-mono text-[11px] tabular-nums text-ink-faint">
+                            {formatTime(at())}
+                          </span>
+                        )}
+                      </Show>
                     </div>
                   )}
                 </For>
               </div>
-            </section>
-          </Show>
+            </Show>
+          </section>
 
-          {/* Immutable Release Publisher & Access */}
+          {/* Immutable Release Ledger & Access */}
           <div class="px-6 py-4">
             <ReleaseSettings projectID={props.projectID} active={props.active} embedded />
           </div>
@@ -367,26 +221,27 @@ export function SystemSignalsPanel(props: {
   onBuildWithOrchestrator: (input: { title: string; prompt: string }) => void;
   onCloseWindow?: (() => void) | undefined;
 }) {
-  const [localIncidents, setLocalIncidents] = createSignal<SystemTopologyIncidentRef[]>([]);
-  const incidents = createMemo(() => props.sharedIncidents ?? localIncidents());
-
-  async function loadIncidents() {
-    if (!props.projectID || props.sharedIncidents !== undefined) return;
-    try {
-      const snap = await serverCall(getProjectSystemTopology({ data: [props.projectID] }));
-      setLocalIncidents(snap.recentIncidents ?? []);
-    } catch {
-      /* MonitoringSettings remains usable even if topology read fails */
-    }
-  }
-
-  createChangeEffect(
-    () => [props.projectID, props.active] as const,
-    ([id, active]) => {
-      if (!id || !active || props.sharedIncidents !== undefined) return;
-      void loadIncidents();
+  const localQuery = createLiveQuery<SystemTopologyIncidentRef[]>({
+    scope: () =>
+      props.sharedIncidents === undefined && props.projectID && props.active
+        ? props.projectID
+        : undefined,
+    readSource: (projectId) => ({ projectId, scope: "system", resourceId: projectId }),
+    staleCacheKey: (projectId) => `system-signals:${projectId}`,
+    fetch: async (projectID, signal) => {
+      try {
+        const snap = await serverCall(
+          getProjectSystemTopology({ data: [projectID], ...(signal ? { signal } : {}) }),
+        );
+        return snap.recentIncidents ?? [];
+      } catch {
+        return [];
+      }
     },
-  );
+    fallbackError: "",
+  });
+
+  const incidents = createMemo(() => props.sharedIncidents ?? localQuery.data() ?? []);
 
   return (
     <MonitoringSettings

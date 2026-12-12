@@ -4,8 +4,6 @@ import { drizzleTransaction } from "#db/client";
 import {
   change,
   conversationEntry,
-  deployPromotion,
-  deployTarget,
   developmentWorkspace,
   knowledgePage,
   monitoringIncident,
@@ -55,134 +53,101 @@ export function registerFactoryTools({ services, tool }: ExternalToolContext) {
 
   const getProjectOverview = async (userID: string, projectID: string) => {
     const authority = await requireMember(userID, projectID);
-    const canOperateInfra = authority.develop || authority.manage;
     const db = drizzleTransaction(database.client);
-    const [
-      [proj],
-      tickets,
-      wikiPages,
-      workspaces,
-      agents,
-      targets,
-      promotions,
-      releases,
-      incidents,
-    ] = await Promise.all([
-      db
-        .select({
-          id: project.id,
-          slug: project.slug,
-          name: project.name,
-          defaultBranch: project.defaultBranch,
-          repositoryUrl: project.repositoryUrl,
-        })
-        .from(project)
-        .where(eq(project.id, projectID))
-        .limit(1),
-      db
-        .select({
-          ticketID: ticket.id,
-          title: ticket.title,
-          state: ticket.state,
-          updatedAt: ticket.updatedAt,
-        })
-        .from(ticket)
-        .where(and(eq(ticket.projectId, projectID), isNull(ticket.trashedAt)))
-        .orderBy(desc(ticket.updatedAt))
-        .limit(20),
-      db
-        .select({
-          pageID: knowledgePage.id,
-          slug: knowledgePage.slug,
-          title: knowledgePage.title,
-        })
-        .from(knowledgePage)
-        .where(and(eq(knowledgePage.projectId, projectID), eq(knowledgePage.state, "active")))
-        .orderBy(asc(knowledgePage.title))
-        .limit(30),
-      authority.develop
-        ? db
-            .select({
-              workspaceID: developmentWorkspace.id,
-              kind: developmentWorkspace.kind,
-              changeID: developmentWorkspace.changeId,
-            })
-            .from(developmentWorkspace)
-            .where(
-              and(
-                eq(developmentWorkspace.projectId, projectID),
-                or(
-                  ne(developmentWorkspace.kind, "personal"),
-                  eq(developmentWorkspace.ownerUserId, userID),
+    const [[proj], tickets, wikiPages, workspaces, agents, releases, incidents] = await Promise.all(
+      [
+        db
+          .select({
+            id: project.id,
+            slug: project.slug,
+            name: project.name,
+            defaultBranch: project.defaultBranch,
+            repositoryUrl: project.repositoryUrl,
+          })
+          .from(project)
+          .where(eq(project.id, projectID))
+          .limit(1),
+        db
+          .select({
+            ticketID: ticket.id,
+            title: ticket.title,
+            state: ticket.state,
+            updatedAt: ticket.updatedAt,
+          })
+          .from(ticket)
+          .where(and(eq(ticket.projectId, projectID), isNull(ticket.trashedAt)))
+          .orderBy(desc(ticket.updatedAt))
+          .limit(20),
+        db
+          .select({
+            pageID: knowledgePage.id,
+            slug: knowledgePage.slug,
+            title: knowledgePage.title,
+          })
+          .from(knowledgePage)
+          .where(and(eq(knowledgePage.projectId, projectID), eq(knowledgePage.state, "active")))
+          .orderBy(asc(knowledgePage.title))
+          .limit(30),
+        authority.develop
+          ? db
+              .select({
+                workspaceID: developmentWorkspace.id,
+                kind: developmentWorkspace.kind,
+                changeID: developmentWorkspace.changeId,
+              })
+              .from(developmentWorkspace)
+              .where(
+                and(
+                  eq(developmentWorkspace.projectId, projectID),
+                  or(
+                    ne(developmentWorkspace.kind, "personal"),
+                    eq(developmentWorkspace.ownerUserId, userID),
+                  ),
                 ),
-              ),
-            )
-            .limit(20)
-        : Promise.resolve([]),
-      db
-        .select({
-          id: projectAgent.id,
-          slug: projectAgent.slug,
-          name: projectAgent.name,
-          modelId: projectAgent.modelId,
-        })
-        .from(projectAgent)
-        .where(eq(projectAgent.projectId, projectID))
-        .limit(20),
-      canOperateInfra
-        ? db
-            .select({
-              id: deployTarget.id,
-              state: deployTarget.state,
-              payload: deployTarget.payload,
-            })
-            .from(deployTarget)
-            .where(and(eq(deployTarget.projectId, projectID), eq(deployTarget.state, "active")))
-            .limit(10)
-        : Promise.resolve([]),
-      canOperateInfra
-        ? db
-            .select({
-              id: deployPromotion.id,
-              targetId: deployPromotion.targetId,
-              state: deployPromotion.state,
-              updatedAt: deployPromotion.updatedAt,
-            })
-            .from(deployPromotion)
-            .where(eq(deployPromotion.projectId, projectID))
-            .orderBy(desc(deployPromotion.updatedAt))
-            .limit(10)
-        : Promise.resolve([]),
-      db
-        .select({
-          id: projectRelease.id,
-          version: projectRelease.version,
-          commitSha: projectRelease.commitSha,
-          state: projectRelease.state,
-          publishedAt: projectRelease.publishedAt,
-        })
-        .from(projectRelease)
-        .where(eq(projectRelease.projectId, projectID))
-        .orderBy(desc(projectRelease.publishedAt))
-        .limit(5),
-      db
-        .select({
-          id: monitoringIncident.id,
-          title: monitoringIncident.title,
-          state: monitoringIncident.state,
-          ticketId: monitoringIncident.ticketId,
-          lastSeenAt: monitoringIncident.lastSeenAt,
-        })
-        .from(monitoringIncident)
-        .where(
-          and(
-            eq(monitoringIncident.projectId, projectID),
-            ne(monitoringIncident.state, "delivered"),
-          ),
-        )
-        .orderBy(desc(monitoringIncident.lastSeenAt))
-        .limit(10),
-    ]);
+              )
+              .limit(20)
+          : Promise.resolve([]),
+        db
+          .select({
+            id: projectAgent.id,
+            slug: projectAgent.slug,
+            name: projectAgent.name,
+            modelId: projectAgent.modelId,
+          })
+          .from(projectAgent)
+          .where(eq(projectAgent.projectId, projectID))
+          .limit(20),
+        db
+          .select({
+            id: projectRelease.id,
+            version: projectRelease.version,
+            commitSha: projectRelease.commitSha,
+            state: projectRelease.state,
+            publishedAt: projectRelease.publishedAt,
+          })
+          .from(projectRelease)
+          .where(eq(projectRelease.projectId, projectID))
+          .orderBy(desc(projectRelease.publishedAt))
+          .limit(5),
+        db
+          .select({
+            id: monitoringIncident.id,
+            title: monitoringIncident.title,
+            state: monitoringIncident.state,
+            ticketId: monitoringIncident.ticketId,
+            lastSeenAt: monitoringIncident.lastSeenAt,
+          })
+          .from(monitoringIncident)
+          .where(
+            and(
+              eq(monitoringIncident.projectId, projectID),
+              ne(monitoringIncident.state, "delivered"),
+            ),
+          )
+          .orderBy(desc(monitoringIncident.lastSeenAt))
+          .limit(10),
+      ],
+    );
     if (!proj) throw new CommandError("not-found", "Project not found");
     return {
       project: proj,
@@ -191,18 +156,6 @@ export function registerFactoryTools({ services, tool }: ExternalToolContext) {
       wikiPages,
       workspaces,
       agents,
-      deployTargets: targets.map((t) => ({
-        id: t.id,
-        name: typeof t.payload["name"] === "string" ? t.payload["name"] : t.id,
-        provider: typeof t.payload["provider"] === "string" ? t.payload["provider"] : null,
-        environment: typeof t.payload["environment"] === "string" ? t.payload["environment"] : null,
-      })),
-      recentPromotions: promotions.map((p) => ({
-        id: p.id,
-        targetID: p.targetId,
-        state: p.state,
-        updatedAt: iso(p.updatedAt),
-      })),
       releases: releases.map((r) => ({ ...r, publishedAt: iso(r.publishedAt) })),
       openIncidents: incidents.map((i) => ({ ...i, lastSeenAt: iso(i.lastSeenAt) })),
     };
@@ -211,7 +164,7 @@ export function registerFactoryTools({ services, tool }: ExternalToolContext) {
   // 1. projects (list | overview)
   tool(
     "projects",
-    "List accessible Kabiro Projects or get a 1-call Project overview (Tickets, Wiki index, Workspaces, Agents, Deploy Targets, Releases, open Incidents) without starting compute or inference.",
+    "List accessible Kabiro Projects or get a 1-call Project overview (Tickets, Wiki index, Workspaces, Agents, Releases, open Incidents) without starting compute or inference.",
     z.strictObject({
       action: z.enum(["list", "overview"]).default("list"),
       projectID: z.uuid().optional(),
@@ -668,92 +621,7 @@ export function registerFactoryTools({ services, tool }: ExternalToolContext) {
     },
   );
 
-  const promoteNonProductionTarget = async (
-    userID: string,
-    projectID: string,
-    promotionID: string,
-    expectedPlanHash: string,
-  ) => {
-    if (!services.deployTargets) {
-      throw new CommandError("unavailable", "Deploy Targets service is unavailable");
-    }
-    const db = drizzleTransaction(database.client);
-    const [promo] = await db
-      .select({ targetId: deployPromotion.targetId })
-      .from(deployPromotion)
-      .where(and(eq(deployPromotion.id, promotionID), eq(deployPromotion.projectId, projectID)))
-      .limit(1);
-    if (!promo) throw new CommandError("not-found", "Deploy promotion not found");
-    const [target] = await db
-      .select({ payload: deployTarget.payload })
-      .from(deployTarget)
-      .where(and(eq(deployTarget.id, promo.targetId), eq(deployTarget.projectId, projectID)))
-      .limit(1);
-    const env =
-      typeof target?.payload["environment"] === "string" ? target.payload["environment"] : "";
-    if (env.toLowerCase() === "production" || env.toLowerCase() === "prod") {
-      throw new CommandError(
-        "forbidden",
-        "Production promotions require explicit human approval in Kabiro UI and cannot be applied unattended over MCP.",
-      );
-    }
-    return services.deployTargets.approveAndApply(userID, projectID, promotionID, expectedPlanHash);
-  };
-
-  // 6. deploy (list | scaffold | plan | reconcile | promote)
-  tool(
-    "deploy",
-    "Inspect Deploy Targets & Pulumi promotions, scaffold Pulumi TypeScript infra, run dry-run plans, reconcile status, or apply a non-production planned hash (production promotions always require human approval in Kabiro UI).",
-    z.strictObject({
-      action: z.enum(["list", "scaffold", "plan", "reconcile", "promote"]),
-      projectID: z.uuid(),
-      targetID: z.uuid().optional(),
-      releaseID: z.uuid().optional(),
-      promotionID: z.uuid().optional(),
-      expectedPlanHash: z.string().trim().min(8).max(128).optional(),
-    }),
-    { readOnlyHint: false, destructiveHint: true },
-    async (input, call) => {
-      if (!services.deployTargets) {
-        throw new CommandError("unavailable", "Deploy Targets service is unavailable");
-      }
-      if (input.action === "list") {
-        return services.deployTargets.list(call.userID, input.projectID);
-      }
-      call.requireWorkScope();
-      if (input.action === "scaffold") {
-        if (!input.targetID) throw new CommandError("invalid", "targetID is required");
-        return services.deployTargets.scaffoldInfra(call.userID, input.projectID, input.targetID);
-      }
-      if (input.action === "plan") {
-        if (!input.targetID) throw new CommandError("invalid", "targetID is required");
-        return services.deployTargets.plan(
-          call.userID,
-          input.projectID,
-          input.targetID,
-          input.releaseID,
-        );
-      }
-      if (input.action === "reconcile") {
-        if (!input.promotionID) throw new CommandError("invalid", "promotionID is required");
-        return services.deployTargets.reconcile(call.userID, input.projectID, input.promotionID);
-      }
-      if (!input.promotionID || !input.expectedPlanHash) {
-        throw new CommandError(
-          "invalid",
-          "promotionID and expectedPlanHash (from a completed dry-run plan) are required to promote",
-        );
-      }
-      return promoteNonProductionTarget(
-        call.userID,
-        input.projectID,
-        input.promotionID,
-        input.expectedPlanHash,
-      );
-    },
-  );
-
-  // 7. releases (list | publish)
+  // 6. releases (list | publish)
   tool(
     "releases",
     "List or publish immutable Project Release artifacts.",

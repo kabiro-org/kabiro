@@ -17,7 +17,7 @@ import {
 } from "../../platform/server-functions/project-agents";
 import { serverCall } from "../../platform/server-functions/result";
 import { MARKDOWN_BODY_CLASS } from "../conversations/conversation-components";
-import { estimateCostPer1kRuns, formatDuration } from "./agent-detail-helpers";
+import { formatDuration } from "./agent-detail-helpers";
 import { AgentOrb } from "./agent-orb";
 import { evalStatusIndicator } from "./agent-studio-evals-pane";
 
@@ -200,7 +200,6 @@ type PromptVersionSummary = {
   avgDurationMs: number;
   avgTokens: number | null;
   avgScorePct: number | null;
-  costPer1k: ReturnType<typeof estimateCostPer1kRuns>;
 };
 
 const matchesSourceFilter = (
@@ -219,10 +218,8 @@ function summarizePromptVersions(
     count: 0,
     errors: 0,
     durationSum: 0,
-    inputTokenSum: 0,
-    outputTokenSum: 0,
+    tokenSum: 0,
     tokenCount: 0,
-    modelId: null as string | null,
     scoreSum: 0,
     scoreCount: 0,
   });
@@ -233,10 +230,8 @@ function summarizePromptVersions(
     item.count += 1;
     if (run.status === "error") item.errors += 1;
     item.durationSum += run.durationMs;
-    if (run.modelId && !item.modelId) item.modelId = run.modelId;
     if (run.inputTokens !== null || run.outputTokens !== null) {
-      item.inputTokenSum += run.inputTokens ?? 0;
-      item.outputTokenSum += run.outputTokens ?? 0;
+      item.tokenSum += (run.inputTokens ?? 0) + (run.outputTokens ?? 0);
       item.tokenCount += 1;
     }
     if (run.feedbackScore !== null) {
@@ -250,14 +245,8 @@ function summarizePromptVersions(
     count: g.count,
     errorRatePct: Math.round((g.errors / g.count) * 100),
     avgDurationMs: Math.round(g.durationSum / g.count),
-    avgTokens:
-      g.tokenCount > 0 ? Math.round((g.inputTokenSum + g.outputTokenSum) / g.tokenCount) : null,
+    avgTokens: g.tokenCount > 0 ? Math.round(g.tokenSum / g.tokenCount) : null,
     avgScorePct: g.scoreCount > 0 ? Math.round((g.scoreSum / g.scoreCount) * 100) : null,
-    costPer1k: estimateCostPer1kRuns({
-      avgInputTokens: g.tokenCount > 0 ? g.inputTokenSum / g.tokenCount : null,
-      avgOutputTokens: g.tokenCount > 0 ? g.outputTokenSum / g.tokenCount : null,
-      modelId: g.modelId,
-    }),
   }));
 }
 
@@ -279,7 +268,7 @@ function MetricCell(props: {
 
 function VersionCompareTable(props: {
   summaries: readonly PromptVersionSummary[];
-  hasCostData: boolean;
+  hasScoreData: boolean;
   activeVersion: string;
   onSelectVersion: (version: string) => void;
 }) {
@@ -297,8 +286,8 @@ function VersionCompareTable(props: {
             <button
               type="button"
               data-active={props.activeVersion === row.version ? "true" : "false"}
-              data-has-cost={props.hasCostData ? "true" : "false"}
-              class="grid w-full cursor-pointer grid-cols-[minmax(0,1fr)_auto] items-center gap-4 border-0 bg-transparent px-2 py-2.5 text-left transition-colors hover:bg-[color-mix(in_srgb,var(--color-ink)_3%,transparent)] data-[active=true]:bg-accent/55 sm:grid-cols-[minmax(0,1.4fr)_repeat(3,minmax(84px,auto))] data-[has-cost=true]:sm:grid-cols-[minmax(0,1.3fr)_repeat(4,minmax(84px,auto))]"
+              data-has-score={props.hasScoreData ? "true" : "false"}
+              class="grid w-full cursor-pointer grid-cols-[minmax(0,1fr)_auto] items-center gap-4 border-0 bg-transparent px-2 py-2.5 text-left transition-colors hover:bg-[color-mix(in_srgb,var(--color-ink)_3%,transparent)] data-[active=true]:bg-accent/55 sm:grid-cols-[minmax(0,1.4fr)_repeat(3,minmax(84px,auto))] data-[has-score=true]:sm:grid-cols-[minmax(0,1.3fr)_repeat(4,minmax(84px,auto))]"
               onClick={() =>
                 props.onSelectVersion(props.activeVersion === row.version ? "all" : row.version)
               }
@@ -333,18 +322,14 @@ function VersionCompareTable(props: {
               />
               <MetricCell
                 hideOnMobile
-                label={
-                  row.avgScorePct !== null
-                    ? t("desktop.agentsTracesMetricScore")
-                    : t("desktop.agentsTracesMetricTokens")
-                }
-                value={row.avgScorePct !== null ? `${row.avgScorePct}%` : (row.avgTokens ?? "—")}
+                label={t("desktop.agentsTracesMetricTokens")}
+                value={row.avgTokens ?? "—"}
               />
-              <Show when={props.hasCostData}>
+              <Show when={props.hasScoreData}>
                 <MetricCell
                   hideOnMobile
-                  label={t("desktop.agentsTracesMetricCost")}
-                  value={row.costPer1k?.label ?? "—"}
+                  label={t("desktop.agentsTracesMetricScore")}
+                  value={row.avgScorePct !== null ? `${row.avgScorePct}%` : "—"}
                 />
               </Show>
             </button>
@@ -647,8 +632,8 @@ function TracesList(props: {
   );
 
   const versionSummaries = createMemo(() => summarizePromptVersions(props.runs, sourceFilter()));
-  const hasVersionCostData = createMemo(() =>
-    versionSummaries().some((row) => row.costPer1k !== null),
+  const hasVersionScoreData = createMemo(() =>
+    versionSummaries().some((row) => row.avgScorePct !== null),
   );
 
   async function promoteToEval(run: ProjectAgentRunView) {
@@ -736,7 +721,7 @@ function TracesList(props: {
       <Show when={versionSummaries().length > 0}>
         <VersionCompareTable
           summaries={versionSummaries()}
-          hasCostData={hasVersionCostData()}
+          hasScoreData={hasVersionScoreData()}
           activeVersion={versionFilter()}
           onSelectVersion={setVersionFilter}
         />

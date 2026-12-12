@@ -225,6 +225,7 @@ export const ticket = kabiroSchema.table(
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
     epicId: uuid("epic_id"),
+    sourceTicketId: uuid("source_ticket_id"),
     trashedAt: timestamp("trashed_at", { withTimezone: true }),
     trashedBy: uuid("trashed_by"),
     trashStopPending: boolean("trash_stop_pending").default(false).notNull(),
@@ -246,6 +247,9 @@ export const ticket = kabiroSchema.table(
       table.projectId.asc().nullsLast(),
       table.epicId.asc().nullsLast(),
     ),
+    index("ticket_source_ticket_idx")
+      .using("btree", table.sourceTicketId.asc().nullsLast())
+      .where(sql`${table.sourceTicketId} IS NOT NULL`),
     index("ticket_project_updated_idx").using(
       "btree",
       table.projectId.asc().nullsLast(),
@@ -277,6 +281,11 @@ export const ticket = kabiroSchema.table(
       foreignColumns: [project.id],
       name: "ticket_project_id_fkey",
     }),
+    foreignKey({
+      columns: [table.sourceTicketId],
+      foreignColumns: [ticket.id],
+      name: "ticket_source_ticket_id_fkey",
+    }).onDelete("set null"),
     foreignKey({
       columns: [table.trashedBy],
       foreignColumns: [authUser.id],

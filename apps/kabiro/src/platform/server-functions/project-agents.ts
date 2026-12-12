@@ -5,7 +5,6 @@ import type {
   ProjectAgentEvalCreate,
   ProjectAgentKnowledgeUpload,
   ProjectAgentUpdate,
-  ProjectAgentWorkflowRunInput,
 } from "#domain/project-agents";
 import { kabiroRead, kabiroWrite } from "./context";
 import { registerSharedReads } from "./shared-reads";
@@ -145,18 +144,6 @@ export const importProjectRepoAgent = createServerFn({ method: "POST" })
     ),
   );
 
-export const generateProjectAgentEvals = createServerFn({ method: "POST" })
-  .validator((args: [projectID: string, agentID: string]) => args)
-  .handler(async ({ data: [projectID, agentID] }) =>
-    kabiroWrite((context) =>
-      context.projectAgents.generateEvals(
-        context.actorID,
-        z.uuid().parse(projectID),
-        z.uuid().parse(agentID),
-      ),
-    ),
-  );
-
 export const syncProjectAgentFromRepo = createServerFn({ method: "POST" })
   .validator((args: [projectID: string, agentID: string]) => args)
   .handler(async ({ data: [projectID, agentID] }) =>
@@ -179,14 +166,6 @@ export const publishProjectAgentToRepo = createServerFn({ method: "POST" })
         z.uuid().parse(agentID),
         targetMastraRoot ? z.string().trim().min(1).max(200).parse(targetMastraRoot) : undefined,
       ),
-    ),
-  );
-
-export const runProjectAgentWorkflow = createServerFn({ method: "POST" })
-  .validator((args: [projectID: string, input: ProjectAgentWorkflowRunInput]) => args)
-  .handler(async ({ data: [projectID, input] }) =>
-    kabiroWrite((context) =>
-      context.projectAgents.runWorkflow(context.actorID, z.uuid().parse(projectID), input),
     ),
   );
 

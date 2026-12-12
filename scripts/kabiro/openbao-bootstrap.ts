@@ -16,8 +16,6 @@ export const openBaoPolicy = [
   'path "kabiro/metadata/imports/*" { capabilities = ["delete"] }',
   'path "kabiro/data/release-access/*" { capabilities = ["create", "read"] }',
   'path "kabiro/data/release-publish/*" { capabilities = ["create", "read"] }',
-  'path "kabiro/data/deploy-targets/*" { capabilities = ["create", "read", "update", "delete"] }',
-  'path "kabiro/data/deploy-oidc/*" { capabilities = ["create", "read", "update"] }',
   'path "kabiro/data/agent-runtimes/*" { capabilities = ["create", "read", "update", "delete"] }',
   'path "auth/token/renew-self" { capabilities = ["update"] }',
 ].join("\n");

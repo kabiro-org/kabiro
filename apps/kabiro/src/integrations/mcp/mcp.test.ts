@@ -396,7 +396,6 @@ describe("consolidated external Kabiro MCP surface", () => {
         "agents",
         "conversations",
         "delivery",
-        "deploy",
         "projects",
         "releases",
         "setup",

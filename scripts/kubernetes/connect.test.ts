@@ -45,6 +45,8 @@ test("local access accepts the shipped native local chart without proxying its F
     "--set-string",
     `image=registry.example.invalid/kabiro@sha256:${"a".repeat(64)}`,
     "--set-string",
+    `developerIDE.image=registry.example.invalid/developer-ide@sha256:${"b".repeat(64)}`,
+    "--set-string",
     "substrate.workspaceConfigurationSecret=owned-native-configuration",
     "--set-string",
     "substrate.provisionerTokenSecret=owned-native-provisioner",

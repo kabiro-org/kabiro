@@ -102,7 +102,6 @@ const serviceFunctions = {
     ensureChangeSource: "ensureChangeSource",
     getDeveloperIDE: "getEditor",
     ensureDeveloperIDE: "ensureEditor",
-    stopDeveloperIDE: "stopEditor",
   },
   attachments: {
     getAttachmentUsage: "usage",

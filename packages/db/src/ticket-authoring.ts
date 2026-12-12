@@ -108,6 +108,7 @@ export async function insertInitialTicketIn(
     id: string;
     projectId: string;
     epicId?: string | null;
+    sourceTicketId?: string | null;
     title: string;
     description: string;
     state: "inbox" | "ready";
@@ -124,6 +125,7 @@ export async function insertInitialTicketIn(
     id: input.id,
     projectId: input.projectId,
     epicId: input.epicId ?? null,
+    sourceTicketId: input.sourceTicketId ?? null,
     title: input.title,
     description: input.description,
     state: input.state,

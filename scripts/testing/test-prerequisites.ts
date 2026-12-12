@@ -10,16 +10,13 @@ function scanImports(source: string) {
 
 export function verificationEnvironment(environment: Record<string, string | undefined>) {
   const env = { ...environment };
-  delete env["KABIRO_WRITER_MODEL_CHECK"];
-  delete env["KABIRO_WRITER_MODEL_EVIDENCE"];
   for (const key of Object.keys(env))
     if (
       key.startsWith("KABIRO_") &&
       (key.endsWith("_LIVE") || key.includes("_PROOF") || /MODEL.*(KEY|TOKEN|BASE_URL)/.test(key))
     )
       delete env[key];
-    else if (key.startsWith("KABIRO_OBJECT_S3_") || key.startsWith("KABIRO_ATTACHMENT_S3_"))
-      delete env[key];
+    else if (key.startsWith("KABIRO_OBJECT_S3_")) delete env[key];
   return env;
 }
 

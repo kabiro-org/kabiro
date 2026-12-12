@@ -1,15 +1,9 @@
+import type { JSX } from "@solidjs/web";
 import { diffWords } from "diff";
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import {
-  buildMastraWiringPrompt,
-  evaluateMastraIntegrationStatus,
-  MASTRA_CHANNEL_CATALOG,
-  normalizeProjectAgentCapabilities,
-  type ProjectAgentCapabilities,
-  type ProjectAgentChannelKind,
   type ProjectAgentKnowledgeDoc,
   type ProjectAgentRevision,
-  type ProjectAgentView,
   slugifyAgentName,
 } from "#domain/project-agents";
 import { formatTime, t } from "../../app/i18n/client";
@@ -17,27 +11,14 @@ import { Button } from "../../app/ui/button";
 import { Checkbox } from "../../app/ui/checkbox";
 import { Icon } from "../../app/ui/icon";
 import { Input, Textarea } from "../../app/ui/input";
-import { Popover, PopoverContent, PopoverTrigger } from "../../app/ui/popover";
 import { ChoiceSelect } from "../../app/ui/select";
-import { formatBytes, toggleListItem } from "./agent-detail-helpers";
+import { formatBytes } from "./agent-detail-helpers";
 import type { AgentDraftState, useAgentRepoActions } from "./agent-detail-workbench-state";
-import {
-  CapabilityRow,
-  ChannelAndVoiceExtensionRows,
-  InlineMcpFormRow,
-  ReadinessBadge,
-  SafetyAndScheduleExtensionRows,
-} from "./agent-extensions-strip";
 import { AgentOrb } from "./agent-orb";
-import { CodeSnippetBlock } from "./code-snippet-block";
 import type { AgentStudioDetailProps } from "./agent-studio-detail";
 import { AGENT_STARTER_PRESETS } from "./agents-workspace-catalog";
+import { CodeSnippetBlock } from "./code-snippet-block";
 import { ModelCombobox } from "./model-combobox";
-
-const MENU_GROUP_HEADING =
-  "px-2.5 pt-2 pb-1 text-[10px] font-semibold tracking-wider text-ink-faint uppercase first:pt-1";
-const MENU_ITEM_BTN =
-  "flex w-full cursor-pointer items-center justify-between gap-2 rounded-md border-0 bg-transparent px-2.5 py-1.5 text-left text-xs text-ink transition-colors hover:bg-code disabled:opacity-50";
 
 export function AgentCoreSection(props: {
   detail: AgentStudioDetailProps;
@@ -328,172 +309,207 @@ export function AgentCoreSection(props: {
   );
 }
 
-export function AgentCapabilitiesSection(props: {
+const ORCHESTRATOR_CHIP_CLASS =
+  "inline-flex cursor-pointer items-center gap-1 rounded-pill border border-line-subtle bg-card px-2.5 py-1 text-[11.5px] font-medium text-ink-soft transition-colors hover:border-line-accent hover:bg-accent/60 hover:text-river-deep [&_svg]:size-3";
+
+function InventoryRow(props: { kind: string; content: JSX.Element; action?: JSX.Element }) {
+  return (
+    <div class="flex min-w-0 items-center justify-between gap-2.5 px-3 py-2 text-xs">
+      <div class="flex min-w-0 flex-1 items-center gap-2">
+        <span class="w-16 flex-none font-mono text-[10px] font-semibold tracking-wider text-ink-faint uppercase">
+          {props.kind}
+        </span>
+        <div class="flex min-w-0 flex-1 items-center gap-1.5">{props.content}</div>
+      </div>
+      <Show when={props.action}>
+        <div class="flex flex-none items-center gap-1">{props.action}</div>
+      </Show>
+    </div>
+  );
+}
+
+function CodeArtifactRows(props: {
+  kind: string;
+  prefix: string;
+  items: ReadonlyArray<{
+    id: string;
+    name: string;
+    description: string;
+    path: string;
+    sourceCode: string;
+  }>;
+  expandedKey: string | null;
+  onToggleKey: (key: string) => void;
+  onOpenIDE?: ((target?: { path: string; line?: number }) => void) | undefined;
+}) {
+  return (
+    <For each={props.items}>
+      {(item) => {
+        const key = `${props.prefix}:${item.id}`;
+        const codeOpen = () => props.expandedKey === key;
+        return (
+          <div class="grid min-w-0">
+            <InventoryRow
+              kind={props.kind}
+              content={
+                <>
+                  <span class="flex-none font-mono text-xs font-medium text-ink">{item.name}</span>
+                  <Show when={item.description || item.path}>
+                    <span class="truncate text-xs text-ink-faint">
+                      · {item.description || item.path}
+                    </span>
+                  </Show>
+                </>
+              }
+              action={
+                <>
+                  <Show when={item.sourceCode}>
+                    <button
+                      type="button"
+                      data-active={codeOpen() ? "true" : "false"}
+                      class="cursor-pointer rounded-sm border border-line-subtle bg-window px-2 py-0.5 text-[11px] font-medium text-ink-muted transition-colors hover:text-ink data-[active=true]:border-line-accent data-[active=true]:bg-accent data-[active=true]:text-river-deep"
+                      onClick={() => props.onToggleKey(key)}
+                    >
+                      {codeOpen()
+                        ? t("desktop.agentsToolCodeHide")
+                        : t("desktop.agentsToolCodeShow")}
+                    </button>
+                  </Show>
+                  <Show when={props.onOpenIDE && item.path}>
+                    <button
+                      type="button"
+                      class="inline-flex cursor-pointer items-center gap-1 rounded-sm border border-line-subtle bg-window px-2 py-0.5 text-[11px] font-medium text-ink-muted transition-colors hover:text-ink [&_svg]:size-3"
+                      onClick={() => props.onOpenIDE?.({ path: item.path })}
+                    >
+                      <Icon name="ide" />
+                      <span>IDE</span>
+                    </button>
+                  </Show>
+                </>
+              }
+            />
+            <Show when={codeOpen() && item.sourceCode}>
+              <div class="min-w-0 max-w-full overflow-hidden border-t border-line-subtle/70 bg-window/50 px-3.5 py-2.5">
+                <CodeSnippetBlock
+                  code={item.sourceCode}
+                  filePath={item.path}
+                  language="typescript"
+                  onOpenIDE={
+                    props.onOpenIDE ? () => props.onOpenIDE?.({ path: item.path }) : undefined
+                  }
+                />
+              </div>
+            </Show>
+          </div>
+        );
+      }}
+    </For>
+  );
+}
+
+export function AgentRepoInventorySection(props: {
   detail: AgentStudioDetailProps;
   draft: AgentDraftState;
-  otherAgents: readonly ProjectAgentView[];
   knowledgeDocs: readonly ProjectAgentKnowledgeDoc[];
   repoActions: ReturnType<typeof useAgentRepoActions>;
 }) {
   const dp = () => props.detail;
   const draft = () => props.draft;
   const caps = () => draft().capabilities();
-
-  const [addMenuOpen, setAddMenuOpen] = createSignal(false);
-  const [mcpFormOpen, setMcpFormOpen] = createSignal(false);
-  const [addingSchedule, setAddingSchedule] = createSignal(false);
-  const [voiceExpanded, setVoiceExpanded] = createSignal(false);
-  const [expandedToolCodeId, setExpandedToolCodeId] = createSignal<string | null>(null);
-  const [guardrailsOpened, setGuardrailsOpened] = createSignal(false);
-  const [guardrailsExpanded, setGuardrailsExpanded] = createSignal(false);
+  const [expandedCodeKey, setExpandedCodeKey] = createSignal<string | null>(null);
   let docInputRef: HTMLInputElement | undefined;
 
   const activeOptionKey = createMemo(() => dp().activeOptionKey);
   createEffect(activeOptionKey, () => {
-    setAddMenuOpen(false);
-    setMcpFormOpen(false);
-    setAddingSchedule(false);
-    setVoiceExpanded(false);
-    setExpandedToolCodeId(null);
-    setGuardrailsOpened(false);
-    setGuardrailsExpanded(false);
+    setExpandedCodeKey(null);
   });
-
-  function saveCapabilities(next: ProjectAgentCapabilities) {
-    const normalized = normalizeProjectAgentCapabilities(next);
-    draft().setCapabilities(normalized);
-    void draft().persistNow(false, { capabilities: normalized });
-  }
-
-  function patchCaps(patch: Partial<ProjectAgentCapabilities>) {
-    saveCapabilities({ ...caps(), ...patch });
-  }
-
-  const activeTools = createMemo(() =>
-    caps().tools.map((id) => {
-      const meta = dp().repoTools.find((item) => item.id === id);
-      return {
-        id,
-        name: meta?.name ?? id,
-        description: meta?.description || meta?.path,
-        path: meta?.path ?? "",
-        sourceCode: meta?.sourceCode ?? "",
-      };
-    }),
-  );
-  const inactiveRepoTools = createMemo(() =>
-    dp().repoTools.filter((tool) => !caps().tools.includes(tool.id)),
-  );
-  const activeSubAgents = createMemo(() =>
-    props.otherAgents.filter((a) => draft().subAgentIds().includes(a.id)),
-  );
-  const inactiveSubAgents = createMemo(() =>
-    props.otherAgents.filter((a) => !draft().subAgentIds().includes(a.id)),
-  );
-  const voiceEnabled = () => Boolean(caps().voice && caps().voice?.mode !== "off");
-  const activeChannels = createMemo(() => caps().channels.filter((ch) => ch.enabled));
-  const availableChannels = createMemo(() =>
-    MASTRA_CHANNEL_CATALOG.filter((opt) => !activeChannels().some((c) => c.kind === opt.kind)),
-  );
-  const hasActiveGuardrails = () =>
-    caps().guardrails.promptInjection ||
-    caps().guardrails.pii.length > 0 ||
-    caps().guardrails.customProcessors.length > 0 ||
-    caps().scorers.length > 0;
-  const showGuardrailsRow = () => hasActiveGuardrails() || guardrailsOpened();
-
-  const activeCount = createMemo(
-    () =>
-      activeTools().length +
-      caps().mcpServers.length +
-      props.knowledgeDocs.length +
-      activeSubAgents().length +
-      (voiceEnabled() ? 1 : 0) +
-      activeChannels().length +
-      caps().schedules.length +
-      (caps().a2a.enabled ? 1 : 0) +
-      (hasActiveGuardrails() ? 1 : 0),
-  );
-
-  const hasVisibleRows = () =>
-    activeCount() > 0 || mcpFormOpen() || addingSchedule() || guardrailsOpened();
-
-  function enableVoice(mode: "realtime" | "composite") {
-    patchCaps({
-      voice:
-        mode === "realtime"
-          ? {
-              mode: "realtime",
-              provider: "google-gemini-live",
-              speaker: "Aoede",
-              language: "auto",
-            }
-          : {
-              mode: "composite",
-              inputProvider: "deepgram",
-              outputProvider: "elevenlabs",
-              speaker: "Rachel",
-              language: "auto",
-            },
-    });
-    setVoiceExpanded(true);
-  }
-
-  function addChannel(kind: ProjectAgentChannelKind) {
-    const existing = caps().channels.some((c) => c.kind === kind);
-    const channels = existing
-      ? caps().channels.map((c) => (c.kind === kind ? { ...c, enabled: true } : c))
-      : [...caps().channels, { kind, enabled: true }];
-    patchCaps({ channels });
-  }
 
   const mastraRoot = () =>
     dp().repoAgent?.mastraRoot ||
     draft().selectedMastraRoot() ||
     dp().mastraRoots[0] ||
     "src/mastra";
-  const agentSlug = () => dp().agent?.slug ?? slugifyAgentName(draft().name());
+  const agentName = () => draft().name() || t("desktop.agentsUntitled");
+  const agentSlug = () => dp().agent?.slug ?? slugifyAgentName(agentName());
 
-  const hasToolsGroup = () =>
-    mcpFormOpen() ||
-    activeTools().length > 0 ||
-    caps().mcpServers.length > 0 ||
-    props.knowledgeDocs.length > 0 ||
-    activeSubAgents().length > 0;
-  const hasChannelsGroup = () =>
-    voiceEnabled() || activeChannels().length > 0 || caps().a2a.enabled;
-  const hasSafetyGroup = () =>
-    showGuardrailsRow() || addingSchedule() || caps().schedules.length > 0;
+  const filterRoot = <T extends { mastraRoot: string }>(items: readonly T[]): readonly T[] => {
+    if (dp().mastraRoots.length <= 1) return items;
+    const root = mastraRoot();
+    const scoped = items.filter((item) => item.mastraRoot === root);
+    return scoped.length > 0 ? scoped : items;
+  };
 
-  const extensionRowProps = () => ({
-    agentName: draft().name(),
-    agentSlug: agentSlug(),
-    mastraRoot: mastraRoot(),
-    capabilities: caps(),
-    installedPackages: dp().installedMastraPackages,
-    configuredEnvKeys: dp().configuredEnvKeys,
-    repoProcessors: dp().repoProcessors,
-    repoScorers: dp().repoScorers,
-    voiceExpanded: voiceExpanded(),
-    onToggleVoiceExpand: () => setVoiceExpanded((v) => !v),
-    addingSchedule: addingSchedule(),
-    onCloseSchedule: () => setAddingSchedule(false),
-    guardrailsOpen: showGuardrailsRow(),
-    guardrailsExpanded: guardrailsExpanded(),
-    onToggleGuardrailsExpand: () => setGuardrailsExpanded((v) => !v),
-    onCloseGuardrails: () => {
-      setGuardrailsOpened(false);
-      setGuardrailsExpanded(false);
+  const repoTools = createMemo(() => filterRoot(dp().repoTools));
+  const repoProcessors = createMemo(() => filterRoot(dp().repoProcessors));
+  const repoScorers = createMemo(() => filterRoot(dp().repoScorers));
+  const repoWorkflows = createMemo(() => filterRoot(dp().repoWorkflows));
+  const voicePackages = createMemo(() =>
+    dp().installedMastraPackages.filter((pkg) => pkg.startsWith("@mastra/voice-")),
+  );
+  const hasVoice = () =>
+    Boolean(caps().voice && caps().voice?.mode !== "off") || voicePackages().length > 0;
+  const mcpServers = createMemo(() => caps().mcpServers);
+  const hasMcpPackage = () => dp().installedMastraPackages.includes("@mastra/mcp");
+
+  const inventoryCount = createMemo(
+    () =>
+      repoTools().length +
+      repoProcessors().length +
+      repoScorers().length +
+      repoWorkflows().length +
+      props.knowledgeDocs.length +
+      (hasVoice() ? 1 : 0) +
+      (mcpServers().length > 0 ? mcpServers().length : hasMcpPackage() ? 1 : 0),
+  );
+
+  function handoff(title: string, prompt: string) {
+    dp().onIntegrateWithAI({ title, prompt });
+  }
+
+  const orchestratorShortcuts = () => [
+    {
+      label: t("desktop.agentsShortcutAddToolMcp"),
+      title: `Add Tool / MCP: ${agentName()}`,
+      prompt: `Add a typed Mastra tool or @mastra/mcp client for **${agentName()}** (\`${mastraRoot()}/agents/${agentSlug()}\`). Ask me which API, data source, or MCP server to connect, implement it in \`${mastraRoot()}/tools/\` or \`${mastraRoot()}/mcp.ts\` with env vars for any secrets, wire it in \`${mastraRoot()}/index.ts\`, and verify tests pass.`,
     },
-    onChangeCapabilities: saveCapabilities,
-    onWireExtension: dp().onIntegrateWithAI,
-    onOpenSettings: dp().onOpenSettings ? () => dp().onOpenSettings?.("environment") : undefined,
-  });
+    {
+      label: t("desktop.agentsShortcutAddGuardrail"),
+      title: `Add Guardrail: ${agentName()}`,
+      prompt: `Add a Mastra input/output processor guardrail in \`${mastraRoot()}/processors/\` for **${agentName()}** (\`${agentSlug()}\`) — e.g., PII redaction, prompt-injection protection, or domain policy checks. Wire it into \`${mastraRoot()}/index.ts\` with unit tests and verify checks pass.`,
+    },
+    {
+      label: t("desktop.agentsShortcutAddChannel"),
+      title: `Add Channel: ${agentName()}`,
+      prompt: `Connect a messaging channel (Slack, Microsoft Teams, or Discord) to **${agentName()}** (\`${mastraRoot()}/agents/${agentSlug()}\`). Read credentials strictly from Project Environment variables, emit OTLP traces to \`KABIRO_OTEL_ENDPOINT\`, and verify tests pass.`,
+    },
+    {
+      label: t("desktop.agentsShortcutAddVoice"),
+      title: `Add Voice: ${agentName()}`,
+      prompt: `Wire Voice Mode for **${agentName()}** (\`${mastraRoot()}/agents/${agentSlug()}\`) using \`@mastra/core/voice\` (Gemini Live or OpenAI Realtime) and update \`capabilities.json\` so Agents Studio Live Voice connects using credentials from Project Environment. Verify tests pass.`,
+    },
+    {
+      label: t("desktop.agentsShortcutAddWorkflow"),
+      title: `Add Workflow / Cron: ${agentName()}`,
+      prompt: `Create a Mastra workflow or scheduled job in \`${mastraRoot()}/workflows/\` for **${agentName()}** (\`${agentSlug()}\`) with typed steps, OTLP tracing to \`KABIRO_OTEL_ENDPOINT\`, and unit tests. Verify checks pass.`,
+    },
+  ];
+
+  const voiceSummary = () => {
+    const v = caps().voice;
+    if (v && v.mode !== "off") {
+      return [v.mode, v.provider || v.inputProvider, v.speaker, v.language]
+        .filter(Boolean)
+        .join(" · ");
+    }
+    return voicePackages().join(", ");
+  };
+
+  const toggleCode = (key: string) => setExpandedCodeKey((cur) => (cur === key ? null : key));
 
   return (
     <section
-      id="agent-section-capabilities"
-      class="grid min-w-0 gap-3 border-t border-line-subtle pt-5"
+      id="agent-section-inventory"
+      class="grid min-w-0 gap-3.5 border-t border-line-subtle pt-5"
     >
       <input
         ref={docInputRef}
@@ -506,425 +522,171 @@ export function AgentCapabilitiesSection(props: {
         }}
       />
 
-      <div class="flex items-center justify-between gap-2">
+      <div class="flex flex-wrap items-center justify-between gap-2">
         <div class="flex items-center gap-2">
           <h2 class="m-0 text-xs font-semibold tracking-wide text-ink-soft uppercase">
-            {t("desktop.agentsCapabilitiesTitle")}
+            {t("desktop.agentsInventoryTitle")}
           </h2>
-          <Show when={activeCount() > 0}>
-            <span class="font-mono text-[11px] tabular-nums text-ink-faint">{activeCount()}</span>
+          <Show when={inventoryCount() > 0}>
+            <span class="font-mono text-[11px] tabular-nums text-ink-faint">
+              {inventoryCount()}
+            </span>
           </Show>
         </div>
 
-        <Popover open={addMenuOpen()} onOpenChange={setAddMenuOpen}>
-          <PopoverTrigger
-            type="button"
-            class="quiet-button inline-flex min-h-7 cursor-pointer items-center gap-1.5 rounded-pill px-2.5 py-1 text-xs font-medium [&_svg]:size-3.5"
-          >
-            <Icon name="plus" />
-            <span>{t("desktop.agentsAddIntegration")}</span>
-          </PopoverTrigger>
-          <PopoverContent
-            align="end"
-            class="z-50 grid w-64 max-h-96 gap-0.5 overflow-y-auto rounded-xl border border-line-subtle bg-card p-1.5 shadow-float"
-          >
-            <div class={MENU_GROUP_HEADING}>{t("desktop.agentsCapGroupTools")}</div>
-            <For each={inactiveRepoTools()}>
-              {(tool) => (
-                <button
-                  type="button"
-                  class={MENU_ITEM_BTN}
-                  title={tool.description || tool.path}
-                  onClick={() => {
-                    setAddMenuOpen(false);
-                    patchCaps({ tools: toggleListItem(caps().tools, tool.id) });
-                  }}
-                >
-                  <span class="truncate font-mono text-[11.5px]">{tool.name}</span>
-                </button>
-              )}
-            </For>
+        <button
+          type="button"
+          title={t("desktop.agentsKnowledgeHint")}
+          disabled={props.repoActions.uploading()}
+          class="quiet-button inline-flex min-h-7 cursor-pointer items-center gap-1.5 rounded-pill px-2.5 py-1 text-xs font-medium disabled:opacity-50 [&_svg]:size-3.5"
+          onClick={() => docInputRef?.click()}
+        >
+          <Icon name="attachment" />
+          <span>
+            {props.repoActions.uploading()
+              ? t("desktop.agentsKnowledgeUploading")
+              : t("desktop.agentsKnowledgeUpload")}
+          </span>
+        </button>
+      </div>
+
+      <div class="flex flex-wrap items-center gap-1.5">
+        <span class="mr-0.5 text-[11px] text-ink-faint">
+          {t("desktop.agentsAddViaOrchestrator")}:
+        </span>
+        <For each={orchestratorShortcuts()}>
+          {(shortcut) => (
             <button
               type="button"
-              class={MENU_ITEM_BTN}
-              onClick={() => {
-                setAddMenuOpen(false);
-                setMcpFormOpen(true);
-              }}
+              class={ORCHESTRATOR_CHIP_CLASS}
+              onClick={() => handoff(shortcut.title, shortcut.prompt)}
             >
-              <span>{t("desktop.agentsMcpAddToggle")}</span>
+              <Icon name="plus" />
+              <span>{shortcut.label}</span>
             </button>
-            <button
-              type="button"
-              class={MENU_ITEM_BTN}
-              onClick={() => {
-                setAddMenuOpen(false);
-                dp().onBuildCodeTool();
-              }}
-            >
-              <span>{t("desktop.agentsCapCustomToolAdd")}</span>
-            </button>
-
-            <div class={MENU_GROUP_HEADING}>{t("desktop.agentsConfigKnowledge")}</div>
-            <button
-              type="button"
-              class={MENU_ITEM_BTN}
-              title={t("desktop.agentsKnowledgeHint")}
-              disabled={props.repoActions.uploading()}
-              onClick={() => {
-                setAddMenuOpen(false);
-                docInputRef?.click();
-              }}
-            >
-              <span>
-                {props.repoActions.uploading()
-                  ? t("desktop.agentsKnowledgeUploading")
-                  : t("desktop.agentsKnowledgeUpload")}
-              </span>
-            </button>
-
-            <Show when={inactiveSubAgents().length > 0}>
-              <div class={MENU_GROUP_HEADING}>{t("desktop.agentsCapGroupSubAgents")}</div>
-              <For each={inactiveSubAgents()}>
-                {(sub) => (
-                  <button
-                    type="button"
-                    class={MENU_ITEM_BTN}
-                    onClick={() => {
-                      setAddMenuOpen(false);
-                      const next = toggleListItem(draft().subAgentIds(), sub.id);
-                      draft().setSubAgentIds(next);
-                      void draft().persistNow(false, { subAgentIds: next });
-                    }}
-                  >
-                    <span class="flex min-w-0 items-center gap-2">
-                      <AgentOrb seed={sub.slug} size={14} />
-                      <span class="truncate">{sub.name}</span>
-                    </span>
-                  </button>
-                )}
-              </For>
-            </Show>
-
-            <Show when={!voiceEnabled()}>
-              <div class={MENU_GROUP_HEADING}>{t("desktop.agentsCapGroupVoice")}</div>
-              <button
-                type="button"
-                class={MENU_ITEM_BTN}
-                onClick={() => {
-                  setAddMenuOpen(false);
-                  enableVoice("realtime");
-                }}
-              >
-                <span>{t("desktop.agentsVoiceModeRealtime")}</span>
-              </button>
-              <button
-                type="button"
-                class={MENU_ITEM_BTN}
-                onClick={() => {
-                  setAddMenuOpen(false);
-                  enableVoice("composite");
-                }}
-              >
-                <span>{t("desktop.agentsVoiceModeComposite")}</span>
-              </button>
-            </Show>
-
-            <Show when={availableChannels().length > 0 || !caps().a2a.enabled}>
-              <div class={MENU_GROUP_HEADING}>{t("desktop.agentsCapGroupChannels")}</div>
-              <For each={availableChannels()}>
-                {(ch) => (
-                  <button
-                    type="button"
-                    class={MENU_ITEM_BTN}
-                    onClick={() => {
-                      setAddMenuOpen(false);
-                      addChannel(ch.kind);
-                    }}
-                  >
-                    <span>{ch.label}</span>
-                  </button>
-                )}
-              </For>
-              <Show when={!caps().a2a.enabled}>
-                <button
-                  type="button"
-                  class={MENU_ITEM_BTN}
-                  onClick={() => {
-                    setAddMenuOpen(false);
-                    patchCaps({ a2a: { enabled: true } });
-                  }}
-                >
-                  <span>{t("desktop.agentsA2aTitle")}</span>
-                </button>
-              </Show>
-            </Show>
-
-            <div class={MENU_GROUP_HEADING}>{t("desktop.agentsCapGroupSchedules")}</div>
-            <button
-              type="button"
-              class={MENU_ITEM_BTN}
-              onClick={() => {
-                setAddMenuOpen(false);
-                setAddingSchedule(true);
-              }}
-            >
-              <span>{t("desktop.agentsSchedulesAdd")}</span>
-            </button>
-
-            <Show when={!showGuardrailsRow()}>
-              <div class={MENU_GROUP_HEADING}>{t("desktop.agentsCapGroupGuardrails")}</div>
-              <button
-                type="button"
-                class={MENU_ITEM_BTN}
-                onClick={() => {
-                  setAddMenuOpen(false);
-                  setGuardrailsOpened(true);
-                  setGuardrailsExpanded(true);
-                }}
-              >
-                <span>{t("desktop.agentsCapGuardrailsConfigure")}</span>
-              </button>
-            </Show>
-          </PopoverContent>
-        </Popover>
+          )}
+        </For>
       </div>
 
       <Show
-        when={hasVisibleRows()}
+        when={inventoryCount() > 0}
         fallback={
           <p class="m-0 py-1 text-xs leading-relaxed text-ink-muted">
-            {t("desktop.agentsCapabilitiesEmpty")}
+            {t("desktop.agentsInventoryEmpty")}
           </p>
         }
       >
-        <div class="grid min-w-0 gap-4">
-          <Show when={hasToolsGroup()}>
-            <div class="grid min-w-0 gap-1.5">
-              <span class="px-1 text-[10.5px] font-semibold tracking-wider text-ink-faint uppercase">
-                {t("desktop.agentsCapSectionTools")}
-              </span>
-              <div class="min-w-0 divide-y divide-line-subtle overflow-visible rounded-lg border border-line-subtle bg-card/45">
-                <Show when={mcpFormOpen()}>
-                  <InlineMcpFormRow
-                    onAdd={(entry) => {
-                      patchCaps({
-                        mcpServers: [...caps().mcpServers.filter((s) => s.id !== entry.id), entry],
-                      });
-                      setMcpFormOpen(false);
-                    }}
-                    onCancel={() => setMcpFormOpen(false)}
-                  />
-                </Show>
+        <div class="min-w-0 divide-y divide-line-subtle overflow-hidden rounded-lg border border-line-subtle bg-card/45">
+          <CodeArtifactRows
+            kind={t("desktop.agentsCapKindTool")}
+            prefix="tool"
+            items={repoTools()}
+            expandedKey={expandedCodeKey()}
+            onToggleKey={toggleCode}
+            onOpenIDE={dp().onOpenIDE}
+          />
+          <CodeArtifactRows
+            kind={t("desktop.agentsCapKindProcessor")}
+            prefix="proc"
+            items={repoProcessors()}
+            expandedKey={expandedCodeKey()}
+            onToggleKey={toggleCode}
+            onOpenIDE={dp().onOpenIDE}
+          />
+          <CodeArtifactRows
+            kind={t("desktop.agentsCapKindScorer")}
+            prefix="scorer"
+            items={repoScorers()}
+            expandedKey={expandedCodeKey()}
+            onToggleKey={toggleCode}
+            onOpenIDE={dp().onOpenIDE}
+          />
 
-                <For each={activeTools()}>
-                  {(tool) => {
-                    const codeOpen = () => expandedToolCodeId() === tool.id;
-                    return (
-                      <div class="grid min-w-0">
-                        <CapabilityRow
-                          kind={t("desktop.agentsCapKindTool")}
-                          removeLabel={`Remove ${tool.name}`}
-                          onRemove={() =>
-                            patchCaps({ tools: caps().tools.filter((id) => id !== tool.id) })
-                          }
-                          content={
-                            <>
-                              <span class="flex-none font-mono text-xs font-medium text-ink">
-                                {tool.name}
-                              </span>
-                              <Show when={tool.description}>
-                                {(desc) => (
-                                  <span class="truncate text-xs text-ink-faint">· {desc()}</span>
-                                )}
-                              </Show>
-                            </>
-                          }
-                          action={
-                            <div class="flex flex-none items-center gap-1">
-                              <Show when={tool.sourceCode}>
-                                <button
-                                  type="button"
-                                  data-active={codeOpen() ? "true" : "false"}
-                                  class="cursor-pointer rounded-sm border border-line-subtle bg-window px-2 py-0.5 text-[11px] font-medium text-ink-muted transition-colors hover:text-ink data-[active=true]:border-line-accent data-[active=true]:bg-accent data-[active=true]:text-river-deep"
-                                  onClick={() =>
-                                    setExpandedToolCodeId((cur) =>
-                                      cur === tool.id ? null : tool.id,
-                                    )
-                                  }
-                                >
-                                  {codeOpen()
-                                    ? t("desktop.agentsToolCodeHide")
-                                    : t("desktop.agentsToolCodeShow")}
-                                </button>
-                              </Show>
-                              <Show when={dp().onOpenIDE && tool.path}>
-                                <button
-                                  type="button"
-                                  class="inline-flex cursor-pointer items-center gap-1 rounded-sm border border-line-subtle bg-window px-2 py-0.5 text-[11px] font-medium text-ink-muted transition-colors hover:text-ink [&_svg]:size-3"
-                                  onClick={() => dp().onOpenIDE?.({ path: tool.path })}
-                                >
-                                  <Icon name="ide" />
-                                  <span>IDE</span>
-                                </button>
-                              </Show>
-                            </div>
-                          }
-                        />
-                        <Show when={codeOpen() && tool.sourceCode}>
-                          <div class="min-w-0 max-w-full overflow-hidden border-t border-line-subtle/70 bg-window/50 px-3.5 py-2.5">
-                            <CodeSnippetBlock
-                              code={tool.sourceCode}
-                              filePath={tool.path}
-                              language="typescript"
-                              onOpenIDE={
-                                dp().onOpenIDE
-                                  ? () => dp().onOpenIDE?.({ path: tool.path })
-                                  : undefined
-                              }
-                            />
-                          </div>
-                        </Show>
-                      </div>
-                    );
-                  }}
-                </For>
+          <For each={repoWorkflows()}>
+            {(wf) => (
+              <InventoryRow
+                kind={t("desktop.agentsCapKindWorkflow")}
+                content={
+                  <>
+                    <span class="flex-none font-mono text-xs font-medium text-ink">{wf.name}</span>
+                    <span class="truncate text-xs text-ink-faint">
+                      · {wf.nodes.filter((n) => n.kind !== "start" && n.kind !== "end").length}{" "}
+                      steps · {wf.path}
+                    </span>
+                  </>
+                }
+                action={
+                  <Show when={dp().onOpenIDE && wf.path}>
+                    <button
+                      type="button"
+                      class="inline-flex cursor-pointer items-center gap-1 rounded-sm border border-line-subtle bg-window px-2 py-0.5 text-[11px] font-medium text-ink-muted transition-colors hover:text-ink [&_svg]:size-3"
+                      onClick={() => dp().onOpenIDE?.({ path: wf.path })}
+                    >
+                      <Icon name="ide" />
+                      <span>IDE</span>
+                    </button>
+                  </Show>
+                }
+              />
+            )}
+          </For>
 
-                <For each={caps().mcpServers}>
-                  {(srv) => {
-                    const readiness = createMemo(() =>
-                      evaluateMastraIntegrationStatus({
-                        installedPackages: dp().installedMastraPackages,
-                        configuredEnvKeys: dp().configuredEnvKeys,
-                        requiredPackages: ["@mastra/mcp"],
-                        requiredEnvVars: srv.authEnvVar ? [srv.authEnvVar] : [],
-                      }),
-                    );
-                    return (
-                      <CapabilityRow
-                        kind={t("desktop.agentsCapKindMcp")}
-                        removeLabel={`Remove ${srv.name}`}
-                        onRemove={() =>
-                          patchCaps({
-                            mcpServers: caps().mcpServers.filter((s) => s.id !== srv.id),
-                          })
-                        }
-                        content={
-                          <>
-                            <Checkbox
-                              checked={srv.enabled}
-                              onCheckedChange={(checked) =>
-                                patchCaps({
-                                  mcpServers: caps().mcpServers.map((s) =>
-                                    s.id === srv.id ? { ...s, enabled: Boolean(checked) } : s,
-                                  ),
-                                })
-                              }
-                            />
-                            <span class="truncate text-xs font-medium text-ink">{srv.name}</span>
-                            <span class="truncate font-mono text-[11px] text-ink-faint">
-                              {srv.url}
-                              {srv.authEnvVar ? ` · ${srv.authEnvVar}` : ""}
-                            </span>
-                          </>
-                        }
-                        action={
-                          <ReadinessBadge
-                            readiness={readiness()}
-                            onInstallWithAi={() =>
-                              dp().onIntegrateWithAI({
-                                title: `MCP server: ${srv.name}`,
-                                prompt: buildMastraWiringPrompt({
-                                  kind: "mcp",
-                                  agentName: draft().name(),
-                                  agentSlug: agentSlug(),
-                                  mastraRoot: mastraRoot(),
-                                  capabilities: caps(),
-                                }),
-                              })
-                            }
-                            onOpenSettings={
-                              dp().onOpenSettings
-                                ? () => dp().onOpenSettings?.("environment")
-                                : undefined
-                            }
-                          />
-                        }
-                      />
-                    );
-                  }}
-                </For>
+          <For each={props.knowledgeDocs}>
+            {(doc) => (
+              <InventoryRow
+                kind={t("desktop.agentsCapKindDoc")}
+                content={
+                  <>
+                    <span class="truncate text-xs font-medium text-ink">{doc.name}</span>
+                    <span class="flex-none font-mono text-[11px] text-ink-faint">
+                      {formatBytes(doc.bytes)}
+                    </span>
+                  </>
+                }
+                action={
+                  <Show when={dp().agent}>
+                    <button
+                      type="button"
+                      class="cursor-pointer border-0 bg-transparent px-1 text-xs text-ink-faint hover:text-ink"
+                      aria-label={`Remove ${doc.name}`}
+                      onClick={() => void props.repoActions.removeKnowledge(doc.id)}
+                    >
+                      ×
+                    </button>
+                  </Show>
+                }
+              />
+            )}
+          </For>
 
-                <For each={props.knowledgeDocs}>
-                  {(doc) => (
-                    <CapabilityRow
-                      kind={t("desktop.agentsCapKindDoc")}
-                      removeLabel={`Remove ${doc.name}`}
-                      onRemove={
-                        dp().agent
-                          ? () => void props.repoActions.removeKnowledge(doc.id)
-                          : undefined
-                      }
-                      content={
-                        <>
-                          <span class="truncate text-xs font-medium text-ink">{doc.name}</span>
-                          <span class="flex-none font-mono text-[11px] text-ink-faint">
-                            {formatBytes(doc.bytes)}
-                          </span>
-                        </>
-                      }
-                    />
-                  )}
-                </For>
-
-                <For each={activeSubAgents()}>
-                  {(sub) => (
-                    <CapabilityRow
-                      kind={t("desktop.agentsCapKindSubAgent")}
-                      removeLabel={`Remove ${sub.name}`}
-                      onRemove={() => {
-                        const next = draft()
-                          .subAgentIds()
-                          .filter((id) => id !== sub.id);
-                        draft().setSubAgentIds(next);
-                        void draft().persistNow(false, { subAgentIds: next });
-                      }}
-                      content={
-                        <>
-                          <AgentOrb seed={sub.slug} size={16} />
-                          <span class="truncate text-xs font-medium text-ink">{sub.name}</span>
-                          <Show when={sub.description}>
-                            <span class="truncate text-xs text-ink-faint">· {sub.description}</span>
-                          </Show>
-                        </>
-                      }
-                    />
-                  )}
-                </For>
-              </div>
-            </div>
+          <Show when={hasVoice()}>
+            <InventoryRow
+              kind={t("desktop.agentsCapKindVoice")}
+              content={<span class="truncate font-mono text-xs text-ink">{voiceSummary()}</span>}
+            />
           </Show>
 
-          <Show when={hasChannelsGroup()}>
-            <div class="grid min-w-0 gap-1.5">
-              <span class="px-1 text-[10.5px] font-semibold tracking-wider text-ink-faint uppercase">
-                {t("desktop.agentsCapSectionChannels")}
-              </span>
-              <div class="min-w-0 divide-y divide-line-subtle overflow-visible rounded-lg border border-line-subtle bg-card/45">
-                <ChannelAndVoiceExtensionRows {...extensionRowProps()} />
-              </div>
-            </div>
-          </Show>
-
-          <Show when={hasSafetyGroup()}>
-            <div class="grid min-w-0 gap-1.5">
-              <span class="px-1 text-[10.5px] font-semibold tracking-wider text-ink-faint uppercase">
-                {t("desktop.agentsCapSectionSafety")}
-              </span>
-              <div class="min-w-0 divide-y divide-line-subtle overflow-visible rounded-lg border border-line-subtle bg-card/45">
-                <SafetyAndScheduleExtensionRows {...extensionRowProps()} />
-              </div>
-            </div>
+          <For each={mcpServers()}>
+            {(srv) => (
+              <InventoryRow
+                kind={t("desktop.agentsCapKindMcp")}
+                content={
+                  <>
+                    <span class="flex-none text-xs font-medium text-ink">{srv.name}</span>
+                    <span class="truncate font-mono text-[11px] text-ink-faint">
+                      {srv.url}
+                      {srv.authEnvVar ? ` · ${srv.authEnvVar}` : ""}
+                    </span>
+                  </>
+                }
+              />
+            )}
+          </For>
+          <Show when={mcpServers().length === 0 && hasMcpPackage()}>
+            <InventoryRow
+              kind={t("desktop.agentsCapKindMcp")}
+              content={<span class="truncate font-mono text-xs text-ink">@mastra/mcp</span>}
+            />
           </Show>
         </div>
       </Show>

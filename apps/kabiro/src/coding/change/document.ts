@@ -54,21 +54,22 @@ async function findFollowUpReplayIn(
 ): Promise<{ ticketId: string } | null> {
   const [existing] = await db
     .select({
-      sourceID: query<string>`(${auditEvent.payload}->>'sourceTicketId')::uuid`,
+      sourceID: ticketTable.sourceTicketId,
       documentID: query<string | null>`(${auditEvent.payload}->>'sourceDocumentId')::uuid`,
       revisionID: query<string>`(${auditEvent.payload}->>'sourceRevisionId')::uuid`,
       userID: ticketTable.createdBy,
     })
-    .from(auditEvent)
-    .innerJoin(ticketTable, query`${ticketTable.id}::text = ${auditEvent.scopeId}`)
-    .where(
+    .from(ticketTable)
+    .innerJoin(
+      auditEvent,
       and(
         eq(auditEvent.kind, "tickets.follow_up"),
         eq(auditEvent.scopeType, "ticket"),
         eq(auditEvent.scopeId, input.commandId),
         eq(auditEvent.dedupeKey, `tickets.follow_up:${input.commandId}`),
       ),
-    );
+    )
+    .where(eq(ticketTable.id, input.commandId));
   if (!existing) return null;
   if (
     existing.sourceID !== ticketID ||
@@ -409,6 +410,7 @@ export function createTicketDocumentController(
           id: input.commandId,
           projectId: ticket.projectID,
           epicId: ticket.epicID,
+          sourceTicketId: ticketID,
           title: `Follow-up: ${ticket.title}`.slice(0, 200),
           description: ticket.description,
           state: "ready",

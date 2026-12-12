@@ -58,6 +58,25 @@ export const MAX_AGENT_VOICE_SESSIONS_PER_USER = 2;
 export const MAX_AGENT_VOICE_GLOBAL_SESSIONS = 32;
 const GOOGLE_OAUTH_TOKEN_URI = "https://oauth2.googleapis.com/token";
 const VERTEX_VOICE_REGION_PATTERN = /^[a-z]+-[a-z]+\d+$/;
+const VOICE_MODEL_ID_PATTERN = /^[a-zA-Z0-9._:-]{1,120}$/;
+export const DEFAULT_OPENAI_REALTIME_MODEL = "gpt-4o-realtime-preview";
+export const DEFAULT_VERTEX_VOICE_MODEL = "gemini-live-2.5-flash-native-audio";
+export const DEFAULT_GEMINI_LIVE_MODEL = "gemini-2.5-flash-native-audio-preview-09-2025";
+
+export function resolveVoiceModelId(
+  rawModel: string | undefined,
+  fallback: string,
+  envKey: string,
+): string {
+  const trimmed = rawModel?.trim();
+  if (!trimmed) return fallback;
+  if (!VOICE_MODEL_ID_PATTERN.test(trimmed)) {
+    throw new Error(
+      `Invalid ${envKey} "${trimmed}". Expected a model identifier without spaces or URL characters.`,
+    );
+  }
+  return trimmed;
+}
 
 export function resolveVertexVoiceRegion(rawRegion: string | undefined): string {
   const trimmed = rawRegion?.trim();
@@ -164,23 +183,6 @@ async function readProjectEnvMap(
     }
   }
   return env;
-}
-
-async function resolveProviderKey(
-  deps: AgentVoiceLiveDeps,
-  targetProvider: "google" | "openai",
-): Promise<string | null> {
-  if (!deps.modelConnections) return null;
-  try {
-    const reference = await deps.database.client.begin(async (sql) =>
-      deps.modelConnections?.reference("planning", sql).catch(() => null),
-    );
-    if (!reference) return null;
-    const resolved = await deps.modelConnections.resolve(reference.connectionID, reference.version);
-    return resolved?.provider === targetProvider && resolved.apiKey ? resolved.apiKey : null;
-  } catch {
-    return null;
-  }
 }
 
 function sendJson(socket: ServerWebSocket<AgentVoiceLiveSocketData>, payload: unknown) {
@@ -307,28 +309,33 @@ function buildClientForwardPayload(
 }
 
 async function connectOpenAiUpstream(
-  deps: AgentVoiceLiveDeps,
   projectEnv: Record<string, string>,
-  config: { spokenPrompt: string; speaker: string },
+  config: { spokenPrompt: string; speaker: string; model?: string | undefined },
   socket: ServerWebSocket<AgentVoiceLiveSocketData>,
   session: LiveVoiceSession,
   onClose: () => void,
 ): Promise<boolean> {
-  const apiKey =
-    projectEnv["OPENAI_API_KEY"]?.trim() ||
-    (await resolveProviderKey(deps, "openai")) ||
-    process.env["OPENAI_API_KEY"]?.trim();
+  const apiKey = projectEnv["OPENAI_API_KEY"]?.trim();
   if (session.closed) return false;
   if (!apiKey) {
     sendJson(socket, {
       type: "error",
-      message: "Missing OPENAI_API_KEY. Add it in Project → Environment or Settings → Models.",
+      message:
+        "Missing OPENAI_API_KEY in Project Environment. Add OPENAI_API_KEY in Project → Environment to use OpenAI Realtime voice.",
     });
     return false;
   }
-  const upstream = new WebSocket("wss://api.openai.com/v1/realtime?model=gpt-4o-realtime-preview", {
-    headers: { Authorization: `Bearer ${apiKey}`, "OpenAI-Beta": "realtime=v1" },
-  } as unknown as string[]);
+  const model = resolveVoiceModelId(
+    projectEnv["OPENAI_REALTIME_MODEL"] || config.model,
+    DEFAULT_OPENAI_REALTIME_MODEL,
+    "OPENAI_REALTIME_MODEL",
+  );
+  const upstream = new WebSocket(
+    `wss://api.openai.com/v1/realtime?model=${encodeURIComponent(model)}`,
+    {
+      headers: { Authorization: `Bearer ${apiKey}`, "OpenAI-Beta": "realtime=v1" },
+    } as unknown as string[],
+  );
   session.upstream = upstream;
   upstream.onopen = () => {
     if (session.closed) {
@@ -368,27 +375,26 @@ async function connectOpenAiUpstream(
 }
 
 async function connectGeminiUpstream(
-  deps: AgentVoiceLiveDeps,
   projectEnv: Record<string, string>,
-  config: { spokenPrompt: string; speaker: string },
+  config: { spokenPrompt: string; speaker: string; model?: string | undefined },
   socket: ServerWebSocket<AgentVoiceLiveSocketData>,
   session: LiveVoiceSession,
   onClose: () => void,
 ): Promise<boolean> {
-  const saJson =
-    projectEnv["GOOGLE_SERVICE_ACCOUNT_JSON"]?.trim() ||
-    process.env["GOOGLE_SERVICE_ACCOUNT_JSON"]?.trim();
+  const saJson = projectEnv["GOOGLE_SERVICE_ACCOUNT_JSON"]?.trim();
   const geminiKey =
-    projectEnv["GOOGLE_GENERATIVE_AI_API_KEY"]?.trim() ||
-    projectEnv["GEMINI_API_KEY"]?.trim() ||
-    (await resolveProviderKey(deps, "google")) ||
-    process.env["GOOGLE_GENERATIVE_AI_API_KEY"]?.trim();
+    projectEnv["GOOGLE_GENERATIVE_AI_API_KEY"]?.trim() || projectEnv["GEMINI_API_KEY"]?.trim();
   if (session.closed) return false;
 
   let upstream: WebSocket;
   let modelPath: string;
   if (saJson) {
     const region = resolveVertexVoiceRegion(projectEnv["VERTEX_VOICE_REGION"]);
+    const model = resolveVoiceModelId(
+      projectEnv["VERTEX_VOICE_MODEL"] || projectEnv["GEMINI_LIVE_MODEL"] || config.model,
+      DEFAULT_VERTEX_VOICE_MODEL,
+      "VERTEX_VOICE_MODEL",
+    );
     const { token, projectId } = await exchangeGoogleServiceAccountToken(
       saJson,
       AbortSignal.timeout(12_000),
@@ -399,13 +405,18 @@ async function connectGeminiUpstream(
       projectEnv["VERTEX_PROJECT_ID"]?.trim() ||
       projectEnv["AI_ASSISTANT_PROJECT_ID"]?.trim() ||
       projectId;
-    modelPath = `projects/${gcpProject}/locations/${region}/publishers/google/models/gemini-live-2.5-flash-native-audio`;
+    modelPath = `projects/${gcpProject}/locations/${region}/publishers/google/models/${model}`;
     upstream = new WebSocket(
       `wss://${region}-aiplatform.googleapis.com/ws/google.cloud.aiplatform.v1.LlmBidiService/BidiGenerateContent`,
       { headers: { Authorization: `Bearer ${token}` } } as unknown as string[],
     );
   } else if (geminiKey) {
-    modelPath = "models/gemini-2.5-flash-native-audio-preview-09-2025";
+    const model = resolveVoiceModelId(
+      projectEnv["GEMINI_LIVE_MODEL"] || config.model,
+      DEFAULT_GEMINI_LIVE_MODEL,
+      "GEMINI_LIVE_MODEL",
+    );
+    modelPath = `models/${model}`;
     upstream = new WebSocket(
       `wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=${encodeURIComponent(geminiKey)}`,
     );
@@ -413,7 +424,7 @@ async function connectGeminiUpstream(
     sendJson(socket, {
       type: "error",
       message:
-        "Missing Google Gemini Live credentials. Configure GOOGLE_SERVICE_ACCOUNT_JSON or GOOGLE_GENERATIVE_AI_API_KEY in Project → Environment or Settings → Models.",
+        "Missing Google Gemini Live credentials in Project Environment. Add GOOGLE_SERVICE_ACCOUNT_JSON or GOOGLE_GENERATIVE_AI_API_KEY in Project → Environment to use Gemini Live voice.",
     });
     return false;
   }
@@ -580,17 +591,15 @@ export function createAgentVoiceLiveHandler(deps: AgentVoiceLiveDeps) {
     const ok =
       provider === "openai-realtime"
         ? await connectOpenAiUpstream(
-            deps,
             projectEnv,
-            { spokenPrompt, speaker },
+            { spokenPrompt, speaker, model: voice.model },
             socket,
             session,
             () => closeSession(socket),
           )
         : await connectGeminiUpstream(
-            deps,
             projectEnv,
-            { spokenPrompt, speaker },
+            { spokenPrompt, speaker, model: voice.model },
             socket,
             session,
             () => closeSession(socket),

@@ -229,7 +229,6 @@ export function createProjectAgentRepoSync(dependencies: {
           modelId,
           reasoningEffort: target.reasoningEffort ?? null,
           memoryEnabled: true,
-          mcpConnectionIds: [],
           subAgentIds: [],
           ...assets,
           knowledgeDocs: storedKnowledgeDocs,

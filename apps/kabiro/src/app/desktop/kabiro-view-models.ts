@@ -149,7 +149,7 @@ export interface SharedDesktopViewContext {
   readonly agentsInitialTarget: Accessor<
     { kind: "agent" | "workflow"; id: string; nonce?: number } | undefined
   >;
-  readonly systemInitialTab: Accessor<"topology" | "releases" | "signals" | "targets" | undefined>;
+  readonly systemInitialTab: Accessor<"topology" | "releases" | "signals" | undefined>;
   readonly openAgentsSpace: (
     beside?: boolean,
     companion?: SplitPaneSlot | null,
@@ -158,7 +158,7 @@ export interface SharedDesktopViewContext {
   readonly openSystemSpace: (
     beside?: boolean,
     companion?: SplitPaneSlot | null,
-    initialTab?: "topology" | "releases" | "signals" | "targets",
+    initialTab?: "topology" | "releases" | "signals",
   ) => void;
   readonly openTicketBeside: (ticketID: string, companion?: SplitPaneSlot | null) => void;
   readonly openDraftBeside: (tabID: string, companion?: SplitPaneSlot | null) => void;
@@ -341,13 +341,13 @@ export function createKabiroViewModels(dependencies: KabiroViewModelsDependencie
   }
 
   const [systemInitialTab, setSystemInitialTab] = createSignal<
-    "topology" | "releases" | "signals" | "targets" | undefined
+    "topology" | "releases" | "signals" | undefined
   >(undefined);
 
   function openSystemSpace(
     beside = false,
     companion?: SplitPaneSlot | null,
-    initialTab?: "topology" | "releases" | "signals" | "targets",
+    initialTab?: "topology" | "releases" | "signals",
   ) {
     const projectID = dependencies.selectedProjectID();
     if (!projectID) return;
@@ -563,7 +563,7 @@ function buildDocumentWindowModel(
     openSystemSpace: (
       beside = false,
       companion?: SplitPaneSlot | null,
-      initialTab?: "topology" | "releases" | "signals" | "targets",
+      initialTab?: "topology" | "releases" | "signals",
     ) => shared.openSystemSpace(beside, companion, initialTab),
     systemInitialTab: shared.systemInitialTab,
     planAgentWithOrchestrator: (input: { title?: string | undefined; prompt: string }) =>

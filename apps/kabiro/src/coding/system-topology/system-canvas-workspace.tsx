@@ -1,19 +1,17 @@
 import type { JSX } from "@solidjs/web";
 import { For, Show } from "solid-js";
 import type { StudioFocus } from "#domain/conversation";
-import type { DeployPromotionView, DeployTargetView } from "#domain/deploy-targets";
 import {
   SYSTEM_COMPONENT_CATALOG,
   type SystemComponentCatalogItem,
   type SystemTopologySnapshot,
 } from "#domain/system-topology-discovery";
-import { InfraBrandIcon, ProviderIcon } from "../deploy-targets/provider-icon";
 import { AgentSessionAction } from "../../agents/studio/agent-session-action";
 import { t } from "../../app/i18n/client";
-import { Icon } from "../../app/ui/icon";
 import { Button } from "../../app/ui/button";
+import { Icon } from "../../app/ui/icon";
 import { Menu, MenuContent, MenuItem, MenuTrigger } from "../../app/ui/menu";
-import { PromotionDock } from "./promotion-dock";
+import { InfraBrandIcon } from "./infra-brand-icon";
 import {
   detectInfraBrand,
   kindIcon,
@@ -22,14 +20,14 @@ import {
   SystemCanvasEmptyState,
 } from "./system-architecture-stack";
 import {
-  buildFullSystemHandoff,
+  buildGitOpsHandoff,
   buildOtelInstrumentationHandoff,
   buildWebPostgresStarterHandoff,
   createSystemCanvasState,
 } from "./system-canvas-state";
-import type { StudioOrchestratorHandoff, SystemDeployData } from "./system-studio-workspace";
+import type { StudioOrchestratorHandoff } from "./system-studio-workspace";
 
-export type SystemStudioTab = "topology" | "releases" | "signals" | "targets";
+export type SystemStudioTab = "topology" | "releases" | "signals";
 
 export type SystemCanvasWorkspaceProps = {
   projectID: string;
@@ -37,10 +35,8 @@ export type SystemCanvasWorkspaceProps = {
   projectSlug?: string | undefined;
   headerNav?: JSX.Element | undefined;
   active?: boolean | undefined;
-  selectedTargetId?: string | null | undefined;
   refreshTrigger?: number | undefined;
   sharedTopology?: SystemTopologySnapshot | null | undefined;
-  sharedDeployData?: SystemDeployData | null | undefined;
   sharedLoading?: boolean | undefined;
   orchestratorOpen?: boolean | undefined;
   personalWorkspaceID?: string | undefined;
@@ -48,9 +44,7 @@ export type SystemCanvasWorkspaceProps = {
   onOpenStudioOrchestrator?: ((input: StudioOrchestratorHandoff) => void) | undefined;
   onRefresh?: (() => Promise<void> | void) | undefined;
   onNavigateTab?: ((tab: SystemStudioTab) => void) | undefined;
-  onOpenSettings?:
-    | ((category?: "monitoring" | "releases" | "environment" | "deployTargets") => void)
-    | undefined;
+  onOpenSettings?: ((category?: "monitoring" | "releases" | "environment") => void) | undefined;
   onOpenAgents?: ((target?: { kind: "agent" | "workflow"; id: string }) => void) | undefined;
   onOpenTicket?: ((ticketID: string) => void) | undefined;
   onBuildWithOrchestrator: (input: { title: string; prompt: string }) => void;
@@ -64,21 +58,12 @@ type SystemCanvasToolbarProps = {
   environments: readonly string[];
   envFilter: string;
   onSelectEnv: (env: string) => void;
-  targets: readonly DeployTargetView[];
-  activeTarget: DeployTargetView | undefined;
-  activePromotion: DeployPromotionView | undefined;
-  onSelectTarget: (targetId: string) => void;
   addMenuOpen: boolean;
   onToggleAddMenu: () => void;
   onAddComponent: (entry: SystemComponentCatalogItem) => void;
-  onHandOffFullSystem: () => void;
+  onGenerateGitOps: () => void;
   loading: boolean;
   onRefresh: () => void;
-  canManageTargetsNav: boolean;
-  onOpenTargets: () => void;
-  planningTarget: boolean;
-  onPlan: () => void;
-  onReconcile: () => void;
   sessionAction?: JSX.Element | undefined;
 };
 
@@ -128,58 +113,6 @@ function SystemCanvasToolbar(props: SystemCanvasToolbarProps) {
               </For>
             </MenuContent>
           </Menu>
-        </Show>
-
-        <Show when={props.targets.length > 0}>
-          <Menu>
-            <MenuTrigger
-              class="inline-flex h-7.5 cursor-pointer items-center gap-1.5 rounded-md border border-line-subtle bg-card px-2.5 text-xs font-medium text-ink transition-colors hover:border-line-accent [&_svg]:size-3"
-              title={t("desktop.systemNavTargets")}
-            >
-              <Show when={props.activeTarget}>
-                {(tgt) => <ProviderIcon provider={tgt().provider} size={13} />}
-              </Show>
-              <span
-                class={`truncate ${props.orchestratorOpen ? "max-w-[84px]" : "max-w-[84px] sm:max-w-[140px]"}`}
-              >
-                {props.activeTarget?.name}
-              </span>
-              <Show when={props.activeTarget?.lastReleaseVersion}>
-                {(ver) => <span class="font-mono text-[10.5px] text-ink-faint">v{ver()}</span>}
-              </Show>
-              <Icon name="chevron" />
-            </MenuTrigger>
-            <MenuContent align="end" class="w-56">
-              <For each={props.targets}>
-                {(item) => (
-                  <MenuItem value={item.id} onSelect={() => props.onSelectTarget(item.id)}>
-                    <span class="inline-flex items-center gap-2">
-                      <ProviderIcon provider={item.provider} size={13} />
-                      <span>
-                        {item.id === props.activeTarget?.id ? `✓ ${item.name}` : item.name}
-                      </span>
-                    </span>
-                  </MenuItem>
-                )}
-              </For>
-            </MenuContent>
-          </Menu>
-
-          <Show when={props.activeTarget?.liveUrls[0]}>
-            {(url) => (
-              <a
-                href={url()}
-                target="_blank"
-                rel="noopener noreferrer"
-                title={url()}
-                class="hidden h-7.5 items-center gap-1 rounded-md border border-line-subtle bg-card px-2.5 font-mono text-[11px] font-medium text-ink no-underline transition-colors hover:border-line-accent hover:text-river-deep md:inline-flex"
-              >
-                <span class="size-1.5 rounded-full bg-[var(--color-success)]" />
-                <span>{t("desktop.deployTargetsVisitLive")}</span>
-                <span>↗</span>
-              </a>
-            )}
-          </Show>
         </Show>
 
         <div class="relative">
@@ -235,18 +168,16 @@ function SystemCanvasToolbar(props: SystemCanvasToolbarProps) {
           </Show>
         </div>
 
-        <Show when={!props.orchestratorOpen}>
-          <button
-            type="button"
-            aria-label={t("desktop.systemModelWithAi")}
-            title={t("desktop.systemModelWithAi")}
-            class="inline-flex h-7.5 cursor-pointer items-center gap-1.5 rounded-[6px] border-0 bg-transparent px-2 text-xs font-medium text-ink-muted shadow-none transition-colors hover:bg-code hover:text-ink [&_svg]:size-3.5"
-            onClick={() => props.onHandOffFullSystem()}
-          >
-            <Icon name="agent" />
-            <span class="hidden md:inline">{t("desktop.systemModelWithAi")}</span>
-          </button>
-        </Show>
+        <Button
+          type="button"
+          class="quiet-button h-7.5 px-2.5 text-xs"
+          onClick={() => props.onGenerateGitOps()}
+        >
+          <Icon name="agent" />
+          <span class={props.orchestratorOpen ? "hidden 2xl:inline" : "hidden md:inline"}>
+            {t("desktop.systemGenerateGitOps")}
+          </span>
+        </Button>
 
         <Menu>
           <MenuTrigger
@@ -259,54 +190,8 @@ function SystemCanvasToolbar(props: SystemCanvasToolbarProps) {
             <MenuItem value="refresh" disabled={props.loading} onSelect={() => props.onRefresh()}>
               {t("desktop.systemRefresh")}
             </MenuItem>
-            <Show when={props.canManageTargetsNav}>
-              <MenuItem value="manage-targets" onSelect={() => props.onOpenTargets()}>
-                {t("desktop.deployTargetsManage")}
-              </MenuItem>
-            </Show>
           </MenuContent>
         </Menu>
-
-        <Show
-          when={props.activeTarget}
-          fallback={
-            <Show when={props.canManageTargetsNav}>
-              <Button
-                type="button"
-                class="primary-button h-7.5 px-3 text-xs"
-                onClick={() => props.onOpenTargets()}
-              >
-                <span>{t("desktop.deployTargetsConnect")}</span>
-              </Button>
-            </Show>
-          }
-        >
-          <Show
-            when={
-              props.activePromotion?.state !== "plan_ready" &&
-              props.activePromotion?.state !== "planning" &&
-              props.activePromotion?.state !== "applying"
-            }
-          >
-            <Button
-              type="button"
-              class="primary-button h-7.5 px-3 text-xs"
-              disabled={props.planningTarget}
-              onClick={() =>
-                props.activePromotion?.state === "uncertain" ? props.onReconcile() : props.onPlan()
-              }
-            >
-              <Icon name={props.activePromotion?.state === "uncertain" ? "refresh" : "play"} />
-              <span>
-                {props.activePromotion?.state === "uncertain"
-                  ? t("desktop.deployTargetsReconcile")
-                  : props.planningTarget
-                    ? t("desktop.deployTargetsPlanning")
-                    : t("desktop.deployTargetsPlan")}
-              </span>
-            </Button>
-          </Show>
-        </Show>
 
         {props.sessionAction}
 
@@ -349,6 +234,8 @@ function SystemTopologySkeleton() {
 export function SystemCanvasWorkspace(props: SystemCanvasWorkspaceProps) {
   const s = createSystemCanvasState(props);
   const canManageNav = () => Boolean(props.onNavigateTab || props.onOpenSettings);
+  const openGitOpsHandoff = () =>
+    s.openSystemChat(buildGitOpsHandoff(props.projectName, s.snapshot()?.deliveryArtifacts ?? []));
 
   return (
     <div class="col-span-full flex h-full min-h-0 w-full flex-col bg-transparent text-ink">
@@ -359,23 +246,12 @@ export function SystemCanvasWorkspace(props: SystemCanvasWorkspaceProps) {
         environments={s.snapshot()?.environments ?? []}
         envFilter={s.envFilter()}
         onSelectEnv={s.setEnvFilter}
-        targets={s.targets()}
-        activeTarget={s.activeTarget()}
-        activePromotion={s.activePromotion()}
-        onSelectTarget={s.setSelectedTargetId}
         addMenuOpen={s.addMenuOpen()}
         onToggleAddMenu={() => s.setAddMenuOpen((open) => !open)}
         onAddComponent={s.handleAddComponent}
-        onHandOffFullSystem={() =>
-          s.openSystemChat(buildFullSystemHandoff(props.projectName, s.activeTarget()))
-        }
+        onGenerateGitOps={openGitOpsHandoff}
         loading={s.loading()}
         onRefresh={() => void s.refreshData()}
-        canManageTargetsNav={canManageNav()}
-        onOpenTargets={() => s.openTabOrSettings("targets", "deployTargets")}
-        planningTarget={s.runners.planningTarget()}
-        onPlan={s.runners.runPlan}
-        onReconcile={s.runners.runReconcile}
         sessionAction={
           <Show when={props.personalWorkspaceID}>
             <AgentSessionAction
@@ -438,16 +314,16 @@ export function SystemCanvasWorkspace(props: SystemCanvasWorkspaceProps) {
             <Show
               when={
                 s.view.architecturalTiers().length > 0 ||
-                s.activeTarget() ||
+                (s.snapshot()?.deliveryArtifacts.length ?? 0) > 0 ||
                 s.pendingComponents().length > 0
               }
               fallback={
                 <SystemCanvasEmptyState
                   canManageNav={canManageNav()}
                   onApplyWebPostgresStarter={() =>
-                    s.openSystemChat(buildWebPostgresStarterHandoff(s.activeTarget()))
+                    s.openSystemChat(buildWebPostgresStarterHandoff())
                   }
-                  onOpenTargets={() => s.openTabOrSettings("targets", "deployTargets")}
+                  onGenerateGitOps={openGitOpsHandoff}
                   onOpenSignals={() => s.openTabOrSettings("signals", "monitoring")}
                 />
               }
@@ -490,50 +366,23 @@ export function SystemCanvasWorkspace(props: SystemCanvasWorkspaceProps) {
                     </For>
                   </div>
                 </Show>
-                <Show
-                  when={
-                    s.activeTarget() &&
-                    s.activePromotion() &&
-                    s.activePromotion()?.state !== "cancelled"
-                  }
-                >
-                  <PromotionDock
-                    target={s.activeTarget() as DeployTargetView}
-                    promotion={s.activePromotion() as DeployPromotionView}
-                    canManageTargets={Boolean(s.deployData()?.canManage)}
-                    runnerConfigured={Boolean(s.deployData()?.runnerConfigured)}
-                    planning={s.runners.planningTarget()}
-                    applying={s.runners.applyingPromo()}
-                    detailsOpen={s.planDetailsOpen()}
-                    onToggleDetails={() => s.setPlanDetailsOpen((open) => !open)}
-                    onCloseDetails={() => s.setPlanDetailsOpen(false)}
-                    onReplan={s.runners.runPlan}
-                    onReconcile={s.runners.runReconcile}
-                    onCancelPlan={s.runners.runCancelPlan}
-                    onApproveAndApply={s.runners.runApproveAndApply}
-                    onModelWithAi={() =>
-                      s.openSystemChat(buildFullSystemHandoff(props.projectName, s.activeTarget()))
-                    }
-                  />
-                </Show>
 
                 <SystemArchitectureStack
                   projectName={props.projectName}
                   snapshot={s.snapshot()}
-                  activeTarget={s.activeTarget()}
                   architecturalTiers={s.view.architecturalTiers()}
                   filteredNodeCount={s.view.filteredNodes().length}
                   needsOtelWiring={s.view.needsOtelWiring()}
                   selectedNodeId={s.selectedNodeId()}
                   focusNodeId={s.view.focusNodeId()}
                   connectedNodeIds={s.view.connectedNodeIds()}
-                  planActionByNodeId={s.view.planActionByNodeId()}
                   connectionsByNodeId={s.view.connectionsByNodeId()}
                   onHoverNode={s.setHoveredNodeId}
                   onSelectNode={s.handleSelectNode}
                   onApplyWebPostgresStarter={() =>
-                    s.openSystemChat(buildWebPostgresStarterHandoff(s.activeTarget()))
+                    s.openSystemChat(buildWebPostgresStarterHandoff())
                   }
+                  onGenerateGitOps={openGitOpsHandoff}
                   onInstrumentOtel={() =>
                     s.openSystemChat(buildOtelInstrumentationHandoff(props.projectName))
                   }
@@ -549,7 +398,6 @@ export function SystemCanvasWorkspace(props: SystemCanvasWorkspaceProps) {
             <NodeInspectorDrawer
               projectName={props.projectName}
               node={node()}
-              liveUrl={s.activeTarget()?.liveUrls[0]}
               onClose={() => s.setSelectedNodeId(null)}
               onOpenAgents={props.onOpenAgents}
               onOpenReleases={

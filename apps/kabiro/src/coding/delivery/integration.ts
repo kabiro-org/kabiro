@@ -437,10 +437,7 @@ export function createChangeIntegration(
           authorEmail: "kabiro@localhost",
           repositoryURL,
           branch: row.branch,
-          username:
-            process.env["KABIRO_FORGEJO_USERNAME"] ??
-            process.env["KABIRO_FORGEJO_OWNER"] ??
-            "kabiro",
+          username: process.env["KABIRO_FORGEJO_OWNER"] ?? "kabiro",
           password: process.env["KABIRO_FORGEJO_TOKEN"] ?? "",
         };
         const send = (action: "git-prepare-integration" | "git-push", commitSha = "") =>

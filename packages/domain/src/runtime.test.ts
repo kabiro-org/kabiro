@@ -17,7 +17,6 @@ const KEYS = [
   "KABIRO_FORGEJO_ACTOR_URL",
   "KABIRO_INTERNAL_URL",
   "KABIRO_BASE_URL",
-  "KABIRO_RUNTIME_HOST",
 ] as const;
 
 function withEnv(vals: Record<string, string | undefined>, fn: () => void) {
@@ -46,7 +45,6 @@ test("substrateRepositoryCloneURL and substrateKabiroURL enforce TLS bindings", 
     KABIRO_FORGEJO_API_URL: "http://forgejo.cluster.svc:3000/api/v1/",
     KABIRO_FORGEJO_PUBLIC_URL: "https://git.example",
     KABIRO_INTERNAL_URL: "http://kabiro.cluster.svc:3000",
-    KABIRO_RUNTIME_HOST: "host.orb.internal",
   };
   withEnv(env, () => {
     expect([clone(int), clone(tls)]).toEqual([tls, tls]);
@@ -108,7 +106,6 @@ test("substrateRepositoryCloneURL and substrateKabiroURL enforce TLS bindings", 
   const kEnv = {
     KABIRO_INTERNAL_URL: "http://kabiro-internal.release.svc:3000",
     KABIRO_BASE_URL: "http://localhost:58000",
-    KABIRO_RUNTIME_HOST: "host.orb.internal",
   };
   withEnv(kEnv, () => {
     const ps = (

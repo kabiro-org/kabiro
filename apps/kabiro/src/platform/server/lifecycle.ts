@@ -39,7 +39,6 @@ type LifecycleServices = Pick<
       KabiroApplication,
       | "workspaceSources"
       | "workspaceSSHGateway"
-      | "deployTargetsController"
       | "readInvalidationHub"
       | "sweepDesktopVnc"
       | "sweepVoiceStreams"
@@ -87,10 +86,6 @@ export function startKabiroLifecycle(
     5_000,
     [
       { failure: "Delivery observation failed", run: () => deliveryController.sweep() },
-      {
-        failure: "Deploy promotion observation is unavailable",
-        run: async () => application.deployTargetsController?.recover(),
-      },
       {
         failure: "Retained Build admission failed",
         run: async () => agentController?.dispatchReadyPending(),

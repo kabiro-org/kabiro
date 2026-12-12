@@ -426,9 +426,7 @@ export function DocumentWindowPanels(props: { onCloseWindow?: (() => void) | und
             onOpenTicket={(ticketID) => model.openTicketBeside(ticketID)}
             onOpenSettings={(category) =>
               model.openSettings(
-                category === "environment" ||
-                  category === "monitoring" ||
-                  category === "deployTargets"
+                category === "environment" || category === "monitoring"
                   ? { scope: "project", category }
                   : undefined,
               )

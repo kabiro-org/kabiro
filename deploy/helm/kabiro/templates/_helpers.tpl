@@ -152,7 +152,7 @@ tolerations:
 {{- $value = default "" (get $artifacts "developer-ide") -}}
 {{- end -}}
 {{- if not $value -}}
-{{- $value = include "kabiro.image" . | trimAll "\"" -}}
+{{- fail "developerIDE.image is required when developerIDE.enabled is true (or bundle runtime-artifacts.json with a developer-ide digest)" -}}
 {{- end -}}
 {{- if and (not .Values.development) (not (regexMatch "^[a-zA-Z0-9.:/_-]+@sha256:[a-f0-9]{64}$" $value)) -}}
 {{- fail "Non-development Kabiro requires developerIDE.image pinned by @sha256 digest" -}}

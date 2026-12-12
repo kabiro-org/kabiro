@@ -44,13 +44,11 @@ try {
   const valuesFile = join(workDir, "values.yaml");
   await writeFile(valuesFile, values);
 
-  // Release any Substrate Actors (Workspaces, Verifications, Browsers) and Developer IDE
-  // namespaces owned by this installation before wiping Postgres, so old actors never
-  // remain pinned on worker pods and exhaust compute capacity.
-  console.log(
-    "[local-reset] Cleaning up owned Substrate Actors & IDE namespaces before uninstall…",
-  );
-  const [actorRows, browserRows, editorRows] = await Promise.all([
+  // Release any Substrate Actors (Workspaces, Verifications, Browsers) owned by this
+  // installation before wiping Postgres, so old actors never remain pinned on worker pods
+  // and exhaust compute capacity.
+  console.log("[local-reset] Cleaning up owned Substrate Actors before uninstall…");
+  const [actorRows, browserRows] = await Promise.all([
     run(
       [
         "kubectl",
@@ -84,24 +82,6 @@ try {
         "kabiro",
         "-tAc",
         "SELECT (session->>'atespace') || '|' || (session->>'actorName') FROM kabiro.runtime_attempt, jsonb_array_elements(COALESCE(browser_sessions, '[]'::jsonb)) AS session WHERE session->>'state' NOT IN ('closed', 'failed') AND session->>'atespace' IS NOT NULL AND session->>'actorName' IS NOT NULL;",
-      ],
-      true,
-    ),
-    run(
-      [
-        "kubectl",
-        "-n",
-        namespace,
-        "exec",
-        `${release}-postgres-0`,
-        "--",
-        "psql",
-        "-U",
-        "kabiro",
-        "-d",
-        "kabiro",
-        "-tAc",
-        "SELECT DISTINCT 'kabiro-editor-' || replace(developer_ide->>'resourceId', '-', '') FROM kabiro.account_access WHERE developer_ide->>'resourceId' IS NOT NULL;",
       ],
       true,
     ),
@@ -191,16 +171,6 @@ try {
       }
     }),
   );
-  const editorNamespaces = editorRows
-    .split("\n")
-    .map((ns) => ns.trim())
-    .filter((ns) => ns.startsWith("kabiro-editor-"));
-  if (editorNamespaces.length) {
-    await run(
-      ["kubectl", "delete", "namespace", ...editorNamespaces, "--ignore-not-found", "--wait=false"],
-      true,
-    );
-  }
 
   console.log("[local-reset] Uninstalling release and clearing stateful application PVCs…");
   await run(

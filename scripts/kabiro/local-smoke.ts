@@ -26,8 +26,8 @@ async function runCmd(command: string[], allowFailure = false) {
 }
 
 async function resolveBaseURL(): Promise<string> {
-  if (process.env["KABIRO_URL"] || process.env["KABIRO_LOCAL_URL"]) {
-    return (process.env["KABIRO_URL"] ?? process.env["KABIRO_LOCAL_URL"] ?? "").replace(/\/$/, "");
+  if (process.env["KABIRO_LOCAL_URL"]) {
+    return process.env["KABIRO_LOCAL_URL"].replace(/\/$/, "");
   }
   const fromCfg = await runCmd(
     [
@@ -343,39 +343,27 @@ async function runClusterChaos(page: Page, baseURL: string, workspaceID: string)
     `  ✓ Kabiro pod restarted & Actor reconnected in ${((performance.now() - tKabiro) / 1000).toFixed(1)}s (Personal Coding ready in ${codingAfter}s)`,
   );
 
-  console.log(
-    "\n[Stage 4b] Chaos: killing Developer IDE pod (editor-1) and verifying auto-recovery…",
-  );
+  console.log("\n[Stage 4b] Chaos: killing shared Developer IDE pod and verifying auto-recovery…");
   const tEditor = performance.now();
-  const editorNsOut = (
-    await runCmd([
-      "kubectl",
-      "-n",
-      namespace,
-      "exec",
-      `${release}-postgres-0`,
-      "--",
-      "psql",
-      "-U",
-      "kabiro",
-      "-d",
-      "kabiro",
-      "-tAc",
-      "SELECT 'kabiro-editor-' || replace(developer_ide->>'resourceId', '-', '') FROM kabiro.account_access WHERE developer_ide->>'resourceId' IS NOT NULL ORDER BY COALESCE((developer_ide->>'updatedAt')::timestamptz, updated_at) DESC LIMIT 1;",
-    ])
-  ).stdout;
-  if (!editorNsOut?.startsWith("kabiro-editor-")) {
-    throw new Error(`Could not resolve active editor namespace (got: ${editorNsOut})`);
-  }
   await runCmd([
     "kubectl",
     "-n",
-    editorNsOut,
+    namespace,
     "delete",
     "pod",
-    "--all",
+    "-l",
+    `app.kubernetes.io/instance=${release},app.kubernetes.io/component=developer-ide`,
     "--wait=true",
     "--timeout=60s",
+  ]);
+  await runCmd([
+    "kubectl",
+    "-n",
+    namespace,
+    "rollout",
+    "status",
+    `deployment/${release}-developer-ide`,
+    "--timeout=180s",
   ]);
   await page.reload({ waitUntil: "networkidle" });
   const ideAfter = await waitForIDEReady(page, 120_000);

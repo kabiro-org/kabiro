@@ -174,9 +174,6 @@ export function createKabiroAuth(
     baseURL,
     process.env["KABIRO_FORGE_ISSUER_URL"],
     development,
-    process.env["KABIRO_FORGE_ISSUER_HOST"] ||
-      process.env["KABIRO_RUNTIME_HOST"] ||
-      "host.orb.internal",
   );
   const backchannel = forgeBackchannelOrigin(process.env["KABIRO_AUTH_BACKCHANNEL_URL"]);
   if (backchannel && internalIssuer)

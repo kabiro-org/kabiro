@@ -125,8 +125,7 @@ export function createAgentCandidates(
         mergeParentSha,
         commitSha: commitSHA,
         repositoryURL: substrateRepositoryCloneURL(row.repositoryURL, row.nativeIntent),
-        username:
-          process.env["KABIRO_FORGEJO_USERNAME"] ?? process.env["KABIRO_FORGEJO_OWNER"] ?? "kabiro",
+        username: process.env["KABIRO_FORGEJO_OWNER"] ?? "kabiro",
         password: process.env["KABIRO_FORGEJO_TOKEN"] ?? "",
       });
       if (pushed.remoteSHA !== commitSHA) throw new Error("Remote commit was not confirmed");

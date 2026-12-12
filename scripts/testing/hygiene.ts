@@ -390,9 +390,6 @@ async function checkTSProductHygiene(violations: string[]) {
         violations.push(...findUnsafeTokenCompareViolations(file, source));
         violations.push(...findOversizedClassAttributeViolations(file, source));
         violations.push(...findLifecycleTimerSprawlViolations(file, source));
-        if (file.startsWith("apps/kabiro/src/coding/deploy-targets/")) {
-          violations.push(...findUnsafeShellRunnerViolations(file, source));
-        }
         if (file.startsWith("apps/kabiro/src/platform/server/")) {
           violations.push(...findNonApiAuthorizeViolations(file, source));
         }

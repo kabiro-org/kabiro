@@ -1,8 +1,9 @@
 import { expect, test } from "bun:test";
-import { lstat, readFile, realpath } from "node:fs/promises";
-import { isAbsolute, resolve } from "node:path";
+import { readFile } from "node:fs/promises";
+import { resolve } from "node:path";
+import postgres from "postgres";
 import imagePins from "../../deploy/helm/kabiro/image-pins.json";
-import upstream from "../../upstream.json";
+import { ownedPostgresServer } from "../fixtures/postgres-server";
 
 test("pinned Linux backup exec preserves writer stdin and isolates watchdog descriptors", async () => {
   const id = crypto.randomUUID();
@@ -103,136 +104,109 @@ test("pinned Linux backup exec preserves writer stdin and isolates watchdog desc
   if (errors.length) throw new AggregateError(errors, "Pinned backup stdin proof failed");
 }, 20_000);
 
-const sqliteFile = process.env["KABIRO_BACKUP_SQLITE_FILE"];
-(sqliteFile ? test : test.skip)(
-  "staged static SQLite preserves WAL-only data and original Forgejo migration history",
-  async () => {
-    if (!sqliteFile || !isAbsolute(sqliteFile) || (await realpath(sqliteFile)) !== sqliteFile)
-      throw new Error("Supply an owned, canonical KABIRO_BACKUP_SQLITE_FILE for this native lane");
-    const info = await lstat(sqliteFile);
-    if (!info.isFile() || info.uid !== process.getuid?.() || info.nlink !== 1 || info.mode & 0o022)
-      throw new Error("Unsafe static SQLite proof input");
-    const script = await readFile("deploy/helm/kabiro/files/backup/forgejo.sh", "utf8");
-    const begin = script.indexOf('     cat > "$temporary/sqlite"');
-    const end = script.indexOf("     mkdir -p /var/lib/gitea/git/repositories");
-    if (begin < 0 || end <= begin) throw new Error("Production SQLite export boundary changed");
-    const snapshot = script.slice(begin, end);
-    const owner = crypto.randomUUID(),
-      name = `kabiro-backup-sqlite-${owner}`;
-    const label = "kabiro.backup-sqlite-proof";
-    const errors: unknown[] = [];
-    let cid: string | undefined;
-    const docker = async (args: string[], input?: Uint8Array) => {
-      const child = Bun.spawn(["docker", ...args], {
-        stdin: input ? new Blob([new Uint8Array(input)]) : "ignore",
-        stdout: "pipe",
-        stderr: "pipe",
-        timeout: 30000,
-      });
-      const [code, out, err] = await Promise.all([
-        child.exited,
-        new Response(child.stdout).text(),
-        new Response(child.stderr).text(),
-      ]);
-      if (code !== 0)
-        throw new Error(
-          // This process sees only the test's fixed, non-secret seed rows and binary.
-          `Owned SQLite native fixture failed with status ${code}\n${err.slice(-2000)}`,
-        );
-      return { out, err };
-    };
-    try {
-      cid = (
-        await docker([
-          "create",
-          "--interactive",
-          "--name",
-          name,
-          "--pull",
-          "never",
-          "--label",
-          `${label}=${owner}`,
-          "--network=none",
-          "--read-only",
-          "--cap-drop=ALL",
-          "--security-opt=no-new-privileges",
-          "--user",
-          "1000:1000",
-          "--pids-limit=64",
-          "--cpus=1",
-          "--memory=128m",
-          "--tmpfs",
-          "/tmp:rw,nosuid,nodev,exec,size=16m,uid=1000,gid=1000",
-          "--tmpfs",
-          "/var/lib/gitea:rw,nosuid,nodev,noexec,size=16m,uid=1000,gid=1000",
-          "--mount",
-          `type=bind,src=${sqliteFile},dst=/proof-sqlite,readonly`,
-          "--entrypoint",
-          "sh",
-          "codeberg.org/forgejo/forgejo:17.0.0-rootless@sha256:6554520f7574602100b7d6620c6ac5b18cec30325f823777497eac36234f5cf8",
-          "-ec",
-          `set -o pipefail
-writer=''
-stage=seed
-finish() {
- status=$?
- trap - EXIT
- if [ -n "$writer" ]; then kill "$writer" 2>/dev/null || true; wait "$writer" 2>/dev/null || true; fi
- if [ "$status" -ne 0 ]; then printf 'SQLite proof phase: %s\\n' "$stage" >&2; fi
- exit "$status"
-}
-trap finish EXIT
-test "$(/proof-sqlite --version | cut -d " " -f 1)" = ${upstream.sqlite.version}
-mkdir -p /var/lib/gitea/data
-db=/var/lib/gitea/data/forgejo.db
-/proof-sqlite "$db" "CREATE TABLE forgejo_version(id INTEGER PRIMARY KEY,version INTEGER); INSERT INTO forgejo_version VALUES(1,42);
-CREATE TABLE forgejo_migration(id TEXT PRIMARY KEY,created INTEGER); INSERT INTO forgejo_migration VALUES('original-migration',1700000000);
-CREATE TABLE wal_sentinel(id INTEGER PRIMARY KEY,value TEXT);"
-mkfifo /tmp/writer
-stage=writer
-exec 7<>/tmp/writer
-/proof-sqlite -batch -bail "$db" < /tmp/writer > /tmp/writer-output 2>&1 &
-writer=$!
-printf '%s\\n' 'PRAGMA journal_mode=WAL;' 'PRAGMA wal_autocheckpoint=0;' \
- "INSERT INTO wal_sentinel VALUES(1,'committed-only-in-WAL');" '.shell touch /tmp/writer-ready' >&7
-n=0
-while ! test -f /tmp/writer-ready; do n=$((n+1)); test "$n" -lt 100; sleep 0.02; done
-test -s "$db-wal"
-temporary="$(mktemp -d /tmp/kabiro-backup.native.XXXXXX)"
-stage=export
-${snapshot}
-stage=validate-sentinel
-test "$("$temporary/sqlite" -readonly "$temporary/forgejo.sqlite3" "SELECT value FROM wal_sentinel WHERE id=1;")" = committed-only-in-WAL
-stage=validate-migration
-test "$("$temporary/sqlite" -readonly "$temporary/forgejo.sqlite3" "SELECT id||':'||created FROM forgejo_migration;")" = original-migration:1700000000
-test "$("$temporary/sqlite" -readonly "$temporary/forgejo.sqlite3" "SELECT id||':'||version FROM forgejo_version;")" = 1:42
-stage=validate-source
-test "$(/proof-sqlite -readonly "$db" "PRAGMA journal_mode;")" = wal
-test -s "$db-wal"
-printf 'WAL snapshot and original migration records retained\\n'`,
-        ])
-      ).out.trim();
-      if (!/^[a-f0-9]{64}$/.test(cid)) throw new Error("Native SQLite create was not acknowledged");
-      const result = await docker(
-        ["start", "--attach", "--interactive", cid],
-        await Bun.file(sqliteFile).bytes(),
-      );
-      expect(result.out.trim()).toBe("WAL snapshot and original migration records retained");
-    } catch (error) {
-      errors.push(error);
-    } finally {
-      try {
-        if (cid) {
-          const [current] = JSON.parse((await docker(["inspect", cid])).out);
-          if (current.Id !== cid || current.Config.Labels[label] !== owner) {
-            errors.push(new Error("Native SQLite cleanup ownership changed"));
-          } else await docker(["rm", "--force", cid]);
-        }
-      } catch (error) {
-        errors.push(error);
-      }
-    }
-    if (errors.length) throw new AggregateError(errors, "Native SQLite snapshot proof failed");
-  },
-  45000,
-);
+test("Forgejo PostgreSQL backup dumps and restores forgejo.dump cleanly via pg_dump/pg_restore", async () => {
+  const script = await readFile("deploy/helm/kabiro/files/backup/forgejo.sh", "utf8");
+  expect(script).toContain(
+    "pg_dump --format=custom --no-password --username=kabiro --dbname=forgejo",
+  );
+  expect(script).toContain("pg_restore --list > /dev/null");
+  expect(script).not.toContain("forgejo.sqlite3");
+  expect(script).not.toContain("kabiro-sqlite");
+
+  const server = await ownedPostgresServer();
+  const container = `kabiro-test-postgres-${server.identity.owner}`;
+  const admin = postgres(server.identity.url, { max: 1 });
+  const forgejoUrl = new URL(server.identity.url);
+  forgejoUrl.pathname = "/forgejo";
+  const restoreUrl = new URL(server.identity.url);
+  restoreUrl.pathname = "/forgejo_restore";
+  const forgejoDb = postgres(forgejoUrl.toString(), { max: 1 });
+  const restoreDb = postgres(restoreUrl.toString(), { max: 1 });
+  try {
+    await admin.unsafe("CREATE DATABASE forgejo");
+    await admin.unsafe("CREATE DATABASE forgejo_restore");
+    await forgejoDb.unsafe(`
+      CREATE TABLE forgejo_version(id integer PRIMARY KEY, version integer NOT NULL);
+      INSERT INTO forgejo_version VALUES (1, 42);
+      CREATE TABLE forgejo_migration(id text PRIMARY KEY, created bigint NOT NULL);
+      INSERT INTO forgejo_migration VALUES ('original-migration', 1700000000);
+      CREATE TABLE repository_sentinel(id integer PRIMARY KEY, value text NOT NULL);
+      INSERT INTO repository_sentinel VALUES (1, 'preserved-across-pg-dump');
+    `);
+
+    const dumpProc = Bun.spawn(
+      [
+        "docker",
+        "exec",
+        container,
+        "sh",
+        "-c",
+        'export PGPASSWORD="$POSTGRES_PASSWORD"\nexec pg_dump --format=custom --no-password --username=kabiro --dbname=forgejo',
+      ],
+      { stdin: "ignore", stdout: "pipe", stderr: "pipe", timeout: 30_000 },
+    );
+    const [dumpCode, dumpBytes, dumpErr] = await Promise.all([
+      dumpProc.exited,
+      new Response(dumpProc.stdout).arrayBuffer(),
+      new Response(dumpProc.stderr).text(),
+    ]);
+    expect({ code: dumpCode, stderr: dumpErr }).toEqual({ code: 0, stderr: "" });
+    const dumpBuffer = new Uint8Array(dumpBytes);
+    expect(dumpBuffer.byteLength).toBeGreaterThan(0);
+
+    // Run the exact pg_restore --list stdin validation pipeline from forgejo.sh.
+    const listProc = Bun.spawn(
+      [
+        "docker",
+        "exec",
+        "-i",
+        container,
+        "sh",
+        "-c",
+        'pg_restore --list > /dev/null\nstatus=$?\ncat > /dev/null || exit 1\nexit "$status"',
+      ],
+      { stdin: new Blob([dumpBuffer]), stdout: "pipe", stderr: "pipe", timeout: 30_000 },
+    );
+    const [listCode, listErr] = await Promise.all([
+      listProc.exited,
+      new Response(listProc.stderr).text(),
+    ]);
+    expect({ code: listCode, stderr: listErr }).toEqual({ code: 0, stderr: "" });
+
+    // Restore into a fresh database and verify all tables and rows survive round-trip.
+    const restoreProc = Bun.spawn(
+      [
+        "docker",
+        "exec",
+        "-i",
+        container,
+        "sh",
+        "-c",
+        'export PGPASSWORD="$POSTGRES_PASSWORD"\nexec pg_restore --no-password --username=kabiro --dbname=forgejo_restore --no-owner --no-acl',
+      ],
+      { stdin: new Blob([dumpBuffer]), stdout: "pipe", stderr: "pipe", timeout: 30_000 },
+    );
+    const [restoreCode, restoreErr] = await Promise.all([
+      restoreProc.exited,
+      new Response(restoreProc.stderr).text(),
+    ]);
+    expect({ code: restoreCode, stderr: restoreErr }).toEqual({ code: 0, stderr: "" });
+
+    expect([...(await restoreDb`SELECT id, version FROM forgejo_version`)]).toEqual([
+      { id: 1, version: 42 },
+    ]);
+    expect([...(await restoreDb`SELECT id, created FROM forgejo_migration`)]).toEqual([
+      { id: "original-migration", created: "1700000000" },
+    ]);
+    expect([...(await restoreDb`SELECT id, value FROM repository_sentinel`)]).toEqual([
+      { id: 1, value: "preserved-across-pg-dump" },
+    ]);
+  } finally {
+    await Promise.all([
+      restoreDb.end({ timeout: 2 }).catch(() => {}),
+      forgejoDb.end({ timeout: 2 }).catch(() => {}),
+      admin.end({ timeout: 2 }).catch(() => {}),
+    ]);
+    await server.dispose();
+  }
+}, 60_000);

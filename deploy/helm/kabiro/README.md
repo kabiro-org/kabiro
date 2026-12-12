@@ -117,7 +117,7 @@ Each run holds a nonblocking lock at `/backup/.lock` and captures all five compo
 | Step | Artifact in `<timestamp>/` | Method |
 | --- | --- | --- |
 | PostgreSQL | `postgres.dump` | `pg_dump --format=custom` verified with `pg_restore --list` |
-| Forgejo | `forgejo.tar.gz` | Staged static SQLite Online Backup (`forgejo.sqlite3`, integrity + FK checked) + repos/config |
+| Forgejo | `forgejo.tar.gz`, `forgejo.dump` | `forgejo dump` of repos, data, and `app.ini` + PostgreSQL `forgejo` database `pg_dump --format=custom` verified with `pg_restore --list` |
 | Objects | `objects/` | `rclone sync` of Garage bucket (`objects-changed/<timestamp>/` for prior versions) |
 | OpenBao | `openbao.snap` | `bao operator raft snapshot save` via `kabiro-backup` AppRole |
 | State | `state.tar.gz` | Read-only tar of Kabiro state claim |

@@ -3,7 +3,6 @@ import type { StudioFocus } from "#domain/conversation";
 import {
   isAgentSyncedWithRepo,
   normalizeProjectAgentCapabilities,
-  type ProjectAgentMcpServer,
   type ProjectAgentsStudioSnapshot,
   type ProjectAgentView,
   type RepoAgentSummary,
@@ -16,7 +15,6 @@ import {
   createProjectAgent,
   getProjectAgentsStudio,
   importProjectRepoAgent,
-  updateProjectAgent,
 } from "../../platform/server-functions/project-agents";
 import { serverCall } from "../../platform/server-functions/result";
 import { errorText } from "./agent-detail-helpers";
@@ -525,37 +523,6 @@ export function AgentsWorkspace(props: AgentsWorkspaceProps) {
     );
   };
 
-  async function updateAgentMcpFromCatalog(input: {
-    agentSlug: string;
-    serverId: string;
-    next: ProjectAgentMcpServer | null;
-  }) {
-    const entry = unifiedAgents().find((item) => item.slug === input.agentSlug);
-    if (!entry) return;
-    const target = await ensureMaterialized(entry);
-    const curCaps = normalizeProjectAgentCapabilities(target.capabilities);
-    const updatedServer = input.next;
-    const nextServers =
-      updatedServer === null
-        ? curCaps.mcpServers.filter((s) => s.id !== input.serverId)
-        : curCaps.mcpServers.map((s) => (s.id === input.serverId ? updatedServer : s));
-    const updated = await serverCall(
-      updateProjectAgent({
-        data: [
-          props.projectID,
-          target.id,
-          {
-            capabilities: normalizeProjectAgentCapabilities({
-              ...curCaps,
-              mcpServers: nextServers,
-            }),
-          },
-        ],
-      }),
-    );
-    upsertAgentInSnapshot(updated);
-  }
-
   return (
     <section
       class="agents-workspace flex h-full min-h-0 flex-col overflow-hidden bg-transparent text-ink"
@@ -625,7 +592,6 @@ export function AgentsWorkspace(props: AgentsWorkspaceProps) {
                       onEnsureMaterialized={() => ensureMaterialized(entry())}
                       evals={snap().evals}
                       runs={snap().runs}
-                      mcps={snap().mcpConnections}
                       mastraRoots={snap().mastraRoots}
                       repoTargetFolders={snap().repoTargetFolders}
                       repoTools={snap().repoTools}
@@ -685,20 +651,6 @@ export function AgentsWorkspace(props: AgentsWorkspaceProps) {
                           { title: entry().name },
                         )
                       }
-                      onBuildCodeTool={() =>
-                        openOrchestrator(
-                          {
-                            studio: "agents",
-                            kind: "agent",
-                            id: entry().slug,
-                            label: entry().name,
-                          },
-                          {
-                            title: `${t("desktop.agentsBuildCodeTool")} (${entry().name})`,
-                            prompt: t("desktop.agentsBuildCodeToolPrompt"),
-                          },
-                        )
-                      }
                       onOpenSystem={props.onOpenSystem}
                       onOpenPreview={props.onOpenPreview}
                       onOpenSettings={props.onOpenSettings}
@@ -713,26 +665,24 @@ export function AgentsWorkspace(props: AgentsWorkspaceProps) {
                 <ToolsAndMcpsCatalogView
                   tools={snap().repoTools}
                   agentMcpServers={agentMcpServers()}
-                  installedMastraPackages={snap().installedMastraPackages}
-                  configuredEnvKeys={snap().configuredEnvKeys}
                   onSelectAgent={openAgentBySlugOrId}
-                  onUpdateAgentMcp={updateAgentMcpFromCatalog}
-                  onBuildTool={(toolInput) => {
-                    const toolName = toolInput?.name?.trim() || "new-tool";
-                    const desc = toolInput?.description?.trim();
+                  onBuildTool={() => {
                     const root = snap().mastraRoots[0] || "src/mastra";
                     openOrchestrator(
+                      { studio: "agents", kind: "tool", id: "new-tool", label: "New tool" },
                       {
-                        studio: "agents",
-                        kind: "tool",
-                        id: toolName,
-                        label: toolName,
+                        title: t("desktop.agentsBuildCodeTool"),
+                        prompt: `Create a new typed Mastra tool in \`${root}/tools/\`. Ask me what API or data source it should access, then implement it with Zod schemas, error handling, and unit tests.`,
                       },
+                    );
+                  }}
+                  onAddMcpWithOrchestrator={() => {
+                    const root = snap().mastraRoots[0] || "src/mastra";
+                    openOrchestrator(
+                      { studio: "agents", kind: "tool", id: "mcp", label: "MCP server" },
                       {
-                        title: `Add custom tool: ${toolName}`,
-                        prompt: `Create a new typed Mastra tool "${toolName}" in ${root}/tools/${slugifyAgentName(toolName)}.ts.${desc ? ` Purpose: ${desc}.` : ""} Export it cleanly with Zod input/output schemas, error handling, and unit tests, then run typecheck.`,
-                        autoSend: true,
-                        background: true,
+                        title: t("desktop.agentsShortcutAddToolMcp"),
+                        prompt: `Wire an \`@mastra/mcp\` \`MCPClient\` in \`${root}/mcp.ts\`. Ask me which MCP server URL and Project Environment auth variable to configure, attach its tools to the target agent, and verify tests pass.`,
                       },
                     );
                   }}

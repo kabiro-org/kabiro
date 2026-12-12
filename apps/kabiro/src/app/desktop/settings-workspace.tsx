@@ -12,7 +12,6 @@ type Category =
   | "environment"
   | "monitoring"
   | "releases"
-  | "deployTargets"
   | "people"
   | "setup"
   | "models"
@@ -39,9 +38,6 @@ const PANELS = {
   skills: definePanel(async () => (await import("../../agents/skills/library")).SkillLibrary),
   releases: definePanel(
     async () => (await import("../../coding/releases/settings")).ReleaseSettings,
-  ),
-  deployTargets: definePanel(
-    async () => (await import("../../coding/deploy-targets/settings")).DeployTargetSettings,
   ),
   mcp: definePanel(async () => (await import("../../integrations/mcp/library")).MCPLibrary),
   monitoring: definePanel(
@@ -85,7 +81,7 @@ export function SettingsWorkspace(props: {
   initialSelection?:
     | {
         scope: Scope;
-        category: "people" | "security" | "monitoring" | "deployTargets" | "environment";
+        category: "people" | "security" | "monitoring" | "environment";
       }
     | undefined;
 }) {
@@ -216,17 +212,6 @@ export function SettingsWorkspace(props: {
       available: () => Boolean(props.project),
       render: () => (
         <PANELS.releases.View projectID={props.project?.id ?? ""} active={tabActive("releases")} />
-      ),
-    },
-    {
-      id: "deployTargets",
-      label: () => t("settingsCore.navDeployTargets"),
-      available: () => Boolean((props.developer || canManage()) && props.project),
-      render: () => (
-        <PANELS.deployTargets.View
-          projectID={props.project?.id ?? ""}
-          active={tabActive("deployTargets")}
-        />
       ),
     },
     {

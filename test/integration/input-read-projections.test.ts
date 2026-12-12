@@ -92,23 +92,7 @@ test("SSE read invalidations cover agents, system, releases, inputs, sources and
     }
     clearAll();
 
-    // 2. Deploy targets, deploy promotions and project.otel_topology emit system; system_layout stays silent.
-    const targetId = crypto.randomUUID();
-    const promotionId = crypto.randomUUID();
-    await database.client`INSERT INTO kabiro.deploy_target(id,project_id,state,payload,created_by)
-      VALUES(${targetId},${projectId},'active',${JSON.stringify({ secretRevisionId: "openbao-secret-ref" })}::jsonb,${fixture.userId})`;
-    expect(await waitForScope(memberEvents, projectId, "system")).toBeDefined();
-    clearAll();
-
-    await database.client`INSERT INTO kabiro.deploy_promotion(id,project_id,target_id,active_key,state,payload,result,created_by)
-      VALUES(${promotionId},${projectId},${targetId},${`active:${targetId}`},'succeeded',${JSON.stringify({ secret: "hidden" })}::jsonb,${JSON.stringify({ logs: "hidden" })}::jsonb,${fixture.userId})`;
-    expect(await waitForScope(memberEvents, projectId, "system")).toBeDefined();
-    clearAll();
-
-    await database.client`UPDATE kabiro.project SET system_layout=${JSON.stringify({ nodes: [] })}::jsonb WHERE id=${projectId}`;
-    await Bun.sleep(100);
-    expect(memberEvents).toEqual([]);
-
+    // 2. project.otel_topology emits system.
     await database.client`UPDATE kabiro.project SET otel_topology=${JSON.stringify({ services: ["api"] })}::jsonb WHERE id=${projectId}`;
     expect(await waitForScope(memberEvents, projectId, "system")).toBeDefined();
     clearAll();

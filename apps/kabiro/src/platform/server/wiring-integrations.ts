@@ -8,7 +8,6 @@ import type { createChangeController } from "../../coding/change/controller";
 import type { createDeliveryController } from "../../coding/delivery/controller";
 import {
   createExternalKabiroMCP,
-  type ExternalMCPDeployTargetsPort,
   type ExternalMCPReleasesPort,
   type ExternalMCPSetupPort,
   type ExternalMCPStudioPort,
@@ -102,7 +101,6 @@ export function wireIntegrationSurfaces({
   projectService,
   studio,
   topology,
-  deployTargets,
   releases,
   tickets,
   setup,
@@ -114,7 +112,6 @@ export function wireIntegrationSurfaces({
   projectService: ReturnType<typeof createProjectService>;
   studio?: ExternalMCPStudioPort | undefined;
   topology?: ExternalMCPTopologyPort | undefined;
-  deployTargets?: ExternalMCPDeployTargetsPort | undefined;
   releases?: ExternalMCPReleasesPort | undefined;
   tickets?: ExternalMCPTicketsPort | undefined;
   setup?: ExternalMCPSetupPort | undefined;
@@ -154,7 +151,6 @@ export function wireIntegrationSurfaces({
     projects: projectService,
     ...(studio ? { studio } : {}),
     ...(topology ? { topology } : {}),
-    ...(deployTargets ? { deployTargets } : {}),
     ...(releases ? { releases } : {}),
     ...(tickets ? { tickets } : {}),
     ...(setupWithRepoScan ? { setup: setupWithRepoScan } : {}),

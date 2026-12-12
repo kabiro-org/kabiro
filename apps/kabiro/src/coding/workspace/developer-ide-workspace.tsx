@@ -1,15 +1,12 @@
 import { createEffect, createSignal, onCleanup, Show, untrack } from "solid-js";
-import type { DeveloperIDEState } from "#domain/workspace";
 import { t } from "../../app/i18n/client";
 import { createChangeEffect } from "../../app/realtime/reads";
 import { resolvedTheme } from "../../app/ui/theme";
 import { createWaitElapsed, waitLabel } from "../../app/ui/wait-elapsed";
 import { serverCall } from "../../platform/server-functions/result";
 import {
-  ensureDeveloperIDE,
   ensurePersonalSource,
   ensureWorkspaceSource,
-  getDeveloperIDE,
   getWorkspaceSource,
 } from "../../platform/server-functions/workspaces";
 import { plainErrorMessage } from "../../shared/command-error";
@@ -22,10 +19,9 @@ import {
 } from "./ide-handshake";
 import {
   type ActivityNavigationRequest,
-  applyEditorObservedReady,
-  applyEditorObservedState,
   applySourceChecked,
   applySourceObserved,
+  attachEditorFrame,
   beginSourceCheck,
   beginSourceObservation,
   beginStartingSelection,
@@ -35,9 +31,7 @@ import {
   type DevelopmentPreviewMessage,
   developmentPreviewMessage,
   type EditorPhase,
-  editorErrorMessage,
   editorFrameOverlayMessage,
-  editorPlaceholderMessage,
   editorSelectedWorkspace,
   finishSourceCheck,
   finishStartingSelection,
@@ -45,7 +39,6 @@ import {
   initialEditorPhase,
   initialSourcePhase,
   isEditorSelectionStalled,
-  markEditorFailed,
   markEditorReadyMessage,
   markEditorWorkspaceSelected,
   markSourceUnavailable,
@@ -53,15 +46,12 @@ import {
   postServiceLogsFocus,
   postThemePreference,
   postWorkspaceSelection,
-  resetEditorForScopeChange,
   resetSourceToIdle,
   restartEditorFrame,
-  resumeEditorFromFailure,
   type SourcePhase,
   scheduleFrameReload,
   selectedSourcePreparation,
   setEditorFrameReconnecting,
-  setEditorReconnectingPhase,
   setEditorSelectionStalled,
   setEditorSlowPhase,
   setSourceReconnectingPhase,
@@ -70,15 +60,8 @@ import {
   sourceErrorMessage,
   sourceObservedState,
   sourceWaitDetailMessage,
-  TERMINAL_STATES,
   tolerant,
 } from "./ide-messages";
-
-type DeveloperIDEObserved = {
-  epoch: number;
-  state: DeveloperIDEState;
-  failure?: string | null | undefined;
-};
 
 function createDeveloperIDEActions(options: {
   session: DeveloperIDESession;
@@ -168,68 +151,6 @@ function createDeveloperIDEActions(options: {
   return { retrySource, startSelection };
 }
 
-function syncEditorObservation(options: {
-  projectID: string | undefined;
-  allowed: boolean;
-  retry: number;
-  session: DeveloperIDESession;
-  timers: WaitTimers;
-  ensure: (signal: AbortSignal, projectID: string) => Promise<DeveloperIDEObserved>;
-  read: (signal: AbortSignal) => Promise<DeveloperIDEObserved>;
-  setEditorPhase: (updater: (prev: EditorPhase) => EditorPhase) => void;
-}) {
-  const { projectID, allowed, retry, session, timers, ensure, read, setEditorPhase } = options;
-  if (session.syncEditorScope(projectID, allowed)) {
-    session.abort("frameReload");
-    setEditorPhase(resetEditorForScopeChange);
-  }
-  if (!projectID || !allowed) return;
-  const cancel = new AbortController();
-  const signal = cancel.signal;
-  setEditorPhase(resumeEditorFromFailure);
-  const onReconnecting = (value: boolean) =>
-    setEditorPhase((prev) => setEditorReconnectingPhase(prev, value));
-  let pendingAdmit = session.consumeEditorAdmission(retry);
-  void (async () => {
-    let current = await tolerant(
-      signal,
-      () => {
-        if (!pendingAdmit) return read(signal);
-        pendingAdmit = false;
-        return ensure(signal, projectID);
-      },
-      onReconnecting,
-      timers.outagePause,
-    );
-    while (!signal.aborted) {
-      if (current.state === "ready") {
-        const { epoch, state } = current;
-        setEditorPhase((prev) => {
-          const result = applyEditorObservedReady(prev, epoch, state);
-          if (result.changedEpoch) session.abort("frameReload");
-          return result.phase;
-        });
-        return;
-      }
-      const observedState = current.state;
-      setEditorPhase((prev) => applyEditorObservedState(prev, observedState));
-      if (TERMINAL_STATES.has(observedState))
-        throw new Error(current.failure ?? "Editor stopped. Reconnecting automatically…");
-      await timers.pause(signal);
-      current = await tolerant(signal, () => read(signal), onReconnecting, timers.outagePause);
-    }
-  })().catch((cause: unknown) => {
-    if (!signal.aborted)
-      setEditorPhase((prev) =>
-        markEditorFailed(
-          prev,
-          cause instanceof Error ? plainErrorMessage(cause.message) : "Editor is unavailable.",
-        ),
-      );
-  });
-  return () => cancel.abort();
-}
-
 function syncSourceObservation(options: {
   workspaceID: string | undefined;
   allowed: boolean;
@@ -306,9 +227,8 @@ export function DeveloperIDEWorkspace(props: {
 }) {
   const [editorPhase, setEditorPhase] = createSignal<EditorPhase>(initialEditorPhase());
   const [sourcePhase, setSourcePhase] = createSignal<SourcePhase>(initialSourcePhase());
-  const [editorRetry, setEditorRetry] = createSignal(0);
+  const [frameReloadCount, setFrameReloadCount] = createSignal(0);
   const [sourceRetry, setSourceRetry] = createSignal(0);
-  const [editorAutoExhausted, setEditorAutoExhausted] = createSignal(false);
   const [sourceAutoExhausted, setSourceAutoExhausted] = createSignal(false);
   const [surfaceVersion, setSurfaceVersion] = createSignal(0);
   const session = createDeveloperIDESession();
@@ -316,7 +236,6 @@ export function DeveloperIDEWorkspace(props: {
     setTimeout: (callback: () => void, milliseconds: number) => setTimeout(callback, milliseconds),
     clearTimeout: (id: ReturnType<typeof setTimeout>) => clearTimeout(id),
   };
-  const editorTimers = createWaitTimers(browserTimers);
   const sourceTimers = createWaitTimers(browserTimers);
   let frame: HTMLIFrameElement | undefined;
   let container: HTMLDivElement | undefined;
@@ -362,8 +281,6 @@ export function DeveloperIDEWorkspace(props: {
 
   const attachment = () => editorPhase().attachment;
   const ready = () => editorPhase().kind === "ready";
-  const editorState = () => editorPhase().state;
-  const editorError = () => editorErrorMessage(editorPhase());
   const selected = () => editorSelectedWorkspace(editorPhase());
   const availableSource = () => sourceAvailableWorkspace(sourcePhase());
   const sourceState = () => sourceObservedState(sourcePhase());
@@ -390,10 +307,6 @@ export function DeveloperIDEWorkspace(props: {
       ensurePersonalSource({ ...{ signal: AbortSignal.timeout(15_000) }, data: [projectID] }),
     );
   });
-  const ensureEditor = (signal: AbortSignal, id: string) =>
-    serverCall(ensureDeveloperIDE({ ...{ signal }, data: [id] }));
-  const readEditor = (signal: AbortSignal) =>
-    serverCall(getDeveloperIDE({ ...{ signal }, data: [] }));
   const readSource = (signal: AbortSignal, id: string) =>
     serverCall(getWorkspaceSource({ ...{ signal }, data: [id] }));
 
@@ -417,7 +330,7 @@ export function DeveloperIDEWorkspace(props: {
     () => {
       const phase = editorPhase();
       return phase.kind === "loading-frame"
-        ? `${phase.attachment.epoch}:${editorRetry()}`
+        ? `${phase.attachment.epoch}:${frameReloadCount()}`
         : undefined;
     },
     (loadingKey) => {
@@ -431,26 +344,20 @@ export function DeveloperIDEWorkspace(props: {
     },
   );
 
-  createEffect(editorState, () => {
-    editorTimers.resetBackoff?.();
-  });
   createEffect(sourceState, () => {
     sourceTimers.resetBackoff?.();
   });
 
   createChangeEffect(
-    () => [props.projectID, props.allowed, editorRetry()] as const,
-    ([projectID, allowed, retry]) =>
-      syncEditorObservation({
-        projectID,
-        allowed,
-        retry,
-        session,
-        timers: editorTimers,
-        ensure: ensureEditor,
-        read: readEditor,
-        setEditorPhase,
-      }),
+    () => [props.projectID, props.allowed] as const,
+    ([projectID, allowed]) => {
+      if (!projectID || !allowed) {
+        session.abort("frameReload");
+        setEditorPhase(initialEditorPhase);
+        return;
+      }
+      setEditorPhase(attachEditorFrame);
+    },
   );
 
   createChangeEffect(
@@ -584,7 +491,9 @@ export function DeveloperIDEWorkspace(props: {
   const reloadFrame = () => {
     const currentAttachment = attachment();
     if (!ready() && frame && currentAttachment) {
-      frame.src = buildFrameURL(currentAttachment.url, ++frameReloadNonce);
+      const next = ++frameReloadNonce;
+      setFrameReloadCount(next);
+      frame.src = buildFrameURL(currentAttachment.url, next);
     }
   };
 
@@ -596,9 +505,7 @@ export function DeveloperIDEWorkspace(props: {
   // Keep the clean Kabiro overlay until both Theia is ready and the requested workspace root has
   // resolved so users never see Theia's blank .theia-preload spinner.
   const ideOverlayActive = () =>
-    !ready() ||
-    Boolean(editorError()) ||
-    (ready() && Boolean(props.workspaceID) && selected() !== props.workspaceID);
+    !ready() || (ready() && Boolean(props.workspaceID) && selected() !== props.workspaceID);
   const [ideOverlayMounted, setIdeOverlayMounted] = createSignal(untrack(ideOverlayActive));
   createEffect(ideOverlayActive, (active) => {
     if (active) {
@@ -613,12 +520,9 @@ export function DeveloperIDEWorkspace(props: {
   });
 
   const retryEditorManually = () => {
-    editorBackoffMS = 1_000;
-    editorAutoAttempts = 0;
-    setEditorAutoExhausted(false);
-    if (isSelectionStalled()) setEditorPhase(restartEditorFrame);
+    session.abort("frameReload");
+    setEditorPhase(restartEditorFrame);
     reloadFrame();
-    setEditorRetry((value) => value + 1);
   };
 
   const retrySourceManually = () => {
@@ -629,52 +533,6 @@ export function DeveloperIDEWorkspace(props: {
     else if (!props.workspaceID && props.onStartSelection) void startSelection();
     else void retrySource();
   };
-
-  // Automatically recover transient editor failures with bounded backoff while visible.
-  let editorBackoffMS = 1_000;
-  let editorAutoAttempts = 0;
-  createChangeEffect(
-    () => [props.projectID, props.allowed] as const,
-    () => {
-      editorBackoffMS = 1_000;
-      editorAutoAttempts = 0;
-      setEditorAutoExhausted(false);
-    },
-  );
-  createChangeEffect(
-    () =>
-      [
-        ready(),
-        editorError(),
-        editorState(),
-        props.projectID,
-        props.allowed,
-        props.active,
-      ] as const,
-    ([isReady, err, state, projectID, allowed, active]) => {
-      if (isReady) {
-        editorBackoffMS = 1_000;
-        editorAutoAttempts = 0;
-        setEditorAutoExhausted(false);
-        return;
-      }
-      if (!active || !allowed || !projectID) return;
-      const terminal = TERMINAL_STATES.has(state ?? "");
-      if (!err && !terminal) return;
-      if (editorAutoAttempts >= 4) {
-        setEditorAutoExhausted(true);
-        return;
-      }
-      const delay = editorBackoffMS;
-      editorBackoffMS = Math.min(editorBackoffMS * 2, 15_000);
-      editorAutoAttempts++;
-      const timer = setTimeout(() => {
-        reloadFrame();
-        setEditorRetry((value) => value + 1);
-      }, delay);
-      return () => clearTimeout(timer);
-    },
-  );
 
   // Automatically recover transient file access failures with bounded backoff while visible.
   let sourceBackoffMS = 1_000;
@@ -735,16 +593,7 @@ export function DeveloperIDEWorkspace(props: {
           when={attachment()}
           fallback={
             <div class="empty-workspace" role="status">
-              <p>
-                {editorAutoExhausted()
-                  ? editorPlaceholderMessage(editorPhase())
-                  : t("workspace.idePreparingEditor")}
-              </p>
-              <Show when={editorAutoExhausted()}>
-                <button type="button" class="quiet-button" onClick={retryEditorManually}>
-                  {t("common.retry")}
-                </button>
-              </Show>
+              <p>{t("workspace.idePreparingEditor")}</p>
             </div>
           }
         >
@@ -764,7 +613,7 @@ export function DeveloperIDEWorkspace(props: {
                 onError={() =>
                   scheduleFrameReload({
                     session,
-                    timers: editorTimers,
+                    timers: browserTimers,
                     onReconnecting: (value) =>
                       setEditorPhase((prev) => setEditorFrameReconnecting(prev, value)),
                     reloadFrame,
@@ -779,15 +628,13 @@ export function DeveloperIDEWorkspace(props: {
                   role="status"
                 >
                   <p>
-                    {!ready() || editorError()
-                      ? editorAutoExhausted() || !editorError()
-                        ? editorFrameOverlayMessage(editorPhase())
-                        : t("workspace.ideOpeningEditor")
+                    {!ready()
+                      ? editorFrameOverlayMessage(editorPhase())
                       : isSelectionStalled()
                         ? t("workspace.ideEditorStillOpening")
                         : t("workspace.ideOpeningYourWorkspace")}
                   </p>
-                  <Show when={editorAutoExhausted() || isEditorSlow() || isSelectionStalled()}>
+                  <Show when={isEditorSlow() || isSelectionStalled()}>
                     <button type="button" class="quiet-button" onClick={retryEditorManually}>
                       {t("common.retry")}
                     </button>

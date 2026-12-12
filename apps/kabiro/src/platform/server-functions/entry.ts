@@ -4,7 +4,6 @@ import * as attachments from "./attachments";
 import * as bootstrap from "./bootstrap";
 import * as conversations from "./conversations";
 import * as delivery from "./delivery";
-import * as deployTargets from "./deploy-targets";
 import * as desktop from "./desktop";
 import * as environments from "./environments";
 import * as inbox from "./inbox";
@@ -36,7 +35,6 @@ const authoredFunctions = {
   ...bootstrap,
   ...conversations,
   ...delivery,
-  ...deployTargets,
   ...desktop,
   ...environments,
   ...inbox,

@@ -1,17 +1,14 @@
 import {
-  buildMastraWiringPrompt,
   discoverRepoTargetFolders,
-  evaluateMastraIntegrationStatus,
   isAgentSyncedWithRepo,
   isMastraCandidatePath,
   isMastraPackageManifestPath,
   normalizeProjectAgentCapabilities,
   projectAgentPublishBranch,
-  requiredPackagesForVoice,
   slugifyAgentName,
 } from "./project-agents";
 import { generateMastraAgentFiles, validateMastraRoot } from "./project-agents-files";
-import { evaluateWorkflowBranchLabel, parseMastraRepoFiles } from "./project-agents-repo";
+import { parseMastraRepoFiles } from "./project-agents-repo";
 import { expect, test } from "bun:test";
 
 type AgentIn = Parameters<typeof generateMastraAgentFiles>[0];
@@ -186,38 +183,7 @@ test("agents generation, bootstrap, Mastra repo parsing, integration status, and
     isAgentSyncedWithRepo({ ...sb, instructions: "X" }, a0),
   ]).toEqual([true, false]);
 
-  const lbs: [string, Record<string, unknown>, boolean | null][] = [
-    ["> 500 EUR", { amountEur: 780 }, true],
-    ["> 500 EUR", { amountEur: 120 }, false],
-    ["amountEur <= 500", { amountEur: 500 }, true],
-    ["category === 'refund'", { category: "refund" }, true],
-    ["category === 'refund'", { category: "billing" }, false],
-    ["Auto-resolve", { amountEur: 100 }, null],
-    ["Default", {}, null],
-  ];
-  for (const [lb, pay, want] of lbs) expect(evaluateWorkflowBranchLabel(lb, pay)).toBe(want);
-
   const gPkg = "@mastra/voice-google-gemini-live";
-  const gKey = "GOOGLE_GENERATIVE_AI_API_KEY";
-  const sPkg = "@chat-adapter/slack";
-  const chkI = (inst: string[], env: string[], reqP: string[], reqE: string[], want: unknown) => {
-    const r = evaluateMastraIntegrationStatus({
-      installedPackages: inst,
-      configuredEnvKeys: env,
-      requiredPackages: reqP,
-      requiredEnvVars: reqE,
-    });
-    expect<unknown>([r.status, r.missingPackages, r.missingEnvVars]).toEqual(want);
-  };
-  chkI(["@mastra/core", gPkg], [gKey], [gPkg], [gKey], ["ready", [], []]);
-  chkI(["@mastra/core"], [gKey], [gPkg], [gKey], ["needs-package", [gPkg], []]);
-  chkI(
-    ["@mastra/core", sPkg],
-    ["SLACK_BOT_TOKEN"],
-    [sPkg],
-    ["SLACK_BOT_TOKEN", "SLACK_SIGNING_SECRET"],
-    ["needs-env", [], ["SLACK_SIGNING_SECRET"]],
-  );
   expect([
     isMastraPackageManifestPath("package.json"),
     isMastraPackageManifestPath("apps/a/package.json"),
@@ -246,23 +212,14 @@ test("agents generation, bootstrap, Mastra repo parsing, integration status, and
       `${root}/scorers/citation-grounding.ts`,
       'import { createScorer } from "@mastra/core/evals"; export const citationGroundingScorer = createScorer({ id: "citation-grounding", description: "G" });',
     ),
-    rf(
-      `${root}/index.ts`,
-      `import { GeminiLiveVoice } from "${gPkg}"; import { fuelPricesTool } from "./tools/fuel-prices"; import { piiGuardrailProcessor } from "./processors/pii-guardrail"; import { citationGroundingScorer } from "./scorers/citation-grounding"; export const agent = { tools: { fuelPricesTool }, inputProcessors: [piiGuardrailProcessor], scorers: { citationGroundingScorer }, voice: new GeminiLiveVoice() };`,
-    ),
   ]);
   expect([
     p2.installedMastraPackages,
+    p2.repoTools[0]?.id,
     p2.repoProcessors[0]?.id,
     p2.repoScorers[0]?.id,
     p2.repoAgents[0]?.reasoningEffort,
-  ]).toEqual([["@mastra/core", gPkg], "pii-guardrail", "citation-grounding", "low"]);
-  expect(p2.repoAgents[0]?.capabilities).toMatchObject({
-    tools: ["fuel-prices"],
-    voice: { mode: "realtime", provider: "google-gemini-live" },
-    guardrails: { customProcessors: ["pii-guardrail"] },
-    scorers: ["citation-grounding"],
-  });
+  ]).toEqual([["@mastra/core", gPkg], "fuel-prices", "pii-guardrail", "citation-grounding", "low"]);
 
   const caps = normalizeProjectAgentCapabilities({
     tools: ["fuel-prices", "traffic-news"],
@@ -286,16 +243,6 @@ test("agents generation, bootstrap, Mastra repo parsing, integration status, and
     schedules: [{ id: "s1", cron: "0 9 * * 1-5", prompt: "Daily", enabled: true }],
     a2a: { enabled: true },
   });
-  expect(requiredPackagesForVoice(caps.voice)).toEqual({ packages: [gPkg], envVars: [gKey] });
-  expect(
-    buildMastraWiringPrompt({
-      kind: "voice",
-      agentName: "Clara",
-      agentSlug: "clara",
-      mastraRoot: root,
-      capabilities: caps,
-    }),
-  ).toContain(gPkg);
   const f2 = generateMastraAgentFiles(
     mkAgent({
       mastraRoot: root,
@@ -318,15 +265,6 @@ test("agents generation, bootstrap, Mastra repo parsing, integration status, and
     "https://mcp.example.com/crm/sse",
     "CRM_MCP_TOKEN",
   );
-  expect(
-    buildMastraWiringPrompt({
-      kind: "mcp",
-      agentName: "Clara",
-      agentSlug: "clara",
-      mastraRoot: root,
-      capabilities: caps,
-    }),
-  ).toContain("@mastra/mcp");
   const repParsed = parseMastraRepoFiles(f2);
   expect(repParsed.repoAgents).toHaveLength(1);
   const rep = repParsed.repoAgents[0];

@@ -11,22 +11,20 @@ import {
   WORKSPACE_SELECTION_RETRY_DELAYS_MS,
 } from "./ide-handshake";
 import {
-  applyEditorObservedReady,
   applySourceChecked,
   applySourceObserved,
+  attachEditorFrame,
   beginSourceCheck,
   beginSourceObservation,
   createDeveloperIDESession,
   editorFrameOverlayMessage,
-  editorPlaceholderMessage,
   initialEditorPhase,
   initialSourcePhase,
-  markEditorFailed,
   markEditorReadyMessage,
   markEditorWorkspaceSelected,
   postWorkspaceSelection,
-  resetEditorForScopeChange,
-  resumeEditorFromFailure,
+  restartEditorFrame,
+  setEditorFrameReconnecting,
   setEditorSlowPhase,
   sourceWaitDetailMessage,
 } from "./ide-messages";
@@ -36,28 +34,20 @@ import { createWorkspaceSourceProtocol } from "./source-protocol";
 
 describe("developer IDE state, session, origin, and workspace ID derivation", () => {
   test("editor/source phase machines, session slots, wait timers, selection messages, origin, and workspace IDs", async () => {
-    const preparing = initialEditorPhase();
-    expect(editorPlaceholderMessage(preparing)).toBe("Preparing your editor…");
-    const loaded = applyEditorObservedReady(preparing, 7, "ready");
-    expect({ changedEpoch: loaded.changedEpoch, kind: loaded.phase.kind }).toEqual({
-      changedEpoch: true,
-      kind: "loading-frame",
-    });
-    expect(editorFrameOverlayMessage(loaded.phase)).toBe("Opening your editor…");
-    const slow = setEditorSlowPhase(loaded.phase, true);
+    const idle = initialEditorPhase();
+    expect(idle.kind).toBe("idle");
+    const loaded = attachEditorFrame(idle);
+    expect(loaded.kind).toBe("loading-frame");
+    expect(attachEditorFrame(loaded)).toBe(loaded);
+    expect(editorFrameOverlayMessage(loaded)).toBe("Opening your editor…");
+    expect(editorFrameOverlayMessage(setEditorFrameReconnecting(loaded, true))).toBe(
+      "Reconnecting…",
+    );
+    const slow = setEditorSlowPhase(loaded, true);
     expect(editorFrameOverlayMessage(slow)).toContain("still opening");
     const ready = markEditorWorkspaceSelected(markEditorReadyMessage(slow), "ws-1");
     expect(ready.kind === "ready" && ready.selectedWorkspaceID).toBe("ws-1");
-    const failed = markEditorFailed({ ...ready, state: "failed" }, "Connection dropped");
-    expect(failed.kind === "failed" && failed.wasReady).toBe(true);
-    const resumed = resumeEditorFromFailure(failed);
-    expect(resumed.kind === "ready" && resumed.selectedWorkspaceID).toBe("ws-1");
-    expect(resumed.state).toBeUndefined();
-    const preparingFailed = markEditorFailed({ ...preparing, state: "failed" }, "Pod failed");
-    const preparingResumed = resumeEditorFromFailure(preparingFailed);
-    expect(preparingResumed.kind).toBe("preparing");
-    expect(preparingResumed.state).toBeUndefined();
-    expect(resetEditorForScopeChange(resumed).kind).toBe("ready");
+    expect(restartEditorFrame(ready).kind).toBe("loading-frame");
 
     const obs = beginSourceObservation(initialSourcePhase(), "ws-1", true);
     expect(obs.kind).toBe("observing");
@@ -98,12 +88,9 @@ describe("developer IDE state, session, origin, and workspace ID derivation", ()
     });
 
     const session = createDeveloperIDESession();
-    expect(session.syncEditorScope("p1", true)).toBe(true);
-    expect(session.syncEditorScope("p1", true)).toBe(false);
-    expect(session.syncEditorScope("p2", true)).toBe(true);
-    expect(session.consumeEditorAdmission(0)).toBe(true);
-    expect(session.consumeEditorAdmission(0)).toBe(false);
-    expect(session.consumeEditorAdmission(1)).toBe(true);
+    expect(session.syncSourceScope("ws-1", true)).toBe(true);
+    expect(session.syncSourceScope("ws-1", true)).toBe(false);
+    expect(session.syncSourceScope("ws-2", true)).toBe(true);
     expect(session.markNavigationSent("nav-1")).toBe(true);
     expect(session.markNavigationSent("nav-1")).toBe(false);
     session.resetNavigation();
@@ -348,12 +335,12 @@ describe("workspace self-healing startup transitions", () => {
       });
 
       const ready = markEditorWorkspaceSelected(
-        markEditorReadyMessage(applyEditorObservedReady(initialEditorPhase(), 3, "ready").phase),
+        markEditorReadyMessage(attachEditorFrame(initialEditorPhase())),
         "ws-1",
       );
       expect(ready).toMatchObject({
         kind: "ready",
-        attachment: { epoch: 3 },
+        attachment: { epoch: 1 },
         selectedWorkspaceID: "ws-1",
       });
     },

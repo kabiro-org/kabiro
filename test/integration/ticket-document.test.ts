@@ -325,7 +325,7 @@ test.each([false, true])(
       const first = await documents.followUp(owned.ticketID, owned.userID, input);
       expect(await documents.followUp(owned.ticketID, owned.userID, input)).toEqual(first);
       const [result] = await db.client`
-        SELECT (follow.payload->>'sourceTicketId')::uuid AS "sourceID", ticket.project_id AS "projectID",
+        SELECT ticket.source_ticket_id AS "sourceID", ticket.project_id AS "projectID",
           (follow.payload->>'sourceDocumentId')::uuid AS "sourceDocumentID",
           (follow.payload->>'sourceRevisionId')::uuid AS "sourceRevisionID",
           ticket.title,ticket.description,revision.canonical_content AS canonical,revision.content_digest AS digest,

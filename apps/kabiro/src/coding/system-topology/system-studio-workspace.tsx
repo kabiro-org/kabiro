@@ -1,28 +1,14 @@
 import { createMemo, createSignal, For, onCleanup, Show, untrack } from "solid-js";
 import type { StudioFocus } from "#domain/conversation";
-import type { DeployPromotionView, DeployTargetView } from "#domain/deploy-targets";
 import type { SystemTopologySnapshot } from "#domain/system-topology-discovery";
 import { t } from "../../app/i18n/client";
 import { createChangeEffect, createLiveQuery, type LiveQuery } from "../../app/realtime/reads";
 import { Icon, type IconName } from "../../app/ui/icon";
 import { KeepMounted } from "../../app/ui/workspace-chrome";
-import { listProjectDeployTargets } from "../../platform/server-functions/deploy-targets";
 import { serverCall } from "../../platform/server-functions/result";
 import { getProjectSystemTopology } from "../../platform/server-functions/system-topology";
-import { DeployTargetSettings } from "../deploy-targets/settings";
 import { SystemCanvasWorkspace, type SystemStudioTab } from "./system-canvas-workspace";
 import { SystemReleasesPanel, SystemSignalsPanel } from "./system-panels";
-
-export type SystemDeployData = {
-  targets: DeployTargetView[];
-  promotions: DeployPromotionView[];
-  canManage: boolean;
-  secretStoreConfigured: boolean;
-  runnerConfigured: boolean;
-  runnerMode: "kubernetes-pod" | "local-pulumi" | "disabled";
-  oidcIssuerUrl: string | null;
-  oidcPublicHttpsReady: boolean;
-};
 
 export type StudioOrchestratorHandoff = {
   focus: StudioFocus;
@@ -42,9 +28,7 @@ export type SystemStudioWorkspaceProps = {
   personalWorkspaceID?: string | undefined;
   onFocusForOrchestrator?: ((focus: StudioFocus | undefined) => void) | undefined;
   onOpenStudioOrchestrator?: ((input: StudioOrchestratorHandoff) => void) | undefined;
-  onOpenSettings?:
-    | ((category?: "monitoring" | "releases" | "environment" | "deployTargets") => void)
-    | undefined;
+  onOpenSettings?: ((category?: "monitoring" | "releases" | "environment") => void) | undefined;
   onOpenAgents?: ((target?: { kind: "agent" | "workflow"; id: string }) => void) | undefined;
   onOpenTicket?: ((ticketID: string, projectID?: string) => void) | undefined;
   onBuildWithOrchestrator: (input: { title: string; prompt: string }) => void;
@@ -54,21 +38,16 @@ export type SystemStudioWorkspaceProps = {
 const TABS: ReadonlyArray<{
   id: SystemStudioTab;
   icon: IconName;
-  labelKey:
-    | "desktop.systemNavTopology"
-    | "desktop.systemNavReleases"
-    | "desktop.systemNavSignals"
-    | "desktop.systemNavTargets";
+  labelKey: "desktop.systemNavTopology" | "desktop.systemNavReleases" | "desktop.systemNavSignals";
 }> = [
   { id: "topology", icon: "system", labelKey: "desktop.systemNavTopology" },
   { id: "releases", icon: "release", labelKey: "desktop.systemNavReleases" },
   { id: "signals", icon: "signal", labelKey: "desktop.systemNavSignals" },
-  { id: "targets", icon: "cloud", labelKey: "desktop.systemNavTargets" },
 ];
 
 type EnrichedTopologySlice = Pick<
   SystemTopologySnapshot,
-  "workspaceOverlayPaths" | "nodes" | "edges"
+  "workspaceOverlayPaths" | "deliveryArtifacts" | "nodes" | "edges"
 >;
 
 const HYDRATED_TOPOLOGY_CACHE = new Map<string, EnrichedTopologySlice>();
@@ -79,6 +58,7 @@ const BACKGROUND_ENRICH_COOLDOWN_MS = 15_000;
 function extractEnrichedTopologySlice(snap: SystemTopologySnapshot): EnrichedTopologySlice {
   return {
     workspaceOverlayPaths: snap.workspaceOverlayPaths,
+    deliveryArtifacts: snap.deliveryArtifacts,
     nodes: snap.nodes,
     edges: snap.edges,
   };
@@ -128,6 +108,8 @@ function mergeEnrichedTopologySlice(
   return {
     ...base,
     workspaceOverlayPaths: enriched.workspaceOverlayPaths,
+    deliveryArtifacts:
+      base.deliveryArtifacts.length > 0 ? base.deliveryArtifacts : enriched.deliveryArtifacts,
     nodes: mergedNodes,
     edges: mergedEdges,
     summary: {
@@ -141,8 +123,6 @@ function mergeEnrichedTopologySlice(
 
 export function SystemStudioWorkspace(props: SystemStudioWorkspaceProps) {
   const [activeTab, setActiveTab] = createSignal<SystemStudioTab>(props.initialTab ?? "topology");
-  const [selectedTargetId, setSelectedTargetId] = createSignal<string | null>(null);
-  const [autoOpenNewTarget, setAutoOpenNewTarget] = createSignal(false);
 
   let forceFullNextFetch = false;
   let lastFetchWasFull = false;
@@ -169,11 +149,6 @@ export function SystemStudioWorkspace(props: SystemStudioWorkspaceProps) {
     },
     { defer: true },
   );
-
-  type SystemStudioData = {
-    topology: SystemTopologySnapshot | null;
-    deployData: SystemDeployData | null;
-  };
 
   function scheduleBackgroundEnrichment(projectID: string) {
     if (disposed || !projectID) return;
@@ -204,14 +179,11 @@ export function SystemStudioWorkspace(props: SystemStudioWorkspaceProps) {
         rememberEnrichedTopologySlice(projectID, full);
         const current = untrack(studioQuery.data);
         const mergedTopology =
-          current?.topology && current.topology.projectId === projectID
-            ? mergeEnrichedTopologySlice(current.topology, extractEnrichedTopologySlice(full))
+          current && current.projectId === projectID
+            ? mergeEnrichedTopologySlice(current, extractEnrichedTopologySlice(full))
             : full;
         if (studioFetchInFlight === 0 && untrack(() => props.active !== false)) {
-          studioQuery.mutate({
-            topology: mergedTopology,
-            deployData: current?.deployData ?? null,
-          });
+          studioQuery.mutate(mergedTopology);
         }
       })
       .catch(() => undefined)
@@ -223,58 +195,53 @@ export function SystemStudioWorkspace(props: SystemStudioWorkspaceProps) {
       });
   }
 
-  // SSE reactivity: instant updates whenever targets, promotions, OTLP topology, releases, incidents, or agents change.
-  const studioQuery: LiveQuery<SystemStudioData> = createLiveQuery<SystemStudioData>({
-    scope: () => (props.projectID && props.active !== false ? props.projectID : undefined),
-    readSource: (projectId) => ({ projectId, scope: "system", resourceId: projectId }),
-    staleCacheKey: (projectId) => `system-studio:${projectId}`,
-    fetch: async (projectID, signal): Promise<SystemStudioData> => {
-      const full = forceFullNextFetch;
-      forceFullNextFetch = false;
-      lastFetchWasFull = full;
-      if (full) abortEnrichment();
-      studioFetchInFlight += 1;
-      try {
-        const request = signal ? { signal } : {};
-        const [topo, deploy] = await Promise.all([
-          serverCall(
+  // SSE reactivity: instant updates whenever OTLP topology, releases, incidents, or agents change.
+  const studioQuery: LiveQuery<SystemTopologySnapshot | null> =
+    createLiveQuery<SystemTopologySnapshot | null>({
+      scope: () => (props.projectID && props.active !== false ? props.projectID : undefined),
+      readSource: (projectId) => ({ projectId, scope: "system", resourceId: projectId }),
+      staleCacheKey: (projectId) => `system-studio:${projectId}`,
+      fetch: async (projectID, signal): Promise<SystemTopologySnapshot | null> => {
+        const full = forceFullNextFetch;
+        forceFullNextFetch = false;
+        lastFetchWasFull = full;
+        if (full) abortEnrichment();
+        studioFetchInFlight += 1;
+        try {
+          const request = signal ? { signal } : {};
+          const topo = await serverCall(
             getProjectSystemTopology({
               data: [projectID, { includeRepo: full }],
               ...request,
             }),
-          ).catch(() => null),
-          serverCall(listProjectDeployTargets({ data: [projectID], ...request })).catch(() => null),
-        ]);
-        const previous = untrack(studioQuery.data);
-        let mergedTopology: SystemTopologySnapshot | null = topo;
-        if (topo) {
-          if (full) {
-            rememberEnrichedTopologySlice(projectID, topo);
-          } else {
-            const cached = HYDRATED_TOPOLOGY_CACHE.get(projectID);
-            if (cached) {
-              mergedTopology = mergeEnrichedTopologySlice(topo, cached);
-            } else if (previous?.topology && previous.topology.projectId === projectID) {
-              mergedTopology = mergeEnrichedTopologySlice(
-                topo,
-                extractEnrichedTopologySlice(previous.topology),
-              );
+          ).catch(() => null);
+          const previous = untrack(studioQuery.data);
+          let mergedTopology: SystemTopologySnapshot | null = topo;
+          if (topo) {
+            if (full) {
+              rememberEnrichedTopologySlice(projectID, topo);
+            } else {
+              const cached = HYDRATED_TOPOLOGY_CACHE.get(projectID);
+              if (cached) {
+                mergedTopology = mergeEnrichedTopologySlice(topo, cached);
+              } else if (previous && previous.projectId === projectID) {
+                mergedTopology = mergeEnrichedTopologySlice(
+                  topo,
+                  extractEnrichedTopologySlice(previous),
+                );
+              }
             }
           }
+          return mergedTopology ?? previous ?? null;
+        } finally {
+          studioFetchInFlight = Math.max(0, studioFetchInFlight - 1);
         }
-        return {
-          topology: mergedTopology ?? previous?.topology ?? null,
-          deployData: deploy ?? previous?.deployData ?? null,
-        };
-      } finally {
-        studioFetchInFlight = Math.max(0, studioFetchInFlight - 1);
-      }
-    },
-    fallbackError: "",
-    onSuccess: (_value, projectID) => {
-      if (!lastFetchWasFull) scheduleBackgroundEnrichment(projectID);
-    },
-  });
+      },
+      fallbackError: "",
+      onSuccess: (_value, projectID) => {
+        if (!lastFetchWasFull) scheduleBackgroundEnrichment(projectID);
+      },
+    });
 
   const refresh = () => {
     abortEnrichment();
@@ -282,8 +249,7 @@ export function SystemStudioWorkspace(props: SystemStudioWorkspaceProps) {
     return studioQuery.reload();
   };
 
-  const topology = () => studioQuery.data()?.topology ?? null;
-  const deployData = () => studioQuery.data()?.deployData ?? null;
+  const topology = () => studioQuery.data() ?? null;
   const loading = () =>
     studioQuery.loading() ||
     (Boolean(props.projectID && props.active !== false) && studioQuery.data() === undefined);
@@ -292,21 +258,18 @@ export function SystemStudioWorkspace(props: SystemStudioWorkspaceProps) {
     () => props.projectID,
     () => {
       abortEnrichment();
-      setSelectedTargetId(null);
     },
     { defer: true },
   );
 
   const counts = createMemo(() => ({
     openIncidents: topology()?.summary.openIncidents ?? 0,
-    targets: deployData()?.targets.length ?? 0,
     releases: topology()?.releases.length ?? 0,
   }));
 
   function tabBadge(id: SystemStudioTab): { count: number; danger: boolean } | null {
     const c = counts();
     if (id === "signals" && c.openIncidents > 0) return { count: c.openIncidents, danger: true };
-    if (id === "targets" && c.targets > 0) return { count: c.targets, danger: false };
     if (id === "releases" && c.releases > 0) return { count: c.releases, danger: false };
     return null;
   }
@@ -366,21 +329,15 @@ export function SystemStudioWorkspace(props: SystemStudioWorkspaceProps) {
           projectSlug={props.projectSlug}
           headerNav={renderTabBar()}
           active={props.active !== false && activeTab() === "topology"}
-          selectedTargetId={selectedTargetId()}
           sharedTopology={topology()}
-          sharedDeployData={deployData()}
           sharedLoading={loading()}
           orchestratorOpen={props.orchestratorOpen}
           personalWorkspaceID={props.personalWorkspaceID}
           onFocusForOrchestrator={props.onFocusForOrchestrator}
           onOpenStudioOrchestrator={props.onOpenStudioOrchestrator}
           onRefresh={() => refresh()}
-          onNavigateTab={(tab) => {
-            if (tab === "targets" && counts().targets === 0) {
-              setAutoOpenNewTarget(true);
-            }
-            setActiveTab(tab);
-          }}
+          onNavigateTab={setActiveTab}
+          onOpenSettings={props.onOpenSettings}
           onOpenAgents={props.onOpenAgents}
           onOpenTicket={(ticketID) => props.onOpenTicket?.(ticketID, props.projectID)}
           onBuildWithOrchestrator={props.onBuildWithOrchestrator}
@@ -398,13 +355,8 @@ export function SystemStudioWorkspace(props: SystemStudioWorkspaceProps) {
           headerNav={renderTabBar()}
           active={props.active !== false && activeTab() === "releases"}
           sharedTopology={topology()}
-          sharedDeployData={deployData()}
           onRefresh={() => refresh()}
-          onPlanReady={(targetID) => {
-            setSelectedTargetId(targetID);
-            void studioQuery.reload();
-            setActiveTab("topology");
-          }}
+          onOpenSignals={() => setActiveTab("signals")}
           onCloseWindow={props.onCloseWindow}
         />
       </KeepMounted>
@@ -424,25 +376,6 @@ export function SystemStudioWorkspace(props: SystemStudioWorkspaceProps) {
           onOpenMCP={() => props.onOpenSettings?.()}
           onOpenTicket={(ticketID, projectID) => props.onOpenTicket?.(ticketID, projectID)}
           onBuildWithOrchestrator={props.onBuildWithOrchestrator}
-          onCloseWindow={props.onCloseWindow}
-        />
-      </KeepMounted>
-
-      <KeepMounted
-        active={activeTab() === "targets"}
-        resetKey={props.projectID}
-        class="flex h-full min-h-0 flex-1 flex-col"
-      >
-        <DeployTargetSettings
-          projectID={props.projectID}
-          projectSlug={props.projectSlug}
-          headerNav={renderTabBar()}
-          active={props.active !== false && activeTab() === "targets"}
-          autoOpenNew={autoOpenNewTarget()}
-          sharedDeployData={deployData()}
-          sharedLoading={loading()}
-          onAutoOpenConsumed={() => setAutoOpenNewTarget(false)}
-          onTargetsChanged={() => void studioQuery.reload()}
           onCloseWindow={props.onCloseWindow}
         />
       </KeepMounted>

@@ -1,12 +1,9 @@
 {{- /*
-Least-privilege RBAC derived from scripts/kubernetes/start.ts, scripts/kubernetes/ingress-tls.ts,
-and apps/kabiro/src/coding/deploy-targets/pulumi-runner.ts.
-By default (deployRunner.enabled=false), Kabiro requires ZERO cluster-wide RBAC: only a
-namespace-scoped Role inside the release Namespace for Forgejo bootstrap, installation Secret
-projections, and ServiceAccount identity lookup. Native execution uses the Substrate API, and
-the shared stateless developer-ide Deployment is served over cluster-local HTTP.
-When deployRunner.enabled=true, an opt-in ClusterRole grants ephemeral deploy-runner Namespace
-creation and cleanup. No watch, update, list, wildcard, escalate, bind or impersonate verbs.
+Least-privilege RBAC derived from scripts/kubernetes/start.ts and scripts/kubernetes/ingress-tls.ts.
+Kabiro requires ZERO cluster-wide RBAC: only a namespace-scoped Role inside the release Namespace
+for Forgejo bootstrap, installation Secret projections, and ServiceAccount identity lookup. Native
+execution uses the Substrate API, and the shared stateless developer-ide Deployment is served over
+cluster-local HTTP. No watch, update, list, wildcard, escalate, bind or impersonate verbs.
 */ -}}
 {{- $name := include "kabiro.name" . }}
 apiVersion: v1
@@ -57,44 +54,3 @@ roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role
   name: {{ $name }}
-{{- if (default (dict) .Values.deployRunner).enabled }}
----
-apiVersion: rbac.authorization.k8s.io/v1
-kind: ClusterRole
-metadata:
-  name: {{ .Release.Namespace }}-{{ $name }}
-  labels:
-    {{- include "kabiro.labels" . | nindent 4 }}
-rules:
-  # Isolated ephemeral Pulumi deploy-runner Namespaces.
-  - apiGroups: [""]
-    resources: [namespaces]
-    verbs: [get, create, delete]
-  - apiGroups: [""]
-    resources: [pods]
-    verbs: [get, create, delete]
-  - apiGroups: [""]
-    resources: [pods/log]
-    verbs: [get]
-  - apiGroups: [""]
-    resources: [secrets]
-    verbs: [get, create, patch]
-  - apiGroups: ["networking.k8s.io"]
-    resources: [networkpolicies]
-    verbs: [get, create, delete]
----
-apiVersion: rbac.authorization.k8s.io/v1
-kind: ClusterRoleBinding
-metadata:
-  name: {{ .Release.Namespace }}-{{ $name }}
-  labels:
-    {{- include "kabiro.labels" . | nindent 4 }}
-subjects:
-  - kind: ServiceAccount
-    name: {{ $name }}
-    namespace: {{ .Release.Namespace }}
-roleRef:
-  apiGroup: rbac.authorization.k8s.io
-  kind: ClusterRole
-  name: {{ .Release.Namespace }}-{{ $name }}
-{{- end }}

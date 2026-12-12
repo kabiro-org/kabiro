@@ -112,6 +112,13 @@ test("pg_dump archive, full backup set completeness, and raft snapshot validatio
       ok: true,
       detail: expect.stringContaining("full restore rehearsal still required"),
     });
+    // forgejo.dump is required whenever postgres.dump is present
+    await rm(join(set, "forgejo.dump"));
+    expect(await failed()).toEqual(["forgejo.dump"]);
+    await writeFile(join(set, "forgejo.dump"), "garbage");
+    expect(await failed()).toEqual(["forgejo.dump"]);
+    await writeFile(join(set, "forgejo.dump"), "PGDMP-archive");
+    expect(await failed()).toEqual([]);
     await tar(set, "forgejo.tar.gz", { "forgejo-db.sql": "select 1;", "data/git": "" });
     expect((await checkSet(set, pgRestore)).find((r) => r.name === "forgejo.tar.gz")).toMatchObject(
       { ok: false, detail: expect.stringContaining("app.ini") },
@@ -126,6 +133,9 @@ test("pg_dump archive, full backup set completeness, and raft snapshot validatio
       await writeFile(join(set, skipped), "");
       expect(await failed()).toEqual([]);
     }
+    // External PostgreSQL (postgres.skipped) also permits absent forgejo.dump
+    await rm(join(set, "forgejo.dump"));
+    expect(await failed()).toEqual([]);
     await tar(set, "forgejo.tar.gz", { "other.txt": "x" });
     expect(await failed()).toEqual(["forgejo.tar.gz"]);
 

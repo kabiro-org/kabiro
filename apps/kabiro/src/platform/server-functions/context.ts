@@ -10,7 +10,6 @@ import type { createBootstrapService } from "../../app/bootstrap/service";
 import type { createDesktopStateController } from "../../app/preferences/desktop-state";
 import type { createTicketService } from "../../coding/change/service";
 import type { createDeliveryService } from "../../coding/delivery/controller";
-import type { createDeployTargetsController } from "../../coding/deploy-targets/controller";
 import type { createEnvironmentController } from "../../coding/environments/controller";
 import type { createReleaseController } from "../../coding/releases/controller";
 import type { createReviewService } from "../../coding/review/controller";
@@ -60,7 +59,6 @@ export type KabiroServices = {
   conversations: ReturnType<typeof createConversationService>;
   projectAgents: ReturnType<typeof createProjectAgentsController>;
   systemTopology: ReturnType<typeof createSystemTopologyController>;
-  deployTargets: ReturnType<typeof createDeployTargetsController>;
   sshKeys?: ReturnType<typeof createUserSSHKeys>;
   sshGateway?: ReturnType<typeof createWorkspaceSSHGateway>;
 };

@@ -3,7 +3,6 @@ import { resolve } from "node:path";
 import { z } from "zod";
 import { createDatabase } from "#db/client";
 import { runtimeIdentity } from "#domain/runtime";
-import { developerIDEIdentity } from "#domain/workspace";
 import { runEnvironmentCommand } from "#runtime-kubernetes/command";
 import { kubernetesCommand, kubernetesConnectionEnvironment } from "#runtime-kubernetes/config";
 import {
@@ -72,7 +71,6 @@ export async function kabiroProcess(
     KABIRO_PLANNING_MODEL_BASE_URL?: string;
     KABIRO_PLANNING_MODEL_API_KEY?: string;
     KABIRO_BROWSER_TOOLS_IMAGE?: string;
-    KABIRO_DEVELOPER_IDE_IMAGE?: string;
     KABIRO_EXECUTION_IDLE_MINUTES?: string;
     KABIRO_OPENBAO_URL?: string;
     KABIRO_OPENBAO_TOKEN_FILE?: string;
@@ -82,7 +80,6 @@ export async function kabiroProcess(
     KABIRO_FORGEJO_OWNER?: string;
     KABIRO_FORGEJO_ADMIN_TOKEN?: string;
     KABIRO_FORGE_ISSUER_URL?: string;
-    KABIRO_FORGE_ISSUER_HOST?: string;
     KABIRO_FORGE_DISCOVERY_URL?: string;
     KABIRO_HOST?: string;
     KABIRO_GIT_IMPORT_ORIGINS?: string;
@@ -121,7 +118,6 @@ export async function kabiroProcess(
   const publishedRuntimeImages = publishedArtifacts
     ? {
         KABIRO_BROWSER_TOOLS_IMAGE: publishedArtifacts["browser-tools"],
-        KABIRO_DEVELOPER_IDE_IMAGE: publishedArtifacts["developer-ide"],
         ...(commissionedNative
           ? {
               KABIRO_STARTER_IMAGES: runtimeArtifactEnvironment(
@@ -326,9 +322,6 @@ export async function kabiroProcess(
         : "http://127.0.0.1:9/api/v1/",
       KABIRO_FORGEJO_TOKEN: liveRuntime?.forgejoToken ?? "owned-unused-forge-token",
       KABIRO_FORGEJO_OWNER: liveRuntime ? "kabiro-mutation" : "owned-process-fixture",
-      KABIRO_RUNTIME_HOST_IMAGE:
-        liveRuntime?.runtimeHostImage ??
-        `registry.example.invalid/owned-runtime@sha256:${"a".repeat(64)}`,
       KABIRO_MODEL_BASE_URL: liveRuntime
         ? process.env["KABIRO_MODEL_BASE_URL"]
         : "http://127.0.0.1:9/v1",
@@ -348,7 +341,6 @@ export async function kabiroProcess(
     };
     if (modelOverrides?.KABIRO_FORGEJO_ADMIN_TOKEN) {
       environment.KABIRO_HOST = "0.0.0.0";
-      environment.KABIRO_FORGE_ISSUER_HOST = "host.docker.internal";
       environment.KABIRO_FORGE_ISSUER_URL = `http://host.docker.internal:${port}/api/auth`;
       environment.KABIRO_FORGE_DISCOVERY_URL = `${environment.KABIRO_FORGE_ISSUER_URL}/.well-known/openid-configuration`;
     }
@@ -435,7 +427,6 @@ const resetResources = z.strictObject({
       connection: substrateConnection,
     }),
   ),
-  editorNamespaces: z.array(z.string().regex(/^kabiro-editor-[a-f0-9]{32}$/)),
   capacityPools: z.array(z.strictObject({ namespace: kubernetesName, name: kubernetesName })),
 });
 export type ResetResources = z.infer<typeof resetResources>;
@@ -481,11 +472,6 @@ async function readResetResources(database: ReturnType<typeof createDatabase>) {
     >`SELECT owner_id::text AS "workspaceID",generation::float8 AS generation,
       intent#>'{configuration,connection}' AS connection FROM kabiro.substrate_provision
       WHERE kind='workspace'`;
-    const editors = await sql<{ userID: string; resourceID: string; epoch: number }[]>`
-      SELECT user_id AS "userID",developer_ide->>'resourceId' AS "resourceID",
-        (developer_ide->>'serviceEpoch')::float8 AS epoch
-      FROM kabiro.account_access
-      WHERE developer_ide IS NOT NULL`;
     const pools = await sql<{ namespace: string; name: string }[]>`
       SELECT payload#>>'{payload,intent,pool,metadata,namespace}' AS namespace,
         payload#>>'{payload,intent,pool,metadata,name}' AS name FROM kabiro.installation_setting
@@ -498,9 +484,6 @@ async function readResetResources(database: ReturnType<typeof createDatabase>) {
           connection: workspace.connection,
         })),
       ],
-      editorNamespaces: editors.map(
-        (editor) => developerIDEIdentity(editor.userID, editor.epoch, editor.resourceID).namespace,
-      ),
       capacityPools: pools,
     });
   });
@@ -509,11 +492,7 @@ async function readResetResources(database: ReturnType<typeof createDatabase>) {
 /** Read-only. Reset never deletes native resources on the operator's behalf. */
 export async function requireResetResourcesAbsent(
   input: ResetResources,
-  observeKubernetes: (
-    kind: "namespace" | "workerpool",
-    name: string,
-    namespace?: string,
-  ) => Promise<boolean>,
+  observeKubernetes: (kind: "workerpool", name: string, namespace?: string) => Promise<boolean>,
   native: (
     connection: ResetResources["nativeScopes"][number]["connection"],
   ) => SubstrateCall = createSubstrateControl,
@@ -532,9 +511,6 @@ export async function requireResetResourcesAbsent(
         `Reset refused: native scope ${scope.name} still exists. Finish its exactly owned Substrate cleanup first`,
       );
   }
-  for (const namespace of resources.editorNamespaces)
-    if (await observeKubernetes("namespace", namespace))
-      throw new Error(`Reset refused: Developer IDE Namespace ${namespace} still exists`);
   for (const pool of resources.capacityPools)
     if (await observeKubernetes("workerpool", pool.name, pool.namespace))
       throw new Error(

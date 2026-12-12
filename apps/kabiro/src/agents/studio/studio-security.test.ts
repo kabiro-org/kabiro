@@ -5,13 +5,20 @@ import { CommandError } from "../../shared/command-error";
 import {
   type AgentVoiceLiveSocketData,
   createAgentVoiceLiveHandler,
+  DEFAULT_GEMINI_LIVE_MODEL,
+  DEFAULT_OPENAI_REALTIME_MODEL,
+  DEFAULT_VERTEX_VOICE_MODEL,
   exchangeGoogleServiceAccountToken,
   MAX_AGENT_VOICE_GLOBAL_SESSIONS,
   MAX_AGENT_VOICE_SESSIONS_PER_USER,
   resolveVertexVoiceRegion,
+  resolveVoiceModelId,
 } from "./agent-voice-live";
-import { findAwakeWorkspaceID } from "./agent-workspace-exec";
+import { findAwakeWorkspaceID, parseWorkspaceVoiceStdout } from "./agent-workspace-exec";
+import { type EvalImportParseResult, parseEvalImportText } from "./agent-detail-helpers";
+import type { createProjectAgentsController } from "./controller";
 import { requireDeveloperOrManagerAuthority } from "./controller-runs";
+import { createProjectAgentRoutes } from "./routes";
 
 mock.module("@solidjs/web/jsx-dev-runtime", () => ({
   jsxDEV: () => null,
@@ -115,6 +122,113 @@ describe("Agents Studio security hardening", () => {
     ])("resolveVertexVoiceRegion rejects injected region (%s)", (_label, raw) => {
       expect(() => resolveVertexVoiceRegion(raw)).toThrow(/Invalid VERTEX_VOICE_REGION/i);
     });
+
+    test.each([
+      [
+        undefined,
+        DEFAULT_OPENAI_REALTIME_MODEL,
+        "OPENAI_REALTIME_MODEL",
+        DEFAULT_OPENAI_REALTIME_MODEL,
+      ],
+      ["  ", DEFAULT_VERTEX_VOICE_MODEL, "VERTEX_VOICE_MODEL", DEFAULT_VERTEX_VOICE_MODEL],
+      [
+        "gpt-realtime-2026",
+        DEFAULT_OPENAI_REALTIME_MODEL,
+        "OPENAI_REALTIME_MODEL",
+        "gpt-realtime-2026",
+      ],
+      [
+        "gemini-2.5-flash-live",
+        DEFAULT_GEMINI_LIVE_MODEL,
+        "GEMINI_LIVE_MODEL",
+        "gemini-2.5-flash-live",
+      ],
+    ])("resolveVoiceModelId accepts valid/default model %p", (raw, fallback, envKey, expected) => {
+      expect(resolveVoiceModelId(raw, fallback, envKey)).toBe(expected);
+    });
+
+    test.each([
+      ["query smuggling", "gpt-4o&evil=1"],
+      ["path traversal", "../secret-model"],
+      ["whitespace", "gpt 4o"],
+      ["fragment injection", "gemini#evil"],
+    ])("resolveVoiceModelId rejects unsafe model id (%s)", (_label, raw) => {
+      expect(() =>
+        resolveVoiceModelId(raw, DEFAULT_OPENAI_REALTIME_MODEL, "OPENAI_REALTIME_MODEL"),
+      ).toThrow(/Invalid OPENAI_REALTIME_MODEL/i);
+    });
+
+    test.each([
+      {
+        label: "OpenAI Realtime ignores process.env.OPENAI_API_KEY when missing from OpenBao env",
+        provider: "openai-realtime" as const,
+        envKey: "OPENAI_API_KEY",
+        envVal: "sk-leaked-process-env-key",
+        expectedSnippet: "Missing OPENAI_API_KEY in Project Environment",
+      },
+      {
+        label:
+          "Gemini Live ignores process.env.GOOGLE_GENERATIVE_AI_API_KEY when missing from OpenBao env",
+        provider: "google-gemini-live" as const,
+        envKey: "GOOGLE_GENERATIVE_AI_API_KEY",
+        envVal: "AIza-leaked-process-env-key",
+        expectedSnippet: "Missing Google Gemini Live credentials in Project Environment",
+      },
+      {
+        label:
+          "Gemini Live ignores process.env.GOOGLE_SERVICE_ACCOUNT_JSON when missing from OpenBao env",
+        provider: "google-gemini-live" as const,
+        envKey: "GOOGLE_SERVICE_ACCOUNT_JSON",
+        envVal: '{"client_email":"svc@test","private_key":"key"}',
+        expectedSnippet: "Missing Google Gemini Live credentials in Project Environment",
+      },
+    ])(
+      "strict Project Environment credential isolation: $label",
+      async ({ provider, envKey, envVal, expectedSnippet }) => {
+        const previous = process.env[envKey];
+        process.env[envKey] = envVal;
+        try {
+          let selectCall = 0;
+          const db = {
+            select: () => ({
+              from: () => ({
+                where: () => {
+                  selectCall += 1;
+                  if (selectCall === 1) {
+                    return {
+                      limit: async () => [
+                        {
+                          name: "Voice Agent",
+                          instructions: "Be concise.",
+                          capabilities: { voice: { mode: "realtime", provider } },
+                        },
+                      ],
+                    };
+                  }
+                  return {
+                    orderBy: () => ({
+                      limit: async () => [],
+                    }),
+                  };
+                },
+              }),
+            }),
+          };
+          const handler = createAgentVoiceLiveHandler({
+            database: { db, client: {} } as unknown as ReturnType<typeof createDatabase>,
+            environmentSecrets: { configured: true, read: async () => undefined },
+          });
+          const fake = createFakeVoiceSocket("user-strict-env");
+          handler.open(fake.socket);
+          await Bun.sleep(25);
+          expect(fake.sent.some((msg) => msg.includes(expectedSnippet))).toBe(true);
+          expect(fake.closedCalls.length).toBeGreaterThan(0);
+        } finally {
+          if (previous === undefined) delete process.env[envKey];
+          else process.env[envKey] = previous;
+        }
+      },
+    );
   });
 
   describe("agent-voice-live authorization, concurrency caps, and revocation", () => {
@@ -394,5 +508,100 @@ describe("Agents Studio security hardening", () => {
         ).rejects.toMatchObject({ code: "forbidden", status: 403 });
       }
     });
+  });
+
+  describe("Voice speak route, voice stdout bounds, and eval import parsing", () => {
+    test.each<[string, string, EvalImportParseResult]>([
+      [
+        "JSON array",
+        JSON.stringify([
+          { name: "Refund policy", prompt: "Return after 20 days?", expected: "30-day window" },
+        ]),
+        {
+          ok: true,
+          cases: [
+            { name: "Refund policy", prompt: "Return after 20 days?", expected: "30-day window" },
+          ],
+        },
+      ],
+      [
+        "CSV with quoted commas and escaped quotes",
+        'name,prompt,expected\nRefund,"Hello, ""damaged"" goods?","30-day window, order ID"\r\n',
+        {
+          ok: true,
+          cases: [
+            {
+              name: "Refund",
+              prompt: 'Hello, "damaged" goods?',
+              expected: "30-day window, order ID",
+            },
+          ],
+        },
+      ],
+      ["blank input", "   \n  ", { ok: false, error: "Paste JSON or CSV rows to import." }],
+      [
+        "malformed JSON",
+        '[{"name":"Broken"',
+        { ok: false, error: "Invalid JSON: check brackets and quotes." },
+      ],
+    ])("parseEvalImportText handles %s", (_label, raw, expected) => {
+      expect(parseEvalImportText(raw)).toEqual(expected);
+    });
+
+    test.each([
+      [
+        "valid audio/mpeg payload",
+        `__KABIRO_AGENT_VOICE_RESULT__:${JSON.stringify({ ok: true, mediaType: "audio/mpeg", audioBase64: "SUQzBAAAAAAAI1RTU0UAAAAP" })}`,
+        { executed: true, mediaType: "audio/mpeg", audioBase64: "SUQzBAAAAAAAI1RTU0UAAAAP" },
+      ],
+      [
+        "disallowed mediaType rejected",
+        `__KABIRO_AGENT_VOICE_RESULT__:${JSON.stringify({ ok: true, mediaType: "text/html", audioBase64: "SUQzBAAAAAAAI1RTU0UAAAAP" })}`,
+        { executed: false },
+      ],
+      [
+        "unsuccessful synthesis returns executed false",
+        `__KABIRO_AGENT_VOICE_RESULT__:${JSON.stringify({ ok: false })}`,
+        { executed: false },
+      ],
+    ] as const)(
+      "parseWorkspaceVoiceStdout enforces audio MIME & payload bounds: %s",
+      (_label, raw, expected) => {
+        expect(parseWorkspaceVoiceStdout(raw)).toEqual(expected);
+      },
+    );
+
+    test.each([
+      ["valid synthesis", "POST", JSON.stringify({ text: "Hello world", speaker: "Puck" }), 200],
+      ["rejects non-POST", "GET", undefined, 405],
+      ["rejects blank text", "POST", JSON.stringify({ text: "   " }), 400],
+      ["rejects unexpected field", "POST", JSON.stringify({ text: "Hi", extra: true }), 400],
+    ] as const)(
+      "voice/speak route validates method, schema, and no-store security headers: %s",
+      async (_label, method, body, expectedStatus) => {
+        const pid = "11111111-1111-4111-8111-111111111111";
+        const aid = "22222222-2222-4222-8222-222222222222";
+        const routes = createProjectAgentRoutes({
+          speak: async () => ({
+            source: "mastra",
+            mediaType: "audio/mpeg",
+            audioBase64: "SUQzBAAAAAAAI1RTU0UAAAAP",
+          }),
+        } as unknown as ReturnType<typeof createProjectAgentsController>);
+        const res = await routes(
+          new Request(`https://kabiro.test/api/project-agents/${pid}/agents/${aid}/voice/speak`, {
+            method,
+            headers: body ? { "content-type": "application/json" } : {},
+            ...(body ? { body } : {}),
+          }),
+          "user-1",
+        );
+        expect(res?.status).toBe(expectedStatus);
+        if (expectedStatus === 200 || expectedStatus === 400) {
+          expect(res?.headers.get("cache-control")).toBe("no-store");
+          expect(res?.headers.get("x-content-type-options")).toBe("nosniff");
+        }
+      },
+    );
   });
 });

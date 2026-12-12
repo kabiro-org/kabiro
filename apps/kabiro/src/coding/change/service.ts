@@ -3,7 +3,6 @@ import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
 import type { createDatabase } from "#db/client";
 import {
-  auditEvent,
   authUser,
   conversationEntry,
   requirementRevision,
@@ -73,6 +72,7 @@ export function createTicketService(options: {
           id: ticket.id,
           projectId: ticket.projectId,
           epicId: ticket.epicId,
+          sourceTicketId: ticket.sourceTicketId,
           convertedToEpicId: ticket.convertedToEpicId,
           title: ticket.title,
           description: ticket.description,
@@ -161,28 +161,16 @@ export function createTicketService(options: {
           )
           .where(and(eq(ticketRevision.ticketId, ticketID), eq(ticketRevision.kind, "document")))
           .orderBy(desc(ticketRevision.ordinal)),
+        savedTicket.sourceTicketId
+          ? db
+              .select({ id: ticket.id, title: ticket.title })
+              .from(ticket)
+              .where(eq(ticket.id, savedTicket.sourceTicketId))
+          : Promise.resolve([]),
         db
           .select({ id: ticket.id, title: ticket.title })
-          .from(auditEvent)
-          .innerJoin(ticket, sql`${ticket.id} = (${auditEvent.payload}->>'sourceTicketId')::uuid`)
-          .where(
-            and(
-              eq(auditEvent.kind, "tickets.follow_up"),
-              eq(auditEvent.scopeType, "ticket"),
-              eq(auditEvent.scopeId, ticketID),
-            ),
-          ),
-        db
-          .select({ id: ticket.id, title: ticket.title })
-          .from(auditEvent)
-          .innerJoin(ticket, sql`${ticket.id}::text = ${auditEvent.scopeId}`)
-          .where(
-            and(
-              eq(auditEvent.kind, "tickets.follow_up"),
-              eq(auditEvent.scopeType, "ticket"),
-              sql`(${auditEvent.payload}->>'sourceTicketId') = ${ticketID}`,
-            ),
-          ),
+          .from(ticket)
+          .where(eq(ticket.sourceTicketId, ticketID)),
         db
           .select({ id: conversationEntry.id, payload: conversationEntry.payload })
           .from(conversationEntry)

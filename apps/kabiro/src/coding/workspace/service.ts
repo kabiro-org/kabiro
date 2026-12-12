@@ -14,8 +14,8 @@ export function createWorkspaceService(options: {
     ReturnType<typeof createWorkspaceSourceController>,
     "get" | "ensure" | "ensurePersonal" | "ensureChange"
   >;
-  editors: Pick<ReturnType<typeof createDeveloperIDEController>, "get" | "ensure" | "stop">;
-  revokeEditor(userID: string): void | Promise<void>;
+  editors: Pick<ReturnType<typeof createDeveloperIDEController>, "get" | "ensure">;
+  revokeEditor?: (userID: string) => void | Promise<void>;
   personalCoding?: ReturnType<typeof createPersonalCoding>;
 }) {
   return {
@@ -97,11 +97,5 @@ export function createWorkspaceService(options: {
       options.sources.ensureChange(changeID, userID),
     getEditor: (userID: string) => options.editors.get(userID),
     ensureEditor: (userID: string, projectID: string) => options.editors.ensure(projectID, userID),
-    async stopEditor(userID: string) {
-      // Revoke established grants only after the same controller has recorded
-      // Stop. Losing a browser response does not roll back that decision.
-      await options.editors.stop(userID);
-      await options.revokeEditor(userID);
-    },
   };
 }

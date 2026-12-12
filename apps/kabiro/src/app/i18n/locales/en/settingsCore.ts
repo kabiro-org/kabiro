@@ -6,7 +6,6 @@ export const settingsCoreEn = {
   navEnvironments: "Environments",
   navInputsDelivery: "Inputs & publishing",
   navReleases: "Releases",
-  navDeployTargets: "Deploy targets",
   navAccounts: "Accounts",
   navMembers: "Members",
   navSetup: "Setup",

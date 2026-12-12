@@ -525,4 +525,49 @@ describe("developer IDE edge identity policy enforcement", () => {
       expect(blocked.status).toBe(401);
     }
   });
+
+  test.each([
+    ["http://developer-ide.internal:3000", "ws://developer-ide.internal:3000/socket.io/"],
+    ["https://developer-ide.internal:3443", "wss://developer-ide.internal:3443/socket.io/"],
+  ])("socketData maps %s upstream origin to %s", async (upstreamOrigin, expectedWS) => {
+    const sessionID = crypto.randomUUID();
+    const sql = f.database.client;
+    await sql`DELETE FROM auth.session WHERE user_id=${f.userID}`;
+    await sql`INSERT INTO auth.session(id, token, user_id, login_method, authenticated_at, expires_at)
+      VALUES (${sessionID}, ${crypto.randomUUID()}, ${f.userID}, 'password', now(), now() + interval '1 hour')`;
+    const noCompute = async (): Promise<never> => {
+      throw new Error("Unexpected compute");
+    };
+    const tlsEdge = createDeveloperIDEEdge(
+      f.database,
+      createDeveloperIDEController(f.database, upstreamOrigin),
+      sources,
+      "http://127.0.0.1:4173",
+      createDeveloperIDERuntime(
+        f.database,
+        {
+          start: noCompute,
+          startPersisted: noCompute,
+          pause: noCompute,
+          get: noCompute,
+          processOutput: noCompute,
+          processAction: noCompute,
+          closeTerminal: noCompute,
+        },
+        f.hub,
+        createRuntimeAccess(f.database, () => {}),
+      ),
+    );
+    const issued = new URL(await tlsEdge.issue(f.userID, sessionID, false));
+    const redeemed = await tlsEdge.route(new Request(issued));
+    const cookie = (redeemed.headers.get("set-cookie") ?? "").split(";")[0] ?? "";
+    const editorURL = new URL(redeemed.headers.get("location") ?? "");
+    const socketData = await tlsEdge.socketData(
+      new Request(new URL("socket.io/", editorURL), {
+        headers: { origin: editorURL.origin, cookie },
+      }),
+    );
+    expect(socketData).not.toBeInstanceOf(Response);
+    expect((socketData as DeveloperEditorSocketData).backendURL).toBe(expectedWS);
+  });
 });

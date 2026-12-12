@@ -6,11 +6,6 @@ import { createTicketDocumentController } from "../../coding/change/document";
 import { createTicketTrashController } from "../../coding/change/trash";
 import { createDeliveryController } from "../../coding/delivery/controller";
 import { createChangeIntegration } from "../../coding/delivery/integration";
-import { createDeployTargetsController } from "../../coding/deploy-targets/controller";
-import {
-  createKabiroDeployOidcIssuer,
-  createOpenBaoDeployOidcKeyStore,
-} from "../../coding/deploy-targets/oidc";
 import { createSystemTopologyController } from "../../coding/system-topology/controller";
 import { CommandError } from "../../shared/command-error";
 import type { ServerConfig } from "./config";
@@ -122,31 +117,20 @@ export function wireDeliveryAndTrash({
 
 /**
  * Wires coding surface controllers used by external-facing service endpoints:
- * system topology, deploy OIDC issuer, and deploy targets.
+ * system topology.
  */
 export function wireCodingSurfaces({
   config,
   database,
-  runtimeSecret,
   platform,
   runtime,
-  ensureDefaultOtelHook,
 }: {
   config: ServerConfig;
   database: Database;
-  runtimeSecret: string;
   platform: PlatformSubsystem;
   runtime: RuntimeSubsystem;
-  ensureDefaultOtelHook: Parameters<
-    typeof createDeployTargetsController
-  >[0]["ensureDefaultOtelHook"];
 }) {
-  const { kabiroOrigin } = config;
-  const {
-    owner: forgeOwner,
-    transportOrigin: forgeTransportOrigin,
-    publicOrigin: forgePublicOrigin,
-  } = config.forge;
+  const { owner: forgeOwner } = config.forge;
 
   const systemTopologyController = createSystemTopologyController({
     database,
@@ -156,28 +140,7 @@ export function wireCodingSurfaces({
     runtimeHub: runtime.runtimeHub,
   });
 
-  const deployOidcIssuer = createKabiroDeployOidcIssuer({
-    kabiroOrigin,
-    keyStore: createOpenBaoDeployOidcKeyStore(),
-  });
-
-  const deployTargetsController = createDeployTargetsController({
-    database,
-    forge: platform.forgeClient,
-    forgeOwner,
-    forgeTransportOrigin,
-    forgePublicOrigin,
-    kabiroOrigin,
-    runtimeSecret,
-    oidcIssuer: deployOidcIssuer,
-    ensureDefaultOtelHook,
-    resolveRegistryPullCredential: (projectID, userID) =>
-      runtime.releaseController.resolvePackagePullCredential(projectID, userID),
-  });
-
   return {
     systemTopologyController,
-    deployOidcIssuer,
-    deployTargetsController,
   };
 }

@@ -17,7 +17,6 @@ import {
   type ProjectAgentsStudioSnapshot,
   type ProjectAgentUpdate,
   type ProjectAgentView,
-  type ProjectMcpOption,
   projectAgentCreateInput,
   projectAgentKnowledgeUploadInput,
   projectAgentUpdateInput,
@@ -29,7 +28,6 @@ import type { ResolvedModelConnection } from "../models/inference-contracts";
 import { isModernCatalogueModel, providerCatalogue } from "../models/native";
 import {
   createWorkspaceAgentExecutor,
-  createWorkspaceStepExecutor,
   createWorkspaceVoiceSynthesizer,
   findAwakeWorkspaceID,
 } from "./agent-workspace-exec";
@@ -254,7 +252,6 @@ async function buildSnapshotImpl(
     hydratedRuns,
     hookRows,
     modelInfo,
-    mcpOptions,
     repoInfo,
     configuredEnvKeys,
     awakeWorkspaceID,
@@ -285,7 +282,6 @@ async function buildSnapshotImpl(
       .where(and(eq(monitoringHook.projectId, projectID), eq(monitoringHook.enabled, true)))
       .limit(1),
     listAvailableModelsImpl(deps, projectID, userID),
-    Promise.resolve([] as ProjectMcpOption[]),
     includeRepo
       ? ctx.inspectProjectRepository(projectID, authority.develop ? userID : undefined)
       : Promise.resolve(emptyRepoInfo()),
@@ -303,7 +299,6 @@ async function buildSnapshotImpl(
     agents: hydratedAgents.map(toAgentView),
     evals: evalRows.map(toEvalView),
     runs: hydratedRuns.map(toRunView),
-    mcpConnections: mcpOptions,
     mastraRoots: repoInfo.mastraRoots,
     repoTargetFolders: repoInfo.repoTargetFolders,
     installedMastraPackages: repoInfo.installedMastraPackages,
@@ -317,20 +312,8 @@ async function buildSnapshotImpl(
 }
 
 export function createProjectAgentsController(dependencies: ProjectAgentsControllerDependencies) {
-  const {
-    database,
-    forge,
-    forgeOwner,
-    mcpConnections,
-    convertDocument,
-    workspaceCommands,
-    runtimeHub,
-  } = dependencies;
-
-  const executeWorkspaceStep =
-    workspaceCommands && runtimeHub
-      ? createWorkspaceStepExecutor({ database, workspaceCommands, runtimeHub })
-      : undefined;
+  const { database, forge, forgeOwner, convertDocument, workspaceCommands, runtimeHub } =
+    dependencies;
 
   const executeWorkspaceAgent =
     workspaceCommands && runtimeHub
@@ -365,9 +348,8 @@ export function createProjectAgentsController(dependencies: ProjectAgentsControl
     resolveProjectModel: (projectID, userID, preferredModelId) =>
       resolveProjectModelImpl(dependencies, projectID, userID, preferredModelId),
     inspectProjectRepository: repoSync.inspectProjectRepository,
-    buildAgentToolBindings: createToolBindingsLoader({ database, mcpConnections, requireMember }),
+    buildAgentToolBindings: createToolBindingsLoader({ database }),
     executeWorkspaceAgent,
-    executeWorkspaceStep,
   };
 
   async function updateKnowledgeDocs(
@@ -442,7 +424,6 @@ export function createProjectAgentsController(dependencies: ProjectAgentsControl
             modelId: input.modelId ?? null,
             reasoningEffort: input.reasoningEffort ?? null,
             memoryEnabled: input.memoryEnabled,
-            mcpConnectionIds: input.mcpConnectionIds,
             subAgentIds: input.subAgentIds,
             skills: input.skills,
             knowledgeDocs: [],

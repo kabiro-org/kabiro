@@ -24,7 +24,6 @@ type ApiServices = Pick<
   | "wikiSourceUpdates"
 > & {
   helmRelease?: KabiroApplication["helmRelease"];
-  deployOidcIssuer?: KabiroApplication["deployOidcIssuer"];
   voiceRoutes?: KabiroApplication["voiceRoutes"];
   projectAgentRoutes?: KabiroApplication["projectAgentRoutes"];
   readInvalidationRoutes?: KabiroApplication["readInvalidationRoutes"];
@@ -58,15 +57,6 @@ async function handleWellKnownDiscovery(
   if (request.method !== "GET") return undefined;
   if (url.pathname === "/api/auth/.well-known/openid-configuration") {
     return json(await services.kabiroAuth.discovery());
-  }
-  const { deployOidcIssuer } = services;
-  if (!deployOidcIssuer) return undefined;
-  if (url.pathname === "/api/deploy-oidc/.well-known/openid-configuration") {
-    return json(deployOidcIssuer.discoveryDocument());
-  }
-  if (url.pathname === "/api/deploy-oidc/jwks.json") {
-    await deployOidcIssuer.ensureInitialized();
-    return json(deployOidcIssuer.jwksDocument());
   }
   return undefined;
 }

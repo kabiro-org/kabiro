@@ -121,25 +121,26 @@ export async function checkSet(
 ): Promise<Result[]> {
   signal?.throwIfAborted();
   const dump = join(directory, "postgres.dump");
+  const hasPostgresDump = await exists(dump);
+  const postgresSkipped = !hasPostgresDump && (await present(join(directory, "postgres.skipped")));
+  const forgejoDump = join(directory, "forgejo.dump");
+  const hasForgejoDump = await exists(forgejoDump);
   const results = [
-    (await exists(dump))
-      ? await checkDump(dump, pgRestore, signal)
-      : (await present(join(directory, "postgres.skipped")))
-        ? {
-            name: "postgres.dump",
-            ok: true,
-            detail: "absent; PostgreSQL is managed externally (postgres.enabled=false)",
-          }
-        : await checkDump(dump, pgRestore, signal),
-    await checkArchive(
-      join(directory, "forgejo.tar.gz"),
-      /(^|\/)(app\.ini|forgejo\.sqlite3)$/,
-      "app.ini",
-      signal,
-    ),
-    ...((await exists(join(directory, "forgejo.dump")))
-      ? [await checkDump(join(directory, "forgejo.dump"), pgRestore, signal)]
-      : []),
+    postgresSkipped
+      ? {
+          name: "postgres.dump",
+          ok: true,
+          detail: "absent; PostgreSQL is managed externally (postgres.enabled=false)",
+        }
+      : await checkDump(dump, pgRestore, signal),
+    await checkArchive(join(directory, "forgejo.tar.gz"), /(^|\/)app\.ini$/, "app.ini", signal),
+    postgresSkipped && !hasForgejoDump
+      ? {
+          name: "forgejo.dump",
+          ok: true,
+          detail: "absent; PostgreSQL is managed externally (postgres.enabled=false)",
+        }
+      : await checkDump(forgejoDump, pgRestore, signal),
     await checkArchive(
       join(directory, "state.tar.gz"),
       /(^|\/)openbao\/bootstrap\.json$/,

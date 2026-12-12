@@ -1,15 +1,11 @@
+import { expect, test } from "bun:test";
+import { synthesizeSystemTopology } from "./system-topology";
 import {
-  layoutSystemTopologyGraph,
-  synthesizeSystemTopology,
-  SYSTEM_NODE_HEIGHT,
-  SYSTEM_NODE_WIDTH,
-} from "./system-topology";
-import {
-  parsePulumiInfraResources,
+  detectRepoDeliveryArtifacts,
   SYSTEM_COMPONENT_CATALOG,
+  type SystemDeliveryArtifact,
   type SystemNodeHealth,
 } from "./system-topology-discovery";
-import { expect, test } from "bun:test";
 
 type TopoIn = Parameters<typeof synthesizeSystemTopology>[0];
 
@@ -50,7 +46,7 @@ const mkRun = (
   feedbackScore,
 });
 
-test("topology synthesis, OTLP health, layout, Pulumi, workspace overlay, and agent ownership", () => {
+test("topology synthesis, OTLP health, delivery artifacts, and agent ownership", () => {
   const ctx = JSON.stringify({
     source: "opentelemetry",
     traceId: "t-1",
@@ -69,7 +65,7 @@ test("topology synthesis, OTLP health, layout, Pulumi, workspace overlay, and ag
     projectName: "Billing",
     hasMonitoringHook: true,
     repoPaths:
-      "apps/web/package.json services/billing-api/main.ts .kabiro/actor-template.json src/mastra/agents/refund-agent/config.ts src/mastra/workflows/refund-flow.ts".split(
+      "apps/web/package.json services/billing-api/main.ts .kabiro/actor-template.json src/mastra/agents/refund-agent/config.ts src/mastra/workflows/refund-flow.ts terraform/main.tf .github/workflows/deploy.yml Dockerfile".split(
         " ",
       ),
     repoFiles: [
@@ -129,18 +125,13 @@ test("topology synthesis, OTLP health, layout, Pulumi, workspace overlay, and ag
     snap.edges.find((e) => e.from === "agent:refund-agent" && e.to === "mcp:mcp-1")?.inferred,
   ).toBeUndefined();
   expect(snap.edges.find((e) => e.to === "datastore:postgres")?.inferred).toBe(true);
+  expect(snap.deliveryArtifacts.map((a) => `${a.kind}:${a.tool}:${a.path}`)).toEqual([
+    "iac:Terraform / OpenTofu:terraform/",
+    "ci:GitHub Actions:.github/workflows/",
+    "container:Docker:Dockerfile",
+  ]);
+  expect(SYSTEM_COMPONENT_CATALOG.length).toBeGreaterThanOrEqual(6);
 
-  const { positioned } = layoutSystemTopologyGraph(snap.nodes, snap.edges);
-  expect(positioned).toHaveLength(snap.nodes.length);
-  for (let i = 0; i < positioned.length; i++) {
-    for (let j = i + 1; j < positioned.length; j++) {
-      const [a, b] = [positioned[i], positioned[j]];
-      if (!a || !b) continue;
-      const ox = a.x < b.x + SYSTEM_NODE_WIDTH && b.x < a.x + SYSTEM_NODE_WIDTH;
-      const oy = a.y < b.y + SYSTEM_NODE_HEIGHT && b.y < a.y + SYSTEM_NODE_HEIGHT;
-      expect(ox && oy).toBe(false);
-    }
-  }
   const hAgent = [
     { id: "a1", slug: "helper", name: "H", description: "", mcpConnectionIds: [], subAgentIds: [] },
   ];
@@ -154,47 +145,6 @@ test("topology synthesis, OTLP health, layout, Pulumi, workspace overlay, and ag
       nd(topo({ hasMonitoringHook: true, studioAgents: hAgent, productionRuns }), "agent:helper")
         ?.health,
     ).toBe(want);
-
-  const pSrc = [
-    'const db = new k8s.apps.v1.StatefulSet("orders-postgres", { spec: {} });',
-    'const c = new k8s.apps.v1.StatefulSet("orders-redis", { spec: {} });',
-    'const api = new k8s.apps.v1.Deployment("orders-api", { spec: {} }, { dependsOn: [db] });',
-    'const w = new k8s.apps.v1.Deployment("orders-worker", { spec: {} }, { dependsOn: [c] });',
-  ].join("\n");
-  const parsed = parsePulumiInfraResources([rf("infra/index.ts", pSrc)]);
-  const wantN =
-    "datastore:orders-postgres datastore:orders-redis service:orders-api service:orders-worker";
-  expect(parsed.nodes.map((n) => `${n.kind}:${n.label}`)).toEqual(wantN.split(" "));
-  expect(parsed.edges).toEqual([
-    { from: "service:orders-api", to: "datastore:orders-postgres", label: "dependsOn" },
-    { from: "service:orders-worker", to: "datastore:orders-redis", label: "dependsOn" },
-  ]);
-  expect(SYSTEM_COMPONENT_CATALOG.length).toBeGreaterThanOrEqual(6);
-
-  const pin = topo({
-    repoPaths: ["infra/index.ts"],
-    repoFiles: [rf("infra/index.ts", 'const db = new aws.rds.Instance("orders-postgres", {});')],
-    nodePositions: { "datastore:orders-postgres": { x: 420, y: 180 } },
-  });
-  const laid = layoutSystemTopologyGraph(pin.nodes, pin.edges, pin.nodePositions).positioned;
-  const dbPos = laid.find((p) => p.node.id === "datastore:orders-postgres");
-  expect([dbPos?.x, dbPos?.y]).toEqual([420, 180]);
-
-  const ovSrc =
-    'import * as h from "@pulumi/hcloud";\nexport const db = new h.Server("orders-postgres", {});\nexport const api = new h.Server("orders-api", {}, { dependsOn: [db] });';
-  const ov = topo({
-    repoPaths: ["infra/index.ts"],
-    repoFiles: [rf("infra/index.ts", ovSrc)],
-    workspaceOverlayPaths: ["infra/index.ts"],
-  });
-  expect([
-    ov.workspaceOverlayPaths,
-    nd(ov, "service:orders-api")?.source,
-    nd(ov, "datastore:orders-postgres")?.source,
-  ]).toEqual([["infra/index.ts"], "workspace", "workspace"]);
-  expect(
-    ov.edges.find((e) => e.from === "service:orders-api" && e.to === "datastore:orders-postgres"),
-  ).toMatchObject({ label: "dependsOn" });
 
   const ts = "2026-12-06T12:00:00.000Z";
   const live = topo({
@@ -230,6 +180,7 @@ test("topology synthesis, OTLP health, layout, Pulumi, workspace overlay, and ag
     version: "1.4.2",
     metrics: { runs: 42 },
   });
+  expect(live.observedServices).toHaveLength(1);
   expect(nd(live, "datastore:postgres")?.health).toBe("healthy");
   const dbe = live.edges.find((e) => e.from === "service:web-api" && e.to === "datastore:postgres");
   expect([dbe?.inferred, dbe?.label]).toEqual([undefined, "postgresql · 4 ms"]);
@@ -253,4 +204,42 @@ test("topology synthesis, OTLP health, layout, Pulumi, workspace overlay, and ag
     repoFiles: [rf("src/mastra/agents/anna/config.ts", anna)],
   }).edges.find((e) => e.to === "agent:anna");
   expect([rEdge?.from, rEdge?.inferred]).toEqual(["service:forms-admin", true]);
+});
+
+test.each<[string, string[], SystemDeliveryArtifact[]]>([
+  [
+    "Terraform, GitLab CI, and Compose",
+    ["infra/main.tf", "infra/variables.tf", ".gitlab-ci.yml", "compose.yaml"],
+    [
+      { kind: "iac", tool: "Terraform / OpenTofu", path: "infra/" },
+      { kind: "ci", tool: "GitLab CI", path: ".gitlab-ci.yml" },
+      { kind: "compose", tool: "Docker Compose", path: "compose.yaml" },
+    ],
+  ],
+  [
+    "Helm, Kubernetes, Forgejo Actions, and Dockerfile",
+    [
+      "helm/app/Chart.yaml",
+      "k8s/deployment.yaml",
+      ".forgejo/workflows/release.yml",
+      "apps/api/Dockerfile",
+      "node_modules/pkg/Dockerfile",
+    ],
+    [
+      { kind: "iac", tool: "Helm", path: "helm/" },
+      { kind: "iac", tool: "Kubernetes", path: "k8s/" },
+      { kind: "ci", tool: "Forgejo Actions", path: ".forgejo/workflows/" },
+      { kind: "container", tool: "Docker", path: "apps/api/Dockerfile" },
+    ],
+  ],
+  [
+    "Pulumi under infra/ supersedes generic infra/",
+    ["infra/Pulumi.yaml", "infra/index.ts", ".github/workflows/ci.yml"],
+    [
+      { kind: "iac", tool: "Pulumi", path: "infra/" },
+      { kind: "ci", tool: "GitHub Actions", path: ".github/workflows/" },
+    ],
+  ],
+])("detectRepoDeliveryArtifacts detects %s", (_label, paths, want) => {
+  expect(detectRepoDeliveryArtifacts(paths)).toEqual(want);
 });

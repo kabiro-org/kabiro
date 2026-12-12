@@ -1,16 +1,15 @@
 import { For, Show } from "solid-js";
-import type { DeployPlanAction, DeployTargetView } from "#domain/deploy-targets";
 import type {
   SystemNodeHealth,
   SystemNodeKind,
   SystemTopologyNode,
   SystemTopologySnapshot,
 } from "#domain/system-topology-discovery";
-import { InfraBrandIcon, ProviderIcon } from "../deploy-targets/provider-icon";
-import { formatTime, t } from "../../app/i18n/client";
-import { Icon, type IconName } from "../../app/ui/icon";
 import { AgentOrb } from "../../agents/studio/agent-orb";
+import { formatTime, t } from "../../app/i18n/client";
 import { Button } from "../../app/ui/button";
+import { Icon, type IconName } from "../../app/ui/icon";
+import { InfraBrandIcon } from "./infra-brand-icon";
 import { nodeToStudioFocus } from "./system-canvas-state";
 import type { StudioOrchestratorHandoff } from "./system-studio-workspace";
 
@@ -108,7 +107,6 @@ function ArchitectureNodeCard(props: {
   selected: boolean;
   connectedHighlight: boolean;
   dimmed: boolean;
-  planAction: DeployPlanAction | undefined;
   connections: readonly CardConnectionChip[];
   onClick: () => void;
   onHoverChange: (hovered: boolean) => void;
@@ -146,30 +144,6 @@ function ArchitectureNodeCard(props: {
         </div>
 
         <div class="flex flex-none items-center gap-2">
-          <Show when={props.planAction}>
-            {(act) => (
-              <span
-                data-plan-marker={act()}
-                class={`inline-grid size-5 place-items-center rounded-full font-mono text-[11px] font-semibold ${
-                  act() === "create"
-                    ? "bg-success-surface text-[var(--color-success)]"
-                    : act() === "delete"
-                      ? "bg-danger-surface text-danger"
-                      : "bg-accent text-river-deep"
-                }`}
-                title={`Planned: ${act()}`}
-              >
-                {act() === "create"
-                  ? "+"
-                  : act() === "delete"
-                    ? "-"
-                    : act() === "replace"
-                      ? "↻"
-                      : "~"}
-              </span>
-            )}
-          </Show>
-
           <Show
             when={!isDraft()}
             fallback={
@@ -238,18 +212,17 @@ type ArchitecturalTier = {
 export type SystemArchitectureStackProps = {
   projectName: string;
   snapshot: SystemTopologySnapshot | null;
-  activeTarget: DeployTargetView | undefined;
   architecturalTiers: readonly ArchitecturalTier[];
   filteredNodeCount: number;
   needsOtelWiring: boolean;
   selectedNodeId: string | null;
   focusNodeId: string | null;
   connectedNodeIds: ReadonlySet<string>;
-  planActionByNodeId: ReadonlyMap<string, DeployPlanAction>;
   connectionsByNodeId: ReadonlyMap<string, CardConnectionChip[]>;
   onHoverNode: (nodeId: string | null) => void;
   onSelectNode: (node: SystemTopologyNode) => void;
   onApplyWebPostgresStarter: () => void;
+  onGenerateGitOps: () => void;
   onInstrumentOtel: () => void;
   onOpenSignals: () => void;
 };
@@ -257,7 +230,7 @@ export type SystemArchitectureStackProps = {
 export type SystemCanvasEmptyStateProps = {
   canManageNav: boolean;
   onApplyWebPostgresStarter: () => void;
-  onOpenTargets: () => void;
+  onGenerateGitOps: () => void;
   onOpenSignals: () => void;
 };
 
@@ -274,15 +247,15 @@ export function SystemCanvasEmptyState(props: SystemCanvasEmptyStateProps) {
           <Icon name="plus" />
           <span>{t("desktop.systemStarterWebPostgres")}</span>
         </Button>
+        <Button
+          type="button"
+          class="quiet-button h-8 px-3 text-xs"
+          onClick={() => props.onGenerateGitOps()}
+        >
+          <Icon name="agent" />
+          <span>{t("desktop.systemGenerateGitOps")}</span>
+        </Button>
         <Show when={props.canManageNav}>
-          <Button
-            type="button"
-            class="quiet-button h-8 px-3 text-xs"
-            onClick={() => props.onOpenTargets()}
-          >
-            <Icon name="cloud" />
-            <span>{t("desktop.deployTargetsConnect")}</span>
-          </Button>
           <Button
             type="button"
             class="quiet-button h-8 px-3 text-xs"
@@ -298,6 +271,8 @@ export function SystemCanvasEmptyState(props: SystemCanvasEmptyStateProps) {
 }
 
 export function SystemArchitectureStack(props: SystemArchitectureStackProps) {
+  const deliveryArtifacts = () => props.snapshot?.deliveryArtifacts ?? [];
+
   return (
     <>
       <Show when={(props.snapshot?.summary.openIncidents ?? 0) > 0}>
@@ -323,24 +298,8 @@ export function SystemArchitectureStack(props: SystemArchitectureStackProps) {
 
       <section class="grid gap-5 rounded-[12px] border border-line-subtle bg-[color-mix(in_srgb,var(--material-card)_72%,transparent)] p-5">
         <div class="flex flex-wrap items-center justify-between gap-3 border-b border-line-subtle pb-3.5 text-xs">
-          <div class="flex flex-wrap items-center gap-2.5">
-            <Show
-              when={props.activeTarget}
-              fallback={<span class="font-medium text-ink">{props.projectName}</span>}
-            >
-              {(tgt) => (
-                <>
-                  <ProviderIcon provider={tgt().provider} size={16} />
-                  <strong class="font-semibold text-ink">{tgt().name}</strong>
-                  <span class="rounded-pill bg-accent px-2 py-0.5 font-mono text-[10px] font-medium text-river-deep">
-                    {tgt().environment}
-                  </span>
-                  <Show when={tgt().stackConfig?.["region"]}>
-                    {(reg) => <span class="font-mono text-[11px] text-ink-faint">{reg()}</span>}
-                  </Show>
-                </>
-              )}
-            </Show>
+          <div class="flex flex-wrap items-center gap-2">
+            <strong class="font-semibold text-ink">{props.projectName}</strong>
             <Show when={props.snapshot?.latestRelease}>
               {(rel) => (
                 <span class="font-mono text-[11px] text-ink-muted">
@@ -348,6 +307,16 @@ export function SystemArchitectureStack(props: SystemArchitectureStackProps) {
                 </span>
               )}
             </Show>
+            <For each={deliveryArtifacts().slice(0, 5)}>
+              {(art) => (
+                <span
+                  title={art.path}
+                  class="rounded-pill border border-line-subtle bg-window px-2 py-0.5 font-mono text-[10px] text-ink-muted"
+                >
+                  {art.tool}
+                </span>
+              )}
+            </For>
           </div>
 
           <div class="flex flex-wrap items-center gap-2.5 font-mono text-[11px] text-ink-muted">
@@ -391,14 +360,24 @@ export function SystemArchitectureStack(props: SystemArchitectureStackProps) {
           fallback={
             <div class="flex flex-wrap items-center justify-between gap-3 py-6 text-xs text-ink-muted">
               <span>{t("desktop.systemEmpty")}</span>
-              <Button
-                type="button"
-                class="quiet-button h-7.5 px-3 text-xs"
-                onClick={() => props.onApplyWebPostgresStarter()}
-              >
-                <Icon name="plus" />
-                <span>{t("desktop.systemStarterWebPostgres")}</span>
-              </Button>
+              <div class="flex flex-wrap items-center gap-2">
+                <Button
+                  type="button"
+                  class="quiet-button h-7.5 px-3 text-xs"
+                  onClick={() => props.onApplyWebPostgresStarter()}
+                >
+                  <Icon name="plus" />
+                  <span>{t("desktop.systemStarterWebPostgres")}</span>
+                </Button>
+                <Button
+                  type="button"
+                  class="quiet-button h-7.5 px-3 text-xs"
+                  onClick={() => props.onGenerateGitOps()}
+                >
+                  <Icon name="agent" />
+                  <span>{t("desktop.systemGenerateGitOps")}</span>
+                </Button>
+              </div>
             </div>
           }
         >
@@ -429,7 +408,6 @@ export function SystemArchitectureStack(props: SystemArchitectureStackProps) {
                             selected={props.selectedNodeId === node.id}
                             connectedHighlight={isConnected() && props.selectedNodeId !== node.id}
                             dimmed={Boolean(props.focusNodeId && !isConnected())}
-                            planAction={props.planActionByNodeId.get(node.id)}
                             connections={props.connectionsByNodeId.get(node.id) ?? []}
                             onHoverChange={(hovered) => props.onHoverNode(hovered ? node.id : null)}
                             onClick={() => props.onSelectNode(node)}
@@ -451,7 +429,6 @@ export function SystemArchitectureStack(props: SystemArchitectureStackProps) {
 export function NodeInspectorDrawer(props: {
   projectName: string;
   node: SystemTopologyNode;
-  liveUrl?: string | undefined;
   onClose: () => void;
   onOpenAgents?: ((target?: { kind: "agent" | "workflow"; id: string }) => void) | undefined;
   onOpenReleases?: (() => void) | undefined;
@@ -501,22 +478,6 @@ export function NodeInspectorDrawer(props: {
 
       <div class="flex min-h-0 flex-1 flex-col overflow-y-auto px-5 py-4">
         <div class="grid gap-4">
-          <Show when={props.node.kind === "service" && props.liveUrl}>
-            {(url) => (
-              <a
-                href={url()}
-                target="_blank"
-                rel="noopener noreferrer"
-                class="flex items-center justify-between gap-2 rounded-lg border border-line-subtle bg-window px-3 py-2 font-mono text-[11px] font-medium text-ink no-underline transition-colors hover:border-line-accent hover:text-river-deep"
-              >
-                <span class="flex min-w-0 items-center gap-2">
-                  <span class="size-1.5 flex-none rounded-full bg-[var(--color-success)]" />
-                  <span class="truncate">{url().replace(/^https?:\/\//, "")}</span>
-                </span>
-                <span class="flex-none">{t("desktop.deployTargetsVisitLive")} ↗</span>
-              </a>
-            )}
-          </Show>
           <dl class="m-0 grid grid-cols-2 gap-x-4 gap-y-2.5 border-b border-line-subtle pb-4 text-xs">
             <div>
               <dt class="text-[11px] text-ink-faint">{t("desktop.systemFieldVersion")}</dt>

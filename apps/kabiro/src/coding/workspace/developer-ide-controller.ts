@@ -84,6 +84,5 @@ export function createDeveloperIDEController(database: Database, configuredURL?:
       if (epoch !== 1) throw new CommandError("unavailable", "Editor connection has expired");
       return resolveDeveloperIDEOrigin(configuredURL);
     },
-    async stop(_userID: string): Promise<void> {},
   };
 }

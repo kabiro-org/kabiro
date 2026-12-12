@@ -60,7 +60,11 @@ export type SystemTopologyReleaseSummary = {
   artifactCount: number;
 };
 
-export type SystemNodePosition = { x: number; y: number };
+export type SystemDeliveryArtifact = {
+  kind: "iac" | "ci" | "container" | "compose";
+  tool: string;
+  path: string;
+};
 
 export type SystemComponentCatalogItem = {
   id: string;
@@ -77,7 +81,7 @@ export const SYSTEM_COMPONENT_CATALOG: readonly SystemComponentCatalogItem[] = [
     label: "Web Service / API",
     description: "HTTP service or container with health checks & OTLP",
     promptHint:
-      "a stateless Web Service / HTTP API container with health checks, autoscaling, and OTLP telemetry wired to KABIRO_OTEL_ENDPOINT",
+      "a stateless Web Service / HTTP API with health checks, Dockerfile, local .kabiro/actor-template.json wiring, and OTLP telemetry",
   },
   {
     id: "worker",
@@ -85,15 +89,15 @@ export const SYSTEM_COMPONENT_CATALOG: readonly SystemComponentCatalogItem[] = [
     label: "Background Worker / Function",
     description: "Async job consumer or serverless function",
     promptHint:
-      "a background worker or serverless function consuming async jobs with OTLP trace propagation",
+      "a background worker or async job consumer with OTLP trace propagation and graceful shutdown",
   },
   {
     id: "postgres",
     kind: "datastore",
     label: "PostgreSQL Database",
-    description: "Managed relational database with secret wiring",
+    description: "Relational database with migrations & DATABASE_URL wiring",
     promptHint:
-      "a managed PostgreSQL database (RDS / Cloud SQL / Kubernetes StatefulSet) with credentials injected via DATABASE_URL",
+      "PostgreSQL persistence wired via DATABASE_URL with local .kabiro/actor-template.json support and production IaC module",
   },
   {
     id: "redis-queue",
@@ -101,7 +105,7 @@ export const SYSTEM_COMPONENT_CATALOG: readonly SystemComponentCatalogItem[] = [
     label: "Redis / Queue",
     description: "In-memory cache or message queue",
     promptHint:
-      "a Redis cache or managed queue with REDIS_URL / QUEUE_URL wired cleanly into consuming services",
+      "a Redis / Valkey cache or queue wired cleanly via REDIS_URL into consuming services",
   },
   {
     id: "object-storage",
@@ -109,7 +113,7 @@ export const SYSTEM_COMPONENT_CATALOG: readonly SystemComponentCatalogItem[] = [
     label: "Object Storage Bucket",
     description: "Private S3/GCS/R2 bucket with least-privilege access",
     promptHint:
-      "a private object storage bucket (S3 / GCS / R2 / Garage) with encryption at rest and least-privilege IAM",
+      "private object storage integration (S3 / GCS / R2) with encryption at rest and least-privilege IAM in GitOps IaC",
   },
   {
     id: "mastra-agent",
@@ -117,30 +121,9 @@ export const SYSTEM_COMPONENT_CATALOG: readonly SystemComponentCatalogItem[] = [
     label: "Mastra AI Agent",
     description: "Autonomous agent with tools, guardrails & GenAI OTLP",
     promptHint:
-      "a Mastra AI Agent service wired to KABIRO_OTEL_ENDPOINT for gen_ai.* traces and Agents Studio evaluation",
+      "a Mastra AI Agent service wired to OTLP for gen_ai.* traces and Agents Studio evaluation",
   },
 ];
-
-export type SystemTopologySnapshot = {
-  projectId: string;
-  mode: "observed";
-  hasMonitoringHook: boolean;
-  environments: string[];
-  latestRelease: SystemTopologyReleaseSummary | null;
-  releases: SystemTopologyReleaseSummary[];
-  recentIncidents: SystemTopologyIncidentRef[];
-  nodePositions: Record<string, SystemNodePosition>;
-  workspaceOverlayPaths: string[];
-  nodes: SystemTopologyNode[];
-  edges: SystemTopologyEdge[];
-  summary: {
-    totalNodes: number;
-    healthyNodes: number;
-    issueNodes: number;
-    openIncidents: number;
-    productionTraces: number;
-  };
-};
 
 export type ObservedOtelService = {
   name: string;
@@ -164,6 +147,28 @@ export type ObservedOtelEdge = {
   lastSeenAt: string;
 };
 
+export type SystemTopologySnapshot = {
+  projectId: string;
+  mode: "observed";
+  hasMonitoringHook: boolean;
+  environments: string[];
+  latestRelease: SystemTopologyReleaseSummary | null;
+  releases: SystemTopologyReleaseSummary[];
+  observedServices: ObservedOtelService[];
+  deliveryArtifacts: SystemDeliveryArtifact[];
+  recentIncidents: SystemTopologyIncidentRef[];
+  workspaceOverlayPaths: string[];
+  nodes: SystemTopologyNode[];
+  edges: SystemTopologyEdge[];
+  summary: {
+    totalNodes: number;
+    healthyNodes: number;
+    issueNodes: number;
+    openIncidents: number;
+    productionTraces: number;
+  };
+};
+
 export type SystemTopologyInput = {
   projectId: string;
   projectName: string;
@@ -171,7 +176,6 @@ export type SystemTopologyInput = {
   repoPaths: readonly string[];
   repoFiles: ReadonlyArray<{ path: string; content: string }>;
   workspaceOverlayPaths?: readonly string[] | undefined;
-  nodePositions?: Record<string, SystemNodePosition> | undefined;
   releases?: readonly SystemTopologyReleaseSummary[] | undefined;
   observedServices?: readonly ObservedOtelService[] | undefined;
   observedEdges?: readonly ObservedOtelEdge[] | undefined;
@@ -211,108 +215,75 @@ export type SystemTopologyInput = {
   latestRelease: SystemTopologyReleaseSummary | null;
 };
 
-export const isPulumiInfraPath = (path: string): boolean =>
-  !IGNORED_REPO_PATH.test(path) &&
-  (/(?:^|\/)(?:infra|pulumi)\/.+\.(?:ts|tsx|mts)$/i.test(path) ||
-    /(?:^|\/)Pulumi\.ya?ml$/i.test(path));
-
-const PULUMI_DATASTORE_HINT =
-  /(?:rds|postgres|sql|database|redis|elasticache|cache|queue|sqs|pubsub|bucket|storage|s3|dynamodb|cosmos|mongo|kafka|nats|kv|d1|r2|statefulset)/i;
-
-const IGNORED_PULUMI_CTOR =
-  /^(?:URL|Date|Map|Set|Error|RegExp|Promise|pulumi\.Config|pulumi\.StackReference)$/;
-
-const PULUMI_RESOURCE_RE =
-  /(?:const|let|var|export\s+const)\s+([A-Za-z_][A-Za-z0-9_]*)\s*=\s*new\s+([A-Za-z_][A-Za-z0-9_.]*)\s*\(\s*["'`]([^"'`]+)["'`]/g;
-
-type ParsedPulumiNode = {
-  id: string;
-  varName: string;
-  kind: "service" | "datastore";
-  label: string;
-  typeLabel: string;
-  repoPath: string;
-  matchIndex: number;
-};
-
-function collectFilePulumiNodes(
-  file: { path: string; content: string },
-  internalNodes: ParsedPulumiNode[],
-  varToNodeId: Map<string, string>,
-): void {
-  for (const match of file.content.matchAll(PULUMI_RESOURCE_RE)) {
-    const [, varName, ctor, resourceName] = match;
-    if (!varName || !ctor || !resourceName || !ctor.includes(".") || IGNORED_PULUMI_CTOR.test(ctor))
-      continue;
-    const kind: "service" | "datastore" =
-      PULUMI_DATASTORE_HINT.test(ctor) || PULUMI_DATASTORE_HINT.test(resourceName)
-        ? "datastore"
-        : "service";
-    const id = `${kind}:${slugifyAgentName(resourceName)}`;
-    if (!varToNodeId.has(varName)) varToNodeId.set(varName, id);
-    if (!internalNodes.some((n) => n.id === id)) {
-      internalNodes.push({
-        id,
-        varName,
-        kind,
-        label: resourceName,
-        typeLabel: ctor,
-        repoPath: file.path,
-        matchIndex: match.index ?? 0,
-      });
-    }
-  }
+function topDirOf(path: string, fallback: string): string {
+  const parts = path.split("/");
+  return parts.length > 1 ? `${parts[0]}/` : fallback;
 }
 
-function collectFileEdges(
-  content: string,
-  fileNodes: readonly ParsedPulumiNode[],
-  varToNodeId: ReadonlyMap<string, string>,
-  edgeKeys: Set<string>,
-  edges: Array<{ from: string; to: string; label?: string }>,
-): void {
-  for (let i = 0; i < fileNodes.length; i += 1) {
-    const node = fileNodes[i];
-    if (!node) continue;
-    const endIdx = fileNodes[i + 1]?.matchIndex ?? Math.min(content.length, node.matchIndex + 2400);
-    const deps = /dependsOn\s*:\s*\[([^\]]+)\]/m.exec(content.slice(node.matchIndex, endIdx))?.[1];
-    if (!deps) continue;
-    for (const token of deps.split(",")) {
-      const depId = varToNodeId.get(token.trim());
-      const key = `${node.id}->${depId}`;
-      if (!depId || depId === node.id || edgeKeys.has(key)) continue;
-      edgeKeys.add(key);
-      edges.push({ from: node.id, to: depId, label: "dependsOn" });
-    }
+function classifyDeliveryArtifact(path: string): SystemDeliveryArtifact | null {
+  if (/^\.github\/workflows\/[^/]+\.ya?ml$/i.test(path)) {
+    return { kind: "ci", tool: "GitHub Actions", path: ".github/workflows/" };
   }
+  if (/^\.gitlab-ci\.ya?ml$/i.test(path)) {
+    return { kind: "ci", tool: "GitLab CI", path };
+  }
+  if (/^\.(?:forgejo|gitea)\/workflows\/[^/]+\.ya?ml$/i.test(path)) {
+    return {
+      kind: "ci",
+      tool: "Forgejo Actions",
+      path: `${path.split("/").slice(0, 2).join("/")}/`,
+    };
+  }
+  if (/(?:^|\/)Chart\.ya?ml$/i.test(path) || /^(?:deploy\/)?helm\//i.test(path)) {
+    const dir = path.includes("/") ? `${path.slice(0, path.lastIndexOf("/"))}/` : "helm/";
+    return { kind: "iac", tool: "Helm", path: dir.startsWith("helm/") ? "helm/" : dir };
+  }
+  if (/^terraform\//i.test(path) || /\.tf$/i.test(path)) {
+    return {
+      kind: "iac",
+      tool: "Terraform / OpenTofu",
+      path: /^terraform\//i.test(path) ? "terraform/" : topDirOf(path, path),
+    };
+  }
+  if (/(?:^|\/)Pulumi\.ya?ml$/i.test(path) || /^pulumi\//i.test(path)) {
+    return {
+      kind: "iac",
+      tool: "Pulumi",
+      path: /^pulumi\//i.test(path) ? "pulumi/" : topDirOf(path, path),
+    };
+  }
+  if (/^(?:k8s|kubernetes)\//i.test(path)) {
+    return { kind: "iac", tool: "Kubernetes", path: topDirOf(path, path) };
+  }
+  if (/^infra\//i.test(path)) {
+    return { kind: "iac", tool: "Infrastructure", path: "infra/" };
+  }
+  if (/(?:^|\/)(?:docker-)?compose\.ya?ml$/i.test(path)) {
+    return { kind: "compose", tool: "Docker Compose", path };
+  }
+  if (/(?:^|\/)(?:Dockerfile(?:\.[^/]+)?|[^/]+\.Dockerfile)$/i.test(path)) {
+    return { kind: "container", tool: "Docker", path };
+  }
+  return null;
 }
 
-export function parsePulumiInfraResources(
-  repoFiles: ReadonlyArray<{ path: string; content: string }>,
-): {
-  nodes: Array<Omit<ParsedPulumiNode, "matchIndex">>;
-  edges: Array<{ from: string; to: string; label?: string }>;
-} {
-  const internalNodes: ParsedPulumiNode[] = [];
-  const varToNodeId = new Map<string, string>();
-  const fileEntries = new Map<string, string>();
-
-  for (const file of repoFiles) {
-    if (!/\.(?:ts|tsx|mts)$/i.test(file.path) || !isPulumiInfraPath(file.path)) continue;
-    fileEntries.set(file.path, file.content);
-    collectFilePulumiNodes(file, internalNodes, varToNodeId);
+export function detectRepoDeliveryArtifacts(
+  repoPaths: readonly string[],
+): SystemDeliveryArtifact[] {
+  const seen = new Map<string, SystemDeliveryArtifact>();
+  const cleanPaths = repoPaths.filter((p) => !IGNORED_REPO_PATH.test(p));
+  for (const path of cleanPaths) {
+    const artifact = classifyDeliveryArtifact(path);
+    if (!artifact) continue;
+    const key = `${artifact.kind}:${artifact.tool}:${artifact.path}`;
+    if (!seen.has(key)) seen.set(key, artifact);
   }
-
-  const edges: Array<{ from: string; to: string; label?: string }> = [];
-  const edgeKeys = new Set<string>();
-  for (const [filePath, content] of fileEntries) {
-    const fileNodes = internalNodes
-      .filter((n) => n.repoPath === filePath)
-      .sort((a, b) => a.matchIndex - b.matchIndex);
-    collectFileEdges(content, fileNodes, varToNodeId, edgeKeys, edges);
-  }
-
-  return { nodes: internalNodes.map(({ matchIndex: _, ...rest }) => rest), edges };
+  // If a specific IaC tool (Terraform / Pulumi / Helm) was detected under infra/, drop the generic infra/ entry.
+  const hasSpecificUnderInfra = [...seen.values()].some(
+    (a) => a.kind === "iac" && a.tool !== "Infrastructure" && a.path === "infra/",
+  );
+  if (hasSpecificUnderInfra) seen.delete("iac:Infrastructure:infra/");
+  return [...seen.values()].slice(0, 16);
 }
 
 export type TopologyGraphBuilder = {
@@ -510,25 +481,7 @@ export function discoverMastraAndStudioEntities(
   }
 }
 
-export function discoverPulumiAndMcpNodes(
-  builder: TopologyGraphBuilder,
-  input: SystemTopologyInput,
-): Set<string> {
-  const workspaceOverlaySet = new Set(input.workspaceOverlayPaths ?? []);
-  const pulumiGraph = parsePulumiInfraResources(input.repoFiles);
-  for (const res of pulumiGraph.nodes) {
-    addDiscoveredNode(builder, {
-      id: res.id,
-      kind: res.kind,
-      label: res.label,
-      subtitle: res.typeLabel,
-      source: workspaceOverlaySet.has(res.repoPath) ? "workspace" : "repo",
-      repoPath: res.repoPath,
-    });
-  }
-  for (const edge of pulumiGraph.edges)
-    builder.addEdge(edge.from, edge.to, "uses", edge.label, false);
-
+export function discoverMcpNodes(builder: TopologyGraphBuilder, input: SystemTopologyInput): void {
   for (const mcp of input.mcps) {
     addDiscoveredNode(builder, {
       id: `mcp:${mcp.id}`,
@@ -539,6 +492,4 @@ export function discoverPulumiAndMcpNodes(
       source: "mcp",
     });
   }
-
-  return workspaceOverlaySet;
 }

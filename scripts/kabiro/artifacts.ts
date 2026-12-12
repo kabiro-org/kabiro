@@ -30,9 +30,7 @@ export function runtimeArtifactEnvironment(
   architecture: "amd64" | "arm64",
 ) {
   return {
-    KABIRO_RUNTIME_HOST_IMAGE: artifacts["runtime-host"],
     KABIRO_BROWSER_TOOLS_IMAGE: artifacts["browser-tools"],
-    KABIRO_DEVELOPER_IDE_IMAGE: artifacts["developer-ide"],
     KABIRO_STARTER_IMAGES: JSON.stringify({
       platform: `linux/${architecture}`,
       development: artifacts["starter-work"],

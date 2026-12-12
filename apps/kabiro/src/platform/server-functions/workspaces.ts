@@ -47,8 +47,4 @@ export const ensureDeveloperIDE = createServerFn({ method: "POST" })
     ),
   );
 
-export const stopDeveloperIDE = createServerFn({ method: "POST" })
-  .validator((args: never[]) => args)
-  .handler(async () => kabiroWrite((context) => context.workspaces.stopEditor(context.actorID)));
-
 registerSharedReads(getWorkspaceSource, getDeveloperIDE);

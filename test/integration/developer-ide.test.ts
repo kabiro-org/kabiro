@@ -53,11 +53,6 @@ test("shared stateless developer IDE controller returns instant ready view, enfo
       code: "unavailable",
     });
 
-    // Zero K8s pod state written to account_access.developer_ide.
-    const rows =
-      await database.client`SELECT user_id FROM kabiro.account_access WHERE developer_ide IS NOT NULL`;
-    expect(rows).toHaveLength(0);
-
     // Non-developers and disabled accounts are rejected.
     await expect(controller.ensure(projectID, contributorID)).rejects.toMatchObject({
       code: "forbidden",
@@ -72,9 +67,6 @@ test("shared stateless developer IDE controller returns instant ready view, enfo
     await expect(controller.connection(developerID, 1)).rejects.toMatchObject({
       code: "forbidden",
     });
-
-    // stop() is a clean no-op for the shared stateless service.
-    await expect(controller.stop(developerID)).resolves.toBeUndefined();
 
     // Unconfigured or invalid URL fails cleanly with unavailable.
     const previous = process.env["KABIRO_DEVELOPER_IDE_URL"];

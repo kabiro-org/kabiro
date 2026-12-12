@@ -4,63 +4,72 @@ CREATE FUNCTION kabiro.invalidate_kabiro_reads() RETURNS trigger LANGUAGE plpgsq
 <<projection>>
 DECLARE nil CONSTANT uuid := '00000000-0000-0000-0000-000000000000'; record jsonb; project uuid; ticket uuid; change uuid; conversation uuid; audience text := 'shared'; person uuid; dev_only boolean := false;
 BEGIN
+  IF TG_TABLE_NAME = 'project' THEN
+    IF TG_OP = 'DELETE' THEN IF OLD.id IS NOT NULL THEN PERFORM pg_notify('kabiro_read_invalidation', json_build_object('projectId',OLD.id,'scope','projects','resourceId',OLD.id,'audience','shared')::text); END IF; RETURN NULL; END IF;
+    project := NEW.id; IF project IS NULL THEN RETURN NULL; END IF;
+    IF TG_OP = 'INSERT' THEN
+      PERFORM kabiro.notify_read_invalidation(project,s,project,'shared') FROM unnest(ARRAY['inbox','lifecycle','projects']) AS s;
+      PERFORM kabiro.notify_read_invalidation(nil,'projects',project,NEW.created_by::text);
+    ELSE
+      IF (OLD.name,OLD.slug,OLD.repository_url,OLD.default_branch) IS DISTINCT FROM (NEW.name,NEW.slug,NEW.repository_url,NEW.default_branch) THEN PERFORM kabiro.notify_read_invalidation(project,'inbox',project); PERFORM kabiro.notify_read_invalidation(project,'projects',project,'shared');
+      ELSIF OLD.desktop_background_key IS DISTINCT FROM NEW.desktop_background_key THEN PERFORM kabiro.notify_read_invalidation(project,'projects',project,'shared'); END IF;
+      IF (OLD.delivery_queue_change_id,OLD.staging_preview,COALESCE(OLD.setup_readiness,'{}'::jsonb),COALESCE(OLD.setup_state,'{}'::jsonb)) IS DISTINCT FROM (NEW.delivery_queue_change_id,NEW.staging_preview,COALESCE(NEW.setup_readiness,'{}'::jsonb),COALESCE(NEW.setup_state,'{}'::jsonb)) THEN PERFORM kabiro.notify_read_invalidation(project,'lifecycle',project); END IF;
+      IF COALESCE(OLD.knowledge_state,'{}'::jsonb) IS DISTINCT FROM COALESCE(NEW.knowledge_state,'{}'::jsonb) THEN PERFORM kabiro.notify_read_invalidation(project,'knowledge',project,'shared'); END IF;
+      IF COALESCE(OLD.release_grants,'[]'::jsonb) IS DISTINCT FROM COALESCE(NEW.release_grants,'[]'::jsonb) THEN PERFORM kabiro.notify_read_invalidation(project,'releases',project,'shared'); END IF;
+      IF OLD.otel_topology IS DISTINCT FROM NEW.otel_topology THEN PERFORM kabiro.notify_read_invalidation(project,'system',project); END IF;
+    END IF;
+    RETURN NULL;
+  END IF;
   IF TG_OP = 'UPDATE' THEN
     CASE TG_TABLE_NAME
       WHEN 'account_access' THEN IF (OLD.disabled_at,OLD.directory_disabled_at,OLD.disabled_by,OLD.administrator_since) IS NOT DISTINCT FROM (NEW.disabled_at,NEW.directory_disabled_at,NEW.disabled_by,NEW.administrator_since) THEN RETURN NULL; END IF;
       WHEN 'agent_turn' THEN IF (OLD.state,OLD.outcome_summary) IS NOT DISTINCT FROM (NEW.state,NEW.outcome_summary) THEN RETURN NULL; END IF;
       WHEN 'project_membership' THEN IF (OLD.role,OLD.manage_project) IS NOT DISTINCT FROM (NEW.role,NEW.manage_project) THEN RETURN NULL; END IF;
-      WHEN 'project' THEN IF (OLD.name,OLD.slug,OLD.repository_url,OLD.default_branch,OLD.desktop_background_key,OLD.delivery_queue_change_id,OLD.staging_preview,COALESCE(OLD.setup_readiness,'{}'::jsonb),COALESCE(OLD.setup_state,'{}'::jsonb),COALESCE(OLD.knowledge_state,'{}'::jsonb),COALESCE(OLD.release_grants,'[]'::jsonb),OLD.otel_topology) IS NOT DISTINCT FROM (NEW.name,NEW.slug,NEW.repository_url,NEW.default_branch,NEW.desktop_background_key,NEW.delivery_queue_change_id,NEW.staging_preview,COALESCE(NEW.setup_readiness,'{}'::jsonb),COALESCE(NEW.setup_state,'{}'::jsonb),COALESCE(NEW.knowledge_state,'{}'::jsonb),COALESCE(NEW.release_grants,'[]'::jsonb),NEW.otel_topology) THEN RETURN NULL; END IF;
       WHEN 'conversation_context' THEN IF (OLD.conversation_id,OLD.kind,OLD.mode,OLD.ordinal,OLD.title,OLD.change_id,OLD.native_session_id,OLD.previous_context_id,OLD.original) IS NOT DISTINCT FROM (NEW.conversation_id,NEW.kind,NEW.mode,NEW.ordinal,NEW.title,NEW.change_id,NEW.native_session_id,NEW.previous_context_id,NEW.original) THEN RETURN NULL; END IF;
       WHEN 'candidate_review' THEN IF (OLD.state,OLD.turn_id,OLD.ui_required,OLD.supersedes_id,OLD.repair_prompted_at,OLD.completed_at,OLD.result IS NOT NULL,OLD.finding_checks IS NOT NULL) IS NOT DISTINCT FROM (NEW.state,NEW.turn_id,NEW.ui_required,NEW.supersedes_id,NEW.repair_prompted_at,NEW.completed_at,NEW.result IS NOT NULL,NEW.finding_checks IS NOT NULL) THEN RETURN NULL; END IF;
-      ELSE IF (to_jsonb(OLD)-ARRAY['updated_at','session_updated_at','owner_expires_at','owner_token','lease_owner','lease_expires_at']) = (to_jsonb(NEW)-ARRAY['updated_at','session_updated_at','owner_expires_at','owner_token','lease_owner','lease_expires_at']) THEN RETURN NULL; END IF;
+      WHEN 'inbox_receipt' THEN IF (OLD.user_id,OLD.item_id,OLD.seen_event_id,OLD.archived) IS NOT DISTINCT FROM (NEW.user_id,NEW.item_id,NEW.seen_event_id,NEW.archived) THEN RETURN NULL; END IF;
+      WHEN 'ticket_follower' THEN IF (OLD.ticket_id,OLD.user_id,OLD.following) IS NOT DISTINCT FROM (NEW.ticket_id,NEW.user_id,NEW.following) THEN RETURN NULL; END IF;
+      ELSE
+        record := to_jsonb(NEW);
+        IF (to_jsonb(OLD)-ARRAY['updated_at','session_updated_at','owner_expires_at','owner_token','lease_owner','lease_expires_at']) = (record-ARRAY['updated_at','session_updated_at','owner_expires_at','owner_token','lease_owner','lease_expires_at']) THEN RETURN NULL; END IF;
     END CASE;
   END IF;
   IF TG_TABLE_NAME = 'knowledge_revision' THEN
     IF TG_OP = 'DELETE' THEN SELECT project_id INTO project FROM kabiro.knowledge_page WHERE id = OLD.page_id; ELSE SELECT project_id INTO project FROM kabiro.knowledge_page WHERE id = NEW.page_id; END IF;
     IF project IS NOT NULL THEN PERFORM kabiro.notify_read_invalidation(project,'knowledge',project,'shared'); END IF; RETURN NULL;
   END IF;
+  IF TG_TABLE_NAME IN ('account_access','inbox_receipt') THEN
+    IF TG_OP = 'DELETE' THEN person := OLD.user_id; ELSE person := NEW.user_id; END IF;
+    IF TG_TABLE_NAME = 'account_access' THEN PERFORM pg_notify('kabiro_read_invalidation', json_build_object('kind','auth','userId',person)::text); END IF;
+    PERFORM kabiro.notify_read_invalidation(p.id,'inbox',p.id,a)
+    FROM kabiro.project p CROSS JOIN unnest(CASE WHEN TG_TABLE_NAME = 'account_access' THEN ARRAY[person::text,'shared'] ELSE ARRAY[person::text] END) AS a
+    WHERE EXISTS(SELECT 1 FROM kabiro.project_membership m WHERE m.project_id = p.id AND m.user_id = person) OR EXISTS(SELECT 1 FROM kabiro.account_access aa WHERE aa.user_id = person AND aa.administrator_since IS NOT NULL);
+    RETURN NULL;
+  END IF;
+  IF TG_TABLE_NAME IN ('epic','ticket_dependency') THEN
+    IF TG_OP = 'DELETE' THEN project := OLD.project_id; ELSE project := NEW.project_id; END IF;
+    IF project IS NOT NULL THEN PERFORM kabiro.notify_read_invalidation(project,'planning',project,'shared'); END IF; RETURN NULL;
+  END IF;
+  IF TG_TABLE_NAME = 'knowledge_page' THEN
+    IF TG_OP = 'DELETE' THEN project := OLD.project_id; ELSE project := NEW.project_id; END IF;
+    IF project IS NOT NULL THEN PERFORM kabiro.notify_read_invalidation(project,'knowledge',project,'shared'); END IF; RETURN NULL;
+  END IF;
   IF TG_TABLE_NAME = 'candidate_review' THEN IF TG_OP = 'DELETE' THEN change := OLD.change_id; ELSE change := NEW.change_id; END IF;
   ELSIF TG_TABLE_NAME = 'conversation_context' THEN IF TG_OP = 'DELETE' THEN conversation := OLD.conversation_id; change := OLD.change_id; dev_only := OLD.kind = 'coding'; ELSE conversation := NEW.conversation_id; change := NEW.change_id; dev_only := NEW.kind = 'coding'; END IF;
   ELSIF TG_TABLE_NAME = 'ticket_revision' THEN IF TG_OP = 'DELETE' THEN ticket := OLD.ticket_id; dev_only := OLD.kind = 'technical_design'; ELSE ticket := NEW.ticket_id; dev_only := NEW.kind = 'technical_design'; END IF;
+  ELSIF TG_TABLE_NAME = 'ticket_follower' THEN IF TG_OP = 'DELETE' THEN ticket := OLD.ticket_id; audience := OLD.user_id::text; ELSE ticket := NEW.ticket_id; audience := NEW.user_id::text; END IF;
+  ELSIF TG_TABLE_NAME = 'project_membership' THEN
+    IF TG_OP = 'DELETE' THEN project := OLD.project_id; person := OLD.user_id; ELSE project := NEW.project_id; person := NEW.user_id; END IF;
+    PERFORM pg_notify('kabiro_read_invalidation', json_build_object('kind','auth','userId',person)::text);
+    IF project IS NOT NULL THEN PERFORM kabiro.notify_read_invalidation(nil,'projects',project,person::text); END IF;
   ELSE
-    record := CASE WHEN TG_OP = 'DELETE' THEN to_jsonb(OLD) ELSE to_jsonb(NEW) END;
-    IF TG_TABLE_NAME IN ('account_access','inbox_receipt') THEN
-      person := (record->>'user_id')::uuid;
-      IF TG_TABLE_NAME = 'account_access' THEN PERFORM pg_notify('kabiro_read_invalidation', json_build_object('kind','auth','userId',person)::text); END IF;
-      PERFORM kabiro.notify_read_invalidation(p.id,'inbox',p.id,a)
-      FROM kabiro.project p CROSS JOIN unnest(CASE WHEN TG_TABLE_NAME = 'account_access' THEN ARRAY[person::text,'shared'] ELSE ARRAY[person::text] END) AS a
-      WHERE EXISTS(SELECT 1 FROM kabiro.project_membership m WHERE m.project_id = p.id AND m.user_id = person) OR EXISTS(SELECT 1 FROM kabiro.account_access aa WHERE aa.user_id = person AND aa.administrator_since IS NOT NULL);
-      RETURN NULL;
-    END IF;
-    project := (CASE WHEN TG_TABLE_NAME = 'project' THEN record->>'id' WHEN record->>'scope_type' = 'project' THEN record->>'scope_id' ELSE record->>'project_id' END)::uuid;
-    IF TG_TABLE_NAME = 'project_membership' THEN
-      PERFORM pg_notify('kabiro_read_invalidation', json_build_object('kind','auth','userId',(record->>'user_id')::uuid)::text);
-      IF project IS NOT NULL THEN PERFORM kabiro.notify_read_invalidation(nil,'projects',project,record->>'user_id'); END IF;
-    END IF;
-    IF TG_TABLE_NAME = 'project' THEN
-      IF project IS NULL THEN RETURN NULL; END IF;
-      IF TG_OP = 'DELETE' THEN PERFORM pg_notify('kabiro_read_invalidation', json_build_object('projectId',project,'scope','projects','resourceId',project,'audience','shared')::text); RETURN NULL; END IF;
-      IF TG_OP = 'INSERT' THEN
-        PERFORM kabiro.notify_read_invalidation(project,s,project,'shared') FROM unnest(ARRAY['inbox','lifecycle','projects']) AS s;
-        PERFORM kabiro.notify_read_invalidation(nil,'projects',project,record->>'created_by');
-      ELSIF TG_OP = 'UPDATE' THEN
-        IF (OLD.name,OLD.slug,OLD.repository_url,OLD.default_branch) IS DISTINCT FROM (NEW.name,NEW.slug,NEW.repository_url,NEW.default_branch) THEN PERFORM kabiro.notify_read_invalidation(project,'inbox',project); END IF;
-        IF (OLD.name,OLD.slug,OLD.repository_url,OLD.default_branch,OLD.desktop_background_key) IS DISTINCT FROM (NEW.name,NEW.slug,NEW.repository_url,NEW.default_branch,NEW.desktop_background_key) THEN PERFORM kabiro.notify_read_invalidation(project,'projects',project,'shared'); END IF;
-        IF (OLD.delivery_queue_change_id,OLD.staging_preview,COALESCE(OLD.setup_readiness,'{}'::jsonb),COALESCE(OLD.setup_state,'{}'::jsonb)) IS DISTINCT FROM (NEW.delivery_queue_change_id,NEW.staging_preview,COALESCE(NEW.setup_readiness,'{}'::jsonb),COALESCE(NEW.setup_state,'{}'::jsonb)) THEN PERFORM kabiro.notify_read_invalidation(project,'lifecycle',project); END IF;
-        IF COALESCE(OLD.knowledge_state,'{}'::jsonb) IS DISTINCT FROM COALESCE(NEW.knowledge_state,'{}'::jsonb) THEN PERFORM kabiro.notify_read_invalidation(project,'knowledge',project,'shared'); END IF;
-        IF COALESCE(OLD.release_grants,'[]'::jsonb) IS DISTINCT FROM COALESCE(NEW.release_grants,'[]'::jsonb) THEN PERFORM kabiro.notify_read_invalidation(project,'releases',project,'shared'); END IF;
-        IF OLD.otel_topology IS DISTINCT FROM NEW.otel_topology THEN PERFORM kabiro.notify_read_invalidation(project,'system',project); END IF;
-      END IF;
-      RETURN NULL;
-    END IF;
-    IF TG_TABLE_NAME IN ('epic','ticket_dependency') THEN IF project IS NOT NULL THEN PERFORM kabiro.notify_read_invalidation(project,'planning',project,'shared'); END IF; RETURN NULL; END IF;
-    IF TG_TABLE_NAME = 'knowledge_page' THEN IF project IS NOT NULL THEN PERFORM kabiro.notify_read_invalidation(project,'knowledge',project,'shared'); END IF; RETURN NULL; END IF;
+    IF record IS NULL THEN record := CASE WHEN TG_OP = 'DELETE' THEN to_jsonb(OLD) ELSE to_jsonb(NEW) END; END IF;
+    project := (CASE WHEN record->>'scope_type' = 'project' THEN record->>'scope_id' ELSE record->>'project_id' END)::uuid;
     ticket := (CASE WHEN TG_TABLE_NAME = 'ticket' THEN record->>'id' WHEN record->>'scope_type' = 'ticket' THEN record->>'scope_id' ELSE record->>'ticket_id' END)::uuid;
     change := CASE WHEN TG_TABLE_NAME = 'change' THEN (record->>'id')::uuid
       WHEN TG_TABLE_NAME = 'review_message' THEN (SELECT change_id FROM kabiro.review_feedback WHERE id = (record->>'feedback_id')::uuid)
       WHEN record->>'scope_type' = 'change' THEN (record->>'scope_id')::uuid ELSE (record->>'change_id')::uuid END;
     conversation := (CASE WHEN TG_TABLE_NAME = 'ticket_conversation' THEN record->>'id' ELSE record->>'conversation_id' END)::uuid;
-    IF TG_TABLE_NAME = 'ticket_follower' THEN audience := record->>'user_id'; END IF;
   END IF;
   IF change IS NOT NULL AND TG_TABLE_NAME <> 'change' THEN SELECT project_id,ticket_id INTO project,ticket FROM kabiro.change WHERE id = projection.change;
   ELSIF conversation IS NOT NULL THEN SELECT project_id,ticket_id,CASE WHEN ticket_id IS NULL THEN created_by::text ELSE 'shared' END INTO project,ticket,audience FROM kabiro.ticket_conversation WHERE id = projection.conversation;
@@ -90,14 +99,17 @@ BEGIN
 END $$;
 
 CREATE FUNCTION kabiro.invalidate_settings_reads() RETURNS trigger LANGUAGE plpgsql AS $$
-DECLARE nil CONSTANT uuid := '00000000-0000-0000-0000-000000000000'; row_data jsonb; project uuid; resource uuid; audience text := 'shared'; item_scope text; item_owner uuid; grants jsonb; grant_project text; is_prod boolean := false; i int;
+DECLARE nil CONSTANT uuid := '00000000-0000-0000-0000-000000000000'; project uuid; resource uuid; audience text := 'shared'; item_scope text; item_owner uuid; grants jsonb; grant_project text; is_prod boolean := false; i int;
 BEGIN
+  IF TG_TABLE_NAME IN ('library_item','library_revision','library_choice') THEN
+    IF (TG_OP = 'DELETE' AND OLD.kind <> 'mcp') OR (TG_OP <> 'DELETE' AND NEW.kind <> 'mcp') THEN RETURN NULL; END IF;
+  END IF;
   IF TG_OP = 'UPDATE' THEN
     CASE TG_TABLE_NAME
       WHEN 'monitoring_hook' THEN IF (OLD.project_id,OLD.name,OLD.version,OLD.enabled,OLD.secret_digest,OLD.policy_id,OLD.delegated_by,OLD.delegation,OLD.instructions,OLD.capture_otel_payloads,OLD.source_ids) IS NOT DISTINCT FROM (NEW.project_id,NEW.name,NEW.version,NEW.enabled,NEW.secret_digest,NEW.policy_id,NEW.delegated_by,NEW.delegation,NEW.instructions,NEW.capture_otel_payloads,NEW.source_ids) THEN RETURN NULL; END IF;
-      WHEN 'project_agent' THEN IF (OLD.slug,OLD.name,OLD.description,OLD.instructions,OLD.model_id,OLD.reasoning_effort,OLD.memory_enabled,OLD.published_branch,OLD.published_pr_url,OLD.published_at,OLD.updated_at) IS NOT DISTINCT FROM (NEW.slug,NEW.name,NEW.description,NEW.instructions,NEW.model_id,NEW.reasoning_effort,NEW.memory_enabled,NEW.published_branch,NEW.published_pr_url,NEW.published_at,NEW.updated_at) THEN RETURN NULL; END IF;
+      WHEN 'project_agent' THEN IF (OLD.slug,OLD.name,OLD.description,OLD.instructions,OLD.model_id,OLD.reasoning_effort,OLD.memory_enabled,OLD.mcp_connection_ids,OLD.sub_agent_ids,OLD.skills,OLD.knowledge_docs,OLD.capabilities,OLD.revisions,OLD.published_branch,OLD.published_pr_url,OLD.published_at) IS NOT DISTINCT FROM (NEW.slug,NEW.name,NEW.description,NEW.instructions,NEW.model_id,NEW.reasoning_effort,NEW.memory_enabled,NEW.mcp_connection_ids,NEW.sub_agent_ids,NEW.skills,NEW.knowledge_docs,NEW.capabilities,NEW.revisions,NEW.published_branch,NEW.published_pr_url,NEW.published_at) THEN RETURN NULL; END IF;
       WHEN 'project_agent_run' THEN IF (OLD.source,OLD.status,OLD.feedback_score,OLD.error_message,OLD.duration_ms,OLD.input_tokens,OLD.output_tokens,OLD.environment,OLD.prompt_version,OLD.model_id,OLD.entity_name,OLD.agent_id) IS NOT DISTINCT FROM (NEW.source,NEW.status,NEW.feedback_score,NEW.error_message,NEW.duration_ms,NEW.input_tokens,NEW.output_tokens,NEW.environment,NEW.prompt_version,NEW.model_id,NEW.entity_name,NEW.agent_id) THEN RETURN NULL; END IF;
-      WHEN 'workspace_coding_session' THEN IF (OLD.workspace_id,OLD.space,OLD.title,OLD.runtime_attempt_id,OLD.opencode_session_id,OLD.state,OLD.active_prompt_id,OLD.model_id,OLD.coding_reasoning,OLD.last_error,OLD.last_checkpoint_tree,OLD.updated_at) IS NOT DISTINCT FROM (NEW.workspace_id,NEW.space,NEW.title,NEW.runtime_attempt_id,NEW.opencode_session_id,NEW.state,NEW.active_prompt_id,NEW.model_id,NEW.coding_reasoning,NEW.last_error,NEW.last_checkpoint_tree,NEW.updated_at) THEN RETURN NULL; END IF;
+      WHEN 'workspace_coding_session' THEN IF (OLD.workspace_id,OLD.space,OLD.title,OLD.runtime_attempt_id,OLD.opencode_session_id,OLD.state,OLD.active_prompt_id,OLD.model_id,OLD.coding_reasoning,OLD.last_error,OLD.last_checkpoint_tree) IS NOT DISTINCT FROM (NEW.workspace_id,NEW.space,NEW.title,NEW.runtime_attempt_id,NEW.opencode_session_id,NEW.state,NEW.active_prompt_id,NEW.model_id,NEW.coding_reasoning,NEW.last_error,NEW.last_checkpoint_tree) THEN RETURN NULL; END IF;
       ELSE IF (to_jsonb(OLD)-ARRAY['updated_at','owner_expires_at','owner_token','lease_owner','lease_expires_at']) = (to_jsonb(NEW)-ARRAY['updated_at','owner_expires_at','owner_token','lease_owner','lease_expires_at']) THEN RETURN NULL; END IF;
     END CASE;
   END IF;
@@ -108,20 +120,18 @@ BEGIN
     IF project IS NOT NULL AND audience IS NOT NULL THEN PERFORM kabiro.notify_read_invalidation(project,'personal-coding',resource,audience); END IF;
     RETURN NULL;
   END IF;
-  IF TG_TABLE_NAME IN ('library_item','library_revision','library_choice') THEN
-    row_data := CASE WHEN TG_OP = 'DELETE' THEN to_jsonb(OLD) ELSE to_jsonb(NEW) END;
-    IF row_data->>'kind' <> 'mcp' THEN RETURN NULL; END IF;
-    IF TG_TABLE_NAME = 'library_choice' THEN
-      item_scope := row_data->>'scope'; project := CASE WHEN item_scope = 'system' THEN nil ELSE (row_data->>'context_id')::uuid END;
-      audience := CASE WHEN item_scope = 'personal' THEN row_data->>'user_id' ELSE 'shared' END;
-      PERFORM kabiro.notify_read_invalidation(project,'sources',project,audience); RETURN NULL;
-    END IF;
+  IF TG_TABLE_NAME = 'library_choice' THEN
+    IF TG_OP = 'DELETE' THEN item_scope := OLD.scope; project := CASE WHEN item_scope = 'system' THEN nil ELSE OLD.context_id END; audience := CASE WHEN item_scope = 'personal' THEN OLD.user_id::text ELSE 'shared' END;
+    ELSE item_scope := NEW.scope; project := CASE WHEN item_scope = 'system' THEN nil ELSE NEW.context_id END; audience := CASE WHEN item_scope = 'personal' THEN NEW.user_id::text ELSE 'shared' END; END IF;
+    PERFORM kabiro.notify_read_invalidation(project,'sources',project,audience); RETURN NULL;
+  END IF;
+  IF TG_TABLE_NAME IN ('library_item','library_revision') THEN
     IF TG_TABLE_NAME = 'library_revision' THEN
-      SELECT scope,project_id,owner_id,project_grants INTO item_scope,project,item_owner,grants FROM kabiro.library_item WHERE id = (row_data->>'library_id')::uuid;
-    ELSE
-      item_scope := row_data->>'scope'; project := (row_data->>'project_id')::uuid; item_owner := (row_data->>'owner_id')::uuid;
-      grants := COALESCE(CASE WHEN TG_OP = 'INSERT' THEN '{}'::jsonb ELSE to_jsonb(OLD)->'project_grants' END,'{}'::jsonb) || COALESCE(CASE WHEN TG_OP = 'DELETE' THEN '{}'::jsonb ELSE to_jsonb(NEW)->'project_grants' END,'{}'::jsonb);
-    END IF;
+      IF TG_OP = 'DELETE' THEN SELECT scope,project_id,owner_id,project_grants INTO item_scope,project,item_owner,grants FROM kabiro.library_item WHERE id = OLD.library_id;
+      ELSE SELECT scope,project_id,owner_id,project_grants INTO item_scope,project,item_owner,grants FROM kabiro.library_item WHERE id = NEW.library_id; END IF;
+    ELSIF TG_OP = 'DELETE' THEN item_scope := OLD.scope; project := OLD.project_id; item_owner := OLD.owner_id; grants := COALESCE(OLD.project_grants,'{}'::jsonb);
+    ELSIF TG_OP = 'INSERT' THEN item_scope := NEW.scope; project := NEW.project_id; item_owner := NEW.owner_id; grants := COALESCE(NEW.project_grants,'{}'::jsonb);
+    ELSE item_scope := NEW.scope; project := NEW.project_id; item_owner := NEW.owner_id; grants := COALESCE(OLD.project_grants,'{}'::jsonb) || COALESCE(NEW.project_grants,'{}'::jsonb); END IF;
     IF item_scope = 'system' THEN PERFORM kabiro.notify_read_invalidation(nil,'sources',nil,'shared');
     ELSIF item_scope = 'project' AND project IS NOT NULL THEN PERFORM kabiro.notify_read_invalidation(project,'sources',project,'shared');
     ELSIF item_scope = 'personal' AND item_owner IS NOT NULL THEN

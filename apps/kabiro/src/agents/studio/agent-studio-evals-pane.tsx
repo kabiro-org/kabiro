@@ -38,6 +38,7 @@ export function AgentStudioEvalsPane(props: {
   evals: readonly ProjectAgentEvalView[];
   canManage: boolean;
   wb: ReturnType<typeof useAgentWorkbenchState>;
+  onGenerateWithOrchestrator: () => void;
 }) {
   const wb = () => props.wb;
   const [importOpen, setImportOpen] = createSignal(false);
@@ -114,15 +115,11 @@ export function AgentStudioEvalsPane(props: {
           <Button
             type="button"
             class="quiet-button h-7.5 px-2.5 text-xs"
-            disabled={wb().generatingEvals() || wb().runningEvals()}
-            onClick={() => void wb().generateEvals()}
+            disabled={wb().runningEvals()}
+            onClick={props.onGenerateWithOrchestrator}
           >
             <Icon name="agent" />
-            <span>
-              {wb().generatingEvals()
-                ? t("desktop.agentsEvalsGenerating")
-                : t("desktop.agentsEvalsGenerate")}
-            </span>
+            <span>{t("desktop.agentsEvalsGenerate")}</span>
           </Button>
           <Button
             type="button"

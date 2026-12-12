@@ -9,13 +9,10 @@ import {
   type ProjectAgentEvalView,
   type ProjectAgentRunStep,
   type ProjectAgentRunView,
-  type ProjectAgentWorkflowRunInput,
-  type ProjectAgentWorkflowRunResult,
   projectAgentChatRequestInput,
   projectAgentEvalCreateInput,
   type RepoAgentSummary,
 } from "#domain/project-agents";
-import type { createMCPConnections } from "../../integrations/mcp/api";
 import { CommandError } from "../../shared/command-error";
 import type { ResolvedModelConnection } from "../models/inference-contracts";
 import {
@@ -25,7 +22,6 @@ import {
   executeProjectAgentChat,
   findRepoAgentMatch,
   findWorkspaceRepoMatch,
-  generateAgentEvalsWithModel,
   gradeAgentEvalResponse,
   insertAgentEvalRow,
   type ProjectAgentsContext,
@@ -38,7 +34,6 @@ import {
   toEvalView,
   toRunView,
 } from "./controller-views";
-import { executeProjectWorkflowRun } from "./workflow-runner";
 
 export async function requireDeveloperOrManagerAuthority(
   requireMember: ProjectAgentsContext["requireMember"],
@@ -85,72 +80,6 @@ type ChatStreamOptions = {
   onDelta?: ((text: string) => void) | undefined;
   onStep?: ((step: ProjectAgentRunStep) => void) | undefined;
 };
-
-async function buildMcpToolBindings(
-  database: ReturnType<typeof createDatabase>,
-  mcpConnections: ReturnType<typeof createMCPConnections>,
-  requireMember: ProjectAgentsContext["requireMember"],
-  projectID: string,
-  userID: string,
-  mcpConnectionIds: readonly string[],
-): Promise<RuntimeToolBinding[]> {
-  const view = await mcpConnections.library.view(userID, projectID).catch(() => null);
-  if (!view) return [];
-
-  const candidates = mcpConnectionIds.flatMap((connId) => {
-    const entry = view.entries.find((e) => e.id === connId);
-    const conn = entry?.connection;
-    const rev = entry?.revisions.find((r) => r.id === conn?.revisionId) ?? entry?.revisions[0];
-    if (!entry || !conn || !rev || conn.state !== "ready") return [];
-    return [{ entry, conn, rev }];
-  });
-
-  const storedConns = await Promise.all(
-    candidates.map(({ entry }) =>
-      database.client
-        .begin((sql) => mcpConnections.library.connectionIn(sql, entry.id))
-        .catch(() => null),
-    ),
-  );
-
-  const bindings: RuntimeToolBinding[] = [];
-  for (let index = 0; index < candidates.length; index++) {
-    const candidate = candidates[index];
-    const storedConn = storedConns[index];
-    if (!candidate || !storedConn) continue;
-    const { entry, conn, rev } = candidate;
-    const allowedTools = (conn.tools ?? []).filter((t) => conn.allowedTools.includes(t.name));
-    for (const tool of allowedTools.slice(0, 12)) {
-      const assignment = {
-        connectionId: entry.id,
-        revisionId: rev.id,
-        credentialEpoch: storedConn.credentialEpoch,
-        policyVersion: storedConn.version,
-        required: false,
-        tools: [tool],
-      };
-      bindings.push({
-        id: `mcp_${rev.content.name.replace(/[^a-zA-Z0-9]+/g, "_").slice(0, 20)}_${tool.name}`,
-        description: `${rev.content.name} / ${tool.name}: ${tool.description}`,
-        execute: async (args) =>
-          (
-            await mcpConnections.call(
-              assignment,
-              projectID,
-              userID,
-              tool.name,
-              args,
-              async () => {
-                await requireDeveloperOrManagerAuthority(requireMember, userID, projectID);
-              },
-              AbortSignal.timeout(30_000),
-            )
-          ).content,
-      });
-    }
-  }
-  return bindings;
-}
 
 async function buildSubAgentToolBindings(
   database: ReturnType<typeof createDatabase>,
@@ -206,34 +135,18 @@ async function buildSubAgentToolBindings(
 
 export function createToolBindingsLoader(deps: {
   database: ReturnType<typeof createDatabase>;
-  mcpConnections: ReturnType<typeof createMCPConnections> | undefined;
-  requireMember: ProjectAgentsContext["requireMember"];
 }): ProjectAgentsContext["buildAgentToolBindings"] {
-  const { database, mcpConnections, requireMember } = deps;
+  const { database } = deps;
 
   return async function buildAgentToolBindings(input) {
-    const [mcpBindings, subAgentBindings] = await Promise.all([
-      mcpConnections && input.agent.mcpConnectionIds.length > 0
-        ? buildMcpToolBindings(
-            database,
-            mcpConnections,
-            requireMember,
-            input.projectID,
-            input.userID,
-            input.agent.mcpConnectionIds,
-          )
-        : Promise.resolve([] as RuntimeToolBinding[]),
-      (input.depth ?? 0) < 1 && input.agent.subAgentIds.length > 0
-        ? buildSubAgentToolBindings(
-            database,
-            input.projectID,
-            input.agent,
-            input.connection,
-            input.defaultModelId,
-          )
-        : Promise.resolve([] as RuntimeToolBinding[]),
-    ]);
-    return [...mcpBindings, ...subAgentBindings];
+    if ((input.depth ?? 0) >= 1 || input.agent.subAgentIds.length === 0) return [];
+    return buildSubAgentToolBindings(
+      database,
+      input.projectID,
+      input.agent,
+      input.connection,
+      input.defaultModelId,
+    );
   };
 }
 
@@ -383,31 +296,6 @@ export function createRunOperations(ctx: ProjectAgentsContext) {
         modelId: res.modelId,
       });
       return { published: format(publishedRes), draft: format(draftRes) };
-    },
-
-    async runWorkflow(
-      userID: string,
-      projectID: string,
-      rawInput: ProjectAgentWorkflowRunInput,
-    ): Promise<ProjectAgentWorkflowRunResult> {
-      await requireDeveloperOrManagerAuthority(ctx.requireMember, userID, projectID);
-      const repoScan = await ctx.inspectProjectRepository(projectID);
-      const workflow = repoScan.repoWorkflows.find((w) => w.id === rawInput.workflowId);
-      if (!workflow) {
-        throw new CommandError(
-          "not-found",
-          `Workflow "${rawInput.workflowId}" not found in repository.`,
-        );
-      }
-      return executeProjectWorkflowRun({
-        database: ctx.database,
-        userID,
-        projectID,
-        workflow,
-        rawInput,
-        resolveModel: ctx.resolveProjectModel,
-        executeWorkspaceStep: ctx.executeWorkspaceStep,
-      });
     },
   };
 }
@@ -660,55 +548,6 @@ export function createEvalOperations(ctx: ProjectAgentsContext) {
 
       await stampLatestRevisionEvalSummary(ctx.database, agentRow);
       return { evals: updatedEvals, runs: createdRuns };
-    },
-
-    async generateEvals(
-      userID: string,
-      projectID: string,
-      agentID: string,
-    ): Promise<ProjectAgentEvalView[]> {
-      await requireDeveloperOrManagerAuthority(ctx.requireMember, userID, projectID);
-      const agentRow = await requireProjectAgent(ctx.database.db, projectID, agentID);
-      const existingEvals = await ctx.database.db
-        .select({ name: projectAgentEval.name })
-        .from(projectAgentEval)
-        .where(eq(projectAgentEval.agentId, agentRow.id));
-      const { modelId, connection } = await ctx.resolveProjectModel(
-        projectID,
-        userID,
-        agentRow.modelId,
-      );
-      const generated = await generateAgentEvalsWithModel({
-        name: agentRow.name,
-        description: agentRow.description,
-        instructions: agentRow.instructions,
-        skills: agentRow.skills ?? [],
-        knowledgeDocs: agentRow.knowledgeDocs ?? [],
-        existingEvalNames: existingEvals.map((e) => e.name),
-        modelId,
-        connection,
-      });
-
-      if (generated.length === 0) return [];
-      const now = new Date();
-      const createdRows = await ctx.database.db
-        .insert(projectAgentEval)
-        .values(
-          generated.map((item) => ({
-            id: crypto.randomUUID(),
-            projectId: projectID,
-            agentId: agentRow.id,
-            name: item.name,
-            prompt: item.prompt,
-            expected: item.expected,
-            lastStatus: "pending" as const,
-            createdBy: userID,
-            createdAt: now,
-            updatedAt: now,
-          })),
-        )
-        .returning();
-      return createdRows.map(toEvalView);
     },
 
     async evalSummary(userID: string, projectID: string): Promise<ProjectAgentEvalSummary> {

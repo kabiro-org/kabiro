@@ -12,7 +12,11 @@ import { nativeInstallationFixture } from "../../test/fixtures/native-project";
 import { fixtureValue } from "../../test/fixtures/value";
 import upstream from "../../upstream.json";
 import { run } from "../owned-client-process";
-import { runtimeArtifactNames, runtimeArtifactsSchema } from "./artifacts";
+import {
+  runtimeArtifactEnvironment,
+  runtimeArtifactNames,
+  runtimeArtifactsSchema,
+} from "./artifacts";
 import {
   requireNativeBrowserImage,
   requireNativeForgeOrigin,
@@ -80,6 +84,10 @@ describe("native installation validation", () => {
       expect(() => reqArt({ ...cfg, workloadImage: arts["developer-ide"] }, arts)).toThrow(
         "Actor image",
       );
+      expect(Object.keys(runtimeArtifactEnvironment(arts, "amd64")).sort()).toEqual([
+        "KABIRO_BROWSER_TOOLS_IMAGE",
+        "KABIRO_STARTER_IMAGES",
+      ]);
 
       const bImg = `registry.example/browser-tools@sha256:${"a".repeat(64)}`;
       expect(reqBrowser({ KABIRO_BROWSER_TOOLS_IMAGE: bImg })).toBe(bImg);
@@ -134,7 +142,6 @@ describe("reset-resources absence checks", () => {
   const connection = nativeInstallationFixture().connection;
   const resources: ResetResources = {
     nativeScopes: [{ name: `fa-${"a".repeat(32)}`, connection }],
-    editorNamespaces: [`kabiro-editor-${"b".repeat(32)}`],
     capacityPools: [{ namespace: "ate-system", name: "kabiro-capacity-owned" }],
   };
   const absent = () => async () => {
@@ -160,7 +167,6 @@ describe("reset-resources absence checks", () => {
     );
     expect(calls).toEqual([
       ["GetAtespace", { atespace: { name: resources.nativeScopes[0]?.name } }],
-      ["namespace", resources.editorNamespaces[0]],
       ["workerpool", "kabiro-capacity-owned", "ate-system"],
     ]);
 
@@ -195,9 +201,6 @@ describe("reset-resources absence checks", () => {
         ),
       ).rejects.toBe(err);
 
-    await expect(checkReset(resources, async () => true, absent)).rejects.toThrow(
-      "Developer IDE Namespace",
-    );
     await expect(checkReset(resources, async (k) => k === "workerpool", absent)).rejects.toThrow(
       "capacity WorkerPool",
     );
@@ -213,7 +216,6 @@ describe("reset-resources absence checks", () => {
 
     for (const bad of [
       { ...resources, nativeScopes: [{ ...resources.nativeScopes[0], name: "foreign" }] },
-      { ...resources, editorNamespaces: ["kabiro-workspace-123456abcdef"] },
       { ...resources, capacityPools: [{ namespace: "../other", name: "pool" }] },
     ]) {
       let io = 0;

@@ -8,11 +8,12 @@ import { planSubstrateRouterAdmission } from "../runtime/substrate-profile";
 
 const chart = "deploy/helm/kabiro";
 const appImage = `registry.example/kabiro@sha256:${"a".repeat(64)}`;
+const ideImage = `registry.example/developer-ide@sha256:${"d".repeat(64)}`;
 const split = (s: string) => s.trim().split(/\s+/).filter(Boolean);
 const set = (s: string) => split(s).flatMap((p) => ["--set", p]);
 const setStr = (s: string) => split(s).flatMap((p) => ["--set-string", p]);
 const localVals = set(
-  `image=${appImage} publicURL=http://127.0.0.1:58000 forgejoPublicURL=https://git.example.com development=true`,
+  `image=${appImage} developerIDE.image=${ideImage} publicURL=http://127.0.0.1:58000 forgejoPublicURL=https://git.example.com development=true`,
 );
 const edgeSpec =
   "development=false publicURL=https://kabiro.example.com forgejoPublicURL=https://git.example.com edge.enabled=true";
@@ -177,7 +178,7 @@ test.concurrent("default local chart configuration, security, images, probes, an
       (k) => k.startsWith("KABIRO_KABIROBOX") || k === "KABIRO_EXECUTION_RESERVE_TARGET",
     ),
   ).toBe(false);
-  expect(imagePins.deployRunner).toMatch(/@sha256:[a-f0-9]{64}$/);
+  expect(imagePins).not.toHaveProperty("deployRunner");
   expect(imagePins).not.toHaveProperty("zero");
   hasNone(JSON.stringify(all), ["8210", "atenet-client"]);
   expect(find(all, "StatefulSet", "portable-zero")).toBeUndefined();
@@ -195,7 +196,7 @@ test.concurrent("default local chart configuration, security, images, probes, an
   expect(values).not.toHaveProperty("developmentZeroURL");
   expect(values.stateSize).toBe("8Gi");
   expect(values.openbao).not.toHaveProperty("recovery");
-  expect(values.deployRunner.enabled).toBe(false);
+  expect(values).not.toHaveProperty("deployRunner");
   expect(values.backup.openbao.excludeUnsealKey).toBe(false);
 
   expect(at(find(all, "Service", "portable-internal"), "spec.publishNotReadyAddresses")).toBe(true);
@@ -205,6 +206,7 @@ test.concurrent("default local chart configuration, security, images, probes, an
   expect(at(find(all, "Service", "portable-objects"), "spec.type")).toBe("ClusterIP");
   expect(at(find(all, "Service", "portable-developer-ide"), "spec")).toMatchObject({
     type: "ClusterIP",
+    sessionAffinity: "ClientIP",
     ports: [{ name: "http", port: 3000, targetPort: "http" }],
   });
   const ide = find(all, "Deployment", "portable-developer-ide");
@@ -212,6 +214,7 @@ test.concurrent("default local chart configuration, security, images, probes, an
   expect(at(podOf(ide), "enableServiceLinks")).toBe(false);
   expect(c0(ide)).toMatchObject({
     name: "developer-ide",
+    image: ideImage,
     securityContext: {
       runAsUser: 1000,
       runAsGroup: 1000,
@@ -223,6 +226,9 @@ test.concurrent("default local chart configuration, security, images, probes, an
     },
     readinessProbe: { httpGet: { path: "/", port: "http" } },
     livenessProbe: { httpGet: { path: "/", port: "http" } },
+    volumeMounts: expect.arrayContaining([
+      { name: "home", mountPath: "/home/node", readOnly: true },
+    ]),
   });
 
   // Application Deployment: Recreate, unprivileged, own-state, probes, secrets, Router mTLS
@@ -492,7 +498,7 @@ test.concurrent("RBAC grants for application, preflight test hook, and backup ar
         ),
     );
   const appSa = at<string>(podOf(find(all, "Deployment", "portable")), "serviceAccountName");
-  // By default (deployRunner.enabled=false), Kabiro receives ZERO ClusterRole / ClusterRoleBinding —
+  // Kabiro receives ZERO ClusterRole / ClusterRoleBinding —
   // only a pure least-privilege namespace-scoped Role inside the release Namespace.
   expect(bindingFor(appSa)).toBeUndefined();
   expect(find(all, "ClusterRole", "kabiro-proof-portable")).toBeUndefined();
@@ -922,7 +928,11 @@ test.concurrent("chart overrides: starterImages, maintenance fence, CPU right-si
 
   const localPreset = (
     await render(
-      ["--values", `${chart}/values.local.yaml`, ...setStr("image=owned-kabiro-proof:unit")],
+      [
+        "--values",
+        `${chart}/values.local.yaml`,
+        ...setStr("image=owned-kabiro-proof:unit developerIDE.image=owned-developer-ide:unit"),
+      ],
       { release: "kabiro", base: [] },
     )
   ).all;
@@ -1033,6 +1043,16 @@ test.concurrent.each<[string, string[], string]>([
   ["development=false HTTP", tplArgs(set("development=false")), "HTTPS"],
   ["non-loopback HTTP", tplArgs(set("publicURL=http://public.example")), "loopback"],
   ["empty image", tplArgs(setStr("image=")), "image is required"],
+  [
+    "missing developerIDE.image",
+    tplArgs(setStr("developerIDE.image=")),
+    "developerIDE.image is required",
+  ],
+  [
+    "unpinned developerIDE.image in production",
+    tplArgs([...edgeVals, ...setStr("developerIDE.image=registry.example/developer-ide:latest")]),
+    "developerIDE.image pinned by @sha256 digest",
+  ],
   ["backup.retention=0", tplArgs(set("backup.retention=0")), "backup.retention"],
   ["backup.retention=1.5", tplArgs(set("backup.retention=1.5")), "backup.retention"],
   ["backup.remote.path alone", tplArgs(set("backup.remote.path=offsite:bucket")), "set together"],
@@ -1164,27 +1184,6 @@ test.concurrent("NetworkPolicies enforce default-deny, exact component flows, bu
       "spec.ingress",
     ),
   ).toHaveLength(1);
-
-  // Opt-in deployRunner grants ClusterRole RBAC and opens forgejo:3000 & objects:3900 to pulumi runners only.
-  const runnerAll = await allOf("deployRunner.enabled=true");
-  expect(cfgOf(runnerAll)["KABIRO_PULUMI_RUNNER_IMAGE"]).toBe(imagePins.deployRunner);
-  const runnerRole = find(runnerAll, "ClusterRole", "default-portable");
-  expect(runnerRole).toBeDefined();
-  expect(find(runnerAll, "ClusterRoleBinding", "default-portable")).toBeDefined();
-  expect(at<Rule[]>(runnerRole, "rules")).toContainEqual({
-    apiGroups: ["networking.k8s.io"],
-    resources: ["networkpolicies"],
-    verbs: ["get", "create", "delete"],
-  });
-  expect(JSON.stringify(at<Rule[]>(runnerRole, "rules"))).not.toContain("pods/portforward");
-  const runnerPols = new Map(policies(runnerAll).map((p) => [nameOf(p), p]));
-  const runnerPeer: PolicyPeer = {
-    namespaceSelector: { matchLabels: { "kabiro.dev/ephemeral-runner": "pulumi" } },
-  };
-  for (const allowed of ["forgejo", "objects"])
-    expect(peersOf(runnerPols.get(`portable-allow-${allowed}`))).toContainEqual(runnerPeer);
-  for (const denied of ["kabiro", "developer-ide", "postgres", "openbao", "voice"])
-    expect(peersOf(runnerPols.get(`portable-allow-${denied}`))).not.toContainEqual(runnerPeer);
 });
 
 test.each<[string, string[]]>([
@@ -1212,7 +1211,6 @@ test.each<[string, string[]]>([
     ),
   ],
   ["external PostgreSQL & S3 with backups", extPgS3],
-  ["opt-in deploy runner enabled", set("deployRunner.enabled=true")],
   [
     "SSH LoadBalancer with edge disabled",
     set(
@@ -1417,7 +1415,7 @@ const projectedTrustSources = [
 const renderEdge = (extra: string[] = [], cache = true) =>
   render(
     [
-      ...setStr(`image=${appImage}`),
+      ...setStr(`image=${appImage} developerIDE.image=${ideImage}`),
       ...set(
         "publicURL=https://kabiro.example.com forgejoPublicURL=https://git.example.com edge.enabled=true",
       ),
@@ -1544,7 +1542,7 @@ test.concurrent("Built-in Edge supports domain derivation, local CA, public ACME
   const acmeAll = (
     await render(
       [
-        ...setStr(`image=${appImage}`),
+        ...setStr(`image=${appImage} developerIDE.image=${ideImage}`),
         ...set(acmeSpec),
         ...set("edge.serviceAccountAnnotations.azure\\.workload\\.identity/client-id=client-123"),
       ],
@@ -1785,7 +1783,7 @@ test.each([
   "chart configures cluster-internal Actor TLS edge automatically ($label)",
   async ({ args, expectDualBrowserCert, expectAcme }) => {
     const all = (
-      await render([...setStr(`image=${appImage}`), ...set(args)], {
+      await render([...setStr(`image=${appImage} developerIDE.image=${ideImage}`), ...set(args)], {
         namespace: "default",
         base: [],
       })

@@ -1,8 +1,7 @@
-import type { DeveloperIDEState, WorkspaceSourceState } from "#domain/workspace";
+import type { WorkspaceSourceState } from "#domain/workspace";
 import { t } from "../../app/i18n/client";
 import { isUnreachable, plainErrorMessage } from "../../shared/command-error";
 import type { WorkspaceSourceView } from "./contracts";
-import type { WaitTimers } from "./ide-handshake";
 
 export type DevelopmentPreviewMessage = {
   type: "kabiro:open-development-preview";
@@ -94,17 +93,19 @@ export function selectedSourcePreparation(
 
 type EditorAttachment = { epoch: number; url: string };
 
+const SHARED_EDITOR_ATTACHMENT: EditorAttachment = {
+  epoch: 1,
+  url: "/api/developer-ide/access?embed=1&epoch=1",
+};
+
 export type EditorPhase =
   | {
-      kind: "preparing";
-      attachment?: EditorAttachment | undefined;
-      state?: DeveloperIDEState | undefined;
-      reconnecting: boolean;
+      kind: "idle";
+      attachment?: undefined;
     }
   | {
       kind: "loading-frame";
       attachment: EditorAttachment;
-      state?: DeveloperIDEState | undefined;
       slow: boolean;
       reconnecting: boolean;
     }
@@ -113,58 +114,21 @@ export type EditorPhase =
       attachment: EditorAttachment;
       selectedWorkspaceID?: string | undefined;
       selectionStalled?: boolean | undefined;
-      state?: DeveloperIDEState | undefined;
-    }
-  | {
-      kind: "failed";
-      attachment?: EditorAttachment | undefined;
-      state?: DeveloperIDEState | undefined;
-      message: string;
-      wasReady?: boolean | undefined;
-      selectedWorkspaceID?: string | undefined;
     };
 
-export const TERMINAL_STATES = new Set(["failed", "stopped", "stop-intended"]);
+const TERMINAL_STATES = new Set(["failed", "stopped", "stop-intended"]);
 
 export function initialEditorPhase(): EditorPhase {
-  return { kind: "preparing", reconnecting: false };
+  return { kind: "idle" };
 }
 
-export function resetEditorForScopeChange(prev: EditorPhase): EditorPhase {
-  if (prev.kind === "loading-frame" || prev.kind === "preparing")
-    return { ...prev, state: undefined, reconnecting: false };
-  return { ...prev, state: undefined };
-}
-
-export function resumeEditorFromFailure(prev: EditorPhase): EditorPhase {
-  if (prev.kind !== "failed") return prev;
-  if (prev.wasReady && prev.attachment)
-    return {
-      kind: "ready",
-      attachment: prev.attachment,
-      selectedWorkspaceID: prev.selectedWorkspaceID,
-      state: undefined,
-    };
-  return prev.attachment
-    ? {
-        kind: "loading-frame",
-        attachment: prev.attachment,
-        state: undefined,
-        slow: false,
-        reconnecting: false,
-      }
-    : { kind: "preparing", state: undefined, reconnecting: false };
-}
-
-export function markEditorFailed(prev: EditorPhase, message: string): EditorPhase {
+export function attachEditorFrame(prev: EditorPhase): EditorPhase {
+  if (prev.attachment?.epoch === SHARED_EDITOR_ATTACHMENT.epoch) return prev;
   return {
-    kind: "failed",
-    attachment: prev.attachment,
-    state: prev.state,
-    message,
-    wasReady: prev.kind === "ready" || (prev.kind === "failed" && prev.wasReady),
-    selectedWorkspaceID:
-      prev.kind === "ready" || prev.kind === "failed" ? prev.selectedWorkspaceID : undefined,
+    kind: "loading-frame",
+    attachment: SHARED_EDITOR_ATTACHMENT,
+    slow: false,
+    reconnecting: false,
   };
 }
 
@@ -173,7 +137,6 @@ export function markEditorReadyMessage(prev: EditorPhase): EditorPhase {
     ? {
         kind: "ready",
         attachment: prev.attachment,
-        state: prev.state,
         selectedWorkspaceID: prev.kind === "ready" ? prev.selectedWorkspaceID : undefined,
       }
     : prev;
@@ -203,16 +166,9 @@ export function restartEditorFrame(prev: EditorPhase): EditorPhase {
     ? {
         kind: "loading-frame",
         attachment: prev.attachment,
-        state: prev.state,
         slow: false,
         reconnecting: false,
       }
-    : prev;
-}
-
-export function setEditorReconnectingPhase(prev: EditorPhase, reconnecting: boolean): EditorPhase {
-  return prev.kind === "preparing" || prev.kind === "loading-frame"
-    ? { ...prev, reconnecting }
     : prev;
 }
 
@@ -224,63 +180,12 @@ export function setEditorSlowPhase(prev: EditorPhase, slow: boolean): EditorPhas
   return prev.kind === "loading-frame" && prev.slow !== slow ? { ...prev, slow } : prev;
 }
 
-export function applyEditorObservedReady(
-  prev: EditorPhase,
-  epoch: number,
-  state: DeveloperIDEState,
-): { phase: EditorPhase; changedEpoch: boolean } {
-  if (prev.attachment?.epoch === epoch) {
-    return {
-      changedEpoch: false,
-      phase:
-        prev.kind === "preparing"
-          ? {
-              kind: "loading-frame",
-              attachment: prev.attachment,
-              state,
-              slow: false,
-              reconnecting: false,
-            }
-          : { ...prev, state },
-    };
-  }
-  return {
-    changedEpoch: true,
-    phase: {
-      kind: "loading-frame",
-      attachment: {
-        epoch,
-        url: `/api/developer-ide/access?embed=1&epoch=${epoch}`,
-      },
-      state,
-      slow: false,
-      reconnecting: false,
-    },
-  };
-}
-
-export function applyEditorObservedState(prev: EditorPhase, state: DeveloperIDEState): EditorPhase {
-  return { ...prev, state };
-}
-
 export function editorSelectedWorkspace(phase: EditorPhase): string | undefined {
   return phase.kind === "ready" ? phase.selectedWorkspaceID : undefined;
 }
 
-export function editorErrorMessage(phase: EditorPhase): string {
-  return phase.kind === "failed" ? phase.message : "";
-}
-
-export function editorPlaceholderMessage(phase: EditorPhase): string {
-  if (phase.kind === "failed") return phase.message;
-  if ((phase.kind === "preparing" || phase.kind === "loading-frame") && phase.reconnecting)
-    return t("workspace.ideReconnectingShort");
-  return t("workspace.idePreparingEditor");
-}
-
 export function editorFrameOverlayMessage(phase: EditorPhase): string {
-  if (phase.kind === "failed") return phase.message;
-  if ((phase.kind === "preparing" || phase.kind === "loading-frame") && phase.reconnecting)
+  if (phase.kind === "loading-frame" && phase.reconnecting)
     return t("workspace.ideReconnectingShort");
   if (phase.kind === "loading-frame" && phase.slow) return t("workspace.ideEditorStillOpening");
   return t("workspace.ideOpeningEditor");
@@ -564,8 +469,6 @@ export type DeveloperIDESession = {
   clearIfCurrent(slot: AbortSlot, controller: AbortController): boolean;
   abortIfCurrent(slot: AbortSlot, controller: AbortController): void;
   abortAll(): void;
-  syncEditorScope(projectID: string | undefined, allowed: boolean): boolean;
-  consumeEditorAdmission(retry: number): boolean;
   syncSourceScope(workspaceID: string | undefined, allowed: boolean): boolean;
   markNavigationSent(id: string): boolean;
   resetNavigation(): void;
@@ -579,13 +482,9 @@ export function createDeveloperIDESession(): DeveloperIDESession {
   };
   const tracking: {
     sentNavigation: string | undefined;
-    admittedEditorRetry: number | undefined;
-    lastEditorScope: string | undefined;
     lastSourceScope: string | undefined;
   } = {
     sentNavigation: undefined,
-    admittedEditorRetry: undefined,
-    lastEditorScope: undefined,
     lastSourceScope: undefined,
   };
 
@@ -613,19 +512,6 @@ export function createDeveloperIDESession(): DeveloperIDESession {
         slots[slot]?.abort();
         slots[slot] = undefined;
       }
-    },
-    syncEditorScope(projectID, allowed) {
-      const scope = `${projectID ?? ""}:${allowed}`;
-      const changed = scope !== tracking.lastEditorScope;
-      tracking.lastEditorScope = scope;
-      return changed;
-    },
-    // Mount and explicit Retry admit once. Project/access changes and lost
-    // acknowledgements only observe; they cannot reuse demand after Stop.
-    consumeEditorAdmission(retry) {
-      const shouldAdmit = tracking.admittedEditorRetry !== retry;
-      tracking.admittedEditorRetry = retry;
-      return shouldAdmit;
     },
     syncSourceScope(workspaceID, allowed) {
       const scope = `${workspaceID ?? ""}:${allowed}`;
@@ -732,24 +618,32 @@ export function postActivityNavigation<Target extends { id: string; workspaceID:
 
 export function scheduleFrameReload(options: {
   session: DeveloperIDESession;
-  timers: WaitTimers;
+  timers: {
+    setTimeout: (callback: () => void, milliseconds: number) => ReturnType<typeof setTimeout>;
+    clearTimeout: (id: ReturnType<typeof setTimeout>) => void;
+  };
+  delayMS?: number;
   onReconnecting: (value: boolean) => void;
   reloadFrame: () => void;
 }) {
-  const { session, timers, onReconnecting, reloadFrame } = options;
+  const { session, timers, delayMS = 1_500, onReconnecting, reloadFrame } = options;
   session.abort("frameReload");
   const cancel = session.start("frameReload");
   onReconnecting(true);
-  void timers
-    .outagePause(cancel.signal)
-    .then(() => {
+  const id = timers.setTimeout(() => {
+    if (cancel.signal.aborted) return;
+    session.clearIfCurrent("frameReload", cancel);
+    onReconnecting(false);
+    reloadFrame();
+  }, delayMS);
+  cancel.signal.addEventListener(
+    "abort",
+    () => {
+      timers.clearTimeout(id);
       session.clearIfCurrent("frameReload", cancel);
-      onReconnecting(false);
-      reloadFrame();
-    })
-    .catch(() => {
-      session.clearIfCurrent("frameReload", cancel);
-    });
+    },
+    { once: true },
+  );
 }
 
 export function bindEditorWindowMessages<Preview extends { workspaceID: string }>(options: {

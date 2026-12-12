@@ -145,7 +145,7 @@ export function createKabiroWorkspaceActions(dependencies: KabiroWorkspaceAction
 
   function openSettings(selection?: {
     scope: "personal" | "project" | "system";
-    category: "people" | "security" | "monitoring" | "deployTargets" | "environment";
+    category: "people" | "security" | "monitoring" | "environment";
   }) {
     dependencies.closeMenus();
     const setupProject = dependencies.projectSetup?.draft();
