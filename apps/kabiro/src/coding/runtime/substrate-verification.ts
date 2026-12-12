@@ -2,7 +2,7 @@ import { and, eq, inArray, isNotNull, isNull, ne } from "drizzle-orm";
 import type { createDatabase } from "#db/client";
 import { runtimeAttempt } from "#db/schema";
 import { runtimeIdentity, substrateRepositoryCloneURL } from "#domain/runtime";
-import type { SubstrateCall } from "#runtime-kubernetes/substrate-control";
+import type { NativeTagRef, SubstrateCall } from "#runtime-kubernetes/substrate-control";
 import { createCodingRuntimeShutdown } from "../../agents/agent/api";
 import type { RuntimeHub } from "./hub";
 import {
@@ -10,6 +10,7 @@ import {
   type SubstrateVerificationConfiguration,
   substrateTemplateSHA256,
 } from "./substrate";
+import { substrateVerificationAuthorityIn, withRuntimeSingleflight } from "./substrate-authority";
 import {
   createSubstrateControls,
   type FrozenProjectTemplate,
@@ -18,16 +19,16 @@ import {
   readProjectEnvironmentIn,
   recoverProvisions,
   renderBoundSubstrateTemplate,
+  resolveProjectBaseTag,
   type SubstrateWorkspaceConfiguration,
+  substrateAtespaceName,
 } from "./substrate-configuration";
-import { withRuntimeSingleflight } from "./substrate-grant";
 import {
   type BoundNativeProvisioningFacts,
   buildBoundSubstrateBase,
   loadSavedProvision,
   provisionOwnedSubstrateAttempt,
 } from "./substrate-provisioning";
-import { substrateVerificationAuthorityIn } from "./substrate-verification-grant";
 
 type Database = ReturnType<typeof createDatabase>;
 
@@ -41,6 +42,7 @@ type VerificationIntent = {
   jobHandle: string;
   templateSHA256: string;
   environment: { version: number; secretKey: string | null };
+  sourceTag?: NativeTagRef | undefined;
 };
 
 type Provision = BoundNativeProvisioningFacts & {
@@ -107,6 +109,7 @@ export function createSubstrateVerification(
       ),
       verificationID,
       environment: row.intent.environment,
+      ...(row.intent.sourceTag ? { sourceTag: row.intent.sourceTag } : {}),
     };
     return createSubstrateExecution(database, hub, secret, bound, shutdownCoding, editor);
   }
@@ -196,6 +199,10 @@ export function createSubstrateVerification(
               secret,
               nativeProject: nativeProject.template,
             });
+            const atespace = substrateAtespaceName(selected.projectID, selected.atespace);
+            const sourceTag = priorIntent
+              ? priorIntent.sourceTag
+              : await resolveProjectBaseTag(editor, atespace, template.metadata.name);
             return {
               template,
               revision: scope.revision,
@@ -209,6 +216,7 @@ export function createSubstrateVerification(
                 jobHandle: scope.jobHandle,
                 templateSHA256: substrateTemplateSHA256(template),
                 environment,
+                ...(sourceTag ? { sourceTag } : {}),
               },
             };
           },

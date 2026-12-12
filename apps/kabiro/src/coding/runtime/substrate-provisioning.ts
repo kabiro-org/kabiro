@@ -9,6 +9,7 @@ import {
   SubstrateRPCError,
 } from "#runtime-kubernetes/substrate-control";
 import { prepareRuntimeRepository } from "./git-http";
+import { withRuntimeSingleflight } from "./substrate-authority";
 import {
   absentBoundNativeResource,
   assertCurrentSubstrateDatabase,
@@ -24,7 +25,6 @@ import {
   substrateAtespaceName,
   verifiedSubstrateTemplateSchema,
 } from "./substrate-configuration";
-import { withRuntimeSingleflight } from "./substrate-grant";
 import { type renderSubstrateTemplate, substrateTemplateSHA256 } from "./substrate-template";
 
 type SubstrateSQL = SubstrateDatabase["client"] | DatabaseTransaction;

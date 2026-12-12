@@ -29,7 +29,7 @@ import {
 import { SubstrateRPCError } from "#runtime-kubernetes/substrate-control";
 import { reportFailure } from "../../platform/server/failure-log";
 import type { RuntimeHub } from "./hub";
-import { withRuntimeSingleflight, withTryRuntimeSingleflight } from "./substrate-grant";
+import { withRuntimeSingleflight, withTryRuntimeSingleflight } from "./substrate-authority";
 
 type Database = ReturnType<typeof createDatabase>;
 

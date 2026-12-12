@@ -37,16 +37,20 @@ import type { RuntimeHub } from "./hub";
 import { isResourceExhaustedError, resumeWithIdlePreemption } from "./idle";
 import { trackNativeOperation } from "./native-lock";
 import {
-  boundNativeCreateRejected,
-  invalidateVerifiedSubstrateMetadata,
-  type SubstrateActorObservation,
-  substrateActorView,
-} from "./substrate-configuration";
+  latestWorkspaceAttemptWhere,
+  substrateIsolatedGrantIn,
+  substrateRetainedSourceIn,
+  substrateVerificationGrantIn,
+  substrateWorkspaceGrantIn,
+  substrateWorkspaceRevisionIn,
+} from "./substrate-authority";
+import { type SubstrateActorObservation, substrateActorView } from "./substrate-configuration";
 import {
   allow,
   authorizeWithPrincipalFallback,
   type Binding,
   binding,
+  createNativeActorOnce,
   createSubstrateExecContext,
   currentGrant,
   type Database,
@@ -59,7 +63,6 @@ import {
   patchAttemptMetaIn,
   profile,
   recordCrashedAttemptIn,
-  remember,
   requireDurableROOTFS,
   requireROOTFSSnapshot,
   requireSettledBootstrap,
@@ -76,15 +79,7 @@ import {
   updateAttemptIn,
   validateObservation,
 } from "./substrate-exec-actor";
-import {
-  latestWorkspaceAttemptWhere,
-  substrateRetainedSourceIn,
-  substrateWorkspaceGrantIn,
-  substrateWorkspaceRevisionIn,
-} from "./substrate-grant";
-import { substrateIsolatedGrantIn } from "./substrate-isolated-grant";
 import { matchesSourceTag } from "./substrate-observation";
-import { substrateVerificationGrantIn } from "./substrate-verification-grant";
 
 export {
   requireDurableROOTFS,
@@ -342,45 +337,6 @@ async function persistInitialStartIntentIn(
       await notifyChangeById(tx, changeID);
     }
   });
-}
-
-async function createNativeActorOnce(
-  ctx: SubstrateExecContext,
-  sql: ExecSQL,
-  userID: string,
-  grantMode: boolean | "start" = false,
-) {
-  await currentGrant(ctx, sql, userID, true, grantMode);
-  if (await getActor(ctx)) throw new Error("Foreign or already-existing Actor was not adopted");
-  await patchAttemptMetaIn(
-    sql,
-    ctx.attemptID,
-    expression`${runtimeAttempt.meta} || jsonb_build_object('createAttemptedAt', now()::text)`,
-    [expression`(${runtimeAttempt.meta}->>'createAttemptedAt') IS NULL`],
-  );
-  const saved = await binding(ctx, sql);
-  invalidateVerifiedSubstrateMetadata(ctx.atespace, ctx.actorName, "actor");
-  let created: unknown;
-  try {
-    created = await ctx.call("CreateActor", {
-      actor: {
-        metadata: ctx.ref,
-        actorTemplate: { atespace: ctx.atespace, name: ctx.templateName },
-        workerSelector: { matchLabels: ctx.retainedIntent.actorSelector },
-        ...(ctx.config.sourceTag ? { sourceTag: ctx.config.sourceTag } : {}),
-      },
-    });
-  } catch (error) {
-    if (boundNativeCreateRejected(error))
-      await patchAttemptMetaIn(
-        sql,
-        ctx.attemptID,
-        expression`${runtimeAttempt.meta} || '{"createRejected":true}'::jsonb`,
-      );
-    throw error;
-  }
-  await remember(ctx, sql, saved, created);
-  return binding(ctx, sql);
 }
 
 async function recordCapacityWaitOnExhausted(
@@ -912,19 +868,16 @@ function authorizeConnectorRequest(ctx: SubstrateExecContext, request: Request) 
         (await sql.begin((tx) => substrateRetainedSourceIn(tx, workspaceID, ctx.attemptID)))
       ) {
         const actor = await allocation();
-        if (!(await sql.begin((tx) => substrateRetainedSourceIn(tx, workspaceID, ctx.attemptID))))
-          return false;
         return ["ACTOR_STATE_RUNNING", "ACTOR_STATE_RESUMING"].includes(actor.status.state);
       }
     }
-    const { principal, grantMode } = await authorizeWithPrincipalFallback(
+    await authorizeWithPrincipalFallback(
       ctx,
       sql,
       retainedSourceParent,
       attempt.sourceOnlyStart ? attempt.userID : null,
     );
     const actor = await allocation();
-    await currentGrant(ctx, sql, principal, false, grantMode);
     return ["ACTOR_STATE_RUNNING", "ACTOR_STATE_RESUMING"].includes(actor.status.state);
   };
   return trackNativeOperation(authorize()).catch(() => false);

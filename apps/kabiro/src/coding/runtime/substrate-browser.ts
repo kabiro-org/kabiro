@@ -19,6 +19,7 @@ import { reportFailure } from "../../platform/server/failure-log";
 import { admitComputeIn } from "../../platform/usage/compute";
 import { type RuntimeHub, RuntimeParentOperationError } from "./hub";
 import { trackNativeOperation } from "./native-lock";
+import { withRuntimeSingleflight } from "./substrate-authority";
 import {
   type BrowserAppSpec,
   type BrowserConnection,
@@ -39,7 +40,6 @@ import {
   sameBrowserScope,
 } from "./substrate-browser-preview";
 import type { SubstrateInstallationConfiguration } from "./substrate-configuration";
-import { withRuntimeSingleflight } from "./substrate-grant";
 import { isOomOrMemoryCrash } from "./substrate-template";
 
 export type { BrowserExecutionAuthority, BrowserExecutionScope };

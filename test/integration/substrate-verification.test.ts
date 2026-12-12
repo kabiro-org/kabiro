@@ -11,11 +11,11 @@ import {
 } from "#runtime-kubernetes/substrate-control";
 import { createRuntimeController } from "../../apps/kabiro/src/coding/runtime/controller";
 import { readRepositoryFileAtRevision } from "../../apps/kabiro/src/coding/runtime/git-http";
-import { createRuntimeBootstrapEndpoint } from "../../apps/kabiro/src/coding/runtime/substrate-bootstrap";
 import {
+  authorizeRuntimeSourceIn,
   substrateVerificationPrincipalIn,
-  substrateVerificationSourceIn,
-} from "../../apps/kabiro/src/coding/runtime/substrate-verification-grant";
+} from "../../apps/kabiro/src/coding/runtime/substrate-authority";
+import { createRuntimeBootstrapEndpoint } from "../../apps/kabiro/src/coding/runtime/substrate-bootstrap";
 import type { SubstrateInstallationConfiguration } from "../../apps/kabiro/src/coding/runtime/substrate-workspaces";
 import { envForgejoClient } from "../fixtures/forge";
 import { nativeProjectDefinition, nativeProjectTemplate } from "../fixtures/native-project";
@@ -234,7 +234,8 @@ test("native Verification provisions isolated Actor, handles capacity retry, pre
     });
 
     // Principal & bootstrap source grant work while starting, and revoke after ready/stop.
-    const readSource = (id = attemptID) => sql.begin((tx) => substrateVerificationSourceIn(tx, id));
+    const readSource = (id = attemptID) =>
+      sql.begin((tx) => authorizeRuntimeSourceIn(f.database, tx, id));
     expect(await sql.begin((tx) => substrateVerificationPrincipalIn(tx, attemptID))).toBe(f.userID);
     expect(await readSource()).toBe(repository);
     for (const kind of ["Atespace", "AtespaceAccessPolicy", "ActorTemplate", "Actor"])

@@ -614,82 +614,47 @@ describe("internal and health protocols", () => {
     expect(imageCalled).toBe(false);
   });
 
-  test.each([
-    { kind: null, verificationID: null, provisionKind: "workspace" },
-    { kind: "verification", verificationID: crypto.randomUUID(), provisionKind: "verification" },
-    { kind: "staging", verificationID: null, provisionKind: "staging" },
-    { kind: "publication", verificationID: null, provisionKind: "publication" },
-  ])(
-    "runtime Source grant routing preserves lifecycle predicates and transaction binding: %j",
-    async ({ kind, verificationID, provisionKind }) => {
-      const attemptID = crypto.randomUUID();
-      const queries: Array<{ text: string; parameters: unknown[] }> = [];
-      const grants: Array<{ text: string; parameters: unknown[] }> = [];
-      let found = true;
-      let transactions = 0;
-      const transaction = Object.assign(
-        (strings: TemplateStringsArray, ...parameters: unknown[]) => {
-          grants.push({ text: strings.join("?"), parameters });
+  test("runtime Source grant routing validates capability and delegates to unified authorizeRuntimeSourceIn", async () => {
+    const attemptID = crypto.randomUUID();
+    const grants: Array<{ text: string; parameters: unknown[] }> = [];
+    let transactions = 0;
+    const transaction = Object.assign(
+      (strings: TemplateStringsArray, ...parameters: unknown[]) => {
+        grants.push({ text: strings.join("?"), parameters });
+        return Promise.resolve([]);
+      },
+      {
+        unsafe(text: string, parameters: unknown[]) {
+          grants.push({ text, parameters });
           return Promise.resolve([]);
         },
-        {
-          unsafe(text: string, parameters: unknown[]) {
-            grants.push({ text, parameters });
-            return Promise.resolve([]);
-          },
-        },
-      ) as unknown as postgres.TransactionSql;
-      const client = {
-        unsafe(text: string, parameters: unknown[]) {
-          queries.push({ text, parameters });
-          return {
-            values: async () =>
-              found ? [["https://owned.invalid/source.git", verificationID, kind]] : [],
-          };
-        },
-        async begin<T>(callback: (sql: postgres.TransactionSql) => Promise<T>) {
-          transactions++;
-          return callback(transaction);
-        },
-      } as unknown as postgres.Sql;
-      const protocol = createInternalProtocol({
-        kabiroOrigin: "https://kabiro.test",
-        database: { client, db: drizzleTransaction(client) },
-      } as unknown as Parameters<typeof createInternalProtocol>[0]);
-      const req = (cap = runtimeSourceCapability(attemptID)) =>
-        new Request(`https://kabiro.test/internal/runtime-source/${attemptID}/${cap}/info/refs`);
-      const badChar = runtimeSourceCapability(attemptID).startsWith("0") ? "1" : "0";
-      expect((await protocol(req(badChar.repeat(64)))).status).toBe(404);
-      expect(queries).toHaveLength(0);
-      expect(transactions).toBe(0);
-      expect((await protocol(req())).status).toBe(404);
-      expect(queries).toHaveLength(1);
-      for (const frag of [
-        'from "kabiro"."runtime_attempt"',
-        'inner join "kabiro"."project" on "kabiro"."project"."id" = "kabiro"."runtime_attempt"."project_id"',
-        '"runtime_attempt"."id" = $1',
-        '"runtime_attempt"."state" in ($2, $3)',
-      ])
-        expect(queries[0]?.text).toContain(frag);
-      expect(queries[0]?.parameters).toEqual([attemptID, "create-intended", "starting", 1]);
-      expect(transactions).toBe(1);
-      expect(grants).toHaveLength(1);
-      expect(grants[0]?.text).toContain("provision_intent");
-      expect(grants[0]?.text).toContain(
-        provisionKind === "staging" || provisionKind === "publication"
-          ? "isolated_kind IN ('staging','publication')"
-          : provisionKind === "verification"
-            ? "isolated_kind='verification'"
-            : "w.kind IN ('personal','ticket')",
-      );
-      expect(grants[0]?.parameters).toContain(attemptID);
-      found = false;
-      expect((await protocol(req())).status).toBe(404);
-      expect(queries).toHaveLength(2);
-      expect(transactions).toBe(1);
-      expect(grants).toHaveLength(1);
-    },
-  );
+      },
+    ) as unknown as postgres.TransactionSql;
+    const client = {
+      async begin<T>(callback: (sql: postgres.TransactionSql) => Promise<T>) {
+        transactions++;
+        return callback(transaction);
+      },
+    } as unknown as postgres.Sql;
+    const protocol = createInternalProtocol({
+      kabiroOrigin: "https://kabiro.test",
+      database: { client, db: drizzleTransaction(client) },
+    } as unknown as Parameters<typeof createInternalProtocol>[0]);
+    const req = (cap = runtimeSourceCapability(attemptID)) =>
+      new Request(`https://kabiro.test/internal/runtime-source/${attemptID}/${cap}/info/refs`);
+    const badChar = runtimeSourceCapability(attemptID).startsWith("0") ? "1" : "0";
+    expect((await protocol(req(badChar.repeat(64)))).status).toBe(404);
+    expect(transactions).toBe(0);
+    expect(grants).toHaveLength(0);
+    expect((await protocol(req())).status).toBe(404);
+    expect(transactions).toBe(1);
+    expect(grants).toHaveLength(1);
+    expect(grants[0]?.text).toContain("provision_intent");
+    expect(grants[0]?.text).toContain("kabiro.runtime_attempt");
+    expect(grants[0]?.text).toContain("kabiro.project");
+    expect(grants[0]?.text).toContain("kabiro.development_workspace");
+    expect(grants[0]?.parameters).toContain(attemptID);
+  });
 
   test("health protocol requires current startup bootstrap marker for installation=complete", async () => {
     const dir = await mkdtemp(join(tmpdir(), "kabiro-readiness-"));

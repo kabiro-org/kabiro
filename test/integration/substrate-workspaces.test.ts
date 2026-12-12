@@ -32,17 +32,23 @@ import { createRuntimeController } from "../../apps/kabiro/src/coding/runtime/co
 import { removeRuntimeRepository } from "../../apps/kabiro/src/coding/runtime/git-http";
 import type { RuntimeSocketData } from "../../apps/kabiro/src/coding/runtime/hub";
 import { substrateTemplateSHA256 } from "../../apps/kabiro/src/coding/runtime/substrate";
+import {
+  authorizeRuntimeSourceIn,
+  substrateWorkspaceGrantIn,
+} from "../../apps/kabiro/src/coding/runtime/substrate-authority";
 import { createRuntimeBootstrapEndpoint } from "../../apps/kabiro/src/coding/runtime/substrate-bootstrap";
 import {
-  retireCrashedBootstrapAttempt,
-  substrateWorkspaceGrantIn,
-  substrateWorkspaceSourceIn,
-} from "../../apps/kabiro/src/coding/runtime/substrate-grant";
+  baseTagName,
+  clearVerifiedSubstrateMetadataCache,
+} from "../../apps/kabiro/src/coding/runtime/substrate-configuration";
 import {
   renderSubstrateTemplate,
   substrateBootstrapCA,
 } from "../../apps/kabiro/src/coding/runtime/substrate-template";
-import type { SubstrateInstallationConfiguration } from "../../apps/kabiro/src/coding/runtime/substrate-workspaces";
+import {
+  retireCrashedBootstrapAttempt,
+  type SubstrateInstallationConfiguration,
+} from "../../apps/kabiro/src/coding/runtime/substrate-workspaces";
 import type { RuntimeAttemptView } from "../../apps/kabiro/src/coding/runtime/types";
 import { createPersonalCoding } from "../../apps/kabiro/src/coding/workspace/personal-coding";
 import { createWorkspaceSourceController } from "../../apps/kabiro/src/coding/workspace/source-controller";
@@ -55,7 +61,7 @@ import {
   nativeProjectTemplate,
 } from "../fixtures/native-project";
 import { nativeRuntimeFixture } from "../fixtures/native-runtime";
-import { substrateFixture } from "../fixtures/substrate";
+import { createMockSubstrateStore, substrateFixture } from "../fixtures/substrate";
 
 type SubFixture = Awaited<ReturnType<typeof substrateFixture>>;
 
@@ -491,7 +497,7 @@ test("Ticket Workspace startPersisted enforces admitted turn lease, Delivery que
         );
         expect(store.creates.get("Actor")).toBe(1);
         const readSource = () =>
-          sql.begin((tx) => substrateWorkspaceSourceIn(f.database, tx, f.attemptID));
+          sql.begin((tx) => authorizeRuntimeSourceIn(f.database, tx, f.attemptID));
         expect(await readSource()).toBe(`file://${repo}`);
         await sql`UPDATE kabiro.agent_turn SET owner_expires_at=clock_timestamp()-interval '1 second' WHERE id=${turn.id}`;
         await expect(readSource()).rejects.toThrow("current admitted turn");
@@ -1245,6 +1251,100 @@ test(
           await removeRuntimeRepository(secondAttemptID);
         }
         await removeRuntimeRepository(f.attemptID);
+        await f.dispose();
+      }
+    }),
+  60_000,
+);
+
+test.each(["fork-from-base-tag", "stale-tag-cold-fallback"] as const)(
+  "Staging suspend creates Project base tag and new Workspaces fork via Actor.SourceTag (%s)",
+  (scenario) =>
+    withTempDir("substrate-base-tag-", async (dir) => {
+      clearVerifiedSubstrateMetadataCache();
+      const repo = join(dir, "repository");
+      const revision = await initGitRepo(repo, {
+        README: "base tag source\n",
+        [nativeProjectTemplate.path]: nativeProjectTemplate.content,
+        ".kabiro/system.json": JSON.stringify({
+          version: 1,
+          primaryApp: "web",
+          apps: [
+            {
+              id: "web",
+              label: "Web",
+              command: ["node", "server.mjs"],
+              port: 4300,
+              healthPath: "/",
+            },
+          ],
+        }),
+      });
+      const f = await substrateFixture(revision);
+      const sql = f.database.client;
+      const ca = join(dir, "ca.pem");
+      await writeFile(ca, testCA);
+      const store = createMockSubstrateStore(f.config.runtime);
+      const config = installConfig(f, ca);
+      config.resources = { cpuMilli: 1000, memoryMiB: 1024 };
+      let stagingID: string | undefined;
+      let workspaceAttemptID: string | undefined;
+      try {
+        await sql`DELETE FROM kabiro.development_workspace WHERE id=${f.workspaceID}`;
+        await sql`UPDATE kabiro.project SET repository_url=${`file://${repo}`} WHERE id=${f.projectID}`;
+        const runtime = createRuntimeController(f.database, f.hub, "owned-native-secret", {
+          configuration: config,
+          call: store.call,
+          provisionerCall: store.call,
+          forge: envForgejoClient(),
+        });
+
+        // Start Main Preview, mark ready, and suspend it -> automatically creates base-<hash> tag!
+        const staging = await runtime.ensureStaging(f.projectID, f.userID);
+        if (!staging) throw new Error("Staging missing");
+        stagingID = staging.id;
+        f.hub.ready = () => true;
+        f.hub.appChannels = () => ["app"];
+        f.hub.processes = () => [{ name: "app", state: "running", output: "" }];
+        await runtime.status(staging.id, "ready");
+        expect((await runtime.pause(staging.id))?.state).toBe("paused");
+
+        const projectAtespace = `proj-${f.projectID.replaceAll("-", "")}`;
+        const bucket = store.bucket(projectAtespace);
+        const tplEntry = [...bucket.entries()].find(([k]) => k.startsWith("ActorTemplate:tpl-"));
+        if (!tplEntry) throw new Error("Project template missing");
+        const templateName = tplEntry[0].slice("ActorTemplate:".length);
+        const tagName = baseTagName(templateName);
+        if (!tagName) throw new Error("Base tag name missing");
+        expect(store.creates.get("Tag")).toBe(1);
+        expect(bucket.has(`Tag:${tagName}`)).toBe(true);
+
+        if (scenario === "stale-tag-cold-fallback") {
+          // Delete tag behind the cache's back so resolveProjectBaseTag hits cache,
+          // CreateActor gets NotFound, and createNativeActorOnce falls back cleanly without sourceTag!
+          bucket.delete(`Tag:${tagName}`);
+        }
+
+        const ws = await runtime.start(f.projectID, f.userID);
+        if (!ws) throw new Error("Workspace missing");
+        workspaceAttemptID = ws.id;
+        const actor = nativeActor.parse(bucket.get(`Actor:runtime-${ws.id.replaceAll("-", "")}`));
+        if (scenario === "fork-from-base-tag") {
+          expect(actor.sourceTag).toEqual({ atespace: projectAtespace, name: tagName });
+        } else {
+          expect(actor.sourceTag).toBeUndefined();
+          expect((await runtime.get(ws.id))?.native?.state).toBe("ACTOR_STATE_RUNNING");
+        }
+      } finally {
+        clearVerifiedSubstrateMetadataCache();
+        if (stagingID) {
+          f.hub.revoke(stagingID);
+          await removeRuntimeRepository(stagingID);
+        }
+        if (workspaceAttemptID) {
+          f.hub.revoke(workspaceAttemptID);
+          await removeRuntimeRepository(workspaceAttemptID);
+        }
         await f.dispose();
       }
     }),

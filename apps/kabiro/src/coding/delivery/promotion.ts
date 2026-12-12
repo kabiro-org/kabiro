@@ -308,7 +308,11 @@ export function createDeliveryPromotion(
   async function cleanupDelivery(
     change: PromotionChange,
     repository: ForgeRepository,
-    promotion: { id: string; previousAttemptID: string | null },
+    promotion: {
+      id: string;
+      previousAttemptID: string | null;
+      replacementAttemptID: string | null;
+    },
   ) {
     let done = completedCleanup.get(promotion.id);
     if (!done) {
@@ -316,11 +320,19 @@ export function createDeliveryPromotion(
       completedCleanup.set(promotion.id, done);
     }
     const completed = done;
+    const stopPreviousID =
+      promotion.previousAttemptID && promotion.previousAttemptID !== promotion.replacementAttemptID
+        ? promotion.previousAttemptID
+        : null;
 
     try {
-      await syncRuntimeCleanup(completed, promotion.previousAttemptID, change.runtimeAttemptID);
+      await syncRuntimeCleanup(completed, stopPreviousID, change.runtimeAttemptID);
       const steps = await verificationCleanupSteps(change.id, repository);
-      if (promotion.previousAttemptID && !completed.has("stoppedPreviousStaging"))
+      if (
+        promotion.previousAttemptID &&
+        promotion.previousAttemptID !== promotion.replacementAttemptID &&
+        !completed.has("stoppedPreviousStaging")
+      )
         steps.push(
           runtime
             .stop(promotion.previousAttemptID)

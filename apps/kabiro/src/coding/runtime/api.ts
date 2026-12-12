@@ -16,14 +16,15 @@ export {
   theiaConnectionToken,
 } from "./hub";
 export {
-  createRuntimeBootstrapEndpoint,
-  resolveActorEnvironmentEntryIn,
-} from "./substrate-bootstrap";
-export { type BrowserExecutionAuthority, createSubstrateBrowsers } from "./substrate-browser";
-export {
+  authorizeRuntimeSourceIn,
   latestWorkspaceAttemptWhere,
   liveNativeActorWhere,
   nativeProjectEntryIn,
   substrateRuntimePrincipalIn,
   substrateWorkspaceGrantIn,
-} from "./substrate-grant";
+} from "./substrate-authority";
+export {
+  createRuntimeBootstrapEndpoint,
+  resolveActorEnvironmentEntryIn,
+} from "./substrate-bootstrap";
+export { type BrowserExecutionAuthority, createSubstrateBrowsers } from "./substrate-browser";

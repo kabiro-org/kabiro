@@ -12,6 +12,8 @@ import {
 } from "#domain/runtime";
 import {
   nativeActor,
+  nativeSnapshot,
+  nativeTag,
   type SubstrateCall,
   SubstrateRPCError,
 } from "#runtime-kubernetes/substrate-control";
@@ -480,4 +482,228 @@ export async function recordUncreatedWorkspaceAttempt(
       await sql`UPDATE kabiro.runtime_attempt SET state=${input.state} WHERE id=${attemptID}`;
   });
   return attemptID;
+}
+
+export function createMockSubstrateStore(
+  runtime: SubstrateConfiguration["runtime"] = fixtureRuntime,
+  opts: {
+    shouldLose?: (method: string, kind: string) => string | undefined;
+    crashActorName?: string;
+    deletedActors?: Array<{ atespace: string; name: string; uid: string; version: string }>;
+    deletedTemplates?: Array<{ atespace: string; name: string }>;
+  } = {},
+) {
+  const spaces = new Map<string, Map<string, Record<string, unknown>>>();
+  const creates = new Map<string, number>();
+  const methods: string[] = [];
+  const bucket = (space: string) => {
+    let map = spaces.get(space);
+    if (!map) {
+      map = new Map();
+      spaces.set(space, map);
+    }
+    return map;
+  };
+  const call: SubstrateCall = async (method, input) => {
+    methods.push(method);
+    const req = (input ?? {}) as Record<string, Record<string, unknown>>;
+    if (method === "ListTags") {
+      const space = String((input as { atespace?: string } | undefined)?.atespace ?? "");
+      const objects = bucket(space);
+      const tags = [...objects.entries()]
+        .filter(([k]) => k.startsWith("Tag:"))
+        .map(([, v]) => structuredClone(v));
+      return { tags };
+    }
+    if (method === "RevertActor") {
+      const actorRef = req["actor"] as { atespace?: string; name?: string } | undefined;
+      const space = String(actorRef?.atespace ?? "");
+      const name = String(actorRef?.name ?? "");
+      const objects = bucket(space);
+      const raw = objects.get(`Actor:${name}`);
+      if (!raw) throw new SubstrateRPCError("NotFound", "absent");
+      const actor = nativeActor.parse(raw);
+      actor.metadata.version = String(Number(actor.metadata.version) + 1);
+      actor.status = { state: "ACTOR_STATE_SUSPENDED" };
+      objects.set(`Actor:${name}`, actor);
+      return { actor: structuredClone(actor) };
+    }
+    const kind = method.replace(/^(Get|Create|Delete|Resume|Suspend)/, "");
+    const space = String(
+      req["atespace"]?.["name"] ??
+        (req["atespace"]?.["metadata"] as { name?: string } | undefined)?.name ??
+        req["actorTemplate"]?.["atespace"] ??
+        (req["actorTemplate"]?.["metadata"] as { atespace?: string } | undefined)?.atespace ??
+        req["actor"]?.["atespace"] ??
+        (req["actor"]?.["metadata"] as { atespace?: string } | undefined)?.atespace ??
+        req["tag"]?.["atespace"] ??
+        (req["tag"]?.["metadata"] as { atespace?: string } | undefined)?.atespace ??
+        "default",
+    );
+    const objects = bucket(space);
+    const objectName =
+      kind === "ActorTemplate"
+        ? String(
+            req["actorTemplate"]?.["name"] ??
+              (req["actorTemplate"]?.["metadata"] as { name?: string } | undefined)?.name ??
+              "",
+          )
+        : kind === "Actor" || kind === "ActorEgressPolicy"
+          ? String(
+              req["actor"]?.["name"] ??
+                (req["actor"]?.["metadata"] as { name?: string } | undefined)?.name ??
+                "",
+            )
+          : kind === "Tag"
+            ? String(
+                req["tag"]?.["name"] ??
+                  (req["tag"]?.["metadata"] as { name?: string } | undefined)?.name ??
+                  "",
+              )
+            : "";
+    const key = objectName ? `${kind}:${objectName}` : kind;
+    if (method.startsWith("Get")) {
+      const obj = objects.get(key);
+      if (!obj) throw new SubstrateRPCError("NotFound", "absent");
+      return structuredClone(obj);
+    }
+    if (method.startsWith("Create")) {
+      if (kind === "Tag") {
+        const spec = req["tag"];
+        if (!spec) throw new Error("Missing Tag");
+        if (objects.has(key)) throw new SubstrateRPCError("AlreadyExists", "tag already exists");
+        const sourceActor = spec["sourceActor"] as { atespace?: string; name?: string } | undefined;
+        if (!sourceActor?.atespace || !sourceActor.name)
+          throw new SubstrateRPCError("InvalidArgument", "sourceActor required");
+        if (!bucket(sourceActor.atespace).has(`Actor:${sourceActor.name}`))
+          throw new SubstrateRPCError("NotFound", "source actor not found");
+        creates.set(kind, (creates.get(kind) ?? 0) + 1);
+        const value = nativeTag.parse({
+          ...spec,
+          metadata: {
+            ...(spec["metadata"] as object),
+            uid: crypto.randomUUID(),
+            version: "1",
+            createTime: new Date().toISOString(),
+          },
+        });
+        objects.set(key, value);
+        return structuredClone(value);
+      }
+      if (kind === "Actor") {
+        const spec = req["actor"];
+        const srcTag = spec?.["sourceTag"] as { atespace?: string; name?: string } | undefined;
+        if (srcTag && !bucket(srcTag.atespace ?? "").has(`Tag:${srcTag.name ?? ""}`)) {
+          throw new SubstrateRPCError("NotFound", "source tag not found");
+        }
+      }
+      creates.set(kind, (creates.get(kind) ?? 0) + 1);
+      const spec =
+        req[
+          kind === "AtespaceAccessPolicy"
+            ? "accessPolicy"
+            : kind === "ActorEgressPolicy"
+              ? "egressPolicy"
+              : `${kind[0]?.toLowerCase()}${kind.slice(1)}`
+        ];
+      if (!spec) throw new Error(`Missing ${kind}`);
+      const value = {
+        ...spec,
+        metadata: {
+          ...(spec["metadata"] as object),
+          uid: crypto.randomUUID(),
+          version: "1",
+          createTime: new Date().toISOString(),
+        },
+        ...(kind === "Actor" ? { status: { state: "ACTOR_STATE_SUSPENDED" } } : {}),
+      };
+      objects.set(key, value);
+      const lostMsg = opts.shouldLose?.(method, kind);
+      if (lostMsg) throw new SubstrateRPCError("Unavailable", lostMsg);
+      return structuredClone(value);
+    }
+    if (method === "ResumeActor") {
+      const actor = nativeActor.parse(objects.get(key));
+      actor.metadata.version = String(Number(actor.metadata.version) + 1);
+      if (opts.crashActorName && actor.metadata.name === opts.crashActorName) {
+        actor.status = {
+          state: "ACTOR_STATE_CRASHED",
+          crash: { message: 'wakeup probe for "kabiro-control" never returned 200 within 5m0s' },
+        };
+        objects.set(key, actor);
+        throw new SubstrateRPCError(
+          "Internal",
+          'wakeup probe for "kabiro-control" never returned 200',
+        );
+      }
+      actor.status = {
+        ...actor.status,
+        state: "ACTOR_STATE_RUNNING",
+        workerAssignment: { sandboxRuntime: runtime },
+      };
+      objects.set(key, actor);
+      return { actor: structuredClone(actor) };
+    }
+    if (method === "SuspendActor") {
+      const actor = nativeActor.parse(objects.get(key));
+      const tpl = objects.get(`ActorTemplate:${actor.actorTemplate.name}`) as
+        | { metadata?: { uid?: string } }
+        | undefined;
+      const generation = (actor.status.lastAssignedGeneration ?? 0) + 1;
+      const snapUID = crypto.randomUUID();
+      const snapshot = nativeSnapshot.parse({
+        uuid: snapUID,
+        generation,
+        owner: "SNAPSHOT_OWNER_ACTOR",
+        fidelity: "SNAPSHOT_FIDELITY_ROOTFS",
+        actorTemplateUid: tpl?.metadata?.uid ?? crypto.randomUUID(),
+        sandboxRuntime: runtime,
+        durableSnapshot: {
+          state: "SNAPSHOT_STORAGE_STATE_COMPLETED",
+          object: {
+            snapshotUri: `s3://owned/atespaces/${space}/actors/${actor.metadata.uid}/snapshots/${snapUID}`,
+          },
+        },
+      });
+      actor.metadata.version = String(Number(actor.metadata.version) + 1);
+      actor.status = {
+        state: "ACTOR_STATE_SUSPENDED",
+        lastAssignedGeneration: generation,
+        snapshots: [...(actor.status.snapshots ?? []), snapshot],
+      };
+      objects.set(key, actor);
+      return { actor: structuredClone(actor) };
+    }
+    if (method === "DeleteActor") {
+      const current = nativeActor.parse(objects.get(key));
+      const o = req["options"] as { uid?: string; version?: string } | undefined;
+      if (o?.uid !== current.metadata.uid || o?.version !== current.metadata.version)
+        throw new Error("Strict DeleteActor preconditions failed");
+      opts.deletedActors?.push({
+        atespace: space,
+        name: current.metadata.name,
+        uid: o.uid,
+        version: o.version,
+      });
+      objects.delete(key);
+      return {};
+    }
+    if (method === "DeleteTag") {
+      const current = objects.get(key);
+      if (!current) throw new SubstrateRPCError("NotFound", "absent");
+      const parsed = nativeTag.parse(current);
+      const o = req["options"] as { uid?: string; version?: string | number } | undefined;
+      if (o?.uid !== parsed.metadata.uid || String(o?.version) !== parsed.metadata.version)
+        throw new Error("Strict DeleteTag preconditions failed");
+      objects.delete(key);
+      return {};
+    }
+    if (method === "DeleteActorTemplate") {
+      opts.deletedTemplates?.push({ atespace: space, name: objectName });
+      objects.delete(key);
+      return {};
+    }
+    throw new Error(`Unexpected ${method}`);
+  };
+  return { bucket, creates, methods, call };
 }

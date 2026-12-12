@@ -15,9 +15,12 @@ import {
 } from "#domain/usage";
 import {
   createPersistentSubstrateControl,
+  createSubstrateControl,
+  type NativeTagRef,
   nativeMetadata,
   nativeRuntime,
   type SubstrateCall,
+  type SubstrateControl,
   SubstrateRPCError,
   substrateConnection,
 } from "#runtime-kubernetes/substrate-control";
@@ -516,6 +519,101 @@ type TimedCacheEntry<T> = {
 
 const verifiedProfileCache = new Map<string, TimedCacheEntry<VerifiedSubstrateTemplate>>();
 const verifiedEgressCache = new Map<string, TimedCacheEntry<true>>();
+const baseTagCache = new Map<string, { expiresAt: number }>();
+const BASE_TAG_CACHE_TTL_MS = 15_000;
+
+export function baseTagName(templateName: string): string | null {
+  const match = /^tpl-([a-f0-9]{8,58})$/.exec(templateName);
+  if (!match?.[1]) return null;
+  return `base-${match[1].slice(0, 12)}`;
+}
+
+const baseTagCacheKey = (atespace: string, name: string) => `${atespace}\0${name}`;
+
+function markCachedBaseTag(atespace: string, name: string, now = Date.now()) {
+  const key = baseTagCacheKey(atespace, name);
+  if (baseTagCache.has(key)) baseTagCache.delete(key);
+  else if (baseTagCache.size >= VERIFIED_SUBSTRATE_METADATA_MAX_ENTRIES) {
+    const oldest = baseTagCache.keys().next().value;
+    if (oldest !== undefined) baseTagCache.delete(oldest);
+  }
+  baseTagCache.set(key, { expiresAt: now + BASE_TAG_CACHE_TTL_MS });
+}
+
+function hasCachedBaseTag(atespace: string, name: string, now = Date.now()): boolean {
+  const key = baseTagCacheKey(atespace, name);
+  const entry = baseTagCache.get(key);
+  if (!entry) return false;
+  if (entry.expiresAt <= now) {
+    baseTagCache.delete(key);
+    return false;
+  }
+  return true;
+}
+
+export function invalidateCachedBaseTag(atespace: string, name?: string) {
+  for (const key of baseTagCache.keys()) {
+    if (
+      name === undefined ? key.startsWith(`${atespace}\0`) : key === baseTagCacheKey(atespace, name)
+    )
+      baseTagCache.delete(key);
+  }
+}
+
+export async function ensureProjectBaseTag(
+  control: SubstrateCall | SubstrateControl,
+  input: { atespace: string; templateName: string; actorName: string },
+): Promise<NativeTagRef | null> {
+  if (!input.atespace.startsWith("proj-")) return null;
+  const name = baseTagName(input.templateName);
+  if (!name) return null;
+  const client = typeof control === "function" ? createSubstrateControl(control) : control;
+  const tagRef: NativeTagRef = { atespace: input.atespace, name };
+  try {
+    await client.getTag(tagRef);
+    markCachedBaseTag(input.atespace, name);
+    return tagRef;
+  } catch (error) {
+    if (!isNotFoundRPC(error)) return null;
+  }
+  try {
+    await client.createTag({
+      tag: {
+        metadata: tagRef,
+        scope: "TAG_SCOPE_ATESPACE",
+        sourceActor: { atespace: input.atespace, name: input.actorName },
+      },
+    });
+    markCachedBaseTag(input.atespace, name);
+    return tagRef;
+  } catch (error) {
+    if (error instanceof SubstrateRPCError && error.code === "AlreadyExists") {
+      markCachedBaseTag(input.atespace, name);
+      return tagRef;
+    }
+    return null;
+  }
+}
+
+export async function resolveProjectBaseTag(
+  control: SubstrateCall | SubstrateControl,
+  atespace: string,
+  templateName: string,
+): Promise<NativeTagRef | undefined> {
+  if (!atespace.startsWith("proj-")) return undefined;
+  const name = baseTagName(templateName);
+  if (!name) return undefined;
+  const tagRef: NativeTagRef = { atespace, name };
+  if (hasCachedBaseTag(atespace, name)) return tagRef;
+  const client = typeof control === "function" ? createSubstrateControl(control) : control;
+  try {
+    await client.getTag(tagRef);
+    markCachedBaseTag(atespace, name);
+    return tagRef;
+  } catch {
+    return undefined;
+  }
+}
 
 const profileCacheKey = (k: VerifiedProfileKey) =>
   `${k.atespace}\0${k.templateName}\0${k.templateVersion}\0${k.atespaceUID}\0${k.templateUID}\0${k.templateSHA256}`;
@@ -720,6 +818,7 @@ export function invalidateVerifiedSubstrateMetadata(
 export function clearVerifiedSubstrateMetadataCache() {
   verifiedProfileCache.clear();
   verifiedEgressCache.clear();
+  baseTagCache.clear();
 }
 
 export async function deleteNativeResource(

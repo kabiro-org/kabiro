@@ -1,0 +1,220 @@
+package workspacefiles
+
+import (
+	"context"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"syscall"
+)
+
+func initGitAs(ctx context.Context, directory string, uid, gid int, args ...string) (string, error) {
+	base := []string{"-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "core.logAllRefUpdates=false", "-c", "safe.directory=" + directory}
+	if directory != "" {
+		base = append(base, "-C", directory)
+	}
+	command := exec.CommandContext(ctx, "git", append(base, args...)...)
+	command.Env = []string{"PATH=/usr/local/bin:/usr/bin:/bin", "HOME=/tmp", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_TERMINAL_PROMPT=0"}
+	// Transport only. Actor checkout needs its normal restricted proxy and CA;
+	// never inherit Connector capabilities, Git configuration or Project grants.
+	for _, name := range []string{"HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy", "GIT_SSL_CAINFO", "GIT_SSL_CAPATH"} {
+		if value, ok := os.LookupEnv(name); ok {
+			command.Env = append(command.Env, name+"="+value)
+		}
+	}
+	if os.Geteuid() == 0 && uid >= 0 && gid >= 0 {
+		command.SysProcAttr = &syscall.SysProcAttr{
+			Credential: &syscall.Credential{Uid: uint32(uid), Gid: uint32(gid), Groups: []uint32{}},
+		}
+	}
+	output, err := command.Output()
+	if err != nil {
+		if canceled := ctx.Err(); canceled != nil {
+			return "", canceled
+		}
+		var exit *exec.ExitError
+		if errors.As(err, &exit) {
+			message := string(exit.Stderr)
+			if sourceTLSVerificationFailure(message) {
+				return "", errors.New("source checkout preparation failed: TLS verification")
+			}
+			if category := sourceConnectionFailure(message); category != "" {
+				return "", &transientSourceError{"source checkout preparation failed: " + category}
+			}
+			for _, category := range []string{"Could not resolve host", "Failed to connect", "403", "503", "Permission denied", "dubious ownership", "RPC failed", "SSL", "not a git command", "not found"} {
+				if strings.Contains(message, category) {
+					failure := "source checkout preparation failed: " + category
+					return "", errors.New(failure)
+				}
+			}
+		}
+		return "", errors.New("source checkout preparation failed")
+	}
+	return strings.TrimSpace(string(output)), nil
+}
+
+func hasCommitAs(ctx context.Context, checkout string, uid, gid int, revision string) bool {
+	_, err := initGitAs(ctx, checkout, uid, gid, "cat-file", "-e", revision+"^{commit}")
+	return err == nil
+}
+
+func ensureRevisionPresentAs(ctx context.Context, checkout, branch, revision string, uid, gid int) error {
+	if hasCommitAs(ctx, checkout, uid, gid, revision) {
+		return nil
+	}
+	// Ensure FETCH_HEAD never retains the clone-only capability URL.
+	defer os.Remove(filepath.Join(checkout, ".git", "FETCH_HEAD"))
+
+	// Fast path: fetch the target commit with full ancestry when the server
+	// supports SHA-in-want (never --depth=1, which grafts a rootless commit and
+	// breaks `git merge` against the base branch with unrelated histories).
+	_ = retryTransientSource(ctx, sourceConnectDelays, func() error {
+		_, err := initGitAs(ctx, checkout, uid, gid, "fetch", "--no-write-fetch-head", "origin", revision)
+		return err
+	})
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if hasCommitAs(ctx, checkout, uid, gid, revision) {
+		return nil
+	}
+
+	// Fallback: widen fetch refspec on detached clones (commit may live on a
+	// non-default branch) so non-default branch checkouts never fail.
+	if branch == "" {
+		if _, err := initGitAs(ctx, checkout, uid, gid, "config", "--local", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*"); err != nil {
+			return errors.New("source origin configuration failed")
+		}
+	}
+	return retryTransientSource(ctx, sourceConnectDelays, func() error {
+		_, err := initGitAs(ctx, checkout, uid, gid, "fetch", "--no-write-fetch-head", "origin")
+		return err
+	})
+}
+
+// ReconcileForkedCheckout updates an existing prepared checkout inherited from
+// a Substrate SourceTag fork to the new attempt's revision/branch. All Git
+// operations run as development UID/GID 1000 so ZERO chown -R is required and
+// untracked caches (node_modules, build caches) are preserved.
+func ReconcileForkedCheckout(ctx context.Context, checkout string, input Initialization, verify func(checkoutDir string) error) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if !filepath.IsAbs(checkout) || filepath.Clean(checkout) != checkout || !sourceIdentity.MatchString(input.WorkspaceID) ||
+		!sourceIdentity.MatchString(input.ProjectID) || !sourceRevision.MatchString(input.Revision) ||
+		!sourceRepositoryURL(input.RepositoryURL) || !sourceRepositoryURL(input.OriginURL) {
+		return errors.New("invalid source fork reconciliation identity")
+	}
+	if input.Branch != "" {
+		if _, err := initGit(ctx, "", "check-ref-format", "refs/heads/"+input.Branch); err != nil {
+			return errors.New("invalid personal source branch")
+		}
+	}
+	unlock, err := acquireSourceInitLock(ctx, filepath.Dir(checkout))
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	info, err := os.Lstat(checkout)
+	if err != nil || !info.IsDir() || !preparedCheckout(ctx, checkout, input.ProjectID) {
+		return errors.New("existing source does not match the Project")
+	}
+	const uid, gid = 1000, 1000
+	defer os.Remove(filepath.Join(checkout, ".git", "FETCH_HEAD"))
+	defer func() {
+		_, _ = initGitAs(context.Background(), checkout, uid, gid, "remote", "set-url", "origin", input.OriginURL)
+	}()
+	if _, err := initGitAs(ctx, checkout, uid, gid, "remote", "set-url", "origin", input.RepositoryURL); err != nil {
+		return errors.New("source origin configuration failed")
+	}
+	if err := ensureRevisionPresentAs(ctx, checkout, input.Branch, input.Revision, uid, gid); err != nil {
+		return err
+	}
+	checkoutArgs := []string{"checkout", "-f", "--detach", input.Revision}
+	if input.Branch != "" {
+		checkoutArgs = []string{"checkout", "-f", "-B", input.Branch, input.Revision}
+	}
+	if _, err := initGitAs(ctx, checkout, uid, gid, checkoutArgs...); err != nil {
+		return errors.New("source revision checkout failed")
+	}
+	if input.Branch != "" {
+		// Best-effort update remote tracking ref for the branch so upstream tracking
+		// matches cold-boot behavior without failing on brand-new local branches.
+		_, _ = initGitAs(ctx, checkout, uid, gid, "fetch", "--no-write-fetch-head", "origin", "refs/heads/"+input.Branch+":refs/remotes/origin/"+input.Branch)
+		if _, err := initGitAs(ctx, checkout, uid, gid, "show-ref", "--verify", "--quiet", "refs/remotes/origin/"+input.Branch); err == nil {
+			_, _ = initGitAs(ctx, checkout, uid, gid, "branch", "--set-upstream-to=origin/"+input.Branch, input.Branch)
+		}
+	}
+	if _, err := initGitAs(ctx, checkout, uid, gid, "remote", "set-url", "origin", input.OriginURL); err != nil {
+		return errors.New("source origin configuration failed")
+	}
+	head, err := initGitAs(ctx, checkout, uid, gid, "rev-parse", "HEAD")
+	if err != nil || head != input.Revision {
+		return errors.New("prepared source revision differs")
+	}
+	if verify != nil {
+		if err := verify(checkout); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// UpdateCheckout performs a fast warm in-place detached update of an existing
+// checkout as development UID/GID 1000 (ZERO chown), verifies HEAD equals
+// expectedSHA, and returns the resulting stack-agnostic lockfile hash.
+func UpdateCheckout(ctx context.Context, checkout, expectedSHA, repositoryURL string) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	if !filepath.IsAbs(checkout) || filepath.Clean(checkout) != checkout || !sourceRevision.MatchString(expectedSHA) {
+		return "", errors.New("invalid source update request")
+	}
+	if repositoryURL != "" && !sourceRepositoryURL(repositoryURL) {
+		return "", errors.New("invalid source update repository URL")
+	}
+	unlock, err := acquireSourceInitLock(ctx, filepath.Dir(checkout))
+	if err != nil {
+		return "", err
+	}
+	defer unlock()
+	info, err := os.Lstat(filepath.Join(checkout, ".git"))
+	if err != nil || !info.IsDir() {
+		return "", errors.New("existing source checkout is unavailable")
+	}
+	const uid, gid = 1000, 1000
+	defer os.Remove(filepath.Join(checkout, ".git", "FETCH_HEAD"))
+	var previousOrigin string
+	if repositoryURL != "" {
+		previousOrigin, err = initGitAs(ctx, checkout, uid, gid, "remote", "get-url", "origin")
+		if err != nil {
+			return "", errors.New("source origin configuration failed")
+		}
+		defer func() {
+			if previousOrigin != "" {
+				_, _ = initGitAs(context.Background(), checkout, uid, gid, "remote", "set-url", "origin", previousOrigin)
+			}
+		}()
+		if _, err := initGitAs(ctx, checkout, uid, gid, "remote", "set-url", "origin", repositoryURL); err != nil {
+			return "", errors.New("source origin configuration failed")
+		}
+	}
+	if err := ensureRevisionPresentAs(ctx, checkout, "", expectedSHA, uid, gid); err != nil {
+		return "", err
+	}
+	if _, err := initGitAs(ctx, checkout, uid, gid, "checkout", "-f", "--detach", expectedSHA); err != nil {
+		return "", errors.New("source revision checkout failed")
+	}
+	if previousOrigin != "" {
+		if _, err := initGitAs(ctx, checkout, uid, gid, "remote", "set-url", "origin", previousOrigin); err != nil {
+			return "", errors.New("source origin configuration failed")
+		}
+	}
+	head, err := initGitAs(ctx, checkout, uid, gid, "rev-parse", "HEAD")
+	if err != nil || head != expectedSHA {
+		return "", errors.New("updated source revision differs")
+	}
+	return ComputeLockfileHash(checkout)
+}

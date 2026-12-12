@@ -1,5 +1,5 @@
 import { createHash, timingSafeEqual } from "node:crypto";
-import { and, asc, eq, sql as expression, gt, inArray, isNotNull, isNull } from "drizzle-orm";
+import { and, asc, eq, sql as expression, inArray, isNotNull, isNull } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
@@ -26,28 +26,25 @@ import { CommandError } from "../../shared/command-error";
 import { appRuntimeOrigin } from "../../shared/runtime-origins";
 import { runtimeSourceCapability } from "./git-http";
 import {
+  ensureLatestIsolatedAttemptIn,
+  latestWorkspaceAttemptWhere,
+  liveNativeActorWhere,
+  substrateIsolatedAuthorityIn,
+  substrateIsolatedGrantIn,
+  substrateIsolatedPrincipalIn,
+  substrateRetainedSourceIn,
+  substrateRuntimePrincipalIn,
+  substrateVerificationAuthorityIn,
+  substrateVerificationGrantIn,
+  substrateVerificationPrincipalIn,
+  substrateWorkspaceGrantIn,
+} from "./substrate-authority";
+import {
   buildDeclaredAppAssignment,
   type SubstrateAssignmentChannel,
   type SubstrateAssignmentProcess,
   VERIFICATION_CHANNEL,
 } from "./substrate-configuration";
-import {
-  latestWorkspaceAttemptWhere,
-  liveNativeActorWhere,
-  substrateRetainedSourceIn,
-  substrateRuntimePrincipalIn,
-  substrateWorkspaceGrantIn,
-} from "./substrate-grant";
-import {
-  substrateIsolatedAuthorityIn,
-  substrateIsolatedGrantIn,
-  substrateIsolatedPrincipalIn,
-} from "./substrate-isolated-grant";
-import {
-  substrateVerificationAuthorityIn,
-  substrateVerificationGrantIn,
-  substrateVerificationPrincipalIn,
-} from "./substrate-verification-grant";
 
 type Database = ReturnType<typeof createDatabase>;
 
@@ -356,20 +353,11 @@ async function buildVerificationWorkloadIn(
   row: AttemptRecord & { verificationID: string },
   base: WorkloadBase,
 ): Promise<WorkloadResult> {
-  const db = drizzleTransaction(sql);
-  const newer = alias(runtimeAttempt, "newer");
-  const [hasNewer] = await db
-    .select({ id: newer.id })
-    .from(newer)
-    .where(
-      and(
-        eq(newer.verificationId, row.verificationID),
-        eq(newer.isolatedKind, "verification"),
-        gt(newer.generation, row.generation),
-      ),
-    )
-    .limit(1);
-  if (hasNewer) throw new CommandError("forbidden", "Verification attempt is superseded");
+  await ensureLatestIsolatedAttemptIn(
+    sql,
+    { kind: "verification", ownerID: row.verificationID, generation: row.generation },
+    "Verification attempt is superseded",
+  );
   const principal =
     row.state === "starting" || row.state === "ready"
       ? await substrateVerificationPrincipalIn(sql, row.id)
@@ -435,20 +423,11 @@ async function buildIsolatedWorkloadIn(
   row: AttemptRecord & { isolatedKind: "staging" | "publication"; isolatedOwnerID: string },
   base: WorkloadBase,
 ): Promise<WorkloadResult> {
-  const db = drizzleTransaction(sql);
-  const newer = alias(runtimeAttempt, "newer");
-  const [hasNewer] = await db
-    .select({ id: newer.id })
-    .from(newer)
-    .where(
-      and(
-        eq(newer.isolatedOwnerId, row.isolatedOwnerID),
-        eq(newer.isolatedKind, row.isolatedKind),
-        gt(newer.generation, row.generation),
-      ),
-    )
-    .limit(1);
-  if (hasNewer) throw new CommandError("forbidden", "Isolated attempt is superseded");
+  await ensureLatestIsolatedAttemptIn(
+    sql,
+    { kind: row.isolatedKind, ownerID: row.isolatedOwnerID, generation: row.generation },
+    "Isolated attempt is superseded",
+  );
   const promotionID =
     typeof row.provisionIntent["promotionID"] === "string"
       ? row.provisionIntent["promotionID"]

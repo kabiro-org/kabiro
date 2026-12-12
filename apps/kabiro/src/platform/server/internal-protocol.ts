@@ -1,13 +1,9 @@
-import { and, eq, inArray } from "drizzle-orm";
-import { project, runtimeAttempt } from "#db/schema";
+import { authorizeRuntimeSourceIn } from "../../coding/runtime/api";
 import {
   runtimeSourcePath,
   serveRuntimeRepository,
   validRuntimeSourceCapability,
 } from "../../coding/runtime/git-http";
-import { substrateWorkspaceSourceIn } from "../../coding/runtime/substrate-grant";
-import { substrateIsolatedSourceIn } from "../../coding/runtime/substrate-isolated-grant";
-import { substrateVerificationSourceIn } from "../../coding/runtime/substrate-verification-grant";
 import { personalGitRepository } from "../../coding/workspace/personal-git";
 import type { KabiroApplication } from "./application";
 import { kabiroRequestURL, protocolFailure } from "./http";
@@ -66,39 +62,15 @@ export function createInternalProtocol(services: InternalServices) {
   ): Promise<Response> {
     if (!attemptID || !capability || !validRuntimeSourceCapability(attemptID, capability))
       return notFound();
-    const [repository] = await database.db
-      .select({
-        repositoryUrl: project.repositoryUrl,
-        verificationID: runtimeAttempt.verificationId,
-        isolatedKind: runtimeAttempt.isolatedKind,
-      })
-      .from(runtimeAttempt)
-      .innerJoin(project, eq(project.id, runtimeAttempt.projectId))
-      .where(
-        and(
-          eq(runtimeAttempt.id, attemptID),
-          inArray(runtimeAttempt.state, ["create-intended", "starting"]),
-        ),
-      )
-      .limit(1);
-    if (!repository) return notFound();
-    const granted = await database.client
-      .begin(async (sql) => {
-        if (repository.isolatedKind === "staging" || repository.isolatedKind === "publication")
-          return (await substrateIsolatedSourceIn(sql, attemptID)) === repository.repositoryUrl;
-        if (repository.verificationID)
-          return (await substrateVerificationSourceIn(sql, attemptID)) === repository.repositoryUrl;
-        return (
-          (await substrateWorkspaceSourceIn(database, sql, attemptID)) === repository.repositoryUrl
-        );
-      })
-      .catch(() => false);
-    if (!granted) return notFound();
+    const repositoryUrl = await database.client
+      .begin((sql) => authorizeRuntimeSourceIn(database, sql, attemptID))
+      .catch(() => null);
+    if (!repositoryUrl) return notFound();
     return serveRuntimeRepository(
       request,
-      repository.repositoryUrl.startsWith("file://")
+      repositoryUrl.startsWith("file://")
         ? `file://${runtimeSourcePath(attemptID)}`
-        : repository.repositoryUrl,
+        : repositoryUrl,
       `/internal/runtime-source/${attemptID}/${capability}`,
       forgeConfig ? { forgeConfig } : undefined,
     );

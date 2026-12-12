@@ -18,11 +18,13 @@ import {
   runtimeAttempt,
   ticket as ticketModel,
 } from "#db/schema";
+import { personalWorkspaceIdentity, ticketWorkspaceIdentity } from "#domain/digests";
 import { runtimeIdentity } from "#domain/runtime";
 import type { SystemContract } from "#domain/system-contract";
-import type { SubstrateCall } from "#runtime-kubernetes/substrate-control";
+import type { NativeTagRef, SubstrateCall } from "#runtime-kubernetes/substrate-control";
 import { createCodingRuntimeShutdown } from "../../agents/agent/api";
 import { projectAuthorityIn, projectDevelopmentAuthorityIn } from "../../platform/access/authority";
+import { workspaceWriteAuthorityIn } from "../../platform/access/workspace";
 import { CommandError } from "../../shared/command-error";
 import { resolveRepositoryRevision } from "./git-http";
 import type { RuntimeHub } from "./hub";
@@ -32,6 +34,13 @@ import {
   type SubstrateConfiguration,
   substrateTemplateSHA256,
 } from "./substrate";
+import {
+  hasUnsettledBootstrapIn,
+  substrateBootstrapContinuationBlocked,
+  substrateWorkspaceGrantIn,
+  substrateWorkspaceRevisionIn,
+  withRuntimeSingleflight,
+} from "./substrate-authority";
 import {
   absentBoundNativeResource,
   applyActorEdgeConfiguration,
@@ -46,6 +55,7 @@ import {
   readProjectEnvironmentIn,
   recoverProvisions,
   renderBoundSubstrateTemplate,
+  resolveProjectBaseTag,
   resolveProjectSubstrateConfig,
   retainedSubstrateConfiguration,
   type SubstrateDatabase,
@@ -56,16 +66,6 @@ import {
   substrateWorkspaceConfiguration,
 } from "./substrate-configuration";
 import { createSubstrateExecContext, stopIn } from "./substrate-exec-actor";
-import {
-  advanceUnstartedPersonalWorkspaceRevision,
-  hasUnsettledBootstrapIn,
-  resolveWorkspaceTarget,
-  retireCrashedBootstrapAttempt,
-  substrateBootstrapContinuationBlocked,
-  substrateWorkspaceGrantIn,
-  substrateWorkspaceRevisionIn,
-  withRuntimeSingleflight,
-} from "./substrate-grant";
 import {
   type BoundNativeProvisioningFacts,
   buildBoundSubstrateBase,
@@ -94,7 +94,169 @@ type WorkspaceIntent = {
   templateSHA256: string;
   environment: { version: number; secretKey: string | null };
   systemContract: SystemContract | null;
+  sourceTag?: NativeTagRef | undefined;
 };
+
+async function resolveWorkspaceTarget(
+  database: ReturnType<typeof createDatabase>,
+  projectID: string,
+  userID: string,
+  changeID: string | undefined,
+  selectedWorkspaceID: string | undefined,
+): Promise<string> {
+  if (!selectedWorkspaceID)
+    return changeID
+      ? ticketWorkspaceIdentity(changeID).workspaceID
+      : personalWorkspaceIdentity(projectID, userID).workspaceID;
+  if (changeID)
+    throw new CommandError("conflict", "Ticket Workspace selection is fixed by its Change");
+  const selected = await database.client.begin((sql) =>
+    workspaceWriteAuthorityIn(sql, selectedWorkspaceID, userID),
+  );
+  if (
+    selected.kind !== "personal" ||
+    selected.projectID !== projectID ||
+    !selected.ownerID ||
+    selectedWorkspaceID !== personalWorkspaceIdentity(projectID, selected.ownerID).workspaceID
+  )
+    throw new CommandError("not-found", "Personal Workspace not found");
+  return selectedWorkspaceID;
+}
+
+export async function retireCrashedBootstrapAttempt<
+  Provision extends { atespace: unknown; policy: unknown; template: unknown },
+>(options: {
+  database: ReturnType<typeof createDatabase>;
+  deployment: string;
+  workspaceID: string;
+  userID: string;
+  sourceOnly: boolean;
+  loadSaved(
+    workspaceID: string,
+    generation: number,
+    sql: ReturnType<typeof createDatabase>["client"],
+  ): Promise<Provision>;
+  stopProvision(
+    workspaceID: string,
+    provision: Provision,
+    sql: ReturnType<typeof createDatabase>["client"],
+  ): Promise<unknown>;
+}): Promise<boolean> {
+  if (options.sourceOnly || options.deployment !== "fresh-workspaces") return false;
+  return withRuntimeSingleflight(`runtime:${options.workspaceID}`, async () => {
+    const sql = options.database.client;
+    const db = drizzleTransaction(sql);
+    const [latest] = await db
+      .select({ generation: runtimeAttempt.generation })
+      .from(runtimeAttempt)
+      .where(
+        and(
+          eq(runtimeAttempt.workspaceId, options.workspaceID),
+          isNotNull(runtimeAttempt.provisionIntent),
+        ),
+      )
+      .orderBy(desc(runtimeAttempt.generation))
+      .limit(1);
+    if (!latest) return false;
+    const attemptID = runtimeIdentity(options.workspaceID, latest.generation).attemptID;
+    const [crashed] = await db
+      .select({ id: runtimeAttempt.id })
+      .from(runtimeAttempt)
+      .innerJoin(developmentWorkspace, eq(developmentWorkspace.id, runtimeAttempt.workspaceId))
+      .where(
+        and(
+          eq(runtimeAttempt.id, attemptID),
+          eq(runtimeAttempt.workspaceId, options.workspaceID),
+          eq(runtimeAttempt.generation, latest.generation),
+          inArray(runtimeAttempt.state, ["starting", "failed"]),
+          isNotNull(runtimeAttempt.actorUid),
+          isNull(runtimeAttempt.deletedAt),
+          query`${runtimeAttempt.observation}->>'state' = 'ACTOR_STATE_CRASHED'`,
+          query`(
+            (${runtimeAttempt.readyAt} IS NULL AND NULLIF(${runtimeAttempt.meta}->'checkpoint', 'null'::jsonb) IS NULL)
+            OR (${developmentWorkspace.kind} = 'personal' AND ${developmentWorkspace.changeId} IS NULL AND ${runtimeAttempt.state} = 'failed')
+          )`,
+        ),
+      );
+    if (!crashed) return false;
+    const prior = await options.loadSaved(options.workspaceID, latest.generation, sql);
+    if (!prior.atespace || !prior.policy || !prior.template) return false;
+    await sql.begin((tx) =>
+      substrateWorkspaceGrantIn(
+        options.database,
+        tx,
+        options.workspaceID,
+        options.userID,
+        true,
+        false,
+      ),
+    );
+    await options.stopProvision(options.workspaceID, prior, sql);
+    return true;
+  });
+}
+
+async function advanceUnstartedPersonalWorkspaceRevision(input: {
+  sql: ReturnType<typeof createDatabase>["client"];
+  workspace: { owner: string | null; changeID: string | null; branch: string } | undefined;
+  hasPriorProvision: boolean;
+  workspaceID: string;
+  repository: string;
+  branch: string;
+  revision: string;
+  actorTemplatePath: string;
+  readConfiguration: ProjectConfigurationReader | undefined;
+}): Promise<{
+  revision: string;
+  startup?: Awaited<ReturnType<ProjectConfigurationReader>> | undefined;
+}> {
+  if (
+    !input.workspace ||
+    input.workspace.changeID ||
+    input.hasPriorProvision ||
+    !input.readConfiguration
+  )
+    return { revision: input.revision };
+  const currentConfig = await input.readConfiguration(
+    input.repository,
+    input.revision,
+    input.actorTemplatePath,
+  );
+  if (currentConfig.actorTemplate) return { revision: input.revision, startup: currentConfig };
+  const latestRevision = await resolveRepositoryRevision(input.repository, input.branch).catch(
+    () => null,
+  );
+  if (!latestRevision || latestRevision === input.revision)
+    return { revision: input.revision, startup: currentConfig };
+  const latestConfig = await input
+    .readConfiguration(input.repository, latestRevision, input.actorTemplatePath)
+    .catch(() => null);
+  if (!latestConfig?.actorTemplate) return { revision: input.revision, startup: currentConfig };
+  const updated = await input.sql.begin(async (tx) => {
+    const db = drizzleTransaction(tx);
+    const [existingAttempt] = await db
+      .select({ id: runtimeAttempt.id })
+      .from(runtimeAttempt)
+      .where(eq(runtimeAttempt.workspaceId, input.workspaceID))
+      .limit(1);
+    if (existingAttempt) return [];
+    return db
+      .update(developmentWorkspace)
+      .set({ sourceRevision: latestRevision, updatedAt: query`now()` })
+      .where(
+        and(
+          eq(developmentWorkspace.id, input.workspaceID),
+          eq(developmentWorkspace.kind, "personal"),
+          isNull(developmentWorkspace.changeId),
+          eq(developmentWorkspace.sourceRevision, input.revision),
+        ),
+      )
+      .returning({ id: developmentWorkspace.id });
+  });
+  return updated.length === 1
+    ? { revision: latestRevision, startup: latestConfig }
+    : { revision: input.revision, startup: currentConfig };
+}
 
 type WorkspaceProvision = BoundNativeProvisioningFacts & {
   generation: number;
@@ -360,6 +522,7 @@ async function prepareWorkspaceProvisionPlan(options: {
   database: SubstrateDatabase;
   sql: SubstrateDatabase["client"];
   secret: string;
+  editor: SubstrateCall;
   phase: Extract<WorkspaceProvisionPhase, { phase: "resume-incomplete" | "fresh-generation" }>;
   workspaceID: string;
   userID: string;
@@ -454,6 +617,9 @@ async function prepareWorkspaceProvisionPlan(options: {
     secret: options.secret,
     nativeProject,
   });
+  const sourceTag = prior
+    ? prior.intent.sourceTag
+    : await resolveProjectBaseTag(options.editor, phase.atespace, template.metadata.name);
   const intent: WorkspaceIntent = {
     configuration: config,
     revision,
@@ -464,6 +630,7 @@ async function prepareWorkspaceProvisionPlan(options: {
     templateSHA256: substrateTemplateSHA256(template),
     environment,
     systemContract,
+    ...(sourceTag ? { sourceTag } : {}),
   };
   await sql.begin(async (tx) => {
     const transaction = drizzleTransaction(tx);
@@ -541,6 +708,7 @@ export function createSubstrateWorkspaces(
       ),
       workspaceID,
       environment: row.intent.environment,
+      ...(row.intent.sourceTag ? { sourceTag: row.intent.sourceTag } : {}),
       declaredApps: systemContract
         ? systemContract.apps.map((app) => declaredAppName(app.id, systemContract.primaryApp))
         : [],
@@ -634,6 +802,7 @@ export function createSubstrateWorkspaces(
         database,
         sql,
         secret,
+        editor,
         phase,
         workspaceID,
         userID,

@@ -39,23 +39,29 @@ import { removeRuntimeRepository } from "./git-http";
 import type { RuntimeHub } from "./hub";
 import { trackNativeOperation } from "./native-lock";
 import {
+  hasUnsettledBootstrapIn,
+  substrateBootstrapContinuationBlocked,
+  substrateIsolatedGrantIn,
+  substrateIsolatedPrincipalIn,
+  substrateRetainedSourceIn,
+  substrateRuntimePrincipalIn,
+  substrateTicketSourcePauseIn,
+  substrateVerificationGrantIn,
+  substrateVerificationPrincipalIn,
+  substrateWorkspaceGrantIn,
+  withRuntimeSingleflight,
+} from "./substrate-authority";
+import {
   absentBoundNativeResource,
+  boundNativeCreateRejected,
+  ensureProjectBaseTag,
+  invalidateCachedBaseTag,
   invalidateVerifiedSubstrateMetadata,
   isNotFoundRPC,
   projectAtespaceName,
   verifySubstrateEgress,
   verifySubstrateProfile,
 } from "./substrate-configuration";
-import {
-  hasUnsettledBootstrapIn,
-  substrateBootstrapContinuationBlocked,
-  substrateRetainedSourceIn,
-  substrateRuntimePrincipalIn,
-  substrateTicketSourcePauseIn,
-  substrateWorkspaceGrantIn,
-  withRuntimeSingleflight,
-} from "./substrate-grant";
-import { substrateIsolatedGrantIn, substrateIsolatedPrincipalIn } from "./substrate-isolated-grant";
 import {
   requireDurableROOTFS,
   requireRecordedPause,
@@ -68,10 +74,6 @@ import {
 } from "./substrate-observation";
 import { substrateResourceReservation, substrateResources } from "./substrate-resources";
 import { substrateTemplateSHA256 } from "./substrate-template";
-import {
-  substrateVerificationGrantIn,
-  substrateVerificationPrincipalIn,
-} from "./substrate-verification-grant";
 
 export {
   requireDurableROOTFS,
@@ -487,7 +489,7 @@ export const profile = (ctx: SubstrateExecContext) =>
 export const getActor = (ctx: SubstrateExecContext) =>
   absentBoundNativeResource(ctx.call, "GetActor", { actor: ctx.ref });
 
-export async function remember(
+async function remember(
   ctx: SubstrateExecContext,
   sql: Database["client"] | DatabaseTransaction,
   saved: Binding,
@@ -522,6 +524,63 @@ export function allow(ctx: SubstrateExecContext, uid: string) {
   );
 }
 
+export async function createNativeActorOnce(
+  ctx: SubstrateExecContext,
+  sql: Database["client"],
+  userID: string,
+  grantMode: boolean | "start" = false,
+) {
+  await currentGrant(ctx, sql, userID, true, grantMode);
+  if (await getActor(ctx)) throw new Error("Foreign or already-existing Actor was not adopted");
+  await patchAttemptMetaIn(
+    sql,
+    ctx.attemptID,
+    expression`${runtimeAttempt.meta} || jsonb_build_object('createAttemptedAt', now()::text)`,
+    [expression`(${runtimeAttempt.meta}->>'createAttemptedAt') IS NULL`],
+  );
+  let saved = await binding(ctx, sql);
+  invalidateVerifiedSubstrateMetadata(ctx.atespace, ctx.actorName, "actor");
+  const createActor = (includeSourceTag: boolean) =>
+    ctx.call("CreateActor", {
+      actor: {
+        metadata: ctx.ref,
+        actorTemplate: { atespace: ctx.atespace, name: ctx.templateName },
+        workerSelector: { matchLabels: ctx.retainedIntent.actorSelector },
+        ...(includeSourceTag && ctx.config.sourceTag ? { sourceTag: ctx.config.sourceTag } : {}),
+      },
+    });
+  let created: unknown;
+  try {
+    try {
+      created = await createActor(true);
+    } catch (error) {
+      if (!ctx.config.sourceTag || !isNotFoundRPC(error)) throw error;
+      invalidateCachedBaseTag(ctx.config.sourceTag.atespace, ctx.config.sourceTag.name);
+      delete ctx.config.sourceTag;
+      delete ctx.retainedIntent.sourceTag;
+      await drizzleTransaction(sql)
+        .update(runtimeAttempt)
+        .set({
+          meta: expression`jsonb_set(${runtimeAttempt.meta}, '{bindingIntent}', COALESCE(${runtimeAttempt.meta}->'bindingIntent', '{}'::jsonb) - 'sourceTag', false)`,
+          provisionIntent: expression`CASE WHEN ${runtimeAttempt.provisionIntent} IS NOT NULL THEN ${runtimeAttempt.provisionIntent} - 'sourceTag' ELSE NULL END`,
+        })
+        .where(eq(runtimeAttempt.id, ctx.attemptID));
+      saved = await binding(ctx, sql);
+      created = await createActor(false);
+    }
+  } catch (error) {
+    if (boundNativeCreateRejected(error))
+      await patchAttemptMetaIn(
+        sql,
+        ctx.attemptID,
+        expression`${runtimeAttempt.meta} || '{"createRejected":true}'::jsonb`,
+      );
+    throw error;
+  }
+  await remember(ctx, sql, saved, created);
+  return binding(ctx, sql);
+}
+
 export async function observe(
   ctx: SubstrateExecContext,
   sql: Database["client"] | DatabaseTransaction,
@@ -552,6 +611,46 @@ export async function observe(
   return actor;
 }
 
+async function currentGrantIn(
+  ctx: SubstrateExecContext,
+  tx: DatabaseTransaction,
+  userID: string,
+  newExecution = false,
+  sourceOnly: boolean | "start" = false,
+) {
+  if (sourceOnly === true) {
+    if (!ctx.workspaceID || ctx.verificationID || ctx.isolated)
+      throw new CommandError("forbidden", "Current Workspace Source grant required");
+    const workspace = await workspaceAuthorityIn(tx, ctx.workspaceID, userID, true);
+    const retained = await substrateRetainedSourceIn(tx, ctx.workspaceID, ctx.attemptID);
+    if (!retained || retained.projectID !== ctx.config.projectID)
+      throw new CommandError("conflict", "Current retained Actor Source grant required");
+    return workspace;
+  }
+  if (ctx.verificationID)
+    return substrateVerificationGrantIn(
+      tx,
+      ctx.config.projectID,
+      ctx.verificationID,
+      ctx.attemptID,
+      userID,
+    );
+  if (ctx.isolated)
+    return substrateIsolatedGrantIn(tx, ctx.config.projectID, ctx.isolated, ctx.attemptID, userID);
+  if (!ctx.workspaceID) throw new Error("Native Workspace identity is missing");
+  const workspace = await substrateWorkspaceGrantIn(
+    ctx.database,
+    tx,
+    ctx.workspaceID,
+    userID,
+    newExecution,
+    sourceOnly === "start",
+  );
+  if (workspace.projectID !== ctx.config.projectID)
+    throw new CommandError("forbidden", "Native Workspace Project differs from its grant");
+  return workspace;
+}
+
 export async function currentGrant(
   ctx: SubstrateExecContext,
   sql: Database["client"] | DatabaseTransaction,
@@ -559,45 +658,17 @@ export async function currentGrant(
   newExecution = false,
   sourceOnly: boolean | "start" = false,
 ) {
-  return sql.begin(async (tx) => {
-    if (sourceOnly === true) {
-      if (!ctx.workspaceID || ctx.verificationID || ctx.isolated)
-        throw new CommandError("forbidden", "Current Workspace Source grant required");
-      const workspace = await workspaceAuthorityIn(tx, ctx.workspaceID, userID, true);
-      const retained = await substrateRetainedSourceIn(tx, ctx.workspaceID, ctx.attemptID);
-      if (!retained || retained.projectID !== ctx.config.projectID)
-        throw new CommandError("conflict", "Current retained Actor Source grant required");
-      return workspace;
-    }
-    if (ctx.verificationID)
-      return substrateVerificationGrantIn(
-        tx,
-        ctx.config.projectID,
-        ctx.verificationID,
-        ctx.attemptID,
-        userID,
-      );
-    if (ctx.isolated)
-      return substrateIsolatedGrantIn(
-        tx,
-        ctx.config.projectID,
-        ctx.isolated,
-        ctx.attemptID,
-        userID,
-      );
-    if (!ctx.workspaceID) throw new Error("Native Workspace identity is missing");
-    const workspace = await substrateWorkspaceGrantIn(
-      ctx.database,
-      tx,
-      ctx.workspaceID,
-      userID,
-      newExecution,
-      sourceOnly === "start",
-    );
-    if (workspace.projectID !== ctx.config.projectID)
-      throw new CommandError("forbidden", "Native Workspace Project differs from its grant");
-    return workspace;
-  });
+  return sql.begin((tx) => currentGrantIn(ctx, tx, userID, newExecution, sourceOnly));
+}
+
+function resolveExecutionPrincipalIn(
+  ctx: SubstrateExecContext,
+  tx: DatabaseTransaction,
+  allowRetainedSource: boolean,
+) {
+  if (ctx.verificationID) return substrateVerificationPrincipalIn(tx, ctx.attemptID);
+  if (ctx.isolated) return substrateIsolatedPrincipalIn(tx, ctx.attemptID);
+  return substrateRuntimePrincipalIn(tx, ctx.attemptID, allowRetainedSource);
 }
 
 export function resolveExecutionPrincipal(
@@ -605,11 +676,7 @@ export function resolveExecutionPrincipal(
   sql: Database["client"],
   allowRetainedSource: boolean,
 ) {
-  return sql.begin((tx) => {
-    if (ctx.verificationID) return substrateVerificationPrincipalIn(tx, ctx.attemptID);
-    if (ctx.isolated) return substrateIsolatedPrincipalIn(tx, ctx.attemptID);
-    return substrateRuntimePrincipalIn(tx, ctx.attemptID, allowRetainedSource);
-  });
+  return sql.begin((tx) => resolveExecutionPrincipalIn(ctx, tx, allowRetainedSource));
 }
 
 export async function authorizeWithPrincipalFallback(
@@ -619,9 +686,11 @@ export async function authorizeWithPrincipalFallback(
   sourceOnlyUserID: string | null,
 ): Promise<{ principal: string; grantMode: boolean | "start" }> {
   try {
-    const principal = await resolveExecutionPrincipal(ctx, sql, allowRetainedSource);
-    await currentGrant(ctx, sql, principal);
-    return { principal, grantMode: false };
+    return await sql.begin(async (tx) => {
+      const principal = await resolveExecutionPrincipalIn(ctx, tx, allowRetainedSource);
+      await currentGrantIn(ctx, tx, principal);
+      return { principal, grantMode: false as const };
+    });
   } catch (cause) {
     if (!sourceOnlyUserID) throw cause;
     await currentGrant(ctx, sql, sourceOnlyUserID, false, "start");
@@ -695,7 +764,7 @@ export async function suspendIn(ctx: SubstrateExecContext, sql: Database["client
   if (isRetiredBinding(saved)) throw new Error("Native Actor is stopping");
   const before = await observe(ctx, sql, saved);
   const [recorded] = await drizzleTransaction(sql)
-    .select({ state: runtimeAttempt.state })
+    .select({ state: runtimeAttempt.state, readyAt: runtimeAttempt.readyAt })
     .from(runtimeAttempt)
     .where(eq(runtimeAttempt.id, ctx.attemptID));
   const reentering =
@@ -709,6 +778,9 @@ export async function suspendIn(ctx: SubstrateExecContext, sql: Database["client
       "Native pause outcome is unsettled; no operation was repeated",
     );
   const alreadySuspended = before.status.state === "ACTOR_STATE_SUSPENDED";
+  const wasHealthy =
+    recorded?.readyAt !== null &&
+    (recorded?.state === "ready" || (recorded?.state === "pausing" && !alreadySuspended));
   const continuation = reentering
     ? requireRecordedPause(before, saved)
     : alreadySuspended
@@ -756,6 +828,18 @@ export async function suspendIn(ctx: SubstrateExecContext, sql: Database["client
       [notInArray(runtimeAttempt.state, ["stopping", "stopped"])],
     );
   });
+  if (
+    ctx.isolated?.isolatedKind === "staging" &&
+    wasHealthy &&
+    ctx.atespace.startsWith("proj-") &&
+    ctx.templateName.startsWith("tpl-")
+  ) {
+    await ensureProjectBaseTag(ctx.call, {
+      atespace: ctx.atespace,
+      templateName: ctx.templateName,
+      actorName: ctx.actorName,
+    }).catch(reportFailure("Project base tag creation failed"));
+  }
 }
 
 async function deleteNativeActorAndTemplate(

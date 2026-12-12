@@ -295,3 +295,72 @@ export const nativeActor = z.object({
   }),
 });
 export type NativeActor = z.infer<typeof nativeActor>;
+
+const nativeTagRef = z.strictObject({
+  atespace: z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/),
+  name: z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/),
+});
+export type NativeTagRef = z.infer<typeof nativeTagRef>;
+
+export const nativeTag = z
+  .object({
+    metadata: nativeMetadata,
+    scope: z.enum(["TAG_SCOPE_ATESPACE", "TAG_SCOPE_PUBLISHED"]).optional(),
+    sourceActor: nativeTagRef.optional(),
+  })
+  .loose();
+type NativeTag = z.infer<typeof nativeTag>;
+
+type CreateTagRequest = {
+  tag: {
+    metadata: NativeTagRef;
+    scope: "TAG_SCOPE_ATESPACE" | "TAG_SCOPE_PUBLISHED";
+    sourceActor: NativeTagRef;
+  };
+};
+
+type DeleteTagRequest = {
+  tag: NativeTagRef;
+  options: { uid: string; version: string | number };
+};
+
+type RevertActorRequest = {
+  actor: NativeTagRef;
+  snapshotUuid?: string;
+  generation?: number;
+  sourceTag?: NativeTagRef;
+};
+
+export type SubstrateControl = {
+  call: SubstrateCall;
+  createTag(request: CreateTagRequest): Promise<NativeTag>;
+  getTag(tag: NativeTagRef): Promise<NativeTag>;
+  listTags(atespace: string): Promise<NativeTag[]>;
+  deleteTag(request: DeleteTagRequest): Promise<void>;
+  revertActor(request: RevertActorRequest): Promise<unknown>;
+};
+
+export function createSubstrateControl(call: SubstrateCall): SubstrateControl {
+  return {
+    call,
+    async createTag(request) {
+      return nativeTag.parse(await call("CreateTag", request));
+    },
+    async getTag(tag) {
+      return nativeTag.parse(await call("GetTag", { tag }));
+    },
+    async listTags(atespace) {
+      const result = z
+        .object({ tags: z.array(nativeTag).optional() })
+        .loose()
+        .parse(await call("ListTags", { atespace }));
+      return result.tags ?? [];
+    },
+    async deleteTag(request) {
+      await call("DeleteTag", request);
+    },
+    async revertActor(request) {
+      return call("RevertActor", request);
+    },
+  };
+}
