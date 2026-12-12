@@ -198,38 +198,6 @@ async function executeFeedbackToolInTx(
   };
 }
 
-async function resolveTerminalAnnotation(
-  db: ReviewDrizzle,
-  changeID: string,
-  annotation: Extract<FeedbackAnnotation, { source: "terminal" }>,
-): Promise<{ commitSHA: string; annotation: FeedbackAnnotation }> {
-  const [terminalRecording] = await db
-    .select({
-      commitSHA: reviewMedia.commitSha,
-      durationMs: reviewMedia.durationMs,
-    })
-    .from(reviewMedia)
-    .where(
-      and(
-        eq(reviewMedia.id, annotation.recordingId),
-        eq(reviewMedia.changeId, changeID),
-        eq(reviewMedia.kind, "recording"),
-        inArray(reviewMedia.state, ["complete", "deleted"]),
-      ),
-    );
-  if (!terminalRecording)
-    throw new CommandError(
-      "conflict",
-      "Terminal annotation needs its original recorded terminal replay",
-    );
-  if (
-    terminalRecording.durationMs !== null &&
-    annotation.timestampMs > terminalRecording.durationMs + 100
-  )
-    throw new CommandError("conflict", "Terminal timestamp exceeds the original replay");
-  return { commitSHA: terminalRecording.commitSHA, annotation };
-}
-
 type StillMediaRecord = {
   commitSHA: string;
   attemptID: string | null;
@@ -317,9 +285,6 @@ async function resolveFeedbackAnnotation(params: {
 }): Promise<{ commitSHA: string; annotation: FeedbackAnnotation | undefined }> {
   const { db, changeID, userID, defaultCommitSHA, annotation } = params;
   if (!annotation) return { commitSHA: defaultCommitSHA, annotation: undefined };
-  if (annotation.source === "terminal") {
-    return resolveTerminalAnnotation(db, changeID, annotation);
-  }
   const media = await loadStillMediaForAnnotation(db, changeID, userID, annotation.mediaId);
   if (media?.context?.["source"] && media.context["source"] !== annotation.source)
     throw new CommandError("conflict", "Annotation changed its original frame source");
@@ -490,7 +455,6 @@ export function createVisualReviewController(
             reason: reviewMedia.reason,
             reviewId: reviewMedia.reviewId,
             browserSessionId: reviewMedia.browserSessionId,
-            sourceContext: query<Record<string, unknown> | null>`${reviewMedia.sourceContext}`,
           })
           .from(reviewMedia)
           .where(and(eq(reviewMedia.changeId, changeID), eq(reviewMedia.kind, "recording")))
@@ -534,15 +498,7 @@ export function createVisualReviewController(
           ? {
               id: recording.id,
               state: recording.state,
-              format:
-                recording.sourceContext?.["format"] === "terminal"
-                  ? ("terminal" as const)
-                  : ("video" as const),
-              liveVncSessionId:
-                recording.state === "recording" &&
-                recording.sourceContext?.["format"] !== "terminal"
-                  ? (recording.browserSessionId ?? null)
-                  : null,
+              format: "video" as const,
               commitSha: recording.commitSha,
               durationMs: recording.durationMs,
               reason: recording.reason,
@@ -574,10 +530,7 @@ export function createVisualReviewController(
           annotation: input.annotation,
         });
         const id = crypto.randomUUID();
-        const annotationMediaId =
-          input.annotation && input.annotation.source !== "terminal"
-            ? (input.annotation.mediaId ?? null)
-            : null;
+        const annotationMediaId = input.annotation?.mediaId ?? null;
         await db.insert(reviewFeedback).values({
           id,
           changeId: changeID,

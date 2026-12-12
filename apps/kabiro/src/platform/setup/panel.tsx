@@ -34,6 +34,8 @@ export function createProjectSetupInteraction(userID: string, openPanel: () => v
   const visibilityKey = `project-setup:${userID}:visible`;
   let navigation = 0;
   let initialVisibilityApplied = false;
+  let commandID: string | undefined;
+
   function show(value: boolean) {
     setVisible(value);
     try {
@@ -43,6 +45,7 @@ export function createProjectSetupInteraction(userID: string, openPanel: () => v
     }
     if (value) openPanel();
   }
+
   const draftQuery = createLiveQuery<ProjectSetupView | null, string>({
     scope: () => userID,
     readSource: () => null,
@@ -60,45 +63,41 @@ export function createProjectSetupInteraction(userID: string, openPanel: () => v
     },
   });
   const draft = () => draftQuery.data() ?? undefined;
+
   async function action(work: () => Promise<ProjectSetupView | null>) {
     if (pending()) return;
     setPending(true);
     setError("");
-    const admittedNavigation = navigation;
+    const nav = navigation;
     draftQuery.reset();
     try {
       const value = await work();
-      if (value && navigation === admittedNavigation) draftQuery.mutate(value);
-    } catch (error) {
+      if (value && navigation === nav) draftQuery.mutate(value);
+    } catch (cause) {
       setError(
-        error instanceof Error
-          ? plainErrorMessage(error.message)
+        cause instanceof Error
+          ? plainErrorMessage(cause.message)
           : t("settingsCore.setupUnavailableDraftRetained"),
       );
     } finally {
       setPending(false);
     }
   }
+
   createChangeEffect(
     () => [visible(), draft()?.id, draft()?.state] as const,
     ([shown, setupID, state]) => {
-      if (!shown || !setupID || !["creating", "checking"].includes(state ?? "")) return;
-      const admittedNavigation = navigation;
+      if (!shown || !setupID || (state !== "creating" && state !== "checking")) return;
+      const nav = navigation;
       let disposed = false;
       let timer: ReturnType<typeof setTimeout>;
       const observe = async () => {
         try {
-          if (
-            !untrack(pending) &&
-            navigation === admittedNavigation &&
-            untrack(draft)?.id === setupID
-          ) {
+          if (!untrack(pending) && navigation === nav && untrack(draft)?.id === setupID)
             await draftQuery.reload();
-          }
         } finally {
-          if (!disposed && navigation === admittedNavigation && untrack(draft)?.id === setupID) {
+          if (!disposed && navigation === nav && untrack(draft)?.id === setupID)
             timer = setTimeout(() => void observe(), 2_000);
-          }
         }
       };
       timer = setTimeout(() => void observe(), 2_000);
@@ -109,47 +108,54 @@ export function createProjectSetupInteraction(userID: string, openPanel: () => v
       };
     },
   );
-  async function open() {
-    show(true);
-    if (pending()) return;
-    navigation++;
-    commandID = undefined;
-    draftQuery.reset();
-    await action(() => serverCall(beginSetupDraft({ data: [] })));
-  }
-  async function save(fields: ProjectSetupFields, setupID: string) {
-    const value = draft();
-    if (!value || value.id !== setupID || value.state !== "draft")
-      throw new Error(t("settingsCore.setupChangedDraftRetained"));
-    const next = await serverCall(
-      saveSetupDraft({ data: [{ id: value.id, version: value.version, ...fields }] }),
-    );
-    if (draft()?.id === next.id) draftQuery.mutate(next);
-  }
-  let commandID: string | undefined;
-  async function create(token: string | undefined) {
-    const value = draft();
-    if (!value) return;
-    const submittedCommandID = value.commandID ?? commandID ?? crypto.randomUUID();
-    commandID = submittedCommandID;
-    await action(() =>
-      serverCall(
-        createSetupProject({
-          data: [
-            {
-              id: value.id,
-              version: value.version,
-              commandID: submittedCommandID,
-              ...(token ? { importToken: token } : {}),
-            },
-          ],
-        }),
-      ),
-    );
-  }
-  async function check() {
-    const value = draft();
-    if (value)
+
+  return {
+    draft,
+    visible,
+    pending,
+    error,
+    setError,
+    show,
+    draftStorageKey: `project-setup:${userID}:draft`,
+    async open() {
+      show(true);
+      if (pending()) return;
+      navigation++;
+      commandID = undefined;
+      draftQuery.reset();
+      await action(() => serverCall(beginSetupDraft({ data: [] })));
+    },
+    async save(fields: ProjectSetupFields, setupID: string) {
+      const value = draft();
+      if (!value || value.id !== setupID || value.state !== "draft")
+        throw new Error(t("settingsCore.setupChangedDraftRetained"));
+      const next = await serverCall(
+        saveSetupDraft({ data: [{ id: value.id, version: value.version, ...fields }] }),
+      );
+      if (draft()?.id === next.id) draftQuery.mutate(next);
+    },
+    async create(token: string | undefined) {
+      const value = draft();
+      if (!value) return;
+      commandID = value.commandID ?? commandID ?? crypto.randomUUID();
+      await action(() =>
+        serverCall(
+          createSetupProject({
+            data: [
+              {
+                id: value.id,
+                version: value.version,
+                commandID: commandID as string,
+                ...(token ? { importToken: token } : {}),
+              },
+            ],
+          }),
+        ),
+      );
+    },
+    async check() {
+      const value = draft();
+      if (!value) return;
       await action(() =>
         serverCall(
           value.state === "failed"
@@ -157,28 +163,19 @@ export function createProjectSetupInteraction(userID: string, openPanel: () => v
             : checkSetupProject({ data: [value.id] }),
         ),
       );
-  }
-  async function startAnother() {
-    const value = draft();
-    if (!value) return;
-    await action(() => serverCall(startAnotherSetupDraft({ data: [value.id] })));
-    if (draft()?.id !== value.id) commandID = undefined;
-  }
-  return {
-    draft,
-    visible,
-    pending,
-    error,
-    setError,
-    open,
-    save,
-    create,
-    check,
-    startAnother,
-    show,
-    draftStorageKey: `project-setup:${userID}:draft`,
+    },
+    async startAnother() {
+      const value = draft();
+      if (!value) return;
+      await action(() => serverCall(startAnotherSetupDraft({ data: [value.id] })));
+      if (draft()?.id !== value.id) commandID = undefined;
+    },
   };
 }
+
+const INPUT_CLASS = "w-full p-3 border border-line-default rounded-sm bg-input text-ink";
+const LABEL_CLASS = "grid gap-2 text-sm font-sans tracking-normal normal-case";
+const NOTE_CLASS = "setup-note text-ink-muted text-sm leading-[var(--leading-body)]";
 
 export function ProjectSetupPanel(props: {
   setup: ReturnType<typeof createProjectSetupInteraction>;
@@ -200,111 +197,62 @@ export function ProjectSetupPanel(props: {
   let timer: ReturnType<typeof setTimeout> | undefined;
   let saveChain = Promise.resolve();
   let loadedDraftID: string | undefined;
+
   createEffect(
     () => props.setup.draft()?.id,
     () => {
       const draft = props.setup.draft();
-      if (draft) {
-        if (loadedDraftID === draft.id) return;
-        loadedDraftID = draft.id;
-        const serverFields = projectSetupFields.parse({
+      if (!draft || loadedDraftID === draft.id) return;
+      loadedDraftID = draft.id;
+      setFields(
+        projectSetupFields.parse({
           name: draft.name,
           slug: draft.slug,
           kind: draft.kind,
           sourceURL: draft.sourceURL,
-        });
-        setFields(serverFields);
-        setSaved(true);
-        try {
-          const retained = JSON.parse(localStorage.getItem(props.setup.draftStorageKey) ?? "null");
-          const parsed = projectSetupFields.safeParse(retained?.fields);
-          if (draft.state === "draft" && retained?.id === draft.id && parsed.success) {
-            setFields(parsed.data);
-            setSaved(JSON.stringify(parsed.data) === JSON.stringify(serverFields));
-            if (
-              retained.version !== draft.version &&
-              JSON.stringify(retained.baseFields) !== JSON.stringify(serverFields) &&
-              JSON.stringify(parsed.data) !== JSON.stringify(serverFields)
-            )
-              props.setup.setError(t("settingsCore.setupEditedElsewhere"));
-          }
-        } catch {
-          /* Server draft remains available. */
-        }
-      }
+        }),
+      );
+      setSaved(true);
     },
   );
+
   function flush() {
     if (timer) clearTimeout(timer);
     timer = undefined;
     const value = fields();
     const target = setup.draft();
-    if (!target) return saveChain;
-    if (saved()) return saveChain;
+    if (!target || saved()) return saveChain;
     setSaving(true);
     saveChain = saveChain
       .then(() => setup.save(value, target.id))
       .then(() => {
-        if (setup.draft()?.id === target.id && JSON.stringify(value) === JSON.stringify(fields())) {
+        if (setup.draft()?.id === target.id && JSON.stringify(value) === JSON.stringify(fields()))
           setSaved(true);
-          try {
-            localStorage.removeItem(setup.draftStorageKey);
-          } catch {
-            /* Optional local storage. */
-          }
-        } else remember();
       })
-      .catch((error: unknown) => {
+      .catch((cause: unknown) => {
         setup.setError(
-          error instanceof Error
-            ? plainErrorMessage(error.message)
+          cause instanceof Error
+            ? plainErrorMessage(cause.message)
             : t("settingsCore.setupDraftSaveFailed"),
         );
       })
-      .finally(() => {
-        setSaving(false);
-      });
+      .finally(() => setSaving(false));
     return saveChain;
   }
+
   function update(change: Partial<ProjectSetupFields>) {
     if (props.setup.pending()) return;
-    const next = { ...fields(), ...change };
-    setFields(next);
+    setFields({ ...fields(), ...change });
     setSaved(false);
-    remember(next);
     if (timer) clearTimeout(timer);
     timer = setTimeout(() => void flush(), 500);
   }
-  function remember(value = fields()) {
-    const draft = setup.draft();
-    if (draft?.state !== "draft") return;
-    // Persist only validated nonsecret fields, never the token DOM input or a
-    // pasted URL containing credentials. Partial URLs are not retained.
-    const parsed = projectSetupFields.safeParse(value);
-    if (!parsed.success) return;
-    try {
-      localStorage.setItem(
-        setup.draftStorageKey,
-        JSON.stringify({
-          id: draft.id,
-          version: draft.version,
-          baseFields: {
-            name: draft.name,
-            slug: draft.slug,
-            kind: draft.kind,
-            sourceURL: draft.sourceURL,
-          },
-          fields: parsed.data,
-        }),
-      );
-    } catch {
-      /* Autosave still uses the server draft. */
-    }
-  }
+
   onCleanup(() => {
     if (timer) clearTimeout(timer);
     void flush();
   });
+
   async function submit(event: SubmitEvent) {
     event.preventDefault();
     await flush();
@@ -312,6 +260,7 @@ export function ProjectSetupPanel(props: {
     await props.setup.create(tokenInput?.value || undefined);
     if (props.setup.draft()?.commandID && tokenInput) tokenInput.value = "";
   }
+
   return (
     <section
       class="project-setup-panel p-5 overflow-auto flex-1"
@@ -362,10 +311,10 @@ export function ProjectSetupPanel(props: {
                     )}
                   </For>
                 </fieldset>
-                <label class="grid gap-2 text-sm font-sans tracking-normal normal-case">
+                <label class={LABEL_CLASS}>
                   {t("settingsCore.setupProjectNameLabel")}
                   <Input
-                    class="w-full p-3 border border-line-default rounded-sm bg-input text-ink"
+                    class={INPUT_CLASS}
                     disabled={props.setup.pending()}
                     required
                     maxlength={200}
@@ -381,10 +330,10 @@ export function ProjectSetupPanel(props: {
                     }}
                   />
                 </label>
-                <label class="grid gap-2 text-sm font-sans tracking-normal normal-case">
+                <label class={LABEL_CLASS}>
                   {t("settingsCore.setupRepoNameLabel")}
                   <Input
-                    class="w-full p-3 border border-line-default rounded-sm bg-input text-ink"
+                    class={INPUT_CLASS}
                     disabled={props.setup.pending()}
                     required
                     pattern="[a-z](?:[a-z0-9]|-){1,62}"
@@ -393,10 +342,10 @@ export function ProjectSetupPanel(props: {
                   />
                 </label>
                 <Show when={fields().kind === "import"}>
-                  <label class="grid gap-2 text-sm font-sans tracking-normal normal-case">
+                  <label class={LABEL_CLASS}>
                     {t("settingsCore.setupGitUrlLabel")}
                     <Input
-                      class="w-full p-3 border border-line-default rounded-sm bg-input text-ink"
+                      class={INPUT_CLASS}
                       disabled={props.setup.pending()}
                       required
                       type="url"
@@ -405,27 +354,23 @@ export function ProjectSetupPanel(props: {
                       onValueChange={(sourceURL) => update({ sourceURL })}
                     />
                   </label>
-                  <label class="grid gap-2 text-sm font-sans tracking-normal normal-case">
+                  <label class={LABEL_CLASS}>
                     {t("settingsCore.setupAccessTokenLabel")}{" "}
                     <span class="setup-optional text-xs text-ink-muted">
                       {t("settingsCore.setupAccessTokenHint")}
                     </span>
                     <Input
-                      class="w-full p-3 border border-line-default rounded-sm bg-input text-ink"
+                      class={INPUT_CLASS}
                       type="password"
                       autocomplete="off"
                       ref={tokenInput}
                       disabled={props.setup.pending()}
                     />
                   </label>
-                  <p class="setup-note text-ink-muted text-sm leading-[var(--leading-body)]">
-                    {t("settingsCore.setupImportNote")}
-                  </p>
+                  <p class={NOTE_CLASS}>{t("settingsCore.setupImportNote")}</p>
                 </Show>
                 <Show when={fields().kind === "starter"}>
-                  <p class="setup-note text-ink-muted text-sm leading-[var(--leading-body)]">
-                    {t("settingsCore.setupStarterNote")}
-                  </p>
+                  <p class={NOTE_CLASS}>{t("settingsCore.setupStarterNote")}</p>
                 </Show>
                 <div class="setup-submit flex justify-between items-center gap-2">
                   <span class="text-xs text-ink-muted" role="status">
@@ -488,9 +433,7 @@ export function ProjectSetupPanel(props: {
                   </button>
                 </Show>
                 <Show when={draft().state === "checking" || draft().state === "failed"}>
-                  <p class="setup-note text-ink-muted text-sm leading-[var(--leading-body)]">
-                    {t("settingsCore.setupStartAnotherNote")}
-                  </p>
+                  <p class={NOTE_CLASS}>{t("settingsCore.setupStartAnotherNote")}</p>
                   <button
                     class="quiet-button"
                     type="button"

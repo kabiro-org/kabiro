@@ -22,7 +22,7 @@ import {
   stopSetupInspection,
 } from "../server-functions/setup";
 
-const retainedCommand = z
+const retainedCommandSchema = z
   .object({
     operation: z.enum(["inspect", "confirm", "stop"]),
     body: z
@@ -35,44 +35,53 @@ const retainedCommand = z
   })
   .strict();
 
-type RetainedCommand = z.infer<typeof retainedCommand>;
+type RetainedCommand = z.infer<typeof retainedCommandSchema>;
 
-function buildInspectionCommand(
+const NOTE_CLASS = "setup-note text-ink-muted text-sm leading-[var(--leading-body)]";
+const FIELD_LABEL_CLASS = "grid gap-3 [font:inherit] tracking-normal normal-case";
+const TEXTAREA_CLASS = "w-full p-3 border border-line-default rounded-sm text-ink bg-input";
+
+function readSession<T>(key: string, schema: z.ZodType<T>): T | undefined {
+  try {
+    const parsed = schema.safeParse(JSON.parse(sessionStorage.getItem(key) ?? "null"));
+    return parsed.success ? parsed.data : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function writeSession(key: string, value: unknown) {
+  try {
+    if (value === undefined) sessionStorage.removeItem(key);
+    else sessionStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    /* Optional browser recovery storage. */
+  }
+}
+
+function buildCommand(
   operation: RetainedCommand["operation"],
   current: SetupInspectionView | null | undefined,
   currentAnswers: Record<string, string>,
 ): RetainedCommand {
-  if (operation !== "inspect" && current) {
-    return { operation, body: { id: current.id } };
-  }
-  const hasProposalAnswers =
+  if (operation !== "inspect" && current) return { operation, body: { id: current.id } };
+  const hasAnswers =
     current?.state === "proposal" &&
     Boolean(current.output?.questions.length || currentAnswers[setupFeedbackKey]);
-  const parentPatch = hasProposalAnswers
+  const parent = hasAnswers
     ? { parentID: current.id, answers: { ...currentAnswers } }
     : current?.state === "failed"
       ? { parentID: current.id }
       : {};
-  return {
-    operation,
-    body: { id: crypto.randomUUID(), ...parentPatch },
-  };
+  return { operation, body: { id: crypto.randomUUID(), ...parent } };
 }
 
-function invokeInspectionCommand(projectID: string, command: RetainedCommand) {
+function dispatchCommand(projectID: string, command: RetainedCommand) {
   if (command.operation === "inspect")
     return serverCall(startSetupInspection({ data: [projectID, command.body] }));
   if (command.operation === "confirm")
     return serverCall(confirmSetupInspection({ data: [projectID, command.body.id] }));
   return serverCall(stopSetupInspection({ data: [projectID, command.body.id] }));
-}
-
-function storeRetainedCommand(key: string, command: RetainedCommand) {
-  try {
-    sessionStorage.setItem(key, JSON.stringify(command));
-  } catch {
-    /* Retain in memory. */
-  }
 }
 
 export function SetupInspection(props: {
@@ -83,46 +92,36 @@ export function SetupInspection(props: {
   const [busy, setBusy] = createSignal(false);
   const [actionError, setActionError] = createSignal("");
   const [answers, setAnswers] = createSignal<Record<string, string>>({});
-  const [pending, setPending] = createSignal<z.infer<typeof retainedCommand>>();
+  const [pending, setPending] = createSignal<RetainedCommand>();
   const [correcting, setCorrecting] = createSignal(false);
   const [filesOpen, setFilesOpen] = createSignal(false);
   let disposed = false;
   let questionID: string | undefined;
   const commandKey = () => `${props.storageKey}:command`;
+
   function clearPending() {
     setPending(undefined);
-    try {
-      sessionStorage.removeItem(commandKey());
-    } catch {
-      /* Optional recovery storage. */
-    }
+    writeSession(commandKey(), undefined);
   }
+
   function syncDraft(next: SetupInspectionView | null) {
     if (questionID === next?.id) return;
     questionID = next?.id;
     setCorrecting(false);
-    let retained: Record<string, string> = {};
-    try {
-      const saved = z
-        .object({ id: z.uuid(), answers: z.record(z.string().max(40), z.string().max(2000)) })
-        .parse(JSON.parse(sessionStorage.getItem(props.storageKey) ?? "null"));
-      if (saved.id === next?.id) retained = saved.answers;
-    } catch {
-      /* Optional local draft. */
-    }
-    setAnswers(retained);
+    const saved = readSession(
+      props.storageKey,
+      z.object({ id: z.uuid(), answers: z.record(z.string().max(40), z.string().max(2000)) }),
+    );
+    setAnswers(saved && saved.id === next?.id ? saved.answers : {});
   }
+
   function answer(id: string, text: string) {
     if (busy() || pending()) return;
     const next = { ...answers(), [id]: text };
     setAnswers(next);
-    try {
-      sessionStorage.setItem(props.storageKey, JSON.stringify({ id: questionID, answers: next }));
-    } catch {
-      /* The current panel remains editable. */
-    }
+    writeSession(props.storageKey, { id: questionID, answers: next });
   }
-  // SSE reactivity: instant updates whenever `project.setup_inspection` advances (replaces 1.5s timer!)
+
   const inspection = createLiveQuery<SetupInspectionView | null>({
     scope: () => (props.projectID && props.active !== false ? props.projectID : undefined),
     readSource: (projectId) => ({ projectId, scope: "lifecycle", resourceId: projectId }),
@@ -133,74 +132,69 @@ export function SetupInspection(props: {
     formatError: () => t("settingsCore.setupInspectionUnavailable"),
     onSuccess: (next) => {
       syncDraft(next);
-      const command = pending();
+      const cmd = pending();
       if (
-        command &&
-        next?.id === command.body.id &&
-        (command.operation === "inspect" ||
-          (command.operation === "confirm" && ["confirming", "confirmed"].includes(next.state)) ||
-          (command.operation === "stop" && next.state === "superseded"))
+        cmd &&
+        next?.id === cmd.body.id &&
+        (cmd.operation === "inspect" ||
+          (cmd.operation === "confirm" &&
+            (next.state === "confirming" || next.state === "confirmed")) ||
+          (cmd.operation === "stop" && next.state === "superseded"))
       )
         clearPending();
       if (!pending()) setActionError("");
     },
     onError: () => setActionError(""),
   });
-  const initialInspection = untrack(inspection.data);
-  if (initialInspection) syncDraft(initialInspection);
+  const initial = untrack(inspection.data);
+  if (initial) syncDraft(initial);
+
   const value = inspection.data;
   const reading = inspection.loading;
   const readFailed = () => Boolean(inspection.error());
   const error = () => actionError() || inspection.error();
   const blocked = () => busy() || Boolean(pending()) || readFailed();
+
   createChangeEffect(commandKey, (key) => {
-    try {
-      const saved = retainedCommand.safeParse(JSON.parse(sessionStorage.getItem(key) ?? "null"));
-      if (saved.success) setPending(saved.data);
-    } catch {
-      /* Current work remains available without local recovery storage. */
-    }
+    const saved = readSession(key, retainedCommandSchema);
+    if (saved) setPending(saved);
   });
   onCleanup(() => {
     disposed = true;
   });
-  async function handleActionError(cause: unknown) {
-    if (disposed) return;
-    // A rejected command can be corrected after re-reading authoritative
-    // state. Lost responses and 5xx outcomes retain the immutable command.
-    if (cause instanceof APIRequestError && cause.status >= 400 && cause.status < 500) {
-      clearPending();
-      await inspection.reload();
-    }
-    setActionError(
-      cause instanceof Error
-        ? plainErrorMessage(cause.message)
-        : t("settingsCore.setupUnavailable"),
-    );
-  }
 
-  async function act(operation: "inspect" | "confirm" | "stop" = "inspect") {
+  async function act(operation: RetainedCommand["operation"] = "inspect") {
     if (busy() || (pending() && pending()?.operation !== operation)) return;
     const projectID = props.projectID;
     setBusy(true);
     setActionError("");
     inspection.reset();
-    const command = pending() ?? buildInspectionCommand(operation, value(), answers());
+    const command = pending() ?? buildCommand(operation, value(), answers());
     setPending(command);
-    storeRetainedCommand(commandKey(), command);
+    writeSession(commandKey(), command);
     try {
-      const next = await invokeInspectionCommand(projectID, command);
+      const next = await dispatchCommand(projectID, command);
       if (disposed || props.projectID !== projectID) return;
       inspection.mutate(next);
       syncDraft(next);
       clearPending();
       if (next.state === "inspecting") void inspection.reload();
     } catch (cause) {
-      await handleActionError(cause);
+      if (disposed) return;
+      if (cause instanceof APIRequestError && cause.status >= 400 && cause.status < 500) {
+        clearPending();
+        await inspection.reload();
+      }
+      setActionError(
+        cause instanceof Error
+          ? plainErrorMessage(cause.message)
+          : t("settingsCore.setupUnavailable"),
+      );
     } finally {
       if (!disposed) setBusy(false);
     }
   }
+
   return (
     <section
       class="setup-inspection [&>.quiet-button]:mt-3"
@@ -234,13 +228,7 @@ export function SetupInspection(props: {
                   )}
                 </For>
               </ul>
-              <For each={output().uncertainty}>
-                {(note) => (
-                  <p class="setup-note text-ink-muted text-sm leading-[var(--leading-body)]">
-                    {note}
-                  </p>
-                )}
-              </For>
+              <For each={output().uncertainty}>{(note) => <p class={NOTE_CLASS}>{note}</p>}</For>
               <Show when={output().questions.length}>
                 <form
                   class="grid gap-4"
@@ -251,15 +239,15 @@ export function SetupInspection(props: {
                 >
                   <For each={output().questions}>
                     {(question) => (
-                      <label class="grid gap-3 [font:inherit] tracking-normal normal-case">
+                      <label class={FIELD_LABEL_CLASS}>
                         {question.question}
                         <Textarea
-                          class="w-full p-3 border border-line-default rounded-sm text-ink bg-input"
+                          class={TEXTAREA_CLASS}
                           required
                           maxlength={2000}
                           disabled={blocked()}
                           value={answers()[question.id] ?? ""}
-                          onValueChange={(value) => answer(question.id, value)}
+                          onValueChange={(text) => answer(question.id, text)}
                         />
                       </label>
                     )}
@@ -322,20 +310,18 @@ export function SetupInspection(props: {
                         void act();
                       }}
                     >
-                      <label class="grid gap-3 [font:inherit] tracking-normal normal-case">
+                      <label class={FIELD_LABEL_CLASS}>
                         {t("settingsCore.setupRequestedConfigChangesLabel")}
                         <Textarea
-                          class="w-full p-3 border border-line-default rounded-sm text-ink bg-input"
+                          class={TEXTAREA_CLASS}
                           required
                           maxlength={2000}
                           disabled={blocked()}
                           value={answers()[setupFeedbackKey] ?? ""}
-                          onValueChange={(value) => answer(setupFeedbackKey, value)}
+                          onValueChange={(text) => answer(setupFeedbackKey, text)}
                         />
                       </label>
-                      <p class="setup-note text-ink-muted text-sm leading-[var(--leading-body)]">
-                        {t("settingsCore.setupRequestedChangesHint")}
-                      </p>
+                      <p class={NOTE_CLASS}>{t("settingsCore.setupRequestedChangesHint")}</p>
                       <button type="submit" class="quiet-button" disabled={blocked()}>
                         {busy() && pending()?.operation === "inspect"
                           ? t("settingsCore.setupRevisingProposal")
@@ -387,9 +373,7 @@ export function SetupInspection(props: {
           </button>
         </Show>
         <Show when={value()?.failure && pending()?.operation !== "inspect"}>
-          <p class="setup-note text-ink-muted text-sm leading-[var(--leading-body)]">
-            {plainErrorMessage(value()?.failure ?? "")}
-          </p>
+          <p class={NOTE_CLASS}>{plainErrorMessage(value()?.failure ?? "")}</p>
         </Show>
       </Show>
       <Show when={pending() && !busy()}>
@@ -461,7 +445,6 @@ export function SetupReadiness(props: {
   const [retryError, setRetryError] = createSignal("");
   const [retrying, setRetrying] = createSignal<SetupTask>();
 
-  // Push reactivity: instant updates whenever `project.setup_readiness` advances (replaces 2.5s timer!)
   const readiness = createLiveQuery<SetupTaskView[]>({
     scope: () => (props.projectID && props.active !== false ? props.projectID : undefined),
     readSource: (projectId) => ({ projectId, scope: "lifecycle", resourceId: projectId }),
@@ -474,7 +457,6 @@ export function SetupReadiness(props: {
   });
   const rows = () => readiness.data() ?? [];
   const error = () => retryError() || readiness.error();
-  const reading = readiness.loading;
 
   async function retry(task: SetupTask) {
     if (retrying()) return;
@@ -493,6 +475,7 @@ export function SetupReadiness(props: {
       setRetrying(undefined);
     }
   }
+
   return (
     <section class="setup-readiness" aria-label={t("settingsCore.setupReadinessAria")}>
       <p>
@@ -544,13 +527,13 @@ export function SetupReadiness(props: {
           <button
             class="quiet-button"
             type="button"
-            disabled={reading()}
+            disabled={readiness.loading()}
             onClick={() => {
               setRetryError("");
               void readiness.reload();
             }}
           >
-            {reading()
+            {readiness.loading()
               ? t("settingsCore.setupReadinessChecking")
               : t("settingsCore.setupReadinessRetryStatus")}
           </button>

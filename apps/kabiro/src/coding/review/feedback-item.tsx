@@ -317,22 +317,11 @@ export function FeedbackItem(props: {
   };
   const timestamp = () => {
     const a = annotation();
-    return a?.source === "recording" || a?.source === "terminal" ? a.timestampMs : undefined;
+    return a?.source === "recording" ? a.timestampMs : undefined;
   };
-  const annotationMediaId = () => {
-    const a = annotation();
-    return a && a.source !== "terminal" ? a.mediaId : undefined;
-  };
-  const terminalExcerpt = () => {
-    const a = annotation();
-    return a?.source === "terminal" ? a.excerpt : undefined;
-  };
-  const timeSourceLabel = () => {
-    const time = reviewTime((timestamp() ?? 0) / 1000, true);
-    return annotation()?.source === "terminal"
-      ? t("workspace.feedbackTerminalTime", { time })
-      : t("workspace.feedbackVideoTime", { time });
-  };
+  const annotationMediaId = () => annotation()?.mediaId;
+  const timeSourceLabel = () =>
+    t("workspace.feedbackVideoTime", { time: reviewTime((timestamp() ?? 0) / 1000, true) });
   const status = () => feedbackThreadStatus(props.item);
   const readyForRecheck = () =>
     props.item.kind === "thread" &&
@@ -463,22 +452,10 @@ export function FeedbackItem(props: {
                     <>
                       <Show
                         when={annotationMediaId()}
-                        fallback={
-                          <Show
-                            when={terminalExcerpt()}
-                            fallback={<p>{t("workspace.feedbackNoContextImage")}</p>}
-                          >
-                            {(excerpt) => (
-                              <pre class="my-2 p-2.5 rounded-xs bg-[#0d1016] text-[#e6edf3] font-mono text-[11px] leading-[1.45] overflow-auto max-h-40 whitespace-pre-wrap">
-                                {excerpt()}
-                              </pre>
-                            )}
-                          </Show>
-                        }
+                        fallback={<p>{t("workspace.feedbackNoContextImage")}</p>}
                       >
                         {(mediaID) => {
-                          const current = currentAnnotation();
-                          const region = current.source !== "terminal" ? current.region : undefined;
+                          const region = currentAnnotation().region;
                           return (
                             <div class="review-saved-frame-window max-h-none overflow-visible my-2">
                               <FrameRegion

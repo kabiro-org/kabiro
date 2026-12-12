@@ -22,7 +22,6 @@ import {
   reviewMedia,
   runtimeAttempt,
 } from "#db/schema";
-import { validateTerminalCastBytes } from "#domain/terminal-replay";
 import { createPrivateObjects, type PrivateObjects } from "../../platform/storage/objects";
 import { CommandError } from "../../shared/command-error";
 import { reviewChangeIn } from "./controller";
@@ -41,9 +40,8 @@ const stillContextInput = z.discriminatedUnion("source", [
   }),
 ]);
 
-function recordingContentType(kind: string, context: Record<string, unknown> | null): string {
+function recordingContentType(kind: string): string {
   if (kind === "still") return "image/jpeg";
-  if (context?.["format"] === "terminal") return "application/x-asciicast; charset=utf-8";
   return "video/webm";
 }
 
@@ -225,20 +223,12 @@ export function createReviewMedia(
         state: reviewMedia.state,
         sha: reviewMedia.sha256,
         kind: reviewMedia.kind,
-        context: expression<Record<string, unknown> | null>`${reviewMedia.sourceContext}`,
       })
       .from(reviewMedia)
       .where(eq(reviewMedia.id, id));
     if (assertPublishableMediaIntent(intent, sha) === "already-complete") return proof;
     if (data.byteLength < 1 || data.byteLength > maximumRecordingBytes)
       throw new CommandError("conflict", "Media publication exceeds its size bound");
-    if (intent?.kind === "recording" && intent.context?.["format"] === "terminal") {
-      try {
-        validateTerminalCastBytes(data);
-      } catch {
-        throw new CommandError("conflict", "Terminal replay is not valid asciicast v2");
-      }
-    }
     const [claimed] = await database.db
       .update(reviewMedia)
       .set({ sha256: sha, byteLength: data.byteLength })
@@ -252,11 +242,7 @@ export function createReviewMedia(
       .returning({ id: reviewMedia.id });
     if (!claimed)
       throw new CommandError("conflict", "Media publication changed its original content");
-    await objects.put(
-      await key(id),
-      data,
-      recordingContentType(intent?.kind ?? "recording", intent?.context ?? null),
-    );
+    await objects.put(await key(id), data, recordingContentType(intent?.kind ?? "recording"));
     return proof;
   }
   async function complete(
@@ -386,7 +372,6 @@ export function createReviewMedia(
           .select({
             kind: reviewMedia.kind,
             bytes: expression<number>`${reviewMedia.byteLength}`,
-            context: expression<Record<string, unknown> | null>`${reviewMedia.sourceContext}`,
           })
           .from(reviewMedia)
           .where(completeMediaWhere(mediaID, changeID));
@@ -394,7 +379,7 @@ export function createReviewMedia(
       });
       if (!media) return new Response(null, { status: 404 });
       const headers = new Headers({
-        "content-type": recordingContentType(media.kind, media.context),
+        "content-type": recordingContentType(media.kind),
         "cache-control": "private, no-store",
         "x-content-type-options": "nosniff",
         "accept-ranges": "bytes",

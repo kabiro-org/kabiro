@@ -6,7 +6,6 @@ import * as D from "./agent-execution";
 import * as VE from "./agent-execution";
 import * as C from "./review";
 import * as VR from "./review";
-import * as TR from "./terminal-replay";
 
 const cOk = (name: string, a: unknown) =>
   C.candidateReviewCallInput.safeParse({ name, arguments: a }).success;
@@ -99,7 +98,7 @@ const bOk = (name: string, a: unknown) =>
 const dOk = (name: string, a: unknown) =>
   D.desktopCallInput.safeParse({ name, arguments: a }).success;
 
-test("visual review, asciicast v2 replay, browser/desktop tools, and verification scope", () => {
+test("visual review, browser/desktop tools, and verification scope", () => {
   const anc = {
     source: "preview" as const,
     attemptId: uid(),
@@ -117,17 +116,7 @@ test("visual review, asciicast v2 replay, browser/desktop tools, and verificatio
     aOk({ source: "recording", page: "/f", timestampMs: 1000 }),
     aOk({ source: "recording", page: "/f", mediaId: uid() }),
     aOk({ source: "recording", page: "/f", mediaId: uid(), timestampMs: 1000 }),
-    aOk({
-      source: "terminal",
-      page: "T",
-      recordingId: uid(),
-      timestampMs: 2400,
-      excerpt: "400",
-      scenarioId: "s",
-    }),
-    aOk({ source: "terminal", page: "T", timestampMs: 1000 }),
-    aOk({ source: "terminal", page: "T", recordingId: uid(), timestampMs: -5 }),
-  ]).toEqual([false, false, false, false, false, true, true, false, false]);
+  ]).toEqual([false, false, false, false, false, true]);
   expect(
     VR.feedbackCreateInput.parse({ commandId: uid(), kind: "comment", body: "x" }).annotation,
   ).toBeUndefined();
@@ -158,11 +147,7 @@ test("visual review, asciicast v2 replay, browser/desktop tools, and verificatio
   ];
   expect(VR.pendingReviewThreads(all)).toEqual([th, pend, ret]);
 
-  for (const [format, vnc] of [
-    ["video", uid()],
-    ["terminal", null],
-    [undefined, undefined],
-  ] as const) {
+  for (const format of ["video", undefined] as const) {
     const rec = {
       id: uid(),
       state: "complete" as const,
@@ -170,32 +155,10 @@ test("visual review, asciicast v2 replay, browser/desktop tools, and verificatio
       durationMs: 4200,
       reason: null,
       ...(format !== undefined ? { format } : {}),
-      ...(vnc !== undefined ? { liveVncSessionId: vnc } : {}),
     };
     const p = VR.visualReviewSchema.parse({ feedback: [], recording: rec, scenarios: [] });
-    expect([p.recording?.format, p.recording?.liveVncSessionId]).toEqual([format, vnc]);
+    expect(p.recording?.format).toBe(format);
   }
-
-  const raw = TR.encodeTerminalCast({ version: 2, width: 100, height: 30, title: "API QA" }, [
-    { timeMs: 0, kind: "o", data: "$ curl -i /api/health\r\n" },
-    { timeMs: 650, kind: "o", data: "\x1b[1;32mHTTP/1.1 200 OK\x1b[0m\r\n" },
-    { timeMs: 1200, kind: "o", data: '{"ok":true}\r\n' },
-  ]);
-  const parsed = TR.validateTerminalCastBytes(new TextEncoder().encode(raw));
-  expect([parsed.durationMs, parsed.events.length]).toEqual([1200, 3]);
-  const mid = TR.terminalLinesAt(parsed, 700);
-  expect(mid.map((l) => l.plain)).toEqual(["$ curl -i /api/health", "HTTP/1.1 200 OK", ""]);
-  expect(mid[1]?.spans[0]).toEqual({ text: "HTTP/1.1 200 OK", fg: "green", bold: true });
-  expect(TR.terminalExcerptAt(parsed, 1200, 2)).toBe('HTTP/1.1 200 OK\n{"ok":true}');
-  const h = '{"version":2,"width":80,"height":24}\n';
-  for (const bad of [
-    "",
-    "{x",
-    '{"version":1,"width":80,"height":24}\n',
-    `${h}[0.1,"z","x"]\n`,
-    `${h}[-1,"o","x"]\n`,
-  ])
-    expect(() => TR.parseTerminalCast(bad)).toThrow();
 
   const ins = B.buildBrowserInstructions("turn");
   for (const s of [

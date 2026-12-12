@@ -52,11 +52,8 @@ type RuntimeAttemptActorColumns = {
   deleteIntendedAt: AnyPgColumn;
   deletedAt: AnyPgColumn;
 };
-
-type RuntimeAttemptGenerationColumns = {
-  workspaceId: AnyPgColumn;
-  generation: AnyPgColumn;
-};
+type RuntimeAttemptGenerationColumns = { workspaceId: AnyPgColumn; generation: AnyPgColumn };
+type GrantSQL = ReturnType<typeof createDatabase>["client"] | DatabaseTransaction;
 
 const attemptAlias = alias(runtimeAttempt, "a");
 const namedAttemptAlias = alias(runtimeAttempt, "attempt");
@@ -74,10 +71,11 @@ export function latestWorkspaceAttemptWhere(
   return expression`NOT EXISTS(SELECT 1 FROM kabiro.runtime_attempt newer WHERE newer.workspace_id=${workspace} AND newer.generation>${table.generation})`;
 }
 
-export async function substrateUnsettledBootstrapIn(
-  sql: ReturnType<typeof createDatabase>["client"] | DatabaseTransaction,
+async function personalBootstrapAttemptIn(
+  sql: GrantSQL,
   workspaceID: string,
   attemptID: string,
+  extraWhere: SQL[],
 ) {
   const [row] = await drizzleTransaction(sql)
     .select({ state: runtimeAttempt.state })
@@ -97,58 +95,50 @@ export async function substrateUnsettledBootstrapIn(
         isNull(runtimeAttempt.changeId),
         isNull(developmentWorkspace.changeId),
         isNull(runtimeAttempt.readyAt),
-        isNotNull(runtimeAttempt.failure),
-        inArray(runtimeAttempt.state, ["failed", "pausing", "paused"]),
         isNull(runtimeAttempt.stopIntendedAt),
+        ...extraWhere,
       ),
     );
   return row;
 }
 
+const substrateUnsettledBootstrapIn = (sql: GrantSQL, workspaceID: string, attemptID: string) =>
+  personalBootstrapAttemptIn(sql, workspaceID, attemptID, [
+    isNotNull(runtimeAttempt.failure),
+    inArray(runtimeAttempt.state, ["failed", "pausing", "paused"]),
+  ]);
+
 // Derived retention facts, not another runtime or input-settlement state.
-export async function substrateBootstrapRetentionIn(
-  sql: ReturnType<typeof createDatabase>["client"] | DatabaseTransaction,
-  workspaceID: string,
-  attemptID: string,
-) {
+function substrateBootstrapRetentionIn(sql: GrantSQL, workspaceID: string, attemptID: string) {
   const db = drizzleTransaction(sql);
-  const [row] = await db
-    .select({ state: runtimeAttempt.state })
-    .from(runtimeAttempt)
-    .innerJoin(
-      developmentWorkspace,
-      and(
-        eq(developmentWorkspace.id, runtimeAttempt.workspaceId),
-        eq(developmentWorkspace.projectId, runtimeAttempt.projectId),
-      ),
-    )
-    .where(
-      and(
-        eq(runtimeAttempt.id, attemptID),
-        eq(developmentWorkspace.id, workspaceID),
-        eq(developmentWorkspace.kind, "personal"),
-        isNull(runtimeAttempt.changeId),
-        isNull(developmentWorkspace.changeId),
-        isNotNull(runtimeAttempt.actorUid),
-        isNull(runtimeAttempt.readyAt),
-        inArray(runtimeAttempt.state, ["starting", "failed", "pausing", "paused"]),
-        isNull(runtimeAttempt.stopIntendedAt),
-        notExists(
-          db
-            .select({ attemptID: agentTurn.codingRuntimeAttemptId })
-            .from(agentTurn)
-            .where(eq(agentTurn.codingRuntimeAttemptId, runtimeAttempt.id)),
-        ),
-      ),
-    );
-  return row;
+  return personalBootstrapAttemptIn(sql, workspaceID, attemptID, [
+    isNotNull(runtimeAttempt.actorUid),
+    inArray(runtimeAttempt.state, ["starting", "failed", "pausing", "paused"]),
+    notExists(
+      db
+        .select({ attemptID: agentTurn.codingRuntimeAttemptId })
+        .from(agentTurn)
+        .where(eq(agentTurn.codingRuntimeAttemptId, runtimeAttempt.id)),
+    ),
+  ]);
+}
+
+export async function hasUnsettledBootstrapIn(
+  sql: GrantSQL,
+  deployment: string,
+  workspaceID: string | undefined,
+  attemptID: string,
+  pausedOnly = false,
+) {
+  if (deployment !== "fresh-workspaces" || !workspaceID) return false;
+  const retained = await substrateBootstrapRetentionIn(sql, workspaceID, attemptID);
+  if (retained && (!pausedOnly || ["failed", "pausing", "paused"].includes(retained.state)))
+    return true;
+  return Boolean(await substrateUnsettledBootstrapIn(sql, workspaceID, attemptID));
 }
 
 // Cleanup authority for one already frozen Ticket handoff, never execution
-// authority for its current Change writer. The storage and Change epochs are
-// separate; a failed Retry cannot replace this original Source checkpoint.
-// Application readiness is not Source liveness: a failed first startup must
-// reconnect its exact Parent before the saved checkpoint can be confirmed.
+// authority for its current Change writer.
 export async function substrateTicketSourcePauseIn(sql: DatabaseTransaction, attemptID: string) {
   const [pause] = await drizzleTransaction(sql).execute<{ userID: string; projectID: string }>(
     expression`
@@ -183,9 +173,6 @@ export async function substrateTicketSourcePauseIn(sql: DatabaseTransaction, att
   return pause ?? null;
 }
 
-// Connector/restore capabilities identify an Attempt, not its original creator
-// as a permanent writer. A recorded handoff keeps creation attribution immutable
-// while the existing Change writer determines the current execution principal.
 export async function substrateRuntimePrincipalIn(
   sql: DatabaseTransaction,
   attemptID: string,
@@ -216,11 +203,7 @@ export async function substrateRuntimePrincipalIn(
   return principal.userID;
 }
 
-// Read-only control admission for an already started, durably paused canonical
-// Actor. No writer/turn is acquired; no initial import or Stop-only wake qualifies.
-// The native Parent capability may reconnect Source under these same retained
-// facts, but Project entry and Child execution keep their separate writer grant.
-// Successful Delivery's inference-stop marker does not cancel retained file access.
+// Read-only control admission for an already started, durably paused canonical Actor.
 export async function substrateRetainedSourceIn(
   sql: DatabaseTransaction,
   workspaceID: string,
@@ -253,10 +236,6 @@ export async function substrateRetainedSourceIn(
   return source ?? null;
 }
 
-// Runtime access is not permission to dispatch a prompt. Fresh Ticket execution
-// additionally uses the existing commissioned turn's authority and live lease.
-// Read-only source access (sourceOnly = true) allows any Developer with project
-// access to start a brand-new or stopped Ticket Workspace without starting inference.
 export async function substrateWorkspaceGrantIn(
   database: ReturnType<typeof createDatabase>,
   sql: DatabaseTransaction,
@@ -346,11 +325,8 @@ export async function substrateWorkspaceGrantIn(
   return workspace;
 }
 
-// Call after the Workspace grant has locked its Change. The retained Source
-// basis never changes, but a new Ticket execution starts at its latest submission.
 export async function substrateWorkspaceRevisionIn(sql: DatabaseTransaction, workspaceID: string) {
-  const db = drizzleTransaction(sql);
-  const [workspace] = await db
+  const [workspace] = await drizzleTransaction(sql)
     .select({
       revision: expression<string>`COALESCE(${change.headSha},${change.baseSha},${developmentWorkspace.sourceRevision})`,
     })
@@ -395,16 +371,48 @@ export async function substrateWorkspaceSourceIn(
   return scope.repository;
 }
 
-type ProjectEntry = {
-  projectTemplate: unknown;
-  actorUID: string;
-  workspaceID: string | null;
-};
+type ProjectEntry = { projectTemplate: unknown; actorUID: string; workspaceID: string | null };
 
-// Resolve only the admitted native owner's immutable bytes. Provisioning is not
-// product authority: isolated owners must still pass their existing exact-job
-// grants. Workspace writer/Source grants remain with the caller, which has its
-// database owner and must distinguish a pending Source lease from revocation.
+async function loadLatestNonWorkspaceProvision(
+  db: ReturnType<typeof drizzleTransaction>,
+  attemptID: string,
+  kind: "verification" | "staging" | "publication",
+  generation: number,
+  filter: { ownerId?: string; projectId?: string },
+) {
+  const provisionRow = alias(substrateProvision, "provision");
+  const newerProvision = alias(substrateProvision, "newer");
+  const [row] = await db
+    .select({
+      projectTemplate: expression<unknown>`${provisionRow.intent}->'projectTemplate'`,
+      ownerId: provisionRow.ownerId,
+      promotionID: expression<string | null>`${provisionRow.intent}->>'promotionID'`,
+    })
+    .from(provisionRow)
+    .where(
+      and(
+        eq(provisionRow.kind, kind),
+        eq(provisionRow.runtimeAttemptId, attemptID),
+        eq(provisionRow.generation, generation),
+        ...(filter.ownerId ? [eq(provisionRow.ownerId, filter.ownerId)] : []),
+        ...(filter.projectId ? [eq(provisionRow.projectId, filter.projectId)] : []),
+        notExists(
+          db
+            .select({ id: newerProvision.runtimeAttemptId })
+            .from(newerProvision)
+            .where(
+              and(
+                eq(newerProvision.ownerId, provisionRow.ownerId),
+                eq(newerProvision.kind, provisionRow.kind),
+                gt(newerProvision.generation, provisionRow.generation),
+              ),
+            ),
+        ),
+      ),
+    );
+  return row;
+}
+
 export async function nativeProjectEntryIn(
   sql: DatabaseTransaction,
   attemptID: string,
@@ -455,33 +463,13 @@ export async function nativeProjectEntryIn(
     return result(provision.projectTemplate);
   }
   if (binding.isolatedKind === "verification" && binding.verificationID) {
-    const provisionRow = alias(substrateProvision, "provision");
-    const newerProvision = alias(substrateProvision, "newer");
-    const [provision] = await db
-      .select({
-        projectTemplate: expression<unknown>`${provisionRow.intent}->'projectTemplate'`,
-      })
-      .from(provisionRow)
-      .where(
-        and(
-          eq(provisionRow.kind, "verification"),
-          eq(provisionRow.runtimeAttemptId, attemptID),
-          eq(provisionRow.ownerId, binding.verificationID),
-          eq(provisionRow.generation, binding.generation),
-          notExists(
-            db
-              .select({ id: newerProvision.runtimeAttemptId })
-              .from(newerProvision)
-              .where(
-                and(
-                  eq(newerProvision.ownerId, provisionRow.ownerId),
-                  eq(newerProvision.kind, "verification"),
-                  gt(newerProvision.generation, provisionRow.generation),
-                ),
-              ),
-          ),
-        ),
-      );
+    const provision = await loadLatestNonWorkspaceProvision(
+      db,
+      attemptID,
+      "verification",
+      binding.generation,
+      { ownerId: binding.verificationID },
+    );
     if (!provision) throw denied();
     const principal = await substrateVerificationPrincipalIn(sql, attemptID);
     await substrateVerificationGrantIn(
@@ -494,35 +482,13 @@ export async function nativeProjectEntryIn(
     return result(provision.projectTemplate);
   }
   if (binding.isolatedKind === "staging" || binding.isolatedKind === "publication") {
-    const provisionRow = alias(substrateProvision, "provision");
-    const newerProvision = alias(substrateProvision, "newer");
-    const [provision] = await db
-      .select({
-        projectTemplate: expression<unknown>`${provisionRow.intent}->'projectTemplate'`,
-        isolatedID: provisionRow.ownerId,
-        promotionID: expression<string | null>`${provisionRow.intent}->>'promotionID'`,
-      })
-      .from(provisionRow)
-      .where(
-        and(
-          eq(provisionRow.runtimeAttemptId, attemptID),
-          eq(provisionRow.projectId, binding.projectID),
-          eq(provisionRow.kind, binding.isolatedKind),
-          eq(provisionRow.generation, binding.generation),
-          notExists(
-            db
-              .select({ id: newerProvision.runtimeAttemptId })
-              .from(newerProvision)
-              .where(
-                and(
-                  eq(newerProvision.ownerId, provisionRow.ownerId),
-                  eq(newerProvision.kind, provisionRow.kind),
-                  gt(newerProvision.generation, provisionRow.generation),
-                ),
-              ),
-          ),
-        ),
-      );
+    const provision = await loadLatestNonWorkspaceProvision(
+      db,
+      attemptID,
+      binding.isolatedKind,
+      binding.generation,
+      { projectId: binding.projectID },
+    );
     if (!provision) throw denied();
     const principal = await substrateIsolatedPrincipalIn(sql, attemptID);
     await substrateIsolatedGrantIn(
@@ -530,7 +496,7 @@ export async function nativeProjectEntryIn(
       binding.projectID,
       {
         isolatedKind: binding.isolatedKind,
-        isolatedID: provision.isolatedID,
+        isolatedID: provision.ownerId,
         promotionID: provision.promotionID,
       },
       attemptID,
@@ -567,62 +533,6 @@ export async function resolveWorkspaceTarget(
   return selectedWorkspaceID;
 }
 
-async function loadCrashedBootstrapProvision<
-  Provision extends { atespace: unknown; policy: unknown; template: unknown },
->(options: {
-  sql: ReturnType<typeof createDatabase>["client"];
-  deployment: string;
-  workspaceID: string;
-  loadSaved(
-    workspaceID: string,
-    generation: number,
-    sql: ReturnType<typeof createDatabase>["client"],
-  ): Promise<Provision>;
-}): Promise<Provision | undefined> {
-  if (options.deployment !== "fresh-workspaces") return undefined;
-  const db = drizzleTransaction(options.sql);
-  const [latest] = await db
-    .select({ generation: substrateProvision.generation })
-    .from(substrateProvision)
-    .where(
-      and(
-        eq(substrateProvision.ownerId, options.workspaceID),
-        eq(substrateProvision.kind, "workspace"),
-      ),
-    )
-    .orderBy(desc(substrateProvision.generation))
-    .limit(1);
-  if (!latest) return undefined;
-  const attemptID = runtimeIdentity(options.workspaceID, latest.generation).attemptID;
-  const [crashed] = await db
-    .select({ id: runtimeAttempt.id })
-    .from(runtimeAttempt)
-    .innerJoin(developmentWorkspace, eq(developmentWorkspace.id, runtimeAttempt.workspaceId))
-    .where(
-      and(
-        eq(runtimeAttempt.id, attemptID),
-        eq(runtimeAttempt.workspaceId, options.workspaceID),
-        eq(runtimeAttempt.generation, latest.generation),
-        inArray(runtimeAttempt.state, ["starting", "failed"]),
-        isNotNull(runtimeAttempt.actorUid),
-        isNull(runtimeAttempt.stopIntendedAt),
-        isNull(runtimeAttempt.deletedAt),
-        expression`${runtimeAttempt.observation}#>>'{status,state}' = 'ACTOR_STATE_CRASHED'`,
-        // Retire crashed initial bootstraps (any workspace) AND crashed Personal Workspaces
-        // (e.g. post-restore OOM kill) so the next generation can step up RAM cleanly;
-        // never silently retire a Ticket Workspace that already reached ready/checkpoint.
-        expression`(
-          (${runtimeAttempt.readyAt} IS NULL AND NULLIF(${runtimeAttempt.meta}->'checkpoint', 'null'::jsonb) IS NULL)
-          OR (${developmentWorkspace.kind} = 'personal' AND ${developmentWorkspace.changeId} IS NULL AND ${runtimeAttempt.state} = 'failed')
-        )`,
-      ),
-    );
-  if (!crashed) return undefined;
-  const prior = await options.loadSaved(options.workspaceID, latest.generation, options.sql);
-  if (!prior.atespace || !prior.policy || !prior.template) return undefined;
-  return prior;
-}
-
 export async function retireCrashedBootstrapAttempt<
   Provision extends { atespace: unknown; policy: unknown; template: unknown },
 >(options: {
@@ -645,13 +555,43 @@ export async function retireCrashedBootstrapAttempt<
   if (options.sourceOnly || options.deployment !== "fresh-workspaces") return false;
   return withRuntimeSingleflight(`runtime:${options.workspaceID}`, async () => {
     const sql = options.database.client;
-    const crashed = await loadCrashedBootstrapProvision({
-      sql,
-      deployment: options.deployment,
-      workspaceID: options.workspaceID,
-      loadSaved: options.loadSaved,
-    });
+    const db = drizzleTransaction(sql);
+    const [latest] = await db
+      .select({ generation: substrateProvision.generation })
+      .from(substrateProvision)
+      .where(
+        and(
+          eq(substrateProvision.ownerId, options.workspaceID),
+          eq(substrateProvision.kind, "workspace"),
+        ),
+      )
+      .orderBy(desc(substrateProvision.generation))
+      .limit(1);
+    if (!latest) return false;
+    const attemptID = runtimeIdentity(options.workspaceID, latest.generation).attemptID;
+    const [crashed] = await db
+      .select({ id: runtimeAttempt.id })
+      .from(runtimeAttempt)
+      .innerJoin(developmentWorkspace, eq(developmentWorkspace.id, runtimeAttempt.workspaceId))
+      .where(
+        and(
+          eq(runtimeAttempt.id, attemptID),
+          eq(runtimeAttempt.workspaceId, options.workspaceID),
+          eq(runtimeAttempt.generation, latest.generation),
+          inArray(runtimeAttempt.state, ["starting", "failed"]),
+          isNotNull(runtimeAttempt.actorUid),
+          isNull(runtimeAttempt.stopIntendedAt),
+          isNull(runtimeAttempt.deletedAt),
+          expression`${runtimeAttempt.observation}#>>'{status,state}' = 'ACTOR_STATE_CRASHED'`,
+          expression`(
+            (${runtimeAttempt.readyAt} IS NULL AND NULLIF(${runtimeAttempt.meta}->'checkpoint', 'null'::jsonb) IS NULL)
+            OR (${developmentWorkspace.kind} = 'personal' AND ${developmentWorkspace.changeId} IS NULL AND ${runtimeAttempt.state} = 'failed')
+          )`,
+        ),
+      );
     if (!crashed) return false;
+    const prior = await options.loadSaved(options.workspaceID, latest.generation, sql);
+    if (!prior.atespace || !prior.policy || !prior.template) return false;
     await sql.begin((tx) =>
       substrateWorkspaceGrantIn(
         options.database,
@@ -662,7 +602,7 @@ export async function retireCrashedBootstrapAttempt<
         false,
       ),
     );
-    await options.stopProvision(options.workspaceID, crashed, sql);
+    await options.stopProvision(options.workspaceID, prior, sql);
     return true;
   });
 }
@@ -693,21 +633,16 @@ export async function advanceUnstartedPersonalWorkspaceRevision(input: {
     input.revision,
     input.actorTemplatePath,
   );
-  if (currentConfig.actorTemplate) {
-    return { revision: input.revision, startup: currentConfig };
-  }
+  if (currentConfig.actorTemplate) return { revision: input.revision, startup: currentConfig };
   const latestRevision = await resolveRepositoryRevision(input.repository, input.branch).catch(
     () => null,
   );
-  if (!latestRevision || latestRevision === input.revision) {
+  if (!latestRevision || latestRevision === input.revision)
     return { revision: input.revision, startup: currentConfig };
-  }
   const latestConfig = await input
     .readConfiguration(input.repository, latestRevision, input.actorTemplatePath)
     .catch(() => null);
-  if (!latestConfig?.actorTemplate) {
-    return { revision: input.revision, startup: currentConfig };
-  }
+  if (!latestConfig?.actorTemplate) return { revision: input.revision, startup: currentConfig };
   const updated = await input.sql.begin(async (tx) => {
     const db = drizzleTransaction(tx);
     const [existingAttempt] = await db

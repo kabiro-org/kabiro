@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { z } from "zod";
 import {
@@ -5,6 +6,48 @@ import {
   substrateProjectSource,
 } from "#runtime-kubernetes/substrate-project-template";
 import { substrateResourceReservation, substrateResources } from "./substrate-resources";
+
+export const OOM_CRASH_PATTERN =
+  /oom|out of memory|cannot allocate memory|memory limit|exit code 137|sigkill|gvisor sandbox exited|actor_state_crashed|crashed/i;
+
+export const isOomOrMemoryCrash = (cause: unknown, actorState?: string): boolean =>
+  actorState === "ACTOR_STATE_CRASHED" ||
+  OOM_CRASH_PATTERN.test(cause instanceof Error ? cause.message : String(cause ?? ""));
+
+export function canonicalSubstrateJSON(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(canonicalSubstrateJSON);
+  if (value && typeof value === "object")
+    return Object.fromEntries(
+      Object.entries(value)
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([k, v]) => [k, canonicalSubstrateJSON(v)]),
+    );
+  return value;
+}
+
+export function substrateTemplateSHA256(value: unknown) {
+  const {
+    metadata: _metadata,
+    status: _status,
+    ...spec
+  } = z.record(z.string(), z.unknown()).parse(value);
+  return createHash("sha256")
+    .update(JSON.stringify(canonicalSubstrateJSON(spec)))
+    .digest("hex");
+}
+
+const actorResourceLimits = (r: { cpuMilli: number; memoryMiB: number }) => ({
+  limits: { cpuMillicores: String(r.cpuMilli), memoryBytes: String(r.memoryMiB * 1024 ** 2) },
+});
+
+const actorIdentityVolume = (name: string) => ({
+  name,
+  systemInfo: {
+    dataSources: [
+      { actorMetadata: { items: [{ field: "ACTOR_METADATA_FIELD_UID", path: "uid" }] } },
+    ],
+  },
+});
 
 type SubstrateBootstrap = {
   assignment: {
@@ -37,8 +80,6 @@ export function substrateBootstrapCA(kabiroCAFile?: string) {
   };
   const kabiroCA = kabiroCAFile ? publicCA(kabiroCAFile) : "";
   const registryCAFile = process.env["KABIRO_REGISTRY_CA_FILE"];
-  // The chart's default is not extra trust: Substrate already supplies system roots.
-  // Keep the original bytes (and template hash) when no additional CA is admitted.
   if (
     !registryCAFile ||
     registryCAFile === "/etc/ssl/certs/ca-certificates.crt" ||
@@ -50,8 +91,6 @@ export function substrateBootstrapCA(kabiroCAFile?: string) {
   return kabiroCA.includes(registryCA) ? kabiroCA : `${kabiroCA.trimEnd()}\n${registryCA}\n`;
 }
 
-// The trusted control and direct Project containers share Source, not control
-// state or Parent authority. The Project fragment has already passed admission.
 export function renderSubstrateTemplate(
   atespace: string,
   config: {
@@ -66,12 +105,7 @@ export function renderSubstrateTemplate(
   const resources = substrateResourceReservation(config);
   const project = structuredClone(projectTemplate);
   if (
-    project.volumes.some(
-      (volume) =>
-        volume.name === "kabiro-state" ||
-        volume.name === "kabiro-public" ||
-        volume.name === "kabiro-skills",
-    )
+    project.volumes.some((v) => ["kabiro-state", "kabiro-public", "kabiro-skills"].includes(v.name))
   )
     throw new Error("Kabiro state and public trust volumes belong to Kabiro control");
   const toolsPath = "/opt/kabiro-tools";
@@ -82,20 +116,14 @@ export function renderSubstrateTemplate(
       name,
       value: `${publicTrustPath}/trust.pem`,
     })),
-    // Node.js 24+ native fetch/undici ignores HTTP_PROXY/HTTPS_PROXY unless NODE_USE_ENV_PROXY=1
-    // is set; Substrate Actors route all allowed external HTTPS traffic through atenet-egress.
     { name: "NODE_USE_ENV_PROXY", value: "1" },
   ];
-  const reservedEnv = new Set([
-    "KABIRO_NATIVE_PROJECT",
-    ...projectTransportEnv.map(({ name }) => name),
-  ]);
+  const reservedEnv = new Set(["KABIRO_NATIVE_PROJECT", ...projectTransportEnv.map((e) => e.name)]);
   const nativeMounts = [
     { name: "kabiro-public", mountPath: publicTrustPath },
     { name: "kabiro-trust", mountPath: "/run/ate/egress-trust-bundle" },
     { name: "kabiro-identity", mountPath: "/run/ate/identity" },
   ];
-  const controlCheckout = "/var/lib/kabiro/source/project";
   const projectCheckout = `${substrateProjectSource(project)}/project`;
   const { entryTokens, ...controlBootstrap } = structuredClone(bootstrap);
   const assignmentAt = (checkout: string, connectorStateDir: string) => ({
@@ -105,7 +133,10 @@ export function renderSubstrateTemplate(
     ...(bootstrap.assignment.checkoutFolder === undefined ? {} : { checkoutFolder: checkout }),
     connectorStateDir,
   });
-  controlBootstrap.assignment = assignmentAt(controlCheckout, "/var/lib/kabiro/control");
+  controlBootstrap.assignment = assignmentAt(
+    "/var/lib/kabiro/source/project",
+    "/var/lib/kabiro/control",
+  );
   const containers = project.containers.map(
     ({ command, args, env, volumeMounts, ...container }) => {
       const entryToken = entryTokens[container.name];
@@ -113,10 +144,8 @@ export function renderSubstrateTemplate(
       if (
         volumeMounts?.some(({ mountPath }) =>
           [toolsPath, publicTrustPath, skillsPath].some(
-            (path) =>
-              mountPath === path ||
-              mountPath.startsWith(`${path}/`) ||
-              path.startsWith(`${mountPath}/`),
+            (p) =>
+              mountPath === p || mountPath.startsWith(`${p}/`) || p.startsWith(`${mountPath}/`),
           ),
         )
       )
@@ -185,12 +214,7 @@ export function renderSubstrateTemplate(
       },
       ...containers,
     ],
-    resources: {
-      limits: {
-        cpuMillicores: String(resources.cpuMilli),
-        memoryBytes: String(resources.memoryMiB * 1024 ** 2),
-      },
-    },
+    resources: actorResourceLimits(resources),
     snapshotConfig: {
       preferredFidelity: project.snapshotConfig?.preferredFidelity ?? "SNAPSHOT_FIDELITY_MEMORY",
       goldenSnapshotConfig: {
@@ -216,14 +240,7 @@ export function renderSubstrateTemplate(
           ],
         },
       },
-      {
-        name: "kabiro-identity",
-        systemInfo: {
-          dataSources: [
-            { actorMetadata: { items: [{ field: "ACTOR_METADATA_FIELD_UID", path: "uid" }] } },
-          ],
-        },
-      },
+      actorIdentityVolume("kabiro-identity"),
     ],
     workerSelector: { matchLabels: { ...config.workerSelector } },
   };
@@ -257,8 +274,6 @@ const browserInput = z.strictObject({
     .max(8),
 });
 
-// A Browser has no Project checkout, global credentials or Project containers.
-// Placement and lifecycle remain ordinary pinned native Substrate operations.
 export function renderSubstrateBrowserTemplate(input: z.infer<typeof browserInput>) {
   const value = browserInput.parse(input);
   const names = new Set<string>();
@@ -294,21 +309,10 @@ export function renderSubstrateBrowserTemplate(input: z.infer<typeof browserInpu
     apps: value.apps,
     token: value.token,
   };
-  const allocated = value.resources ?? substrateBrowserResources;
   return {
-    metadata: {
-      atespace: value.atespace,
-      name: `browser-${value.sessionId.replaceAll("-", "")}`,
-    },
+    metadata: { atespace: value.atespace, name: `browser-${value.sessionId.replaceAll("-", "")}` },
     workerSelector: { matchLabels: { ...value.workerSelector } },
-    resources: {
-      limits: {
-        cpuMillicores: String(allocated.cpuMilli),
-        memoryBytes: String(allocated.memoryMiB * 1024 ** 2),
-      },
-    },
-    // Browser state is ephemeral per execution owner. Kabiro deletes this
-    // Actor; it never promises to resume cookies or replay a Browser operation.
+    resources: actorResourceLimits(value.resources ?? substrateBrowserResources),
     snapshotConfig: {
       preferredFidelity: "SNAPSHOT_FIDELITY_ROOTFS",
       goldenSnapshotConfig: { mode: "GOLDEN_SNAPSHOT_MODE_DISABLED" },
@@ -329,15 +333,6 @@ export function renderSubstrateBrowserTemplate(input: z.infer<typeof browserInpu
         volumeMounts: [{ name: "identity", mountPath: "/run/ate/identity" }],
       },
     ],
-    volumes: [
-      {
-        name: "identity",
-        systemInfo: {
-          dataSources: [
-            { actorMetadata: { items: [{ field: "ACTOR_METADATA_FIELD_UID", path: "uid" }] } },
-          ],
-        },
-      },
-    ],
+    volumes: [actorIdentityVolume("identity")],
   };
 }

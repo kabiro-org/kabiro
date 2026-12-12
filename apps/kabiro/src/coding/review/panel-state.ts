@@ -44,13 +44,7 @@ export function adjacentScenario(
     : chapters.findLast((item) => item.startedMs < milliseconds - 50);
 }
 
-export type ReviewStagePresentation =
-  | "live-vnc"
-  | "video"
-  | "terminal"
-  | "live-progress"
-  | "preview"
-  | "collapsed";
+export type ReviewStagePresentation = "video" | "live-progress" | "preview" | "collapsed";
 
 export function resolveReviewStagePresentation(input: {
   recording: VisualReview["recording"] | undefined;
@@ -58,11 +52,8 @@ export function resolveReviewStagePresentation(input: {
   hasLivePreview: boolean;
 }): ReviewStagePresentation {
   const { recording, scenarios, hasLivePreview } = input;
-  if (recording?.state === "recording" && recording.liveVncSessionId) {
-    return "live-vnc";
-  }
   if (recording?.state === "complete") {
-    return recording.format === "terminal" ? "terminal" : "video";
+    return "video";
   }
   if (
     recording?.state === "intended" ||
@@ -100,13 +91,6 @@ export type PanelReviewCapture = {
   selector?: string;
   context:
     | { source: "recording"; recordingId: string; timestampMs: number }
-    | {
-        source: "terminal";
-        recordingId: string;
-        timestampMs: number;
-        excerpt?: string;
-        scenarioId?: string;
-      }
     | {
         source: "preview";
         attemptId: string;
@@ -214,9 +198,6 @@ export function composerSourceLabel(capture: PanelReviewCapture | undefined): st
   if (capture.context.source === "recording") {
     return `Video · ${reviewTime((capture.timestampMs ?? 0) / 1000, true)}`;
   }
-  if (capture.context.source === "terminal") {
-    return `Terminal · ${reviewTime((capture.timestampMs ?? 0) / 1000, true)}`;
-  }
   return capture.element ?? capture.page;
 }
 
@@ -224,16 +205,6 @@ export function buildFeedbackAnnotation(
   frozen: PanelReviewCapture,
   media: { id: string; page?: string | undefined } | undefined,
 ): Record<string, unknown> {
-  if (frozen.context.source === "terminal") {
-    return {
-      source: "terminal",
-      recordingId: frozen.context.recordingId,
-      timestampMs: frozen.context.timestampMs,
-      page: frozen.page,
-      ...(frozen.context.excerpt ? { excerpt: frozen.context.excerpt } : {}),
-      ...(frozen.context.scenarioId ? { scenarioId: frozen.context.scenarioId } : {}),
-    };
-  }
   return {
     source: frozen.context.source,
     ...(media ? { mediaId: media.id } : {}),
@@ -254,7 +225,7 @@ export function buildFeedbackAnnotation(
 export function isFeedbackSeekable(item: ReviewFeedback, view: VisualReview | undefined): boolean {
   const annotation = item.annotation;
   return (
-    (annotation?.source === "recording" || annotation?.source === "terminal") &&
+    annotation?.source === "recording" &&
     annotation.recordingId === view?.recording?.id &&
     view?.recording?.state === "complete"
   );
@@ -477,7 +448,6 @@ export type PreviewBridgeEvent =
   | { type: "ready"; documentId: string; page: string }
   | { type: "cancel" }
   | { type: "open-feedback"; documentId: string; feedbackId: string }
-  | { type: "context-image"; selectionId: string; documentId: string; frame: Blob }
   | { type: "selection"; payload: PreviewSelectionPayload };
 
 export function isPopoverMounted(state: PreviewPopoverState): boolean {
@@ -544,7 +514,6 @@ export function createPreviewCapture(
     context: {
       source: "preview",
       attemptId: attemptID,
-      representation: "dom-reconstruction",
     },
     page: value.page,
     documentId: value.documentId,
@@ -552,17 +521,6 @@ export function createPreviewCapture(
     ...(value.selector ? { selector: value.selector } : {}),
     ...(value.element ? { element: value.element } : {}),
   };
-}
-
-export function attachPreviewContextImage(
-  draft: PreviewDraftState,
-  selectionId: string,
-  documentId: string,
-  frame: Blob,
-): PreviewDraftState {
-  const current = draft.capture;
-  if (!current || current.id !== selectionId || current.documentId !== documentId) return draft;
-  return { ...draft, capture: { ...current, frame } };
 }
 
 export function buildPreviewPins(
@@ -605,32 +563,6 @@ export function parsePreviewBridgeMessage(raw: unknown): PreviewBridgeEvent | nu
     return typeof data["documentId"] === "string" && typeof data["feedbackId"] === "string"
       ? { type: "open-feedback", documentId: data["documentId"], feedbackId: data["feedbackId"] }
       : null;
-  }
-  if (data["type"] === "kabiro-review-context-image") {
-    const image = data["image"];
-    if (
-      typeof data["selectionId"] !== "string" ||
-      typeof data["documentId"] !== "string" ||
-      typeof image !== "string" ||
-      image.length > 2_800_000 ||
-      !image.startsWith("data:image/jpeg;base64,")
-    )
-      return null;
-    try {
-      const bytes = Uint8Array.from(atob(image.slice(image.indexOf(",") + 1)), (value) =>
-        value.charCodeAt(0),
-      );
-      if (bytes.byteLength > 2_097_152) return null;
-      return {
-        type: "context-image",
-        selectionId: data["selectionId"],
-        documentId: data["documentId"],
-        frame: new Blob([bytes], { type: "image/jpeg" }),
-      };
-    } catch {
-      /* The optional context image never blocks feedback. */
-      return null;
-    }
   }
   if (data["type"] === "kabiro-review-selection") {
     const parsed = selectionInput.safeParse(data);

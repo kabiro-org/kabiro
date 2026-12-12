@@ -25,6 +25,29 @@ export function substrateStagingOwner(projectID: string) {
   return runtimeIdentity(`staging:${projectID}`, 1).attemptID;
 }
 
+export async function selectIsolatedPrincipalIn(
+  sql: DatabaseTransaction,
+  attemptID: string,
+  kinds: readonly ("verification" | "staging" | "publication")[],
+  errorMessage: string,
+) {
+  const [attempt] = await drizzleTransaction(sql)
+    .select({ userID: runtimeAttempt.createdBy })
+    .from(runtimeAttempt)
+    .where(
+      and(
+        eq(runtimeAttempt.id, attemptID),
+        inArray(runtimeAttempt.isolatedKind, [...kinds]),
+        isNull(runtimeAttempt.workspaceId),
+        ...(kinds.includes("verification") ? [] : [isNull(runtimeAttempt.changeId)]),
+        inArray(runtimeAttempt.state, ["starting", "ready"]),
+        isNull(runtimeAttempt.stopIntendedAt),
+      ),
+    );
+  if (!attempt) throw new CommandError("forbidden", errorMessage);
+  return attempt.userID;
+}
+
 export async function substrateIsolatedAuthorityIn(
   sql: DatabaseTransaction,
   projectID: string,
@@ -137,27 +160,13 @@ export async function substrateIsolatedGrantIn(
   return { projectID, changeID: null, revision: scope.revision };
 }
 
-export async function substrateIsolatedPrincipalIn(sql: DatabaseTransaction, attemptID: string) {
-  const [attempt] = await drizzleTransaction(sql)
-    .select({ userID: runtimeAttempt.createdBy })
-    .from(runtimeAttempt)
-    .where(
-      and(
-        eq(runtimeAttempt.id, attemptID),
-        inArray(runtimeAttempt.isolatedKind, ["staging", "publication"]),
-        isNull(runtimeAttempt.workspaceId),
-        isNull(runtimeAttempt.changeId),
-        inArray(runtimeAttempt.state, ["starting", "ready"]),
-        isNull(runtimeAttempt.stopIntendedAt),
-      ),
-    );
-  if (!attempt)
-    throw new CommandError(
-      "forbidden",
-      "Current native isolated execution principal is unavailable",
-    );
-  return attempt.userID;
-}
+export const substrateIsolatedPrincipalIn = (sql: DatabaseTransaction, attemptID: string) =>
+  selectIsolatedPrincipalIn(
+    sql,
+    attemptID,
+    ["staging", "publication"],
+    "Current native isolated execution principal is unavailable",
+  );
 
 export async function substrateIsolatedSourceIn(sql: DatabaseTransaction, attemptID: string) {
   const [scope] = await sql<

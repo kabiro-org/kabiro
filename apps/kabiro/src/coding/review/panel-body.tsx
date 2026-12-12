@@ -1,5 +1,5 @@
 import type { JSX } from "@solidjs/web";
-import { createMemo, createSignal, For, lazy, Match, onCleanup, Show, Switch } from "solid-js";
+import { createMemo, createSignal, For, Match, onCleanup, Show, Switch } from "solid-js";
 import type { ReviewFeedback, VisualReview } from "#domain/review";
 import { t } from "../../app/i18n/client";
 import { createChangeEffect } from "../../app/realtime/reads";
@@ -17,11 +17,6 @@ import {
 } from "./panel-state";
 import { RecordingScenarioSummary, type RecordingStageHandle } from "./player-controls";
 import { RecordingStage } from "./recording-stage";
-import { TerminalReplayStage } from "./terminal-replay-stage";
-
-const VncStage = lazy(async () => ({
-  default: (await import("./vnc-stage")).VncStage,
-}));
 
 export type ReviewPanelBodyState = {
   loadState: machine.ReviewLoadState;
@@ -34,11 +29,6 @@ export type ReviewPanelBodyState = {
   visibleFeedback: ReviewFeedback[];
 };
 
-function liveQaVncURL(changeID: string, sessionID: string): string {
-  const protocol = location.protocol === "https:" ? "wss:" : "ws:";
-  return `${protocol}//${location.host}/api/changes/${encodeURIComponent(changeID)}/review/live-vnc?sessionId=${encodeURIComponent(sessionID)}`;
-}
-
 function compactNoticeMessage(
   recording: VisualReview["recording"] | undefined,
 ): string | undefined {
@@ -47,12 +37,6 @@ function compactNoticeMessage(
   if (recording.state === "unavailable")
     return recording.reason ?? t("workspace.recordingAvailabilityNote");
   return undefined;
-}
-
-function primaryStageTabLabel(mode: ReturnType<typeof resolveReviewStagePresentation>): string {
-  if (mode === "live-vnc") return t("workspace.reviewStageLiveQa");
-  if (mode === "terminal") return t("workspace.reviewStageTerminalReplay");
-  return t("workspace.reviewStageRecording");
 }
 
 function ReviewStageToolbar(props: {
@@ -121,12 +105,10 @@ function ReviewStageToolbar(props: {
 function ReviewStageContent(props: {
   mode: ReturnType<typeof resolveReviewStagePresentation>;
   view: VisualReview;
-  changeID: string;
   viewKey: string;
   stageMode: "recording" | "preview";
   active?: boolean | undefined;
   readOnly: boolean;
-  isFullscreen: boolean;
   activeRunningScenario: string | undefined;
   state: ReviewPanelBodyState;
   floatingPinnedComposerOpen: boolean;
@@ -143,45 +125,6 @@ function ReviewStageContent(props: {
 }) {
   return (
     <Switch>
-      <Match when={props.mode === "live-vnc" && props.view.recording?.liveVncSessionId}>
-        {(sessionID) => (
-          <div class="flex flex-col gap-2 min-w-0">
-            <VncStage
-              url={liveQaVncURL(props.changeID, sessionID())}
-              mode="qa-live"
-              active={props.active && props.stageMode === "recording"}
-              fullscreen={props.isFullscreen}
-              activeScenarioTitle={props.activeRunningScenario}
-              onError={props.onError}
-            />
-            <RecordingScenarioSummary
-              view={props.view}
-              selectedScenario={props.state.selectedScenario}
-              onSelectScenario={(scenario) => props.onSelectedScenario(scenario.id)}
-            />
-          </div>
-        )}
-      </Match>
-      <Match when={props.mode === "terminal"}>
-        <TerminalReplayStage
-          view={props.view}
-          mediaURL={props.mediaURL}
-          active={props.active && props.stageMode === "recording"}
-          readOnly={props.readOnly}
-          locked={machine.isCommandLocked(props.state.commandState)}
-          selectedScenario={props.state.selectedScenario}
-          showComposer={props.floatingPinnedComposerOpen}
-          composer={props.composer()}
-          onSelectedScenario={props.onSelectedScenario}
-          onPinMoment={(capture) =>
-            props.setComposerPhase((prev) => machine.openComposerWithCapture(prev, capture))
-          }
-          onFocusFeedback={props.onFocusFeedback}
-          onError={props.onError}
-          onStageReady={props.onStageReady}
-          onRequestStageFullscreen={props.onRequestStageFullscreen}
-        />
-      </Match>
       <Match when={props.mode === "live-progress"}>
         <div class="review-live-progress flex flex-col gap-2.5 p-3.5 rounded-md border border-line-subtle bg-card shadow-card">
           <div class="flex items-center gap-2 text-xs font-medium text-ink">
@@ -457,7 +400,7 @@ export function ReviewPanelBody(props: {
           !props.compact &&
           stageMode() === "recording" &&
           props.state.showComposer &&
-          (pinnedSource() === "recording" || pinnedSource() === "terminal");
+          pinnedSource() === "recording";
         const showInlineGeneralBar = () =>
           !props.compact &&
           !props.readOnly &&
@@ -465,7 +408,7 @@ export function ReviewPanelBody(props: {
           props.state.composerPhase.kind !== "marking";
         const activeRunningScenario = () =>
           currentView().scenarios.find((item) => item.status === null)?.title;
-        const primaryTabLabel = () => primaryStageTabLabel(mode());
+        const primaryTabLabel = () => t("workspace.reviewStageRecording");
 
         return (
           <div
@@ -527,12 +470,10 @@ export function ReviewPanelBody(props: {
                     <ReviewStageContent
                       mode={mode()}
                       view={currentView()}
-                      changeID={props.changeID}
                       viewKey={props.viewKey}
                       stageMode={stageMode()}
                       active={props.active}
                       readOnly={props.readOnly}
-                      isFullscreen={isFullscreen()}
                       activeRunningScenario={activeRunningScenario()}
                       state={props.state}
                       floatingPinnedComposerOpen={floatingPinnedComposerOpen()}

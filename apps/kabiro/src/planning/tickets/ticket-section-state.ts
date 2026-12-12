@@ -7,107 +7,25 @@ import type { TechnicalDesignRevision } from "../../coding/change/contracts";
 import { plainFailureMessage } from "../../shared/command-error";
 import type { TicketWorkspaceProps } from "./ticket-workspace-types";
 
-export function isActiveTurnState(state: string | undefined): boolean {
-  return state === "pending" || state === "dispatching" || state === "running";
-}
+const PENDING_VERIFICATION_STATES = new Set(["pending", "runner-starting"]);
+const ACTIVE_VERIFICATION_STATES = new Set(["pending", "runner-starting", "running"]);
+const TERMINAL_CHANGE_STATES = new Set(["delivered", "delivering", "cancelled", "cancelling"]);
+const ACTIVE_CHANGE_STATES = new Set(["branch-pending", "starting", "working", "verifying"]);
+const STARTING_RUNTIME_STATES = new Set(["pending", "starting", "provisioning", "booting"]);
+const RETRY_REVIEW_STATES = new Set(["incomplete", "failed", "stopped"]);
 
-export function effectiveOpenReviewThreads(
+export const isActiveTurnState = (state: string | undefined): boolean =>
+  state === "pending" || state === "dispatching" || state === "running";
+
+export const effectiveOpenReviewThreads = (
   liveCount: number | undefined,
   deliveryCount: number | undefined,
-): number | undefined {
-  return liveCount ?? deliveryCount;
-}
+): number | undefined => liveCount ?? deliveryCount;
 
-export function technicalDesignStale(
+export const technicalDesignStale = (
   technical: Pick<TechnicalDesignRevision, "requirementRevisionId"> | undefined,
   latestRevisionID: string | undefined,
-): boolean {
-  return Boolean(technical && technical.requirementRevisionId !== latestRevisionID);
-}
-
-export function resolveHeaderPlanningBadges(options: {
-  technicalBadge: TicketTechnicalBadgeState;
-  hasChange: boolean;
-  hasProposal: boolean;
-  technicalPlanningPending: boolean;
-  planningBusy: boolean;
-  canInterview: boolean;
-  clarificationAction: { label: string; status: boolean; working?: boolean | undefined };
-}): {
-  technicalBadge: { label: string; live: boolean } | undefined;
-  clarificationStatus: string | undefined;
-} {
-  const clarificationWorking =
-    options.clarificationAction.working ??
-    (options.clarificationAction.label === "Clarification in progress" ||
-      options.clarificationAction.label === t("tickets.actionClarificationInProgress"));
-  const technicalPlanningActive = Boolean(
-    !options.hasChange &&
-      !options.hasProposal &&
-      options.technicalPlanningPending &&
-      (options.planningBusy || (options.clarificationAction.status && clarificationWorking)),
-  );
-  const technicalBadge =
-    options.technicalBadge.kind === "hidden"
-      ? undefined
-      : options.technicalBadge.kind === "planning-required" && technicalPlanningActive
-        ? { label: "Technical planning in progress", live: true }
-        : { label: options.technicalBadge.label, live: false };
-  const clarificationStatus =
-    options.canInterview && options.clarificationAction.status && !technicalPlanningActive
-      ? options.clarificationAction.label
-      : undefined;
-  return { technicalBadge, clarificationStatus };
-}
-
-type DocumentFields = {
-  id: string;
-  ordinal: number;
-  createdAt?: string | undefined;
-  title: string;
-  description: string;
-  canonicalContent: string;
-  requirementRevisionId: string | null;
-};
-type ImplementationFields = { id: string; approvedAt?: string | null | undefined };
-
-function documentSignature(document: DocumentFields) {
-  return JSON.stringify([document.title, document.description, document.canonicalContent]);
-}
-
-// The document that was current when the implementation's requirements were approved.
-export function approvedDocument(
-  documents: readonly DocumentFields[],
-  implementation: ImplementationFields,
-) {
-  const approvedAt = Date.parse(implementation.approvedAt ?? "");
-  if (Number.isNaN(approvedAt)) return undefined;
-  const before = documents
-    .filter((document) => Date.parse(document.createdAt ?? "") <= approvedAt)
-    .sort(
-      (a, b) =>
-        Date.parse(b.createdAt ?? "") - Date.parse(a.createdAt ?? "") || b.ordinal - a.ordinal,
-    );
-  return (
-    before.find((document) => document.requirementRevisionId === implementation.id) ?? before[0]
-  );
-}
-
-// Compares what the document says, not when it was saved: writing the approved text back
-// after an edit leaves nothing to announce. Without a recorded baseline the later save time
-// is the only evidence, so the notice stays.
-export function documentChangedSinceImplementation(
-  documents: readonly DocumentFields[],
-  implementation: ImplementationFields | undefined,
-) {
-  const current = documents[0];
-  if (!current || !implementation?.approvedAt) return false;
-  const approvedAt = Date.parse(implementation.approvedAt);
-  if (Number.isNaN(approvedAt) || !(Date.parse(current.createdAt ?? "") > approvedAt)) return false;
-  const baseline = approvedDocument(documents, implementation);
-  if (!baseline) return true;
-  return baseline.id !== current.id && documentSignature(baseline) !== documentSignature(current);
-}
+): boolean => Boolean(technical && technical.requirementRevisionId !== latestRevisionID);
 
 export type TicketTechnicalBadgeState =
   | { kind: "hidden" }
@@ -135,6 +53,82 @@ export type TicketSaveErrorState =
   | { kind: "conflict"; message: string; saving: boolean }
   | { kind: "retryable"; message: string; saving: boolean }
   | { kind: "error"; message: string };
+
+export function resolveHeaderPlanningBadges(options: {
+  technicalBadge: TicketTechnicalBadgeState;
+  hasChange: boolean;
+  hasProposal: boolean;
+  technicalPlanningPending: boolean;
+  planningBusy: boolean;
+  canInterview: boolean;
+  clarificationAction: { label: string; status: boolean; working?: boolean | undefined };
+}) {
+  const clarificationWorking =
+    options.clarificationAction.working ??
+    (options.clarificationAction.label === "Clarification in progress" ||
+      options.clarificationAction.label === t("tickets.actionClarificationInProgress"));
+  const technicalPlanningActive = Boolean(
+    !options.hasChange &&
+      !options.hasProposal &&
+      options.technicalPlanningPending &&
+      (options.planningBusy || (options.clarificationAction.status && clarificationWorking)),
+  );
+  return {
+    technicalBadge:
+      options.technicalBadge.kind === "hidden"
+        ? undefined
+        : options.technicalBadge.kind === "planning-required" && technicalPlanningActive
+          ? { label: "Technical planning in progress", live: true }
+          : { label: options.technicalBadge.label, live: false },
+    clarificationStatus:
+      options.canInterview && options.clarificationAction.status && !technicalPlanningActive
+        ? options.clarificationAction.label
+        : undefined,
+  };
+}
+
+type DocumentFields = {
+  id: string;
+  ordinal: number;
+  createdAt?: string | undefined;
+  title: string;
+  description: string;
+  canonicalContent: string;
+  requirementRevisionId: string | null;
+};
+
+export function approvedDocument(
+  documents: readonly DocumentFields[],
+  implementation: { id: string; approvedAt?: string | null | undefined },
+) {
+  const approvedAt = Date.parse(implementation.approvedAt ?? "");
+  if (Number.isNaN(approvedAt)) return undefined;
+  const before = documents
+    .filter((doc) => Date.parse(doc.createdAt ?? "") <= approvedAt)
+    .sort(
+      (a, b) =>
+        Date.parse(b.createdAt ?? "") - Date.parse(a.createdAt ?? "") || b.ordinal - a.ordinal,
+    );
+  return before.find((doc) => doc.requirementRevisionId === implementation.id) ?? before[0];
+}
+
+export function documentChangedSinceImplementation(
+  documents: readonly DocumentFields[],
+  implementation: { id: string; approvedAt?: string | null | undefined } | undefined,
+) {
+  const current = documents[0];
+  const approvedAt = Date.parse(implementation?.approvedAt ?? "");
+  if (!current || !implementation || Number.isNaN(approvedAt)) return false;
+  if (!(Date.parse(current.createdAt ?? "") > approvedAt)) return false;
+  const baseline = approvedDocument(documents, implementation);
+  if (!baseline) return true;
+  return (
+    baseline.id !== current.id &&
+    (baseline.title !== current.title ||
+      baseline.description !== current.description ||
+      baseline.canonicalContent !== current.canonicalContent)
+  );
+}
 
 export function resolveTicketTechnicalBadge(options: {
   workspace: TicketWorkspaceProps;
@@ -168,26 +162,20 @@ export function resolveTicketSaveFeedback(options: {
   editorError: string | undefined;
   savedDocument: boolean;
 }): TicketSaveFeedbackState {
-  if (
-    options.hasProposal &&
-    options.editing &&
-    options.hasChanges &&
-    !options.saving &&
-    !options.editorError
-  )
-    return { kind: "proposal-private" };
   if (options.saving) return { kind: "standard", state: "saving" };
   if (options.editorError) return { kind: "standard", state: "error" };
-  if (options.editing && options.hasChanges) return { kind: "standard", state: "dirty" };
-  if (options.savedDocument) return { kind: "standard", state: "saved" };
-  return { kind: "standard", state: "idle" };
+  if (options.editing && options.hasChanges) {
+    return options.hasProposal
+      ? { kind: "proposal-private" }
+      : { kind: "standard", state: "dirty" };
+  }
+  return { kind: "standard", state: options.savedDocument ? "saved" : "idle" };
 }
 
 export function resolveTicketActivityNotice(
   workspace: Pick<TicketWorkspaceProps, "computeWait">,
 ): TicketActivityNoticeState {
-  if (workspace.computeWait) return { kind: "compute-wait" };
-  return { kind: "none" };
+  return workspace.computeWait ? { kind: "compute-wait" } : { kind: "none" };
 }
 
 export function resolveTicketProgressBanner(options: {
@@ -203,12 +191,10 @@ export function resolveTicketProgressBanner(options: {
   openThreads: number | undefined;
 }): TicketProgressBannerState {
   const { workspace } = options;
-  if (
-    workspace.computeWait ||
-    workspace.current.ticket.trashedAt ||
-    workspace.current.ticket.convertedToEpicId
-  )
+  const ticket = workspace.current.ticket;
+  if (workspace.computeWait || ticket.trashedAt || ticket.convertedToEpicId) {
     return { kind: "hidden" };
+  }
   const hasSignal = Boolean(
     workspace.change ||
       workspace.planningBusy ||
@@ -220,7 +206,6 @@ export function resolveTicketProgressBanner(options: {
       (!options.description.trim() && !options.summary.trim()),
   );
   if (!hasSignal) return { kind: "hidden" };
-  const hasActionReasonId = options.requirementsIncomplete;
   if (options.technicalDirty) {
     return {
       kind: "technical-dirty",
@@ -231,16 +216,12 @@ export function resolveTicketProgressBanner(options: {
   if (options.hasProposal && !workspace.planningBusy) {
     return {
       kind: "proposal-review",
-      hasActionReasonId,
+      hasActionReasonId: options.requirementsIncomplete,
       message: t("tickets.bannerProposalReview"),
     };
   }
   if (options.requirementsIncomplete && !workspace.planningBusy && !workspace.awaitingAnswer) {
-    return {
-      kind: "incomplete",
-      hasActionReasonId: true,
-      message: options.incompleteReason,
-    };
+    return { kind: "incomplete", hasActionReasonId: true, message: options.incompleteReason };
   }
   if (
     !workspace.change &&
@@ -250,40 +231,40 @@ export function resolveTicketProgressBanner(options: {
   ) {
     return {
       kind: "progress",
-      hasActionReasonId,
+      hasActionReasonId: options.requirementsIncomplete,
       message: t("tickets.bannerTechPlanningUnfinished"),
     };
   }
-  const explainsPlanningReason = Boolean(
-    !workspace.change && !workspace.awaitingAnswer && workspace.planningBusy,
-  );
+  const delivery = workspace.delivery;
   return {
     kind: "progress",
-    hasActionReasonId: hasActionReasonId || explainsPlanningReason,
+    hasActionReasonId:
+      options.requirementsIncomplete ||
+      Boolean(!workspace.change && !workspace.awaitingAnswer && workspace.planningBusy),
     message:
       !workspace.change && workspace.awaitingAnswer
         ? t("tickets.progressInterviewWaiting")
         : ticketProgress({
-            ticketState: workspace.current.ticket.state,
+            ticketState: ticket.state,
             changeState: workspace.change?.state,
             turnState: workspace.change?.buildTurnState,
             turnPurpose: workspace.change?.buildTurnPurpose,
             implementationState: workspace.change?.implementationState,
             building: options.implementationBusy,
             preparing: options.implementationPreparing,
-            verificationState: workspace.delivery?.verificationState,
-            verificationFailureKind: workspace.delivery?.verificationFailureKind,
-            verificationSummary: workspace.delivery?.verificationSummary,
-            verificationPreparationFailure: workspace.delivery?.verificationPreparationFailure,
-            verificationComputeWait: workspace.delivery?.verificationComputeWait,
-            correctionState: workspace.delivery?.correctionState,
-            reviewState: workspace.delivery?.reviewState,
-            checksPaused: Boolean(workspace.delivery?.checksStopId),
-            checksRetryable: Boolean(workspace.delivery?.checksRetryAttemptId),
+            verificationState: delivery?.verificationState,
+            verificationFailureKind: delivery?.verificationFailureKind,
+            verificationSummary: delivery?.verificationSummary,
+            verificationPreparationFailure: delivery?.verificationPreparationFailure,
+            verificationComputeWait: delivery?.verificationComputeWait,
+            correctionState: delivery?.correctionState,
+            reviewState: delivery?.reviewState,
+            checksPaused: Boolean(delivery?.checksStopId),
+            checksRetryable: Boolean(delivery?.checksRetryAttemptId),
             threads: options.openThreads,
-            approved: Boolean(workspace.delivery?.approvedAt),
-            cleanupError: workspace.delivery?.cleanupError,
-            promotionState: workspace.delivery?.promotionState,
+            approved: Boolean(delivery?.approvedAt),
+            cleanupError: delivery?.cleanupError,
+            promotionState: delivery?.promotionState,
             deliveryBlock: workspace.deliveryBlock,
             canDevelop: workspace.canDevelop,
             planning: workspace.planningBusy,
@@ -317,18 +298,18 @@ export function resolveTicketChecksFlags(options: {
   implementationPreparing: boolean;
 }) {
   const { workspace, implementationBusy, implementationPreparing } = options;
+  const change = workspace.change;
   return {
     building: implementationBusy && !workspace.computeWait,
     preparing: implementationPreparing,
     inactive:
-      workspace.change?.state !== "active" ||
+      change?.state !== "active" ||
       workspace.current.ticket.state === "cancelled" ||
       Boolean(workspace.current.ticket.trashedAt),
     unsubmitted:
-      workspace.change?.state === "active" &&
-      ((workspace.change.implementationState !== undefined &&
-        workspace.change.implementationState !== "committed") ||
-        ["failed", "stopped", "uncertain"].includes(workspace.change.buildTurnState ?? "")),
+      change?.state === "active" &&
+      ((change.implementationState !== undefined && change.implementationState !== "committed") ||
+        ["failed", "stopped", "uncertain"].includes(change.buildTurnState ?? "")),
   };
 }
 
@@ -343,8 +324,7 @@ const PROMOTION_STATE_KEYS: Readonly<Record<string, TranslationKey>> = {
 };
 
 export function localizePromotionState(state: string | undefined): string {
-  const key = state ? PROMOTION_STATE_KEYS[state] : undefined;
-  return t(key ?? "tickets.promotionStateUnknown");
+  return t((state ? PROMOTION_STATE_KEYS[state] : undefined) ?? "tickets.promotionStateUnknown");
 }
 
 export interface TicketCheckAlertDetails {
@@ -363,7 +343,7 @@ export interface TicketCheckAlertDetails {
 export function checksWaitingForCapacity(details: TicketCheckAlertDetails | undefined): boolean {
   return Boolean(
     details?.verificationComputeWait &&
-      ["pending", "runner-starting"].includes(details.verificationState ?? "") &&
+      PENDING_VERIFICATION_STATES.has(details.verificationState ?? "") &&
       !details.verificationPreparationFailure &&
       !details.checksStopId &&
       !details.checksRetryAttemptId &&
@@ -386,16 +366,12 @@ export function hasSuppressedTicketCheckAlert(
     Boolean(flags.unsubmitted) &&
     !details.reviewCurrent &&
     Boolean(details.verificationState);
-  const waitingForCapacity =
-    !unsubmitted && !flags.building && !flags.inactive && checksWaitingForCapacity(details);
-  const prepFailure =
-    !unsubmitted &&
-    ["pending", "runner-starting"].includes(details.verificationState ?? "") &&
-    Boolean(details.verificationPreparationFailure);
   return Boolean(
     details.checksStopId ||
-      waitingForCapacity ||
-      prepFailure ||
+      (!unsubmitted && !flags.building && !flags.inactive && checksWaitingForCapacity(details)) ||
+      (!unsubmitted &&
+        PENDING_VERIFICATION_STATES.has(details.verificationState ?? "") &&
+        details.verificationPreparationFailure) ||
       details.promotionFailure ||
       details.cleanupError,
   );
@@ -408,10 +384,7 @@ export function formatAgentEvalGateLine(
   if (summary.failed > 0) {
     return {
       tone: "fail",
-      text: t("tickets.checksAgentEvalsFailed", {
-        failed: summary.failed,
-        total: summary.total,
-      }),
+      text: t("tickets.checksAgentEvalsFailed", { failed: summary.failed, total: summary.total }),
     };
   }
   if (summary.pending > 0) {
@@ -425,10 +398,7 @@ export function formatAgentEvalGateLine(
   }
   return {
     tone: "pass",
-    text: t("tickets.checksAgentEvalsPassed", {
-      passed: summary.passed,
-      total: summary.total,
-    }),
+    text: t("tickets.checksAgentEvalsPassed", { passed: summary.passed, total: summary.total }),
   };
 }
 
@@ -461,56 +431,42 @@ const BUILD_PHASES: ReadonlyArray<{ id: BuildPhaseId; labelKey: TranslationKey }
   { id: "review", labelKey: "tickets.buildPhaseReview" },
 ];
 
-const TERMINAL_CHANGE_STATES = new Set(["delivered", "delivering", "cancelled", "cancelling"]);
-const ACTIVE_CHANGE_STATES = new Set(["branch-pending", "starting", "working", "verifying"]);
-const STARTING_RUNTIME_STATES = new Set(["pending", "starting", "provisioning", "booting"]);
-const RETRY_REVIEW_STATES = new Set(["incomplete", "failed", "stopped"]);
-
-function resolveActiveBuildPhase(options: {
-  change: TicketWorkspaceProps["change"];
-  implementationBusy: boolean;
-  computeWait: string | null | undefined;
-  correctionActive: boolean;
-  checksActive: boolean;
-  reviewActive: boolean;
-}): BuildPhaseId {
-  const { change, implementationBusy, computeWait, correctionActive, checksActive, reviewActive } =
-    options;
+function resolveActiveBuildPhase(
+  change: TicketWorkspaceProps["change"],
+  implementationBusy: boolean,
+  computeWait: string | null | undefined,
+  flags: { correctionActive: boolean; checksActive: boolean; reviewActive: boolean },
+): BuildPhaseId {
   if (
-    correctionActive ||
+    flags.correctionActive ||
     (change?.buildTurnPurpose === "review" && isActiveTurnState(change.buildTurnState))
-  ) {
+  )
     return "code";
-  }
-  if (reviewActive && !implementationBusy) return "review";
-  if (checksActive && (!implementationBusy || change?.implementationState === "committed")) {
+  if (flags.reviewActive && !implementationBusy) return "review";
+  if (flags.checksActive && (!implementationBusy || change?.implementationState === "committed"))
     return "checks";
-  }
-  const activelyCoding =
+  const coding =
     change?.implementationState === "working" ||
     change?.buildTurnState === "running" ||
     change?.state === "working";
-  const workspaceStarting =
+  const starting =
     Boolean(computeWait) ||
     !change ||
     change.state === "branch-pending" ||
     change.state === "starting" ||
     STARTING_RUNTIME_STATES.has(change.runtimeState ?? "") ||
     (change.implementationState === "starting" && change.buildTurnState !== "running");
-  if (workspaceStarting && !activelyCoding) return "workspace";
-  return "code";
+  return starting && !coding ? "workspace" : "code";
 }
 
-function resolveBuildActivityKey(options: {
-  activePhase: BuildPhaseId;
-  change: TicketWorkspaceProps["change"];
-  delivery: TicketWorkspaceProps["delivery"];
-  verificationState: string | undefined;
-  computeWait: string | null | undefined;
-  correctionActive: boolean;
-}): TranslationKey {
-  const { activePhase, change, delivery, verificationState, computeWait, correctionActive } =
-    options;
+function resolveBuildActivityKey(
+  activePhase: BuildPhaseId,
+  change: TicketWorkspaceProps["change"],
+  delivery: TicketWorkspaceProps["delivery"],
+  verificationState: string | undefined,
+  computeWait: string | null | undefined,
+  correctionActive: boolean,
+): TranslationKey {
   if (computeWait) return "tickets.buildActivityComputeWait";
   if (correctionActive) return "tickets.buildActivityFixingChecks";
   if (activePhase === "workspace") {
@@ -520,17 +476,15 @@ function resolveBuildActivityKey(options: {
   }
   if (activePhase === "code") {
     if (change?.buildTurnPurpose === "review") return "tickets.buildActivityAddressingReview";
-    if (change?.buildTurnState === "pending" || change?.buildTurnState === "dispatching") {
-      return "tickets.buildActivityDispatchingAgent";
-    }
-    return "tickets.buildActivityWritingCode";
+    return change?.buildTurnState === "pending" || change?.buildTurnState === "dispatching"
+      ? "tickets.buildActivityDispatchingAgent"
+      : "tickets.buildActivityWritingCode";
   }
   if (activePhase === "checks") {
     if (delivery?.verificationComputeWait) return "tickets.buildActivityChecksCapacity";
-    if (verificationState === "pending" || verificationState === "runner-starting") {
-      return "tickets.buildActivityPreparingChecks";
-    }
-    return "tickets.buildActivityRunningChecks";
+    return PENDING_VERIFICATION_STATES.has(verificationState ?? "")
+      ? "tickets.buildActivityPreparingChecks"
+      : "tickets.buildActivityRunningChecks";
   }
   return delivery?.reviewState === "pending"
     ? "tickets.buildActivityPreparingReview"
@@ -546,9 +500,8 @@ export function resolveBuildStatus(options: {
   buildTodos?: readonly AgentTodoItem[] | undefined;
   buildActivity?: string | undefined;
 }): BuildStatusView | undefined {
-  if (options.trashed) return undefined;
   const { change, delivery, implementationBusy, computeWait } = options;
-  if (change && TERMINAL_CHANGE_STATES.has(change.state)) return undefined;
+  if (options.trashed || (change && TERMINAL_CHANGE_STATES.has(change.state))) return undefined;
 
   const verificationState = delivery?.verificationState ?? change?.verificationState;
   const reviewState = delivery?.reviewState;
@@ -556,75 +509,54 @@ export function resolveBuildStatus(options: {
   const correctionActive = isActiveTurnState(delivery?.correctionState);
   const checksActive =
     !checksPaused &&
-    (["pending", "runner-starting", "running"].includes(verificationState ?? "") ||
-      change?.state === "verifying");
+    (ACTIVE_VERIFICATION_STATES.has(verificationState ?? "") || change?.state === "verifying");
   const reviewActive =
     !checksPaused &&
-    (["pending", "running"].includes(reviewState ?? "") ||
+    (reviewState === "pending" ||
+      reviewState === "running" ||
       (verificationState === "succeeded" &&
         !reviewState &&
         change?.implementationState === "committed" &&
         !implementationBusy));
 
-  const isActive =
-    implementationBusy ||
-    ACTIVE_CHANGE_STATES.has(change?.state ?? "") ||
-    checksActive ||
-    reviewActive ||
-    correctionActive;
-  if (!isActive) return undefined;
+  if (
+    !implementationBusy &&
+    !ACTIVE_CHANGE_STATES.has(change?.state ?? "") &&
+    !checksActive &&
+    !reviewActive &&
+    !correctionActive
+  )
+    return undefined;
 
-  const activePhase = resolveActiveBuildPhase({
-    change,
-    implementationBusy,
-    computeWait,
+  const activePhase = resolveActiveBuildPhase(change, implementationBusy, computeWait, {
     correctionActive,
     checksActive,
     reviewActive,
   });
   const activeIndex = BUILD_PHASES.findIndex((phase) => phase.id === activePhase);
-  const phases = BUILD_PHASES.map((phase, index) => ({
-    ...phase,
-    state: (index < activeIndex
-      ? "done"
-      : index === activeIndex
-        ? "active"
-        : "upcoming") as BuildPhaseState,
-  }));
-
-  const buildActivity = options.buildActivity?.trim() || undefined;
-  const todos = options.buildTodos?.length ? options.buildTodos : undefined;
-  const verificationSummary = delivery?.verificationSummary?.trim() || undefined;
   const reviewCriteria = delivery?.reviewCriteria?.length ? delivery.reviewCriteria : undefined;
-  const criteriaTotal = reviewCriteria?.length ?? 0;
-  const criteriaPassed = reviewCriteria?.filter((item) => item.status === "passed").length ?? 0;
 
   return {
-    phases,
+    phases: BUILD_PHASES.map((phase, index) => ({
+      ...phase,
+      state: index < activeIndex ? "done" : index === activeIndex ? "active" : "upcoming",
+    })),
     activePhase,
-    activityKey: resolveBuildActivityKey({
+    activityKey: resolveBuildActivityKey(
       activePhase,
       change,
       delivery,
       verificationState,
       computeWait,
       correctionActive,
-    }),
-    buildActivity,
-    todos,
-    verificationSummary,
+    ),
+    buildActivity: options.buildActivity?.trim() || undefined,
+    todos: options.buildTodos?.length ? options.buildTodos : undefined,
+    verificationSummary: delivery?.verificationSummary?.trim() || undefined,
     reviewCriteria,
-    criteriaPassed,
-    criteriaTotal,
+    criteriaPassed: reviewCriteria?.filter((item) => item.status === "passed").length ?? 0,
+    criteriaTotal: reviewCriteria?.length ?? 0,
   };
-}
-
-function canRetryReviewChange(change: TicketWorkspaceProps["change"]): boolean {
-  if (!change) return false;
-  if (change.state === "active") return true;
-  const recoverableState = change.state === "starting" || change.state === "failed";
-  const stoppedRuntime = change.runtimeState === "stopped" || change.runtimeState === "failed";
-  return recoverableState && stoppedRuntime;
 }
 
 export function resolveTicketRecoveryAction(options: {
@@ -633,10 +565,9 @@ export function resolveTicketRecoveryAction(options: {
   canDeliver: boolean;
 }): TicketRecoveryAction | undefined {
   const { workspace, implementationBusy, canDeliver } = options;
-  const ticket = workspace.current.ticket;
   const change = workspace.change;
   const delivery = workspace.delivery;
-  if (ticket.trashedAt || !change) return undefined;
+  if (workspace.current.ticket.trashedAt || !change) return undefined;
 
   if (
     workspace.canDevelop &&
@@ -655,7 +586,6 @@ export function resolveTicketRecoveryAction(options: {
       run: () => workspace.onRetryPromotion?.(change.id),
     };
   }
-
   if (
     workspace.canDevelop &&
     workspace.onResumeChecks &&
@@ -675,12 +605,15 @@ export function resolveTicketRecoveryAction(options: {
       run: () => workspace.onResumeChecks?.(change.id),
     };
   }
-
+  const canRetryReview =
+    change.state === "active" ||
+    ((change.state === "starting" || change.state === "failed") &&
+      (change.runtimeState === "stopped" || change.runtimeState === "failed"));
   if (
     !canDeliver &&
     !implementationBusy &&
     workspace.onRetryReview &&
-    canRetryReviewChange(change) &&
+    canRetryReview &&
     RETRY_REVIEW_STATES.has(delivery?.reviewState ?? "")
   ) {
     return {
@@ -693,7 +626,6 @@ export function resolveTicketRecoveryAction(options: {
       run: () => workspace.onRetryReview?.(change.id),
     };
   }
-
   return undefined;
 }
 
@@ -708,17 +640,7 @@ export function resolveAlertOnlyLabel(
   if (details?.promotionFailure) return t("tickets.checksMainPreviewNeedsAttention");
   if (details?.cleanupError) return t("tickets.checksCleanupAttention");
   if (hasPrepFailure) return t("tickets.checksPrepNeedsAttention");
-  if (waitingForCapacity) return t("tickets.checksWaitingCapacity");
-  return undefined;
-}
-
-function resolveSucceededVerificationLabel(reviewState: string | undefined): string {
-  if (reviewState === "passed") return t("tickets.checksAndReviewPassed");
-  if (reviewState === "changes-requested") return t("tickets.checksReviewFoundDefects");
-  if (reviewState === "incomplete") return t("tickets.checksAutoReviewIncomplete");
-  if (["failed", "stopped", "uncertain"].includes(reviewState ?? ""))
-    return t("tickets.checksAutoReviewInterrupted");
-  return t("tickets.checksRunningAutoReview");
+  return waitingForCapacity ? t("tickets.checksWaitingCapacity") : undefined;
 }
 
 export function resolveVerificationStateLabel(
@@ -727,7 +649,12 @@ export function resolveVerificationStateLabel(
 ): string | undefined {
   switch (details?.verificationState) {
     case "succeeded":
-      return resolveSucceededVerificationLabel(details.reviewState);
+      if (details.reviewState === "passed") return t("tickets.checksAndReviewPassed");
+      if (details.reviewState === "changes-requested") return t("tickets.checksReviewFoundDefects");
+      if (details.reviewState === "incomplete") return t("tickets.checksAutoReviewIncomplete");
+      if (["failed", "stopped", "uncertain"].includes(details.reviewState ?? ""))
+        return t("tickets.checksAutoReviewInterrupted");
+      return t("tickets.checksRunningAutoReview");
     case "failed":
       return details.verificationFailureKind === "execution-failed"
         ? t("tickets.checksEnvFailed")
@@ -756,8 +683,7 @@ export function resolveCheckDetailSummary(
   if (details?.promotionState) return t("tickets.checksDetailMerged");
   if (details?.approvedAt) return t("tickets.checksDetailApproved");
   if (passed) return t("tickets.checksDetailNeedsApproval");
-  if (waitingForCapacity) return t("tickets.checksCapacityMessage");
-  return t("tickets.checksDetailBlocked");
+  return waitingForCapacity ? t("tickets.checksCapacityMessage") : t("tickets.checksDetailBlocked");
 }
 
 export function resolveBuildingDetailSummary(
@@ -775,10 +701,9 @@ export function isCheckBusy(
 ): boolean {
   if (isActiveTurnState(details?.correctionState) || building) return true;
   if (unsubmitted) return false;
-  if (["pending", "runner-starting", "running"].includes(details?.verificationState ?? ""))
-    return true;
+  if (ACTIVE_VERIFICATION_STATES.has(details?.verificationState ?? "")) return true;
   return (
     details?.verificationState === "succeeded" &&
-    (!details.reviewState || ["pending", "running"].includes(details.reviewState))
+    (!details.reviewState || details.reviewState === "pending" || details.reviewState === "running")
   );
 }

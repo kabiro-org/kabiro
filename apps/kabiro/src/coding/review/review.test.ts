@@ -4,7 +4,6 @@ import { createReviewMediaRoutes, reviewRequestBody } from "./media-routes";
 import {
   activeFeedbackID,
   adjacentScenario,
-  attachPreviewContextImage,
   buildCriteriaMatrix,
   buildFeedbackAnnotation,
   buildPreviewPins,
@@ -61,7 +60,7 @@ const recordingCapture: PanelReviewCapture = {
   page: "QA abcdef12",
 };
 
-describe("panel machine, stage presentation, and terminal capture", () => {
+describe("panel machine and stage presentation", () => {
   test("composer, media, command state, and session tracker transitions", async () => {
     const closed = initialComposerPhase(false);
     expect(closed.kind).toBe("closed");
@@ -174,35 +173,18 @@ describe("panel machine, stage presentation, and terminal capture", () => {
 
   test.each([
     [
-      "live-vnc",
-      "recording",
-      {
-        recording: mkRec({
-          state: "recording",
-          format: "video",
-          liveVncSessionId: crypto.randomUUID(),
-        }),
-        scenarios: [],
-        hasLivePreview: true,
-      },
-    ],
-    [
       "video",
       "recording",
       {
-        recording: mkRec({ format: "video", liveVncSessionId: null, durationMs: 5000 }),
+        recording: mkRec({ format: "video", durationMs: 5000 }),
         scenarios: [],
         hasLivePreview: true,
       },
     ],
     [
-      "terminal",
+      "live-progress",
       "recording",
-      {
-        recording: mkRec({ format: "terminal", liveVncSessionId: null, durationMs: 3200 }),
-        scenarios: [],
-        hasLivePreview: false,
-      },
+      { recording: mkRec({ state: "recording" }), scenarios: [], hasLivePreview: true },
     ],
     [
       "live-progress",
@@ -237,28 +219,25 @@ describe("panel machine, stage presentation, and terminal capture", () => {
     );
   });
 
-  test("terminal capture annotation, label, and seekability", () => {
+  test("recording capture annotation, label, and seekability", () => {
     const recID = crypto.randomUUID();
+    const mediaID = crypto.randomUUID();
     const capture: PanelReviewCapture = {
       id: crypto.randomUUID(),
       context: {
-        source: "terminal",
+        source: "recording",
         recordingId: recID,
         timestampMs: 4200,
-        excerpt: "HTTP/1.1 200 OK",
-        scenarioId: "health-check",
       },
-      page: "Terminal · Health check",
+      page: "Video · Health check",
       timestampMs: 4200,
     };
-    expect(composerSourceLabel(capture)).toBe("Terminal · 0:04.2");
-    expect(buildFeedbackAnnotation(capture, undefined)).toEqual({
-      source: "terminal",
-      recordingId: recID,
+    expect(composerSourceLabel(capture)).toBe("Video · 0:04.2");
+    expect(buildFeedbackAnnotation(capture, { id: mediaID, page: "/health" })).toEqual({
+      source: "recording",
+      mediaId: mediaID,
       timestampMs: 4200,
-      page: "Terminal · Health check",
-      excerpt: "HTTP/1.1 200 OK",
-      scenarioId: "health-check",
+      page: "/health",
     });
     expect(
       isFeedbackSeekable(
@@ -271,10 +250,11 @@ describe("panel machine, stage presentation, and terminal capture", () => {
           author: "Alex",
           commitSha: "b".repeat(40),
           annotation: {
-            source: "terminal",
+            source: "recording",
+            mediaId: mediaID,
             recordingId: recID,
             timestampMs: 4200,
-            page: "Terminal · Health check",
+            page: "/health",
           },
           createdAt: new Date().toISOString(),
           messages: [],
@@ -284,7 +264,7 @@ describe("panel machine, stage presentation, and terminal capture", () => {
           recording: {
             id: recID,
             state: "complete",
-            format: "terminal",
+            format: "video",
             commitSha: "b".repeat(40),
             durationMs: 8000,
             reason: null,
@@ -321,7 +301,6 @@ describe("preview bridge and preview state", () => {
       selected: fakeEl,
     });
     expect(session.isWaiting()).toBe(false);
-    expect(session.isSelectionCurrent("sel-1", "tok-1")).toBe(true);
 
     const prevDoc = session.documentId();
     session.setPins([
@@ -333,17 +312,8 @@ describe("preview bridge and preview state", () => {
     expect(session.documentId()).not.toBe(prevDoc);
     expect(session.page()).toBe("/next");
     expect(session.pins()).toEqual([]);
-    expect(session.isSelectionCurrent("sel-1", "tok-1")).toBe(false);
     expect(session.cancel()).toEqual({ kind: "attached", token: "tok-1" });
     expect(session.isActive()).toBe(false);
-    expect(session.fail("renderer blocked")).toEqual({
-      kind: "failed",
-      token: "tok-1",
-      reason: "renderer blocked",
-    });
-    expect(session.dispose()).toEqual({ kind: "disposed" });
-    expect(session.token()).toBe("");
-    expect(session.enterSelect("tok-2", "element", fakeEl)).toEqual({ kind: "disposed" });
 
     const messages: Array<{ data: Record<string, unknown>; origin: string }> = [];
     const windowTarget = new EventTarget();
@@ -453,7 +423,7 @@ describe("preview bridge and preview state", () => {
     });
   });
 
-  test("preview popover helpers, bridge message parsing, context image attachment, and pins", () => {
+  test("preview popover helpers, bridge message parsing, and pins", () => {
     const docId = "11111111-1111-4111-8111-111111111111";
     const selectionId = "22222222-2222-4222-8222-222222222222";
     expect(isPopoverMounted({ kind: "unmounted" })).toBe(false);
@@ -499,18 +469,6 @@ describe("preview bridge and preview state", () => {
     if (sel?.type !== "selection") throw new Error("expected selection");
     const capture = createPreviewCapture(sel.payload, "attempt-1");
     expect(hasPreviewDraft({ capture, dirty: false })).toBe(true);
-
-    const img = parsePreviewBridgeMessage({
-      type: "kabiro-review-context-image",
-      selectionId,
-      documentId: docId,
-      image: `data:image/jpeg;base64,${btoa("hello")}`,
-    });
-    if (img?.type !== "context-image") throw new Error("expected context-image");
-    expect(
-      attachPreviewContextImage({ capture, dirty: false }, selectionId, docId, img.frame).capture
-        ?.frame,
-    ).toBeInstanceOf(Blob);
 
     expect(
       buildPreviewPins(

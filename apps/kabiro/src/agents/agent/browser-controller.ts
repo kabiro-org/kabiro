@@ -10,7 +10,6 @@ import {
   type DesktopCall,
   desktopCallInput,
 } from "#domain/agent-execution";
-import { validateTerminalCastBytes } from "#domain/terminal-replay";
 import { createReviewMedia, maximumRecordingBytes } from "../../coding/review/api";
 import type { BrowserExecutionAuthority } from "../../coding/runtime/api";
 import { CommandError } from "../../shared/command-error";
@@ -109,7 +108,6 @@ async function insertRecordingIntent(
   ctx: BrowserMediaContext,
   session: BrowserSession,
   ownerToken: string,
-  sourceContext: "null" | "terminal",
 ): Promise<string | undefined> {
   let id: string | undefined;
   const allowed = await ctx.turns.validateExecution(session.turnID, ownerToken, async (sql) => {
@@ -128,10 +126,7 @@ async function insertRecordingIntent(
             kind: query<string>`'recording'::text`.as("kind"),
             commitSha: candidateReview.commitSha,
             runtimeAttemptId: query<string>`${session.attemptID}::uuid`.as("runtime_attempt_id"),
-            sourceContext: (sourceContext === "terminal"
-              ? query<Record<string, unknown>>`'{"format":"terminal"}'::jsonb`
-              : query<null>`NULL::jsonb`
-            ).as("source_context"),
+            sourceContext: query<null>`NULL::jsonb`.as("source_context"),
             state: query<string>`'intended'::text`.as("state"),
             byteLength: query<null>`NULL::integer`.as("byte_length"),
             sha256: query<null>`NULL::text`.as("sha256"),
@@ -146,7 +141,7 @@ async function insertRecordingIntent(
       )
       .onConflictDoNothing()
       .returning({ id: reviewMedia.id, state: reviewMedia.state });
-    if (intent && (sourceContext === "terminal" || intent.state === "intended")) id = intent.id;
+    if (intent && intent.state === "intended") id = intent.id;
   });
   return allowed ? id : undefined;
 }
@@ -181,7 +176,7 @@ async function beginBrowserRecording(
   // Only independent review sessions record; implementation never does.
   let id: string | undefined;
   try {
-    id = await insertRecordingIntent(ctx, session, ownerToken, "null");
+    id = await insertRecordingIntent(ctx, session, ownerToken);
     if (!id) return;
     const output = await ctx.dispatch(session, ownerToken, "browser-recording-start");
     const started = z.object({ startedAt: z.iso.datetime() }).parse(JSON.parse(output.data ?? ""));
@@ -274,66 +269,6 @@ async function finishBrowserRecording(
       { kind: "recording", id: recording.id },
       "QA recording unavailable. App observations and review results are separate.",
     );
-  }
-}
-
-const terminalRecordingManifestInput = z.object({
-  bytes: z.number().int().positive().max(maximumRecordingBytes),
-  durationMs: z.number().int().nonnegative(),
-  format: z.literal("terminal"),
-  cast: z.string().min(1),
-});
-
-async function finishTerminalRecording(
-  ctx: BrowserMediaContext,
-  session: BrowserSession,
-  ownerToken: string,
-  signal?: AbortSignal,
-) {
-  const [existingComplete] = await ctx.database.db
-    .select({ id: reviewMedia.id })
-    .from(reviewMedia)
-    .where(
-      and(
-        eq(reviewMedia.browserSessionId, session.id),
-        eq(reviewMedia.kind, "recording"),
-        eq(reviewMedia.state, "complete"),
-      ),
-    );
-  if (existingComplete) return;
-
-  let mediaID: string | undefined;
-  try {
-    const output = await ctx.dispatch(
-      session,
-      ownerToken,
-      "terminal-recording-finish",
-      undefined,
-      signal,
-    );
-    const manifest = terminalRecordingManifestInput.parse(JSON.parse(output.data ?? ""));
-    const bytes = new TextEncoder().encode(manifest.cast);
-    validateTerminalCastBytes(bytes);
-
-    mediaID = await insertRecordingIntent(ctx, session, ownerToken, "terminal");
-    if (!mediaID) return;
-    await publishRecordingMedia(
-      ctx,
-      session,
-      ownerToken,
-      mediaID,
-      bytes,
-      manifest.durationMs,
-      signal,
-    );
-  } catch {
-    if (mediaID) {
-      await interruptRecordings(
-        ctx.database,
-        { kind: "recording", id: mediaID },
-        "Terminal replay unavailable. QA observations and review results are separate.",
-      );
-    }
   }
 }
 
@@ -621,7 +556,6 @@ export function createBuildBrowserController(
 ) {
   const turns = createAgentTurnStore(database);
   const renewing = new Set<string>();
-  const terminalSessions = new Set<string>();
   const closing = new Map<string, Promise<void>>();
   const guard = createBrowserCallGuard();
   const sessionCtx = { database, secret, turns, native };
@@ -760,15 +694,11 @@ export function createBuildBrowserController(
         parsed,
         signal,
       );
-      if (parsed.name === "desktop_shell") terminalSessions.add(session.id);
       return { content: [{ type: "text", text: (output.data ?? "{}").slice(0, 32_768) }] };
     },
 
     async finishRecording(session: BrowserSession, ownerToken: string, signal?: AbortSignal) {
       await finishBrowserRecording(mediaCtx, session, ownerToken, signal);
-      if (terminalSessions.delete(session.id)) {
-        await finishTerminalRecording(mediaCtx, session, ownerToken, signal);
-      }
     },
 
     async finishTurnRecording(turnID: string, ownerToken: string, signal?: AbortSignal) {

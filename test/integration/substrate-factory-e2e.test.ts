@@ -1,6 +1,5 @@
 import { expect, test } from "bun:test";
 import type { ServerWebSocket } from "bun";
-import { parseTerminalCast } from "#domain/terminal-replay";
 import { defaultExecutionPolicy } from "#domain/usage";
 import { SubstrateRPCError } from "#runtime-kubernetes/substrate-control";
 import { createBuildBrowserController } from "../../apps/kabiro/src/agents/agent/browser-controller";
@@ -542,12 +541,6 @@ run(
     expect(h.vncFrames[1]?.readOnly).toBe(false);
     vnc.message(previewViewer.socket, Buffer.from([5, 1, 0, 50, 0, 50]));
     expect(h.vncFrames[1]?.sent).toHaveLength(1);
-
-    const cast = parseTerminalCast(
-      '{"version":2,"width":100,"height":30,"title":"Factory API QA"}\n[0.1,"o","$ curl -sf http://app.kabiro.invalid/health\\r\\n"]\n[0.25,"o","{\\"ok\\":true}\\r\\n"]\n',
-    );
-    expect(cast.events).toHaveLength(2);
-    expect(cast.header.title).toBe("Factory API QA");
 
     vnc.cleanupAttempt(h.attemptID);
     expect(previewViewer.socket.readyState).toBe(3);

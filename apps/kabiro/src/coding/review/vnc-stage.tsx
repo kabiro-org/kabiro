@@ -12,18 +12,13 @@ type VncStageState =
   | { readonly status: "failed"; readonly reason: "unavailable" | "ended" };
 
 /**
- * Lean, opinionated VNC surface powered by @novnc/novnc.
- * - Preview mode dynamically resizes the remote Xvnc display to match the pane
- *   edge-to-edge (no black letterboxing bars, no Fit/1:1 clutter).
- * - QA-live mode stays strictly read-only (also enforced server-side per RFC 6143)
- *   and scales the fixed 1280x720 recording canvas cleanly.
+ * Lean, opinionated interactive VNC desktop preview powered by @novnc/novnc.
+ * Dynamically resizes the remote Xvnc display to match the pane edge-to-edge.
  */
 export function VncStage(props: {
   url: string;
-  mode: "qa-live" | "preview";
+  mode?: "preview" | undefined;
   active?: boolean | undefined;
-  fullscreen?: boolean | undefined;
-  activeScenarioTitle?: string | undefined;
   connectAttempt?: number | undefined;
   onStatusChange?: ((status: VncConnectionState) => void) | undefined;
   onRegisterCapture?: ((capture: () => Promise<void>) => void) | undefined;
@@ -38,7 +33,6 @@ export function VncStage(props: {
   const [container, setContainer] = createSignal<HTMLElement>();
   let rfb: RFB | undefined;
 
-  const isReadOnly = () => props.mode === "qa-live";
   const effectiveAttempt = () => (props.connectAttempt ?? 0) + localAttempt();
   const transition = (next: VncStageState) => {
     setStage(next);
@@ -74,10 +68,9 @@ export function VncStage(props: {
       url: props.url,
       active: props.active !== false,
       attempt: effectiveAttempt(),
-      readOnly: isReadOnly(),
       host: container(),
     }),
-    ({ url, active, readOnly, host }) => {
+    ({ url, active, host }) => {
       disconnectCurrent();
       if (!active || !url || !host) {
         transition({ status: "disconnected" });
@@ -86,7 +79,7 @@ export function VncStage(props: {
 
       transition({ status: "connecting", coldStarting: false });
       const coldTimer =
-        !readOnly && typeof setTimeout === "function"
+        typeof setTimeout === "function"
           ? setTimeout(
               () =>
                 setStage((prev) =>
@@ -107,12 +100,12 @@ export function VncStage(props: {
         return;
       }
 
-      instance.viewOnly = readOnly;
-      instance.focusOnClick = !readOnly;
+      instance.viewOnly = false;
+      instance.focusOnClick = true;
       instance.scaleViewport = true;
       instance.clipViewport = false;
-      instance.resizeSession = !readOnly;
-      instance.showDotCursor = !readOnly;
+      instance.resizeSession = true;
+      instance.showDotCursor = true;
       instance.background = "transparent";
       instance.qualityLevel = 5;
       instance.compressionLevel = 1;
@@ -160,41 +153,15 @@ export function VncStage(props: {
 
   return (
     <div
-      class={`vnc-stage relative flex flex-col w-full min-w-0 overflow-hidden bg-surface ${
-        props.mode === "preview"
-          ? "h-full min-h-[22rem]"
-          : "aspect-video max-h-[min(64vh,36rem)] rounded-md border border-line-subtle bg-panel group-[.is-fullscreen]/stage:aspect-auto group-[.is-fullscreen]/stage:flex-auto group-[.is-fullscreen]/stage:max-h-none group-[.is-fullscreen]/stage:rounded-none group-[.is-fullscreen]/stage:border-0"
-      }`}
-      data-vnc-mode={props.mode}
+      class="vnc-stage relative flex flex-col w-full min-w-0 overflow-hidden bg-surface h-full min-h-[22rem]"
+      data-vnc-mode="preview"
       data-vnc-status={stage().status}
     >
       <section
         ref={(el) => setContainer(el)}
         class="vnc-canvas-host absolute inset-0 w-full h-full [&_canvas]:outline-none [&_div]:!bg-transparent"
-        aria-label={
-          isReadOnly() ? t("workspace.vncLiveQaAria") : t("workspace.vncInteractiveDesktopAria")
-        }
+        aria-label={t("workspace.vncInteractiveDesktopAria")}
       />
-
-      <Show when={props.mode === "qa-live"}>
-        <div class="pointer-events-none absolute start-3 top-3 z-[4] flex items-center gap-2 px-2.5 py-1 rounded-full bg-popover/90 backdrop-blur-sm border border-line-subtle text-ink font-sans text-xs font-medium shadow-card">
-          <span
-            class={`inline-block size-2 rounded-full ${
-              stage().status === "connected" ? "bg-emerald-500 animate-pulse" : "bg-amber-500"
-            }`}
-            aria-hidden="true"
-          />
-          <span>{t("workspace.vncLiveQaBadge")}</span>
-          <span class="text-ink-muted font-normal">{t("workspace.vncReadOnlyTag")}</span>
-        </div>
-        <Show when={props.fullscreen && props.activeScenarioTitle}>
-          {(title) => (
-            <div class="pointer-events-none absolute start-3 bottom-3 z-[4] max-w-[calc(100%-6rem)] px-2.5 py-1 rounded bg-popover/90 backdrop-blur-sm border border-line-subtle text-ink font-sans text-xs truncate shadow-card">
-              {title()}
-            </div>
-          )}
-        </Show>
-      </Show>
 
       <Show when={stage().status !== "connected"}>
         <div class="absolute inset-0 z-[3] flex flex-col items-center justify-center gap-3 p-6 text-center bg-panel/90 backdrop-blur-sm font-sans">

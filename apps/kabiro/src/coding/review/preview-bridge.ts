@@ -16,9 +16,7 @@ type BridgePhase =
   | { kind: "disconnected" }
   | { kind: "attached"; token: string }
   | { kind: "waiting"; token: string; selected: Element | null }
-  | { kind: "selected"; token: string; selectionId: string; selected: Element | null }
-  | { kind: "failed"; token: string; reason: string }
-  | { kind: "disposed" };
+  | { kind: "selected"; token: string; selectionId: string; selected: Element | null };
 
 type BridgeSession = ReturnType<typeof createBridgeSession>;
 
@@ -38,11 +36,9 @@ export function createBridgeSession(initialPage: string) {
     } as BridgeTheme,
     lastActivityAt: -Infinity,
     frameScheduled: false,
-    renderer: undefined as Promise<void> | undefined,
   };
 
-  const currentToken = () =>
-    state.phase.kind === "disconnected" || state.phase.kind === "disposed" ? "" : state.phase.token;
+  const currentToken = () => (state.phase.kind === "disconnected" ? "" : state.phase.token);
 
   return {
     phase: () => state.phase,
@@ -61,16 +57,7 @@ export function createBridgeSession(initialPage: string) {
       const active = currentToken();
       return Boolean(active && token === active && documentId === state.documentId);
     },
-    isSelectionCurrent(selectionId: string, requestToken: string, expectedPage?: string) {
-      return (
-        state.phase.kind === "selected" &&
-        state.phase.selectionId === selectionId &&
-        state.phase.token === requestToken &&
-        (expectedPage === undefined || location.pathname === expectedPage)
-      );
-    },
     enterSelect(token: string, mode: unknown, initialTarget: Element | null) {
-      if (state.phase.kind === "disposed") return state.phase;
       state.phase =
         mode === "element"
           ? { kind: "waiting", token, selected: initialTarget }
@@ -93,16 +80,6 @@ export function createBridgeSession(initialPage: string) {
     cancel() {
       const token = currentToken();
       state.phase = token ? { kind: "attached", token } : { kind: "disconnected" };
-      return state.phase;
-    },
-    fail(reason: string) {
-      const token = currentToken();
-      state.phase = token ? { kind: "failed", token, reason } : { kind: "disconnected" };
-      return state.phase;
-    },
-    dispose() {
-      state.phase = { kind: "disposed" };
-      state.pins = [];
       return state.phase;
     },
     applyTheme(raw: unknown) {
@@ -163,10 +140,6 @@ export function createBridgeSession(initialPage: string) {
         run();
       });
     },
-    loadRenderer(loader: () => Promise<void>) {
-      state.renderer ??= loader();
-      return state.renderer;
-    },
   };
 }
 
@@ -179,7 +152,7 @@ export function previewBridge(origin: string) {
 
 // Self-contained DOM overlay helper serialized into the isolated App origin bridge script.
 // Must not reference any outer module bindings.
-function createBridgeDom(scriptSource: string | undefined) {
+function createBridgeDom() {
   const decoration = document.createElement("div");
   decoration.dataset["kabiroReview"] = "";
   decoration.tabIndex = -1;
@@ -269,22 +242,9 @@ function createBridgeDom(scriptSource: string | undefined) {
     return value.length <= 1_000 ? value : undefined;
   }
 
-  function loadRendererScript() {
-    return new Promise<void>((resolve, reject) => {
-      if (!scriptSource) return reject(new Error("Context renderer is unavailable"));
-      const script = document.createElement("script");
-      script.dataset["kabiroReview"] = "";
-      script.src = new URL("./review-renderer.js", scriptSource).href;
-      script.onload = () => resolve();
-      script.onerror = () => reject(new Error("App policy did not allow a context image"));
-      document.head.append(script);
-    });
-  }
-
   return {
     label,
     selector,
-    loadRendererScript,
     contains: (node: Node) => decoration.contains(node),
     isPinButton: (node: Element): node is HTMLButtonElement =>
       node instanceof HTMLButtonElement && pinLayer.contains(node),
@@ -380,91 +340,17 @@ function createBridgeDom(scriptSource: string | undefined) {
         pinLayer.append(button);
       }
     },
-    async renderContextImage(
-      node: Element,
-      ensureRenderer: () => Promise<void>,
-      stillCurrent: () => boolean,
-    ): Promise<string | undefined> {
-      // Supplementary element context, never exact-candidate screenshot proof.
-      const target = node.closest("label") ?? node;
-      const rect = target.getBoundingClientRect();
-      if (
-        rect.width > 2560 ||
-        rect.height > 1600 ||
-        target.querySelectorAll("*").length > 2000 ||
-        target.matches('input[type="password"],iframe,canvas,video')
-      )
-        throw new Error("Element exceeds the context image bound");
-      await Promise.race([
-        ensureRenderer(),
-        new Promise<never>((_, reject) =>
-          setTimeout(() => reject(new Error("Context image timed out")), 3_000),
-        ),
-      ]);
-      if (!stillCurrent()) return undefined;
-      const library = (
-        globalThis as unknown as {
-          modernScreenshot?: {
-            createContext(
-              node: Element,
-              options: Record<string, unknown>,
-            ): Promise<{ sandbox?: HTMLIFrameElement }>;
-            domToJpeg(context: { sandbox?: HTMLIFrameElement }): Promise<string>;
-            destroyContext(context: { sandbox?: HTMLIFrameElement }): void;
-          };
-        }
-      ).modernScreenshot;
-      if (!library) throw new Error("Context renderer unavailable");
-      const context = await library.createContext(target, {
-        type: "image/jpeg",
-        quality: 0.86,
-        scale: 1,
-        timeout: 2_000,
-        maximumCanvasSize: 2560,
-        backgroundColor: getComputedStyle(document.body).backgroundColor,
-        filter: (child: Node) =>
-          !(child instanceof Element) ||
-          (!decoration.contains(child) &&
-            !child.matches('input[type="password"],script,iframe,video,canvas')),
-        onCloneEachNode: (child: Node) => {
-          if (child instanceof HTMLInputElement && child.type === "password") child.value = "";
-        },
-      });
-      // The renderer uses a hidden document to compare default styles. Own that
-      // node so its insertion/removal cannot masquerade as an App state change.
-      const styles = document.createElement("iframe");
-      styles.setAttribute("aria-hidden", "true");
-      styles.tabIndex = -1;
-      Object.assign(styles.style, {
-        position: "fixed",
-        width: "0",
-        height: "0",
-        visibility: "hidden",
-      });
-      decoration.append(styles);
-      context.sandbox = styles;
-      try {
-        const image = await library.domToJpeg(context);
-        if (!stillCurrent()) return undefined;
-        if (!image.startsWith("data:image/jpeg;base64,") || image.length > 2_800_000)
-          throw new Error("Context image exceeds its bound");
-        return image;
-      } finally {
-        library.destroyContext(context);
-        styles.remove();
-      }
-    },
   };
 }
 
 function installPreviewBridge(
   kabiroOrigin: string,
   createSession: (initialPage: string) => BridgeSession,
-  createDom: (scriptSource: string | undefined) => BridgeDom,
+  createDom: () => BridgeDom,
 ) {
   const scriptSource = (document.currentScript as HTMLScriptElement | null)?.src;
   const session = createSession(location.pathname);
-  const dom = createDom(scriptSource);
+  const dom = createDom();
 
   const reportUse = () => {
     if (document.hidden || !scriptSource || !session.claimActivity(Date.now())) return;
@@ -541,22 +427,6 @@ function installPreviewBridge(
     );
   }
 
-  async function captureContextImage(node: Element, id: string, page: string) {
-    const requestToken = session.token();
-    try {
-      const image = await dom.renderContextImage(
-        node,
-        () => session.loadRenderer(dom.loadRendererScript),
-        () => session.isSelectionCurrent(id, requestToken, page),
-      );
-      if (image !== undefined)
-        send({ type: "kabiro-review-context-image", selectionId: id, image });
-    } catch {
-      if (session.isSelectionCurrent(id, requestToken))
-        send({ type: "kabiro-review-context-image", selectionId: id, image: null });
-    }
-  }
-
   function choose(node: Element) {
     const rect = node.getBoundingClientRect();
     const x = Math.max(0, Math.min(innerWidth - 1, rect.x));
@@ -579,7 +449,6 @@ function installPreviewBridge(
         height: Math.max(1, Math.min(rect.height, innerHeight - y)) / innerHeight,
       },
     });
-    void captureContextImage(node, selectionId, page);
   }
 
   function handleNavigateMessage(data: { action?: unknown; path?: unknown }) {

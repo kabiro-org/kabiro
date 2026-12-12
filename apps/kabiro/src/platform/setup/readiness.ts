@@ -8,72 +8,63 @@ import { createAccessController } from "../access/api";
 import { projectAuthorityIn } from "../access/authority";
 import { reportFailure } from "../server/failure-log";
 
-const activeProjectReadiness = new Set<string>();
+type GenerationSummary = { id?: string; state?: string };
+const activeProjects = new Set<string>();
 
-function observeWikiEntry(
-  entry: ProjectSetupReadinessEntry,
-  operationID: string,
-  generations: ReadonlyArray<{ id?: string; state?: string }>,
-): { state: ProjectSetupReadinessEntry["state"]; failure: string | null } {
-  const generation = generations.find((gen) => gen.id === operationID);
-  if (!generation) return { state: entry.state, failure: entry.error ?? null };
-  if (generation.state === "succeeded") return { state: "ready", failure: null };
-  if (generation.state === "failed")
-    return { state: "failed", failure: "Wiki generation needs retry." };
-  return { state: "running", failure: null };
-}
+const extractGenerations = (
+  knowledgeState: Record<string, unknown> | undefined,
+): GenerationSummary[] =>
+  Array.isArray(knowledgeState?.["generations"])
+    ? (knowledgeState["generations"] as GenerationSummary[])
+    : [];
 
-function observePreviewEntry(previewState: string): {
-  state: ProjectSetupReadinessEntry["state"];
-  failure: string | null;
-} {
-  if (previewState === "ready") return { state: "ready", failure: null };
-  if (previewState === "failed" || previewState === "cleanup-failed" || previewState === "stopped")
-    return { state: "failed", failure: "Main-Preview startup needs retry." };
-  return { state: "running", failure: null };
-}
-
-function observeReadinessEntry(
+function observeEntry(
   taskName: string,
   entry: ProjectSetupReadinessEntry,
-  generations: ReadonlyArray<{ id?: string; state?: string }>,
+  generations: readonly GenerationSummary[],
   previewState: string | undefined,
 ) {
   const operationID =
     typeof entry.result?.["operationId"] === "string" ? entry.result["operationId"] : null;
-  let observed = { state: entry.state, failure: entry.error ?? null };
-  // Observe the admitted operation in memory without mutating the database on reads.
-  if (taskName === "wiki" && entry.state === "running" && operationID)
-    observed = observeWikiEntry(entry, operationID, generations);
-  else if (taskName === "main-preview" && entry.state === "running" && previewState)
-    observed = observePreviewEntry(previewState);
+  let state = entry.state;
+  let failure = entry.error ?? null;
+  if (taskName === "wiki" && entry.state === "running" && operationID) {
+    const gen = generations.find((g) => g.id === operationID);
+    if (gen?.state === "succeeded") [state, failure] = ["ready", null];
+    else if (gen?.state === "failed") [state, failure] = ["failed", "Wiki generation needs retry."];
+  } else if (taskName === "main-preview" && entry.state === "running" && previewState) {
+    if (previewState === "ready") [state, failure] = ["ready", null];
+    else if (
+      previewState === "failed" ||
+      previewState === "cleanup-failed" ||
+      previewState === "stopped"
+    )
+      [state, failure] = ["failed", "Main-Preview startup needs retry."];
+  }
   return {
     task: taskName as SetupTask,
-    state: observed.state,
+    state,
     commandID: typeof entry.payload?.["commandId"] === "string" ? entry.payload["commandId"] : "",
     operationID,
-    failure: observed.failure,
+    failure,
   };
 }
 
-function resolveWikiRetryUpdate(
+function nextWikiRetryEntry(
   wikiEntry: ProjectSetupReadinessEntry | undefined,
   knowledgeState: Record<string, unknown> | undefined,
   generationID: string,
 ): ProjectSetupReadinessEntry | null {
-  if (!wikiEntry) return null;
-  const generations = Array.isArray(knowledgeState?.["generations"])
-    ? (knowledgeState["generations"] as Array<{ id?: string; state?: string }>)
-    : [];
-  const generation = generations.find((entry) => entry.id === generationID);
-  if (!generation?.id) return null;
-  const previousID =
+  const generations = extractGenerations(knowledgeState);
+  const generation = generations.find((g) => g.id === generationID);
+  if (!wikiEntry || !generation?.id) return null;
+  const prevID =
     typeof wikiEntry.result?.["operationId"] === "string" ? wikiEntry.result["operationId"] : null;
-  const previousFailed =
+  const prevFailed =
     wikiEntry.state === "running" &&
-    previousID !== null &&
-    generations.some((entry) => entry.id === previousID && entry.state === "failed");
-  if (wikiEntry.state !== "failed" && !previousFailed) return null;
+    prevID !== null &&
+    generations.some((g) => g.id === prevID && g.state === "failed");
+  if (wikiEntry.state !== "failed" && !prevFailed) return null;
   const now = new Date().toISOString();
   const state =
     generation.state === "succeeded"
@@ -102,8 +93,7 @@ export function createSetupReadiness(input: {
   requiredVariables?(projectID: string): Promise<readonly string[]>;
   access?: Pick<ReturnType<typeof createAccessController>, "requireProject">;
 }) {
-  const sql = input.database.client;
-  const db = input.database.db;
+  const { client: sql, db } = input.database;
   const access = input.access ?? createAccessController(input.database);
   const running = new Map<string, Promise<void>>();
   const rerun = new Map<
@@ -113,40 +103,48 @@ export function createSetupReadiness(input: {
   let stopping = false;
   let closing: Promise<void> | undefined;
 
+  function patchTask(
+    projectID: string,
+    name: SetupTask,
+    patch: Record<string, unknown>,
+    ...whereExtra: ReturnType<typeof expression>[]
+  ) {
+    const serialized = JSON.stringify({ ...patch, updatedAt: new Date().toISOString() });
+    return db
+      .update(project)
+      .set({
+        setupReadiness: expression`jsonb_set(${project.setupReadiness}, ARRAY[${name}::text], (${project.setupReadiness}->${name}::text) || ${serialized}::jsonb)`,
+      })
+      .where(and(eq(project.id, projectID), ...whereExtra));
+  }
+
   async function status(projectID: string, userID: string) {
     await access.requireProject(userID, projectID);
     const [row] = await db
-      .select({
-        setupReadiness: project.setupReadiness,
-        knowledgeState: project.knowledgeState,
-      })
+      .select({ setupReadiness: project.setupReadiness, knowledgeState: project.knowledgeState })
       .from(project)
       .where(eq(project.id, projectID));
     const readiness = row?.setupReadiness ?? {};
     const previewEntry = readiness["main-preview"];
-    const previewOperationID =
+    const previewOpID =
       previewEntry?.state === "running" && typeof previewEntry.result?.["operationId"] === "string"
         ? previewEntry.result["operationId"]
         : null;
-    const [previewAttempt] = previewOperationID
+    const [attempt] = previewOpID
       ? await db
           .select({ state: runtimeAttempt.state })
           .from(runtimeAttempt)
           .where(
             and(
               eq(runtimeAttempt.projectId, projectID),
-              expression`${runtimeAttempt.id}::text = ${previewOperationID}`,
+              expression`${runtimeAttempt.id}::text = ${previewOpID}`,
             ),
           )
       : [];
-    const generations = Array.isArray(row?.knowledgeState?.["generations"])
-      ? (row.knowledgeState["generations"] as Array<{ id?: string; state?: string }>)
-      : [];
+    const generations = extractGenerations(row?.knowledgeState);
     return Object.entries(readiness)
-      .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
-      .map(([taskName, entry]) =>
-        observeReadinessEntry(taskName, entry, generations, previewAttempt?.state),
-      );
+      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+      .map(([name, entry]) => observeEntry(name, entry, generations, attempt?.state));
   }
 
   async function observeWikiRetry(projectID: string, userID: string, generationID: string) {
@@ -154,25 +152,20 @@ export function createSetupReadiness(input: {
       const tx = drizzleTransaction(transaction);
       await projectAuthorityIn(transaction, userID, projectID);
       const [row] = await tx
-        .select({
-          setupReadiness: project.setupReadiness,
-          knowledgeState: project.knowledgeState,
-        })
+        .select({ setupReadiness: project.setupReadiness, knowledgeState: project.knowledgeState })
         .from(project)
         .where(eq(project.id, projectID))
         .for("no key update");
-      // Only the authenticated retry's returned operation can replace a failed
-      // setup observation. Ordinary reads and newer background work cannot.
-      const updatedEntry = resolveWikiRetryUpdate(
+      const updated = nextWikiRetryEntry(
         row?.setupReadiness?.["wiki"],
         row?.knowledgeState,
         generationID,
       );
-      if (!updatedEntry) return;
+      if (!updated) return;
       await tx
         .update(project)
         .set({
-          setupReadiness: expression`jsonb_set(${project.setupReadiness}, '{wiki}', ${JSON.stringify(updatedEntry)}::jsonb)`,
+          setupReadiness: expression`jsonb_set(${project.setupReadiness}, '{wiki}', ${JSON.stringify(updated)}::jsonb)`,
         })
         .where(eq(project.id, projectID));
     });
@@ -200,9 +193,7 @@ export function createSetupReadiness(input: {
     const serialized = JSON.stringify(defaults);
     await db
       .update(project)
-      .set({
-        setupReadiness: expression`${serialized}::jsonb || ${project.setupReadiness}`,
-      })
+      .set({ setupReadiness: expression`${serialized}::jsonb || ${project.setupReadiness}` })
       .where(
         and(
           eq(project.id, projectID),
@@ -211,18 +202,33 @@ export function createSetupReadiness(input: {
       );
   }
 
-  function patchTaskEntry(
-    projectID: string,
-    name: SetupTask,
-    patch: ReturnType<typeof expression>,
-    ...whereExtra: ReturnType<typeof expression>[]
-  ) {
-    return db
-      .update(project)
-      .set({
-        setupReadiness: expression`jsonb_set(${project.setupReadiness}, ARRAY[${name}::text], (${project.setupReadiness}->${name}::text) || ${patch})`,
-      })
-      .where(and(eq(project.id, projectID), ...whereExtra));
+  async function failInterrupted(projectID: string) {
+    await sql.begin(async (transaction) => {
+      const tx = drizzleTransaction(transaction);
+      const [row] = await tx
+        .select({ setupReadiness: project.setupReadiness })
+        .from(project)
+        .where(eq(project.id, projectID))
+        .for("no key update");
+      if (!row?.setupReadiness) return;
+      const now = new Date().toISOString();
+      let changed = false;
+      const next: Record<string, ProjectSetupReadinessEntry> = {};
+      for (const [key, entry] of Object.entries(row.setupReadiness)) {
+        if (entry.state === "running" && !entry.result?.["operationId"]) {
+          changed = true;
+          next[key] = {
+            ...entry,
+            state: "failed",
+            error: "Setup was interrupted. Check and retry this step.",
+            completedAt: now,
+            updatedAt: now,
+          };
+        } else next[key] = entry;
+      }
+      if (changed)
+        await tx.update(project).set({ setupReadiness: next }).where(eq(project.id, projectID));
+    });
   }
 
   async function task(
@@ -233,117 +239,90 @@ export function createSetupReadiness(input: {
     failure = "This step needs attention. Other work stays available.",
   ) {
     await access.requireProject(userID, projectID, true);
-    const [claim] = await patchTaskEntry(
+    const [claim] = await patchTask(
       projectID,
       name,
-      expression`jsonb_build_object(
-        'state', 'running',
-        'error', NULL,
-        'result', NULL,
-        'completedAt', NULL,
-        'updatedAt', now()::text
-      )`,
+      { state: "running", error: null, result: null, completedAt: null },
       expression`${project.setupReadiness}->${name}::text->>'state' = 'pending'`,
     ).returning({
       commandID: expression<string>`${project.setupReadiness}->${name}::text->'payload'->>'commandId'`,
     });
     if (!claim) return;
-    const ownedRunning = [
+    const owned = [
       expression`${project.setupReadiness}->${name}::text->'payload'->>'commandId' = ${claim.commandID}`,
       expression`${project.setupReadiness}->${name}::text->>'state' = 'running'`,
     ];
     try {
-      const operationID = await work(claim.commandID);
-      await patchTaskEntry(
+      const opID = await work(claim.commandID);
+      await patchTask(
         projectID,
         name,
-        expression`jsonb_build_object(
-          'state', ${operationID ? "running" : "ready"}::text,
-          'result', ${operationID ? JSON.stringify({ operationId: operationID }) : null}::jsonb,
-          'error', NULL,
-          'completedAt', ${operationID ? expression`NULL` : expression`now()::text`},
-          'updatedAt', now()::text
-        )`,
-        ...ownedRunning,
+        {
+          state: opID ? "running" : "ready",
+          result: opID ? { operationId: opID } : null,
+          error: null,
+          completedAt: opID ? null : new Date().toISOString(),
+        },
+        ...owned,
       );
     } catch {
-      await patchTaskEntry(
+      await patchTask(
         projectID,
         name,
-        expression`jsonb_build_object(
-          'state', 'failed',
-          'error', ${failure}::text,
-          'completedAt', now()::text,
-          'updatedAt', now()::text
-        )`,
-        ...ownedRunning,
+        { state: "failed", error: failure, completedAt: new Date().toISOString() },
+        ...owned,
       );
     }
   }
 
-  async function importedSettings(
+  async function provisionEnv(
     projectID: string,
     userID: string,
     name: SetupTask,
     environment: "development" | "main-preview",
+    starter: boolean,
   ) {
-    await task(
-      projectID,
-      userID,
-      name,
-      async () => {
-        const required = (await input.requiredVariables?.(projectID)) ?? [];
-        const settings = await input.environments.get(projectID, userID, environment);
-        if (
-          settings.pending ||
-          required.some(
-            (name) =>
-              !settings.variables.some((variable) => variable.name === name && variable.runtime),
+    if (!starter) {
+      await task(
+        projectID,
+        userID,
+        name,
+        async () => {
+          const required = (await input.requiredVariables?.(projectID)) ?? [];
+          const settings = await input.environments.get(projectID, userID, environment);
+          if (
+            settings.pending ||
+            required.some(
+              (v) => !settings.variables.some((item) => item.name === v && item.runtime),
+            )
           )
-        )
-          throw new Error("Required environment settings are missing");
-        return undefined;
-      },
-      "Check required environment values in Settings, then retry this step.",
-    );
-  }
-
-  async function secrets(
-    projectID: string,
-    userID: string,
-    name: SetupTask,
-    environment: "development" | "main-preview",
-  ) {
+            throw new Error("Required environment settings are missing");
+          return undefined;
+        },
+        "Check required environment values in Settings, then retry this step.",
+      );
+      return;
+    }
     await task(projectID, userID, name, async (commandID) => {
       const current = await input.environments.get(projectID, userID, environment);
       if (current.version > 0 && current.pendingCommandID !== commandID) return;
-      const value = (field: string) =>
+      const derive = (field: string) =>
         createHmac("sha256", input.signingKey)
           .update(`starter:${projectID}:${environment}:${commandID}:${field}`)
           .digest("hex");
-      const password = value("postgres");
+      const password = derive("postgres");
       await input.environments.save(projectID, userID, environment, {
         commandID,
         version: 0,
         variables: [
-          {
-            name: "POSTGRES_PASSWORD",
-            value: password,
-            runtime: true,
-            verification: true,
-          },
+          { name: "POSTGRES_PASSWORD", value: password, runtime: true, verification: true },
           {
             name: "DATABASE_URL",
             value: `postgresql://app:${password}@127.0.0.1:5432/app`,
             runtime: true,
             verification: true,
           },
-          {
-            name: "BETTER_AUTH_SECRET",
-            value: value("auth"),
-            runtime: true,
-            verification: true,
-          },
+          { name: "BETTER_AUTH_SECRET", value: derive("auth"), runtime: true, verification: true },
         ],
       });
       return undefined;
@@ -357,41 +336,11 @@ export function createSetupReadiness(input: {
     recovering: boolean,
     retryWiki: boolean,
   ) {
-    if (activeProjectReadiness.has(projectID)) return;
-    activeProjectReadiness.add(projectID);
+    if (activeProjects.has(projectID)) return;
+    activeProjects.add(projectID);
     try {
       await seed(projectID, userID);
-      // Missing acknowledgements never authorize another paid generation.
-      if (recovering)
-        await db
-          .update(project)
-          .set({
-            setupReadiness: expression`COALESCE((
-              SELECT jsonb_object_agg(
-                entry.key,
-                CASE
-                  WHEN entry.value->>'state' = 'running' AND entry.value->'result'->>'operationId' IS NULL
-                  THEN entry.value || jsonb_build_object(
-                    'state', 'failed',
-                    'error', 'Setup was interrupted. Check and retry this step.',
-                    'completedAt', now()::text,
-                    'updatedAt', now()::text
-                  )
-                  ELSE entry.value
-                END
-              )
-              FROM jsonb_each(${project.setupReadiness}) AS entry(key, value)
-            ), '{}'::jsonb)`,
-          })
-          .where(
-            and(
-              eq(project.id, projectID),
-              expression`EXISTS (
-                SELECT 1 FROM jsonb_each(${project.setupReadiness}) AS entry(key, value)
-                WHERE entry.value->>'state' = 'running' AND entry.value->'result'->>'operationId' IS NULL
-              )`,
-            ),
-          );
+      if (recovering) await failInterrupted(projectID);
       if (starter) await task(projectID, userID, "configuration", async () => undefined);
       await Promise.all([
         task(projectID, userID, "hook", async () => {
@@ -400,34 +349,26 @@ export function createSetupReadiness(input: {
         }),
         task(projectID, userID, "wiki", () => input.wiki(projectID, userID, !retryWiki)),
       ]);
-      // Imported code never starts before its configuration is confirmed.
       const configured = (await status(projectID, userID)).some(
-        (row) => row.task === "configuration" && row.state === "ready",
+        (r) => r.task === "configuration" && r.state === "ready",
       );
       if (!configured) return;
       await Promise.all([
-        ...(starter
-          ? [
-              secrets(projectID, userID, "development-secrets", "development"),
-              secrets(projectID, userID, "preview-secrets", "main-preview"),
-            ]
-          : [
-              importedSettings(projectID, userID, "development-secrets", "development"),
-              importedSettings(projectID, userID, "preview-secrets", "main-preview"),
-            ]),
+        provisionEnv(projectID, userID, "development-secrets", "development", starter),
+        provisionEnv(projectID, userID, "preview-secrets", "main-preview", starter),
         task(projectID, userID, "protection", async () => {
           await input.protection(projectID);
           return undefined;
         }),
       ]);
-      const ready = await status(projectID, userID);
-      const isReady = (name: SetupTask) =>
-        ready.some((row) => row.task === name && row.state === "ready");
-      if (isReady("preview-secrets")) {
+      if (
+        (await status(projectID, userID)).some(
+          (r) => r.task === "preview-secrets" && r.state === "ready",
+        )
+      )
         await task(projectID, userID, "main-preview", () => input.preview(projectID, userID));
-      }
     } finally {
-      activeProjectReadiness.delete(projectID);
+      activeProjects.delete(projectID);
     }
   }
 
@@ -441,12 +382,12 @@ export function createSetupReadiness(input: {
     if (stopping) return Promise.reject(new Error("Project preparation is shutting down"));
     const active = running.get(projectID);
     if (active) {
-      const existing = rerun.get(projectID);
+      const prev = rerun.get(projectID);
       rerun.set(projectID, {
         userID,
         starter,
-        recovering: (existing?.recovering ?? false) || recovering,
-        retryWiki: (existing?.retryWiki ?? false) || retryWiki,
+        recovering: (prev?.recovering ?? false) || recovering,
+        retryWiki: (prev?.retryWiki ?? false) || retryWiki,
       });
       return active.then(
         () => running.get(projectID),
@@ -466,29 +407,25 @@ export function createSetupReadiness(input: {
     running.set(projectID, work);
     return work;
   }
+
   async function retry(projectID: string, userID: string, name: SetupTask, starter: boolean) {
     if (stopping) throw new Error("Project preparation is shutting down");
     await access.requireProject(userID, projectID, true);
-    const observed = (await status(projectID, userID)).find((row) => row.task === name);
-    await patchTaskEntry(
+    const observed = (await status(projectID, userID)).find((r) => r.task === name);
+    await patchTask(
       projectID,
       name,
-      expression`jsonb_build_object(
-        'state', 'pending',
-        'error', NULL,
-        'result', NULL,
-        'completedAt', NULL,
-        'updatedAt', now()::text
-      )`,
+      { state: "pending", error: null, result: null, completedAt: null },
       observed?.state === "failed" && observed.operationID
         ? expression`(${project.setupReadiness}->${name}::text->>'state' = 'failed' OR (${project.setupReadiness}->${name}::text->>'state' = 'running' AND ${project.setupReadiness}->${name}::text->'result'->>'operationId' = ${observed.operationID}))`
         : expression`${project.setupReadiness}->${name}::text->>'state' = 'failed'`,
     );
     await start(projectID, userID, starter, false, name === "wiki");
   }
+
   async function recover() {
     if (stopping) return;
-    const projects = await db
+    const rows = await db
       .select({
         id: project.id,
         userID: expression<string>`COALESCE((${project.setupState}->'repositoryIntent'->>'userID')::uuid, ${project.createdBy})`,
@@ -504,16 +441,18 @@ export function createSetupReadiness(input: {
           ),
         ),
       );
-    for (const project of projects)
-      void start(project.id, project.userID, project.starter, true).catch(
+    for (const row of rows)
+      void start(row.id, row.userID, row.starter, true).catch(
         reportFailure("Project readiness recovery failed"),
       );
   }
+
   function close() {
     stopping = true;
     rerun.clear();
     closing ??= Promise.allSettled([...running.values()]).then(() => {});
     return closing;
   }
+
   return { status, start, retry, recover, observeWikiRetry, close };
 }

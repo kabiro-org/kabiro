@@ -228,14 +228,6 @@ export const annotationInput = z.discriminatedUnion("source", [
     timestampMs: nonNegInt,
     recordingId: z.uuid().optional(),
   }),
-  z.strictObject({
-    source: z.literal("terminal"),
-    page: nonEmpty(4_096),
-    recordingId: z.uuid(),
-    timestampMs: nonNegInt,
-    excerpt: z.string().max(1_000).optional(),
-    scenarioId: z.string().max(64).optional(),
-  }),
   z
     .strictObject({
       ...annotationPosition,
@@ -310,8 +302,7 @@ export const visualReviewSchema = z.object({
     .object({
       id: z.uuid(),
       state: z.enum(["intended", "recording", "complete", "unavailable", "deleted"]),
-      format: z.enum(["video", "terminal"]).optional(),
-      liveVncSessionId: z.uuid().nullable().optional(),
+      format: z.literal("video").optional(),
       commitSha: z.string(),
       durationMs: z.number().nonnegative().nullable(),
       reason: z.string().nullable(),

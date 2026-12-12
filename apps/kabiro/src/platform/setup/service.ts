@@ -17,6 +17,17 @@ import type { createProjectSetupController } from "./controller";
 import type { createSetupInspection } from "./inspection";
 import type { createSetupReadiness } from "./readiness";
 
+const confirmed = <T extends ProjectSetupView | SetupInspectionView>(
+  value: T | null | undefined,
+): T => {
+  if (!value)
+    throw new CommandError(
+      "unavailable",
+      "Setup outcome is unconfirmed. Refresh its status before retrying.",
+    );
+  return value;
+};
+
 export function createSetupService(options: {
   database: ReturnType<typeof createDatabase>;
   drafts: ReturnType<typeof createProjectSetupController>;
@@ -25,34 +36,17 @@ export function createSetupService(options: {
   access?: Pick<ReturnType<typeof createAccessController>, "requireProject">;
 }) {
   const access = options.access ?? createAccessController(options.database);
-  function confirmed<T extends ProjectSetupView | SetupInspectionView>(
-    value: T | null | undefined,
-  ): T {
-    if (!value)
-      throw new CommandError(
-        "unavailable",
-        "Setup outcome is unconfirmed. Refresh its status before retrying.",
-      );
-    return value;
-  }
   return {
     draft: options.drafts.view,
     begin: options.drafts.begin,
-    async startAnother(userID: string, id: string) {
-      return confirmed(await options.drafts.startAnother(userID, id));
-    },
-    async save(userID: string, input: z.output<typeof projectSetupSave>) {
-      return confirmed(await options.drafts.save(userID, input));
-    },
-    async create(userID: string, input: z.output<typeof projectSetupCreate>) {
-      return confirmed(await options.drafts.create(userID, input));
-    },
-    async check(userID: string, id: string) {
-      return confirmed(await options.drafts.check(userID, id));
-    },
-    async retry(userID: string, id: string) {
-      return confirmed(await options.drafts.retry(userID, id));
-    },
+    startAnother: async (userID: string, id: string) =>
+      confirmed(await options.drafts.startAnother(userID, id)),
+    save: async (userID: string, input: z.output<typeof projectSetupSave>) =>
+      confirmed(await options.drafts.save(userID, input)),
+    create: async (userID: string, input: z.output<typeof projectSetupCreate>) =>
+      confirmed(await options.drafts.create(userID, input)),
+    check: async (userID: string, id: string) => confirmed(await options.drafts.check(userID, id)),
+    retry: async (userID: string, id: string) => confirmed(await options.drafts.retry(userID, id)),
     async inspection(userID: string, projectID: string) {
       await access.requireProject(userID, projectID);
       return options.inspection.view(projectID, userID);
@@ -78,12 +72,8 @@ export function createSetupService(options: {
       await access.requireProject(userID, projectID);
       return setupReadiness.parse(await options.readiness.status(projectID, userID));
     },
-    scanAdoption(paths: readonly string[]) {
-      return scanRepositoryAdoption(paths);
-    },
-    validateFiles(files: readonly { path: string; content: string }[]) {
-      return validateAdoptionFiles(files);
-    },
+    scanAdoption: scanRepositoryAdoption,
+    validateFiles: validateAdoptionFiles,
     async retryTask(userID: string, projectID: string, task: SetupTask) {
       await access.requireProject(userID, projectID);
       const [intent] = await options.database.db

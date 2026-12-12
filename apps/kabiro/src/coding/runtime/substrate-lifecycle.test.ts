@@ -17,14 +17,16 @@ import {
 import {
   absentBoundNativeResource,
   applyProjectExecutionPolicy,
-  type BoundNativeProvisioningFacts,
   boundNativeCreateRejected,
+  type SubstrateWorkspaceConfiguration,
+} from "./substrate-configuration";
+import {
+  type BoundNativeProvisioningFacts,
   boundNativeProvisioningChecks,
   boundNativeProvisioningKinds,
   boundNativeProvisioningResource,
   provisionBoundNativeResources,
-  type SubstrateWorkspaceConfiguration,
-} from "./substrate-configuration";
+} from "./substrate-provisioning";
 import { substrateResourceReservation } from "./substrate-resources";
 import { renderSubstrateTemplate } from "./substrate-template";
 import {

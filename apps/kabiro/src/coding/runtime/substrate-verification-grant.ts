@@ -1,8 +1,7 @@
-import { and, eq, inArray, isNull } from "drizzle-orm";
-import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
-import { runtimeAttempt } from "#db/schema";
+import type { DatabaseTransaction } from "#db/client";
 import { projectAuthorityIn } from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";
+import { selectIsolatedPrincipalIn } from "./substrate-isolated-grant";
 
 export async function substrateVerificationAuthorityIn(
   sql: DatabaseTransaction,
@@ -86,26 +85,13 @@ export async function substrateVerificationGrantIn(
   return { projectID, changeID: null, revision: scope.revision };
 }
 
-export async function substrateVerificationPrincipalIn(
-  sql: DatabaseTransaction,
-  attemptID: string,
-) {
-  const [attempt] = await drizzleTransaction(sql)
-    .select({ userID: runtimeAttempt.createdBy })
-    .from(runtimeAttempt)
-    .where(
-      and(
-        eq(runtimeAttempt.id, attemptID),
-        eq(runtimeAttempt.isolatedKind, "verification"),
-        isNull(runtimeAttempt.workspaceId),
-        inArray(runtimeAttempt.state, ["starting", "ready"]),
-        isNull(runtimeAttempt.stopIntendedAt),
-      ),
-    );
-  if (!attempt)
-    throw new CommandError("forbidden", "Current native Verification principal is unavailable");
-  return attempt.userID;
-}
+export const substrateVerificationPrincipalIn = (sql: DatabaseTransaction, attemptID: string) =>
+  selectIsolatedPrincipalIn(
+    sql,
+    attemptID,
+    ["verification"],
+    "Current native Verification principal is unavailable",
+  );
 
 export async function substrateVerificationSourceIn(sql: DatabaseTransaction, attemptID: string) {
   const [scope] = await sql<

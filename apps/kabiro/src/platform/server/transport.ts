@@ -159,11 +159,9 @@ const MCP_DISCOVERY_PATHS = new Set([
   "/.well-known/oauth-authorization-server/api/auth",
   "/api/auth/.well-known/oauth-authorization-server",
 ]);
-const LIVE_VNC_PATTERN = /^\/api\/changes\/([0-9a-f-]+)\/review\/live-vnc$/;
 const PREVIEW_VNC_PATTERN = /^\/runtime\/([0-9a-f-]+)\/desktop\/vnc$/;
 const APP_SOCKET_PATTERN =
   /^\/runtime\/([0-9a-f-]+)\/(?:(app)|preview\/(app(?:-[a-z][a-z0-9-]{0,26})?))(\/.*)?$/;
-const SESSION_UUID_PATTERN = /^[0-9a-f-]{36}$/i;
 
 const handled = (response?: Response): WebSocketUpgradeResult =>
   response ? { handled: true, response } : { handled: true };
@@ -343,45 +341,6 @@ function createWebSocketUpgradeDispatcher(
     return upgraded ? handled() : handled(json({ error: "Live voice upgrade failed" }, 500));
   }
 
-  async function upgradeLiveVnc(
-    context: WebSocketUpgradeRequest,
-    changeId: string | undefined,
-  ): Promise<WebSocketUpgradeResult> {
-    const { request, connectionRequest, url, server } = context;
-    const auth = await authorizeAuthenticatedWebSocket({
-      request,
-      originError: "Cross-origin WebSocket rejected",
-      authFailureMessage: "Live QA desktop authorization failed",
-      authorize: (userID) => accessController.authorizeAPI(request, userID),
-    });
-    if (auth instanceof Response) return handled(auth);
-    const sessionId = url.searchParams.get("sessionId") ?? undefined;
-    if (
-      !changeId ||
-      !desktopVncHandler ||
-      !sessionId ||
-      !SESSION_UUID_PATTERN.test(sessionId) ||
-      !desktopVncHandler.hasLiveSessionForChange(sessionId, changeId)
-    ) {
-      return handled(json({ error: "Live QA desktop stream is unavailable" }, 404));
-    }
-    return upgradeVncSocket(
-      server,
-      request,
-      connectionRequest,
-      {
-        kind: "desktop-vnc",
-        mode: "qa-live",
-        readOnly: true,
-        userID: auth.userID,
-        sessionID: auth.sessionID,
-        changeId,
-        sessionId,
-      },
-      "Live QA desktop upgrade failed",
-    );
-  }
-
   async function upgradePreviewVnc(
     context: WebSocketUpgradeRequest,
     attemptID: string | undefined,
@@ -506,8 +465,6 @@ function createWebSocketUpgradeDispatcher(
     const agentVoiceMatch = url.pathname.match(AGENT_VOICE_LIVE_PATTERN);
     if (agentVoiceMatch)
       return upgradeAgentVoiceLive(context, agentVoiceMatch[1], agentVoiceMatch[2]);
-    const liveVncMatch = url.pathname.match(LIVE_VNC_PATTERN);
-    if (liveVncMatch) return upgradeLiveVnc(context, liveVncMatch[1]);
     const previewVncMatch = url.pathname.match(PREVIEW_VNC_PATTERN);
     if (previewVncMatch) return upgradePreviewVnc(context, previewVncMatch[1]);
     if (developerIDEEdge.matches(url.pathname)) return upgradeDeveloperIDE(context);

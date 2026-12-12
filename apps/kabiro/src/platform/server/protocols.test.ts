@@ -488,11 +488,8 @@ describe("runtime-origin routing, API grants, and VNC upgrades", () => {
     }
   }, 10_000);
 
-  test("VNC WebSocket upgrades enforce requireRuntime on preview VNC and change-scoped session ownership on live QA VNC", async () => {
+  test("VNC WebSocket upgrades enforce requireRuntime on preview VNC", async () => {
     const attemptID = "01994a7d-0000-7000-8000-000000000010";
-    const changeA = "01994a7d-0000-7000-8000-000000000021";
-    const changeB = "01994a7d-0000-7000-8000-000000000022";
-    const sessionForChangeB = "01994a7d-0000-7000-8000-000000000099";
     let allowRuntime = false;
     let apiAuthCalls = 0;
     const runtimeChecks: Array<[string, string, string | undefined]> = [];
@@ -512,8 +509,6 @@ describe("runtime-origin routing, API grants, and VNC upgrades", () => {
         },
       },
       desktopVncHandler: {
-        hasLiveSessionForChange: (sessionId: string, changeId: string) =>
-          sessionId === sessionForChangeB && changeId === changeB,
         open: (socket: ServerWebSocket<DesktopVncSocketData>) => {
           openedSockets.push(socket.data);
           socket.send(JSON.stringify(socket.data));
@@ -557,35 +552,6 @@ describe("runtime-origin routing, API grants, and VNC upgrades", () => {
         ).status,
       ).toBe(403);
 
-      expect(
-        (
-          await fetch(
-            `${base}/api/changes/${changeA}/review/live-vnc?sessionId=${sessionForChangeB}`,
-            {
-              headers: upgradeHeaders(),
-            },
-          )
-        ).status,
-      ).toBe(404);
-      expect(apiAuthCalls).toBe(1);
-      expect(openedSockets).toHaveLength(0);
-
-      expect(
-        await openAndReadOnce(
-          `${wsBase}/api/changes/${changeB}/review/live-vnc?sessionId=${sessionForChangeB}`,
-          { headers: { host: "kabiro.example", origin } },
-          "Live QA VNC",
-        ),
-      ).toEqual({
-        kind: "desktop-vnc",
-        mode: "qa-live",
-        readOnly: true,
-        userID: "user-1",
-        sessionID: "sess-1",
-        changeId: changeB,
-        sessionId: sessionForChangeB,
-      });
-
       allowRuntime = true;
       expect(
         await openAndReadOnce(
@@ -605,7 +571,7 @@ describe("runtime-origin routing, API grants, and VNC upgrades", () => {
         ["user-1", attemptID, "app"],
         ["user-1", attemptID, "app"],
       ]);
-      expect(apiAuthCalls).toBe(2);
+      expect(apiAuthCalls).toBe(0);
     } finally {
       for (const server of servers) await server.stop(true);
     }

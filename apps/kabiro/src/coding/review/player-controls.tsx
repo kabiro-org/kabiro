@@ -99,7 +99,7 @@ export function ReviewPlayerControls(props: {
           {(item, index) => {
             const moment = () => {
               const annotation = item.annotation;
-              return (annotation?.source === "recording" || annotation?.source === "terminal") &&
+              return annotation?.source === "recording" &&
                 annotation.recordingId === props.recordingID
                 ? { seconds: annotation.timestampMs / 1000 }
                 : undefined;

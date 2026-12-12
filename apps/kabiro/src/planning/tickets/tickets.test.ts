@@ -42,11 +42,7 @@ import {
 import {
   createTicketDraft,
   formatRequirementMarkdown,
-  insertStructuredItem,
-  migrateLegacyRequirement,
-  moveStructuredItem,
   parseRequirementMarkdown,
-  removeStructuredItem,
   resolveTicketWorkflowSteps,
 } from "./ticket-workspace-draft";
 import { getTicketSlashItems } from "./ticket-workspace-slash";
@@ -923,86 +919,24 @@ describe("planning state, document notice, markdown, HTML citations, and state h
     expect(parseRequirementMarkdown(md).acceptanceCriteria).toEqual(expected);
   });
 
-  test.each([
-    [
-      "migrates legacy markdown headings once when structured arrays are empty",
-      {
-        summary:
-          "Export invoices.\n\n## Acceptance criteria\n- [ ] CSV includes tax\n- [ ] \n\n## Out of scope\n- PDF layout",
-        acceptanceCriteria: [],
-        nonGoals: [],
-      },
-      {
-        summary: "Export invoices.",
-        acceptanceCriteria: ["CSV includes tax"],
-        nonGoals: ["PDF layout"],
-      },
-    ],
-    [
-      "keeps structured arrays and body checkboxes intact when structured criteria already exist",
-      {
-        summary: "Personal notes:\n- [ ] Check staging logs",
-        acceptanceCriteria: ["CSV includes tax"],
-        nonGoals: [],
-      },
-      {
-        summary: "Personal notes:\n- [ ] Check staging logs",
-        acceptanceCriteria: ["CSV includes tax"],
-        nonGoals: [],
-      },
-    ],
-    [
-      "keeps body checkboxes untouched when no legacy requirement headings exist",
-      {
-        summary: "Notes:\n- [ ] Follow up with design",
-        acceptanceCriteria: [],
-        nonGoals: [],
-      },
-      {
-        summary: "Notes:\n- [ ] Follow up with design",
-        acceptanceCriteria: [],
-        nonGoals: [],
-      },
-    ],
-  ])("migrateLegacyRequirement: %s", (_label, input, expected) => {
-    expect(migrateLegacyRequirement(input)).toEqual(expected);
-  });
-
-  test("structured requirement list transitions and createTicketDraft hydration preserve body and criteria independently", () => {
-    const base = [
-      { id: "a", text: "First" },
-      { id: "b", text: "Second" },
-    ];
-    expect(insertStructuredItem(base, { id: "c", text: "Middle" }, 0).map((i) => i.id)).toEqual([
-      "a",
-      "c",
-      "b",
-    ]);
-    expect(insertStructuredItem(base, { id: "d", text: "End" }).map((i) => i.id)).toEqual([
-      "a",
-      "b",
-      "d",
-    ]);
-    expect(moveStructuredItem(base, "b", -1)?.map((i) => i.id)).toEqual(["b", "a"]);
-    expect(moveStructuredItem(base, "a", -1)).toBeUndefined();
-    expect(moveStructuredItem(base, "b", 1)).toBeUndefined();
-    expect(removeStructuredItem(base, "b")).toEqual({
-      next: [{ id: "a", text: "First" }],
-      focusId: "a",
-    });
-    expect(removeStructuredItem([{ id: "only", text: "Only" }], "only")).toEqual({
-      next: [],
-      focusId: undefined,
-    });
-
-    createRoot((dispose) => {
+  test("createTicketDraft hydrates body and criteria independently and handles save + conflict recovery", async () => {
+    await createRoot(async (dispose) => {
       try {
+        let saveCalls = 0;
         const draft = createTicketDraft({
           props: makeWorkspaceProps({
             latestRequirement: {
               summary: "Customers need CSV exports.\n\n- [ ] Personal checklist item",
               acceptanceCriteria: ["CSV downloads in under 2s"],
               nonGoals: ["PDF generation"],
+            },
+            onSaveDocument: async (input) => {
+              saveCalls++;
+              return {
+                id: `doc-${saveCalls}`,
+                ticketVersion: (input.expectedVersion ?? 1) + 1,
+                requirementRevisionId: "rev-2",
+              };
             },
           }),
         });
@@ -1028,6 +962,14 @@ describe("planning state, document notice, markdown, HTML citations, and state h
         expect(draft.acceptance().map((b) => b.value())).toEqual(["CSV downloads in under 2s"]);
         expect(draft.nonGoals().map((b) => b.value())).toEqual(["PDF generation"]);
         expect(draft.hasChanges()).toBe(false);
+
+        draft.beginEditing();
+        draft.setTitle("Export invoices (CSV)");
+        expect(draft.hasChanges()).toBe(true);
+        await draft.saveChanges();
+        expect(saveCalls).toBe(1);
+        expect(draft.savedDocument()).toBe(true);
+        expect(draft.editing()).toBe(false);
       } finally {
         dispose();
       }

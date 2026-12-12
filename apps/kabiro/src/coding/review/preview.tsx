@@ -5,7 +5,6 @@ import { Icon } from "../../app/ui/icon";
 import { ReviewPanel } from "./panel";
 import {
   activeFeedbackID,
-  attachPreviewContextImage,
   buildPreviewPins,
   calculatePreviewPopoverPosition,
   createPreviewCapture,
@@ -158,11 +157,6 @@ export function PreviewReview(props: {
           openFeedback(message.feedbackId);
         return;
       }
-      case "context-image":
-        setDraft((prev) =>
-          attachPreviewContextImage(prev, message.selectionId, message.documentId, message.frame),
-        );
-        return;
       case "selection": {
         if (!commenting() || !props.active || draft().dirty) return;
         const value = message.payload;

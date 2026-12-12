@@ -52,8 +52,7 @@ export type BrowserAction =
   | "browser-renew"
   | "browser-recording-start"
   | "browser-recording-finish"
-  | "browser-recording-chunk"
-  | "terminal-recording-finish";
+  | "browser-recording-chunk";
 
 export type BrowserOperationCall =
   | BuildBrowserCall

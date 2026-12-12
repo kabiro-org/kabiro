@@ -391,8 +391,6 @@ export const settingsCoreDe: MatchingTranslations<typeof settingsCoreEn> = {
   setupUnavailableDraftRetained: "Einrichtung ist nicht verfügbar. Dein Entwurf bleibt erhalten.",
   setupChangedDraftRetained:
     "Diese Einrichtung wurde geändert. Dein Entwurf bleibt lokal erhalten.",
-  setupEditedElsewhere:
-    "Diese Einrichtung wurde anderswo bearbeitet. Dein lokaler Entwurf bleibt erhalten; prüfe ihn, bevor du das Projekt erstellst.",
   setupDraftSaveFailed: "Entwurf konnte nicht gespeichert werden.",
   setupPanelAria: "Projekteinrichtung",
   setupOpening: "Einrichtung wird geöffnet…",

@@ -1,0 +1,464 @@
+import { and, desc, eq, sql as query, type SQL } from "drizzle-orm";
+import { z } from "zod";
+import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
+import { type SubstrateProvisionResources, substrateProvision } from "#db/schema";
+import { runtimeIdentity } from "#domain/runtime";
+import { nativeMetadata, type SubstrateCall } from "#runtime-kubernetes/substrate-control";
+import { prepareRuntimeRepository } from "./git-http";
+import {
+  absentBoundNativeResource,
+  assertCurrentSubstrateDatabase,
+  boundNativeCreateRejected,
+  previousCrashedOomResources,
+  resolveProjectSubstrateConfig,
+  retainedSubstrateConfiguration,
+  type SubstrateDatabase,
+  type SubstrateWorkspaceConfiguration,
+  substrateAtespaceName,
+} from "./substrate-configuration";
+import { type renderSubstrateTemplate, substrateTemplateSHA256 } from "./substrate-template";
+
+type SubstrateSQL = SubstrateDatabase["client"] | DatabaseTransaction;
+
+export const boundNativeProvisioningResource = z.object({ metadata: nativeMetadata }).loose();
+type Resource = z.infer<typeof boundNativeProvisioningResource>;
+export const boundNativeProvisioningKinds = ["atespace", "policy", "template"] as const;
+type Kind = (typeof boundNativeProvisioningKinds)[number];
+
+export type BoundNativeProvisioningFacts = {
+  atespace: Resource | null;
+  policy: Resource | null;
+  template: Resource | null;
+  atespaceAttemptedAt: Date | null;
+  policyAttemptedAt: Date | null;
+  templateAttemptedAt: Date | null;
+  atespaceRejected: boolean;
+  policyRejected: boolean;
+  templateRejected: boolean;
+};
+
+function readProvisionResources(
+  resources: SubstrateProvisionResources | null | undefined,
+): BoundNativeProvisioningFacts {
+  const ts = (k: Kind) =>
+    typeof resources?.[k]?.attemptedAt === "string" ? new Date(resources[k].attemptedAt) : null;
+  const val = (k: Kind) => (resources?.[k]?.value ? (resources[k].value as Resource) : null);
+  return {
+    atespace: val("atespace"),
+    policy: val("policy"),
+    template: val("template"),
+    atespaceAttemptedAt: ts("atespace"),
+    policyAttemptedAt: ts("policy"),
+    templateAttemptedAt: ts("template"),
+    atespaceRejected: resources?.atespace?.rejected === true,
+    policyRejected: resources?.policy?.rejected === true,
+    templateRejected: resources?.template?.rejected === true,
+  };
+}
+
+export async function loadSavedProvision<
+  Intent extends { configuration: SubstrateWorkspaceConfiguration },
+>(
+  sql: SubstrateSQL,
+  config: SubstrateWorkspaceConfiguration,
+  where: SQL | undefined,
+  errorMessage: string,
+  verify?: (row: {
+    ownerId: string;
+    kind: string;
+    projectId: string | null;
+    generation: number;
+    runtimeAttemptId: string | null;
+  }) => boolean,
+) {
+  const [row] = await drizzleTransaction(sql)
+    .select({
+      ownerId: substrateProvision.ownerId,
+      kind: substrateProvision.kind,
+      projectId: substrateProvision.projectId,
+      generation: substrateProvision.generation,
+      runtimeAttemptId: substrateProvision.runtimeAttemptId,
+      intent: query<Intent>`${substrateProvision.intent}`,
+      resources: substrateProvision.resources,
+    })
+    .from(substrateProvision)
+    .where(where);
+  if (!row || (verify && !verify(row))) throw new Error(errorMessage);
+  const retained = retainedSubstrateConfiguration(
+    await resolveProjectSubstrateConfig(sql, config),
+    row.intent.configuration,
+    { allowRevokedEgress: true },
+  );
+  return { ...row, retained, ...readProvisionResources(row.resources) };
+}
+
+export function buildBoundSubstrateBase(
+  config: SubstrateWorkspaceConfiguration,
+  row: BoundNativeProvisioningFacts & { generation: number; templateSHA256: string },
+  unconfirmedMessage: string,
+) {
+  if (!row.atespace || !row.template || !row.policy) throw new Error(unconfirmedMessage);
+  return {
+    deployment: config.deployment,
+    database: config.database,
+    projectID: config.projectID,
+    generation: row.generation,
+    connection: config.connection,
+    connectorURL: config.connectorURL,
+    profile: config.profile,
+    runtime: config.runtime,
+    workerSelector: config.workerSelector,
+    egressHosts: config.egressHosts,
+    ...(config.openRegistryEgress !== undefined
+      ? { openRegistryEgress: config.openRegistryEgress }
+      : {}),
+    ...(config.resources ? { resources: config.resources } : {}),
+    ...(config.atespace
+      ? { atespace: config.atespace, templateName: row.template.metadata.name }
+      : {}),
+    atespaceUID: row.atespace.metadata.uid,
+    templateUID: row.template.metadata.uid,
+    templateVersion: row.template.metadata.version,
+    templateSHA256: row.templateSHA256,
+  };
+}
+
+const patchProvisionResourceIn = (
+  sql: SubstrateSQL,
+  where: SQL | undefined,
+  kind: Kind,
+  patch: SQL,
+) =>
+  drizzleTransaction(sql)
+    .update(substrateProvision)
+    .set({
+      resources: query`jsonb_set(${substrateProvision.resources}, ARRAY[${kind}::text], COALESCE(${substrateProvision.resources} -> ${kind}::text, '{}'::jsonb) || ${patch}, true)`,
+    })
+    .where(where);
+
+export function boundNativeProvisioningChecks(
+  label: "Workspace" | "Verification" | "isolated",
+  atespace: string,
+  editorPrincipal: string,
+  template: { metadata: { name: string } } & Record<string, unknown>,
+  templateSHA256: string,
+  _sharedAtespace = false,
+) {
+  const decl = {
+    atespace: {
+      name: atespace,
+      getMethod: "GetAtespace",
+      createMethod: "CreateAtespace",
+      getRequest: { atespace: { name: atespace } },
+      createRequest: { atespace: { metadata: { name: atespace } } },
+    },
+    policy: {
+      name: "default",
+      getMethod: "GetAtespaceAccessPolicy",
+      createMethod: "CreateAtespaceAccessPolicy",
+      getRequest: { atespace: { name: atespace }, name: "default" },
+      createRequest: {
+        atespace: { name: atespace },
+        accessPolicy: {
+          metadata: { name: "default" },
+          bindings: [{ role: "editor", members: [editorPrincipal] }],
+        },
+      },
+    },
+    template: {
+      name: template.metadata.name,
+      getMethod: "GetActorTemplate",
+      createMethod: "CreateActorTemplate",
+      getRequest: { actorTemplate: { atespace, name: template.metadata.name } },
+      createRequest: { actorTemplate: template },
+    },
+  };
+  return (kind: Kind) => ({
+    ...decl[kind],
+    requireOriginal(value: Resource, original: Resource | null, attempted: Date | null) {
+      if (
+        !attempted ||
+        value.metadata.name !== decl[kind].name ||
+        value.metadata.atespace !== (kind === "template" ? atespace : undefined) ||
+        (original &&
+          (original.metadata.uid !== value.metadata.uid ||
+            original.metadata.version !== value.metadata.version))
+      )
+        throw new Error(`Native ${label} provisioning resource differs from its original identity`);
+      if (kind === "template" && substrateTemplateSHA256(value) !== templateSHA256)
+        throw new Error(`Native ${label} template differs from its frozen intent`);
+      if (kind === "policy") {
+        const parsed = z
+          .array(z.object({ role: z.string(), members: z.array(z.string()) }))
+          .safeParse(value["bindings"]);
+        if (
+          !parsed.success ||
+          parsed.data.length !== 1 ||
+          parsed.data[0]?.role !== "editor" ||
+          parsed.data[0].members.length !== 1 ||
+          parsed.data[0].members[0] !== editorPrincipal
+        )
+          throw new Error(`Native ${label} editor grant differs from intent`);
+      }
+    },
+  });
+}
+
+type ProvisionBoundInput<T extends BoundNativeProvisioningFacts> = {
+  label: string;
+  checks: ReturnType<typeof boundNativeProvisioningChecks>;
+  editor: SubstrateCall;
+  owner: SubstrateCall;
+  sharedAtespace?: boolean;
+  read(): Promise<T>;
+  authorize(): Promise<unknown>;
+  dispatch(kind: Kind): Promise<unknown>;
+  reject(kind: Kind): Promise<unknown>;
+  remember(kind: Kind, value: Resource): Promise<unknown>;
+};
+
+async function provisionOneBoundResource<T extends BoundNativeProvisioningFacts>(
+  input: ProvisionBoundInput<T>,
+  kind: Kind,
+  initial: T,
+): Promise<T> {
+  let row = initial;
+  const check = input.checks(kind);
+  const isShared = Boolean(input.sharedAtespace && kind !== "template");
+  const rememberVal = (v: Resource) => (kind === "template" ? { metadata: v.metadata } : v);
+  if (!row[`${kind}AttemptedAt`]) {
+    const creator = kind === "template" ? input.editor : input.owner;
+    if (!isShared && (await absentBoundNativeResource(creator, check.getMethod, check.getRequest)))
+      throw new Error(`Preexisting native ${input.label} resource was not adopted`);
+    await input.authorize();
+    await input.dispatch(kind);
+    row = await input.read();
+    if (!isShared) {
+      try {
+        const created = boundNativeProvisioningResource.parse(
+          await creator(check.createMethod, check.createRequest),
+        );
+        check.requireOriginal(created, row[kind], row[`${kind}AttemptedAt`]);
+        await input.remember(kind, rememberVal(created));
+      } catch (error) {
+        if (boundNativeCreateRejected(error)) await input.reject(kind);
+        throw error;
+      }
+      row = await input.read();
+    }
+  }
+  const observer = isShared || kind === "template" || row.policy ? input.editor : input.owner;
+  const actual = boundNativeProvisioningResource.parse(
+    await observer(check.getMethod, check.getRequest),
+  );
+  check.requireOriginal(actual, row[kind], row[`${kind}AttemptedAt`]);
+  if (!row[kind]) {
+    await input.remember(kind, rememberVal(actual));
+    row = await input.read();
+  }
+  return row;
+}
+
+export async function provisionBoundNativeResources<T extends BoundNativeProvisioningFacts>(
+  input: ProvisionBoundInput<T>,
+): Promise<T> {
+  let row = await input.read();
+  for (const kind of boundNativeProvisioningKinds) {
+    if (row[`${kind}Rejected`])
+      throw new Error(
+        `Native ${input.label} Create was rejected; foreign resources are never adopted`,
+      );
+    row = await provisionOneBoundResource(input, kind, row);
+  }
+  return row;
+}
+
+export async function verifyRetainedWorkspaceResources(
+  editor: SubstrateCall,
+  atespace: string,
+  editorPrincipal: string,
+  templateSHA256: string,
+  original: BoundNativeProvisioningFacts,
+  options?: { sharedAtespace?: boolean; templateName?: string },
+) {
+  const checks = boundNativeProvisioningChecks(
+    "Workspace",
+    atespace,
+    editorPrincipal,
+    { metadata: { name: options?.templateName ?? original.template?.metadata.name ?? "runtime" } },
+    templateSHA256,
+    Boolean(options?.sharedAtespace),
+  );
+  await Promise.all(
+    boundNativeProvisioningKinds.map(async (kind) => {
+      const check = checks(kind);
+      const actual = boundNativeProvisioningResource.parse(
+        await editor(check.getMethod, check.getRequest),
+      );
+      check.requireOriginal(actual, original[kind], original[`${kind}AttemptedAt`]);
+    }),
+  );
+}
+
+export async function provisionAndPrepareBoundResources<T extends BoundNativeProvisioningFacts>(
+  sql: SubstrateDatabase["client"],
+  options: {
+    label: "Workspace" | "Verification" | "isolated";
+    atespace: string;
+    sharedAtespace?: boolean;
+    editorPrincipal: string;
+    template: ReturnType<typeof renderSubstrateTemplate>;
+    templateSHA256: string;
+    identity: SQL | undefined;
+    editor: SubstrateCall;
+    owner: SubstrateCall;
+    authorize(): Promise<unknown>;
+    read(): Promise<T>;
+    attemptID?: string;
+    repository?: string;
+    revision?: string;
+  },
+): Promise<T> {
+  const row = await provisionBoundNativeResources({
+    label: options.label,
+    checks: boundNativeProvisioningChecks(
+      options.label,
+      options.atespace,
+      options.editorPrincipal,
+      options.template,
+      options.templateSHA256,
+      options.sharedAtespace,
+    ),
+    editor: options.editor,
+    owner: options.owner,
+    ...(options.sharedAtespace ? { sharedAtespace: true } : {}),
+    authorize: options.authorize,
+    read: options.read,
+    dispatch: (k) =>
+      patchProvisionResourceIn(
+        sql,
+        options.identity,
+        k,
+        query`jsonb_build_object('attemptedAt', to_jsonb(now()))`,
+      ),
+    reject: (k) =>
+      patchProvisionResourceIn(sql, options.identity, k, query`'{"rejected":true}'::jsonb`),
+    remember: (k, v) =>
+      patchProvisionResourceIn(
+        sql,
+        options.identity,
+        k,
+        query`jsonb_build_object('value', ${JSON.stringify(v)}::text::jsonb)`,
+      ),
+  });
+  if (options.repository?.startsWith("file://") && options.attemptID && options.revision)
+    await prepareRuntimeRepository(options.attemptID, options.repository, options.revision);
+  return row;
+}
+
+export async function provisionOwnedSubstrateAttempt<
+  Intent extends { configuration: SubstrateWorkspaceConfiguration; templateSHA256: string },
+  Scope,
+  Row extends BoundNativeProvisioningFacts,
+>(
+  sql: SubstrateDatabase["client"],
+  opts: {
+    label: "Verification" | "isolated";
+    dbError: string;
+    config: SubstrateWorkspaceConfiguration;
+    ownerID: string;
+    kind: "verification" | "staging" | "publication";
+    scopedProjectID?: string | undefined;
+    editor: SubstrateCall;
+    owner: SubstrateCall;
+    isReplaceable(previous: {
+      attemptID: string;
+      generation: number;
+      intent: Intent;
+    }): Promise<boolean>;
+    applyTier(fresh: boolean): boolean;
+    authorizeIn(tx: DatabaseTransaction, attemptID: string): Promise<Scope>;
+    buildPlan(input: {
+      selected: SubstrateWorkspaceConfiguration;
+      generation: number;
+      attemptID: string;
+      scope: Scope;
+      priorIntent?: Intent | undefined;
+    }): Promise<{
+      template: ReturnType<typeof renderSubstrateTemplate>;
+      intent: Intent;
+      repository?: string;
+      revision?: string;
+    }>;
+    identity(attemptID: string): SQL | undefined;
+    read(attemptID: string): Promise<Row>;
+  },
+): Promise<Row> {
+  await assertCurrentSubstrateDatabase(sql, opts.config.database, opts.dbError);
+  const [previous] = await drizzleTransaction(sql)
+    .select({
+      attemptID: query<string>`${substrateProvision.runtimeAttemptId}`,
+      generation: substrateProvision.generation,
+      intent: query<Intent>`${substrateProvision.intent}`,
+    })
+    .from(substrateProvision)
+    .where(
+      and(
+        eq(substrateProvision.ownerId, opts.ownerID),
+        eq(substrateProvision.kind, opts.kind),
+        ...(opts.scopedProjectID ? [eq(substrateProvision.projectId, opts.scopedProjectID)] : []),
+      ),
+    )
+    .orderBy(desc(substrateProvision.generation))
+    .limit(1);
+  const replaced = previous ? await opts.isReplaceable(previous) : false;
+  const fresh = !previous || replaced;
+  const generation = fresh ? (replaced ? (previous?.generation ?? 0) + 1 : 1) : previous.generation;
+  const attemptID = runtimeIdentity(opts.ownerID, generation).attemptID;
+  const desired = await resolveProjectSubstrateConfig(sql, opts.config, {
+    applyTier: opts.applyTier(fresh),
+    oomStepFrom: replaced ? await previousCrashedOomResources(sql, opts.ownerID, opts.kind) : null,
+  });
+  const selected = fresh
+    ? desired
+    : retainedSubstrateConfiguration(desired, previous.intent.configuration);
+  const authorize = () => sql.begin((tx) => opts.authorizeIn(tx, attemptID));
+  const plan = await opts.buildPlan({
+    selected,
+    generation,
+    attemptID,
+    scope: await authorize(),
+    priorIntent: fresh ? undefined : previous.intent,
+  });
+  if (fresh) {
+    await sql.begin(async (tx) => {
+      await opts.authorizeIn(tx, attemptID);
+      await drizzleTransaction(tx)
+        .insert(substrateProvision)
+        .values({
+          ownerId: opts.ownerID,
+          kind: opts.kind,
+          ...(opts.scopedProjectID ? { projectId: opts.scopedProjectID } : {}),
+          generation,
+          runtimeAttemptId: attemptID,
+          intent: plan.intent,
+        });
+    });
+  }
+  return provisionAndPrepareBoundResources(sql, {
+    label: opts.label,
+    atespace: substrateAtespaceName(attemptID, selected.atespace),
+    ...(selected.atespace ? { sharedAtespace: true } : {}),
+    editorPrincipal: selected.editorPrincipal,
+    template: plan.template,
+    templateSHA256: plan.intent.templateSHA256,
+    identity: opts.identity(attemptID),
+    editor: opts.editor,
+    owner: opts.owner,
+    authorize,
+    read: () => opts.read(attemptID),
+    ...(plan.repository && plan.revision
+      ? { attemptID, repository: plan.repository, revision: plan.revision }
+      : {}),
+  });
+}

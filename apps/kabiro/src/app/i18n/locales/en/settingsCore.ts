@@ -368,8 +368,6 @@ export const settingsCoreEn = {
   setupRetryInspectionStatus: "Retry inspection status",
   setupUnavailableDraftRetained: "Setup is unavailable. Your draft is retained.",
   setupChangedDraftRetained: "This setup has changed. Your draft is retained locally.",
-  setupEditedElsewhere:
-    "This setup was edited elsewhere. Your local draft is retained; review it before creating the project.",
   setupDraftSaveFailed: "Draft could not be saved.",
   setupPanelAria: "Project setup",
   setupOpening: "Opening your setup…",
