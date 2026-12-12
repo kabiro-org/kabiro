@@ -184,17 +184,22 @@ class RuntimeOperationManager {
     });
   }
 
-  async childOperation(attemptID: string, operation: Record<string, string>): Promise<void> {
+  async childOperation(
+    attemptID: string,
+    operation: Record<string, string>,
+    timeoutMS = 20_000,
+  ): Promise<void> {
     const operationID = operation["operationId"];
     if (operationID && this.#pendingChild.has(operationID))
       throw new Error("Runtime child operation is already pending");
-    await this.childRequest(attemptID, operation);
+    await this.childRequest(attemptID, operation, undefined, timeoutMS);
   }
 
   childRequest(
     attemptID: string,
     operation: Record<string, string>,
     beforeSend?: (send: () => void) => Promise<void>,
+    timeoutMS = 20_000,
   ): Promise<string | undefined> {
     const payload = { ...operation };
     const fingerprint = JSON.stringify(
@@ -206,7 +211,7 @@ class RuntimeOperationManager {
       payload,
       pendingMap: this.#pendingChild,
       fingerprint,
-      timeoutMS: 20_000,
+      timeoutMS,
       beforeSend,
       conflictError: "Runtime child operation identity already has different input",
       connectionChangedError: "Runtime child changed before dispatch",
@@ -307,15 +312,20 @@ export class RuntimeHub {
   ): Promise<ParentOperationResult> {
     return this.#operations.parentOperation(attemptID, operation, beforeSend);
   }
-  childOperation(attemptID: string, operation: Record<string, string>): Promise<void> {
-    return this.#operations.childOperation(attemptID, operation);
+  childOperation(
+    attemptID: string,
+    operation: Record<string, string>,
+    timeoutMS?: number,
+  ): Promise<void> {
+    return this.#operations.childOperation(attemptID, operation, timeoutMS);
   }
   childRequest(
     attemptID: string,
     operation: Record<string, string>,
     beforeSend?: (send: () => void) => Promise<void>,
+    timeoutMS?: number,
   ): Promise<string | undefined> {
-    return this.#operations.childRequest(attemptID, operation, beforeSend);
+    return this.#operations.childRequest(attemptID, operation, beforeSend, timeoutMS);
   }
   openBrowserAppSocket(
     attemptID: string,

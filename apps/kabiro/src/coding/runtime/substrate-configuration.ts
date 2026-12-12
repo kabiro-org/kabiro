@@ -77,6 +77,9 @@ export const VERIFICATION_CHANNEL: SubstrateAssignmentChannel[] = [
 ];
 export const isNotFoundRPC = (error: unknown): boolean =>
   error instanceof SubstrateRPCError && error.code === "NotFound";
+export const isSourceTagFallbackRPC = (error: unknown): boolean =>
+  error instanceof SubstrateRPCError &&
+  ["NotFound", "FailedPrecondition", "InvalidArgument"].includes(error.code);
 export const boundNativeCreateRejected = (error: unknown) =>
   error instanceof SubstrateRPCError && ["AlreadyExists", "InvalidArgument"].includes(error.code);
 export const applyOomStepUp = (base: ComputeSize, prior: ComputeSize | null): ComputeSize =>
@@ -519,36 +522,49 @@ type TimedCacheEntry<T> = {
 
 const verifiedProfileCache = new Map<string, TimedCacheEntry<VerifiedSubstrateTemplate>>();
 const verifiedEgressCache = new Map<string, TimedCacheEntry<true>>();
-const baseTagCache = new Map<string, { expiresAt: number }>();
+const baseTagCache = new Map<string, { expiresAt: number; actorTemplateUid: string | undefined }>();
 const BASE_TAG_CACHE_TTL_MS = 15_000;
 
-export function baseTagName(templateName: string): string | null {
-  const match = /^tpl-([a-f0-9]{8,58})$/.exec(templateName);
-  if (!match?.[1]) return null;
-  return `base-${match[1].slice(0, 12)}`;
+export function baseTagName(templateName: string, envVersion: number): string | null {
+  if (!/^tpl-[a-f0-9]{8,58}$/.test(templateName)) return null;
+  if (!Number.isInteger(envVersion) || envVersion < 0) return null;
+  const digest = createHash("sha256")
+    .update(`development:${templateName}:${envVersion}`)
+    .digest("hex")
+    .slice(0, 12);
+  return `base-${digest}`;
 }
 
 const baseTagCacheKey = (atespace: string, name: string) => `${atespace}\0${name}`;
 
-function markCachedBaseTag(atespace: string, name: string, now = Date.now()) {
+function markCachedBaseTag(
+  atespace: string,
+  name: string,
+  actorTemplateUid: string | undefined,
+  now = Date.now(),
+) {
   const key = baseTagCacheKey(atespace, name);
   if (baseTagCache.has(key)) baseTagCache.delete(key);
   else if (baseTagCache.size >= VERIFIED_SUBSTRATE_METADATA_MAX_ENTRIES) {
     const oldest = baseTagCache.keys().next().value;
     if (oldest !== undefined) baseTagCache.delete(oldest);
   }
-  baseTagCache.set(key, { expiresAt: now + BASE_TAG_CACHE_TTL_MS });
+  baseTagCache.set(key, { expiresAt: now + BASE_TAG_CACHE_TTL_MS, actorTemplateUid });
 }
 
-function hasCachedBaseTag(atespace: string, name: string, now = Date.now()): boolean {
+function getCachedBaseTag(
+  atespace: string,
+  name: string,
+  now = Date.now(),
+): { actorTemplateUid: string | undefined } | undefined {
   const key = baseTagCacheKey(atespace, name);
   const entry = baseTagCache.get(key);
-  if (!entry) return false;
+  if (!entry) return undefined;
   if (entry.expiresAt <= now) {
     baseTagCache.delete(key);
-    return false;
+    return undefined;
   }
-  return true;
+  return entry;
 }
 
 export function invalidateCachedBaseTag(atespace: string, name?: string) {
@@ -562,33 +578,36 @@ export function invalidateCachedBaseTag(atespace: string, name?: string) {
 
 export async function ensureProjectBaseTag(
   control: SubstrateCall | SubstrateControl,
-  input: { atespace: string; templateName: string; actorName: string },
+  input: { atespace: string; templateName: string; envVersion: number; actorName: string },
 ): Promise<NativeTagRef | null> {
   if (!input.atespace.startsWith("proj-")) return null;
-  const name = baseTagName(input.templateName);
+  const name = baseTagName(input.templateName, input.envVersion);
   if (!name) return null;
   const client = typeof control === "function" ? createSubstrateControl(control) : control;
   const tagRef: NativeTagRef = { atespace: input.atespace, name };
   try {
-    await client.getTag(tagRef);
-    markCachedBaseTag(input.atespace, name);
+    const existing = await client.getTag(tagRef);
+    if (existing.status?.snapshot?.durableSnapshot?.state === "SNAPSHOT_STORAGE_STATE_COMPLETED") {
+      markCachedBaseTag(input.atespace, name, existing.status.actorTemplateUid);
+    }
     return tagRef;
   } catch (error) {
     if (!isNotFoundRPC(error)) return null;
   }
   try {
-    await client.createTag({
+    const created = await client.createTag({
       tag: {
         metadata: tagRef,
         scope: "TAG_SCOPE_ATESPACE",
         sourceActor: { atespace: input.atespace, name: input.actorName },
       },
     });
-    markCachedBaseTag(input.atespace, name);
+    if (created.status?.snapshot?.durableSnapshot?.state === "SNAPSHOT_STORAGE_STATE_COMPLETED") {
+      markCachedBaseTag(input.atespace, name, created.status.actorTemplateUid);
+    }
     return tagRef;
   } catch (error) {
     if (error instanceof SubstrateRPCError && error.code === "AlreadyExists") {
-      markCachedBaseTag(input.atespace, name);
       return tagRef;
     }
     return null;
@@ -599,16 +618,28 @@ export async function resolveProjectBaseTag(
   control: SubstrateCall | SubstrateControl,
   atespace: string,
   templateName: string,
+  envVersion: number,
+  expectedTemplateUid?: string,
 ): Promise<NativeTagRef | undefined> {
   if (!atespace.startsWith("proj-")) return undefined;
-  const name = baseTagName(templateName);
+  const name = baseTagName(templateName, envVersion);
   if (!name) return undefined;
   const tagRef: NativeTagRef = { atespace, name };
-  if (hasCachedBaseTag(atespace, name)) return tagRef;
+  const cached = getCachedBaseTag(atespace, name);
+  if (cached) {
+    if (expectedTemplateUid !== undefined && cached.actorTemplateUid !== expectedTemplateUid)
+      return undefined;
+    return tagRef;
+  }
   const client = typeof control === "function" ? createSubstrateControl(control) : control;
   try {
-    await client.getTag(tagRef);
-    markCachedBaseTag(atespace, name);
+    const tag = await client.getTag(tagRef);
+    if (tag.status?.snapshot?.durableSnapshot?.state !== "SNAPSHOT_STORAGE_STATE_COMPLETED")
+      return undefined;
+    const actorTemplateUid = tag.status.actorTemplateUid;
+    markCachedBaseTag(atespace, name, actorTemplateUid);
+    if (expectedTemplateUid !== undefined && actorTemplateUid !== expectedTemplateUid)
+      return undefined;
     return tagRef;
   } catch {
     return undefined;

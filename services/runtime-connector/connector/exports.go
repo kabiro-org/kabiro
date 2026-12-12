@@ -84,6 +84,7 @@ const (
 	controlHandshakeTimeout   = procutil.ControlHandshakeTimeout
 	controlReconnectMin       = procutil.ControlReconnectMin
 	controlReconnectMax       = procutil.ControlReconnectMax
+	runtimeReloadTimeout      = procutil.RuntimeReloadTimeout
 	parentOperationQueueLimit = procutil.ParentOperationQueueLimit
 
 	nativeProjectTrustDirectory    = trust.ProjectTrustDirectory

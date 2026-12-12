@@ -45,7 +45,11 @@ const (
 	// ControlReconnectMin and ControlReconnectMax bound the exponential backoff
 	// between control reconnect attempts. Each delay gets up to 50% jitter.
 	ControlReconnectMin = 50 * time.Millisecond
-	ControlReconnectMax = 30 * time.Second
+	ControlReconnectMax = 5 * time.Second
+
+	// RuntimeReloadTimeout bounds a warm runtime-reload operation (process stop,
+	// conditional preparation, process restart, and channel readiness).
+	RuntimeReloadTimeout = 180 * time.Second
 
 	// ParentOperationQueueLimit caps queued Parent operations so a flood cannot
 	// grow memory while a Git operation is running.

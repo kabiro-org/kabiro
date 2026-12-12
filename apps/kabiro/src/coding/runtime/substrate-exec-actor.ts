@@ -58,6 +58,7 @@ import {
   invalidateCachedBaseTag,
   invalidateVerifiedSubstrateMetadata,
   isNotFoundRPC,
+  isSourceTagFallbackRPC,
   projectAtespaceName,
   verifySubstrateEgress,
   verifySubstrateProfile,
@@ -554,7 +555,7 @@ export async function createNativeActorOnce(
     try {
       created = await createActor(true);
     } catch (error) {
-      if (!ctx.config.sourceTag || !isNotFoundRPC(error)) throw error;
+      if (!ctx.config.sourceTag || !isSourceTagFallbackRPC(error)) throw error;
       invalidateCachedBaseTag(ctx.config.sourceTag.atespace, ctx.config.sourceTag.name);
       delete ctx.config.sourceTag;
       delete ctx.retainedIntent.sourceTag;
@@ -828,15 +829,20 @@ export async function suspendIn(ctx: SubstrateExecContext, sql: Database["client
       [notInArray(runtimeAttempt.state, ["stopping", "stopped"])],
     );
   });
+  const envVersion = ctx.config.environment?.version;
   if (
-    ctx.isolated?.isolatedKind === "staging" &&
+    ctx.workspaceID !== undefined &&
+    !ctx.isolated &&
+    !ctx.verificationID &&
     wasHealthy &&
     ctx.atespace.startsWith("proj-") &&
-    ctx.templateName.startsWith("tpl-")
+    ctx.templateName.startsWith("tpl-") &&
+    envVersion != null
   ) {
     await ensureProjectBaseTag(ctx.call, {
       atespace: ctx.atespace,
       templateName: ctx.templateName,
+      envVersion,
       actorName: ctx.actorName,
     }).catch(reportFailure("Project base tag creation failed"));
   }

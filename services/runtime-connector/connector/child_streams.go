@@ -96,19 +96,21 @@ func (runtime *childRuntime) openWebSocket(ctx context.Context, message Message)
 		return
 	}
 	if message.Channel == "terminal" {
-		if runtime.terminals == nil {
+		terminals := runtime.currentTerminals()
+		if terminals == nil {
 			runtime.sendError(message.StreamID, "terminal is unavailable")
 			return
 		}
-		runtime.terminals.Attach(message)
+		terminals.Attach(message)
 		return
 	}
 	if message.Channel == "ssh" {
-		if runtime.ssh == nil {
+		ssh := runtime.currentSSH()
+		if ssh == nil {
 			runtime.sendError(message.StreamID, "SSH is only available in development Workspaces")
 			return
 		}
-		runtime.ssh.Attach(message)
+		ssh.Attach(message)
 		return
 	}
 	if !ok {
@@ -199,26 +201,26 @@ func (runtime *childRuntime) openWebSocket(ctx context.Context, message Message)
 }
 
 func (runtime *childRuntime) writeWebSocket(message Message) {
-	if runtime.languages != nil {
-		if language, err := runtime.languages.Write(message); language {
+	if languages := runtime.currentLanguages(); languages != nil {
+		if language, err := languages.Write(message); language {
 			if err != nil {
 				runtime.sendError(message.StreamID, err.Error())
-				runtime.languages.Close(message.StreamID)
+				languages.Close(message.StreamID)
 			}
 			return
 		}
 	}
-	if runtime.ssh != nil {
-		if handled, err := runtime.ssh.Write(message); handled {
+	if ssh := runtime.currentSSH(); ssh != nil {
+		if handled, err := ssh.Write(message); handled {
 			if err != nil {
 				runtime.sendError(message.StreamID, err.Error())
-				runtime.ssh.Detach(message.StreamID)
+				ssh.Detach(message.StreamID)
 			}
 			return
 		}
 	}
-	if runtime.terminals != nil {
-		if terminal, err := runtime.terminals.Write(message); terminal {
+	if terminals := runtime.currentTerminals(); terminals != nil {
+		if terminal, err := terminals.Write(message); terminal {
 			if err != nil {
 				runtime.sendError(message.StreamID, err.Error())
 			}
@@ -252,13 +254,13 @@ func (runtime *childRuntime) closeWebSocketStream(streamID string, stream *wsStr
 }
 
 func (runtime *childRuntime) closeStream(streamID string) {
-	if runtime.languages != nil && runtime.languages.Close(streamID) {
+	if languages := runtime.currentLanguages(); languages != nil && languages.Close(streamID) {
 		return
 	}
-	if runtime.ssh != nil && runtime.ssh.Detach(streamID) {
+	if ssh := runtime.currentSSH(); ssh != nil && ssh.Detach(streamID) {
 		return
 	}
-	if runtime.terminals != nil && runtime.terminals.Detach(streamID) {
+	if terminals := runtime.currentTerminals(); terminals != nil && terminals.Detach(streamID) {
 		return
 	}
 	runtime.streamLock.Lock()
@@ -302,13 +304,13 @@ func (runtime *childRuntime) disconnectStreams() {
 			stream.close()
 		}
 	}
-	if runtime.terminals != nil {
-		runtime.terminals.DetachAll()
+	if terminals := runtime.currentTerminals(); terminals != nil {
+		terminals.DetachAll()
 	}
-	if runtime.languages != nil {
-		runtime.languages.CloseAll()
+	if languages := runtime.currentLanguages(); languages != nil {
+		languages.CloseAll()
 	}
-	if runtime.ssh != nil {
-		runtime.ssh.CloseAll()
+	if ssh := runtime.currentSSH(); ssh != nil {
+		ssh.CloseAll()
 	}
 }

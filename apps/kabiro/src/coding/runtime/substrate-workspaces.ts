@@ -55,7 +55,6 @@ import {
   readProjectEnvironmentIn,
   recoverProvisions,
   renderBoundSubstrateTemplate,
-  resolveProjectBaseTag,
   resolveProjectSubstrateConfig,
   retainedSubstrateConfiguration,
   type SubstrateDatabase,
@@ -67,6 +66,7 @@ import {
 } from "./substrate-configuration";
 import { createSubstrateExecContext, stopIn } from "./substrate-exec-actor";
 import {
+  attachWorkspaceBaseTag,
   type BoundNativeProvisioningFacts,
   buildBoundSubstrateBase,
   loadSavedProvision,
@@ -522,7 +522,6 @@ async function prepareWorkspaceProvisionPlan(options: {
   database: SubstrateDatabase;
   sql: SubstrateDatabase["client"];
   secret: string;
-  editor: SubstrateCall;
   phase: Extract<WorkspaceProvisionPhase, { phase: "resume-incomplete" | "fresh-generation" }>;
   workspaceID: string;
   userID: string;
@@ -617,9 +616,7 @@ async function prepareWorkspaceProvisionPlan(options: {
     secret: options.secret,
     nativeProject,
   });
-  const sourceTag = prior
-    ? prior.intent.sourceTag
-    : await resolveProjectBaseTag(options.editor, phase.atespace, template.metadata.name);
+  const sourceTag = prior?.intent.sourceTag;
   const intent: WorkspaceIntent = {
     configuration: config,
     revision,
@@ -802,7 +799,6 @@ export function createSubstrateWorkspaces(
         database,
         sql,
         secret,
-        editor,
         phase,
         workspaceID,
         userID,
@@ -856,7 +852,14 @@ export function createSubstrateWorkspaces(
         repository: plan.repository,
         revision: plan.revision,
       });
-      return { provision: provisioned, reused: false as const };
+      const resolvedProvision = await attachWorkspaceBaseTag(
+        sql,
+        editor,
+        workspaceID,
+        phase,
+        provisioned,
+      );
+      return { provision: resolvedProvision, reused: false as const };
     });
   }
 

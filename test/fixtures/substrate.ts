@@ -489,6 +489,7 @@ export function createMockSubstrateStore(
   opts: {
     shouldLose?: (method: string, kind: string) => string | undefined;
     crashActorName?: string;
+    tagSnapshotState?: string | ((tagName: string) => string);
     deletedActors?: Array<{ atespace: string; name: string; uid: string; version: string }>;
     deletedTemplates?: Array<{ atespace: string; name: string }>;
   } = {},
@@ -575,8 +576,16 @@ export function createMockSubstrateStore(
         const sourceActor = spec["sourceActor"] as { atespace?: string; name?: string } | undefined;
         if (!sourceActor?.atespace || !sourceActor.name)
           throw new SubstrateRPCError("InvalidArgument", "sourceActor required");
-        if (!bucket(sourceActor.atespace).has(`Actor:${sourceActor.name}`))
-          throw new SubstrateRPCError("NotFound", "source actor not found");
+        const rawSourceActor = bucket(sourceActor.atespace).get(`Actor:${sourceActor.name}`);
+        if (!rawSourceActor) throw new SubstrateRPCError("NotFound", "source actor not found");
+        const parsedActor = nativeActor.parse(rawSourceActor);
+        const tpl = bucket(parsedActor.actorTemplate.atespace).get(
+          `ActorTemplate:${parsedActor.actorTemplate.name}`,
+        ) as { metadata?: { uid?: string } } | undefined;
+        const tagSnapshotState =
+          typeof opts.tagSnapshotState === "function"
+            ? opts.tagSnapshotState(objectName)
+            : (opts.tagSnapshotState ?? "SNAPSHOT_STORAGE_STATE_COMPLETED");
         creates.set(kind, (creates.get(kind) ?? 0) + 1);
         const value = nativeTag.parse({
           ...spec,
@@ -586,6 +595,14 @@ export function createMockSubstrateStore(
             version: "1",
             createTime: new Date().toISOString(),
           },
+          status: {
+            ...(tpl?.metadata?.uid ? { actorTemplateUid: tpl.metadata.uid } : {}),
+            snapshot: {
+              durableSnapshot: {
+                state: tagSnapshotState,
+              },
+            },
+          },
         });
         objects.set(key, value);
         return structuredClone(value);
@@ -593,8 +610,37 @@ export function createMockSubstrateStore(
       if (kind === "Actor") {
         const spec = req["actor"];
         const srcTag = spec?.["sourceTag"] as { atespace?: string; name?: string } | undefined;
-        if (srcTag && !bucket(srcTag.atespace ?? "").has(`Tag:${srcTag.name ?? ""}`)) {
-          throw new SubstrateRPCError("NotFound", "source tag not found");
+        if (srcTag) {
+          const rawTag = bucket(srcTag.atespace ?? "").get(`Tag:${srcTag.name ?? ""}`);
+          if (!rawTag) throw new SubstrateRPCError("NotFound", "source tag not found");
+          const parsedTag = nativeTag.parse(rawTag);
+          if (
+            parsedTag.status?.snapshot?.durableSnapshot?.state !==
+            "SNAPSHOT_STORAGE_STATE_COMPLETED"
+          ) {
+            throw new SubstrateRPCError(
+              "FailedPrecondition",
+              "source tag snapshot is not completed",
+            );
+          }
+          const tplRef = spec?.["actorTemplate"] as
+            | { atespace?: string; name?: string }
+            | undefined;
+          const tpl = tplRef
+            ? (bucket(tplRef.atespace ?? "").get(`ActorTemplate:${tplRef.name ?? ""}`) as
+                | { metadata?: { uid?: string } }
+                | undefined)
+            : undefined;
+          if (
+            parsedTag.status?.actorTemplateUid &&
+            tpl?.metadata?.uid &&
+            parsedTag.status.actorTemplateUid !== tpl.metadata.uid
+          ) {
+            throw new SubstrateRPCError(
+              "InvalidArgument",
+              "source tag template UID does not match actor template",
+            );
+          }
         }
       }
       creates.set(kind, (creates.get(kind) ?? 0) + 1);

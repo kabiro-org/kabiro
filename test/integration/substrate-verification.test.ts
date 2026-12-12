@@ -13,6 +13,7 @@ import { createRuntimeController } from "../../apps/kabiro/src/coding/runtime/co
 import { readRepositoryFileAtRevision } from "../../apps/kabiro/src/coding/runtime/git-http";
 import {
   authorizeRuntimeSourceIn,
+  substrateVerificationGrantIn,
   substrateVerificationPrincipalIn,
 } from "../../apps/kabiro/src/coding/runtime/substrate-authority";
 import { createRuntimeBootstrapEndpoint } from "../../apps/kabiro/src/coding/runtime/substrate-bootstrap";
@@ -332,6 +333,58 @@ test("native Verification provisions isolated Actor, handles capacity retry, pre
     const [distinctProvision] =
       await sql`SELECT provision_intent AS intent FROM kabiro.runtime_attempt WHERE id=${provisioningAttemptID}`;
     expect(distinctProvision?.["intent"].projectTemplate).toEqual(distinctTemplate);
+    // Verification Actors NEVER pass sourceTag!
+    expect(distinctProvision?.["intent"].sourceTag).toBeUndefined();
+
+    // Restored substrateVerificationGrantIn rejects tampered provision_intent or rejected provision_resources!
+    await sql.begin((tx) =>
+      substrateVerificationGrantIn(
+        tx,
+        f.projectID,
+        verificationID,
+        provisioningAttemptID,
+        f.userID,
+      ),
+    );
+    for (const [label, patch] of [
+      [
+        "rejected-template",
+        () =>
+          sql`UPDATE kabiro.runtime_attempt SET provision_resources = jsonb_set(provision_resources, '{template,rejected}', 'true'::jsonb) WHERE id=${provisioningAttemptID}`,
+      ],
+      [
+        "mismatched-jobHandle",
+        () =>
+          sql`UPDATE kabiro.runtime_attempt SET provision_intent = jsonb_set(provision_intent, '{jobHandle}', '"tampered-job"'::jsonb) WHERE id=${provisioningAttemptID}`,
+      ],
+      [
+        "mismatched-projectID",
+        () =>
+          sql`UPDATE kabiro.runtime_attempt SET provision_intent = jsonb_set(provision_intent, '{configuration,projectID}', ${JSON.stringify(uid())}::jsonb) WHERE id=${provisioningAttemptID}`,
+      ],
+    ] as const) {
+      const [snapshot] = await sql<{ intent: unknown; resources: unknown }[]>`
+        SELECT provision_intent AS intent, provision_resources AS resources
+        FROM kabiro.runtime_attempt WHERE id=${provisioningAttemptID}`;
+      await patch();
+      await expect(
+        sql.begin((tx) =>
+          substrateVerificationGrantIn(
+            tx,
+            f.projectID,
+            verificationID,
+            provisioningAttemptID,
+            f.userID,
+          ),
+        ),
+        label,
+      ).rejects.toThrow("Confirmed native Verification provisioning is required");
+      await sql`UPDATE kabiro.runtime_attempt
+        SET provision_intent=${JSON.stringify(snapshot?.intent)}::jsonb,
+            provision_resources=${JSON.stringify(snapshot?.resources)}::jsonb
+        WHERE id=${provisioningAttemptID}`;
+    }
+
     expect((await runtime.stop(provisioningAttemptID))?.state).toBe("stopped");
   } finally {
     await forge.stop(true);

@@ -307,6 +307,23 @@ export const nativeTag = z
     metadata: nativeMetadata,
     scope: z.enum(["TAG_SCOPE_ATESPACE", "TAG_SCOPE_PUBLISHED"]).optional(),
     sourceActor: nativeTagRef.optional(),
+    status: z
+      .object({
+        actorTemplateUid: z.string().optional(),
+        snapshot: z
+          .object({
+            durableSnapshot: z
+              .object({
+                state: z.string().optional(),
+              })
+              .loose()
+              .optional(),
+          })
+          .loose()
+          .optional(),
+      })
+      .loose()
+      .optional(),
   })
   .loose();
 type NativeTag = z.infer<typeof nativeTag>;

@@ -10,7 +10,8 @@ import (
 )
 
 func (runtime *childRuntime) isDevelopment() bool {
-	return runtime.processes != nil && runtime.processes.Development()
+	processes := runtime.currentProcesses()
+	return processes != nil && processes.Development()
 }
 
 func (runtime *childRuntime) handleOperation(message Message) {
@@ -28,16 +29,26 @@ func (runtime *childRuntime) handleOperation(message Message) {
 		result, err := runtime.handleRuntimeReload(runtime.ctx, message)
 		encodeOperationResult(&response, result, err)
 	case strings.HasPrefix(message.Action, "process-"):
-		response.Error = errorText(runtime.processes.Action(message.Process, message.Action))
+		processes := runtime.currentProcesses()
+		if processes == nil {
+			response.Error = "process manager is unavailable"
+		} else {
+			response.Error = errorText(processes.Action(message.Process, message.Action))
+		}
 	case message.Action == "terminal-close":
-		response.Error = errorText(runtime.terminals.Close(message.TerminalID))
-	case strings.HasPrefix(message.Action, "file-") && runtime.files != nil && runtime.isDevelopment():
+		terminals := runtime.currentTerminals()
+		if terminals == nil {
+			response.Error = "terminal is unavailable"
+		} else {
+			response.Error = errorText(terminals.Close(message.TerminalID))
+		}
+	case strings.HasPrefix(message.Action, "file-") && runtime.currentFiles() != nil && runtime.isDevelopment():
 		value, err := runtime.handleFileOperation(message)
 		encodeOperationResult(&response, value, err)
-	case strings.HasPrefix(message.Action, "pty-") && runtime.isDevelopment() && runtime.terminals != nil:
+	case strings.HasPrefix(message.Action, "pty-") && runtime.isDevelopment() && runtime.currentTerminals() != nil:
 		view, err := runtime.handlePTYOperation(message)
 		encodeOperationResult(&response, view, err)
-	case strings.HasPrefix(message.Action, "command-") && runtime.isDevelopment() && runtime.commands != nil:
+	case strings.HasPrefix(message.Action, "command-") && runtime.isDevelopment() && runtime.currentCommands() != nil:
 		view, err := runtime.handleCommandOperation(message)
 		encodeOperationResult(&response, view, err)
 	default:
@@ -56,6 +67,9 @@ func (runtime *childRuntime) handleRuntimeReload(ctx context.Context, message Me
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	reloadCtx, cancel := context.WithTimeout(ctx, runtimeReloadTimeout)
+	defer cancel()
+
 	var payload runtimeReloadPayload
 	if strings.TrimSpace(message.Data) != "" {
 		decoder := json.NewDecoder(strings.NewReader(message.Data))
@@ -78,25 +92,38 @@ func (runtime *childRuntime) handleRuntimeReload(ctx context.Context, message Me
 		return nil, err
 	}
 
+	processes := runtime.currentProcesses()
+	if processes == nil {
+		return nil, errors.New("process manager is unavailable")
+	}
+
 	// Stop running processes and wait for them to release ports/resources.
-	runtime.processes.StopAll()
+	processes.StopAll()
 
 	// Run preparation ONLY when the lockfile hash differs from $HOME/.kabiro-prep-hash.
-	skipped, err := runPreparationIfNeeded(ctx, updated, runtime.preparation, payload.LockfileHash)
+	skipped, err := runPreparationIfNeeded(reloadCtx, updated, runtime.preparation, payload.LockfileHash)
 	if err != nil {
+		return nil, err
+	}
+	if err := reloadCtx.Err(); err != nil {
 		return nil, err
 	}
 
 	runtime.setAssignment(updated)
-	runtime.processes.Reconfigure(updated)
+	processes.Reconfigure(updated)
 
-	if err := runtime.processes.StartAll(); err != nil {
+	if err := processes.StartAll(); err != nil {
 		return nil, err
 	}
-	if err := waitForChannels(ctx, updated, runtime.processes); err != nil {
+	if err := waitForChannels(reloadCtx, updated, processes); err != nil {
 		return nil, err
 	}
-	runtime.processes.Supervise()
+	processes.Supervise()
+	if control := runtime.currentControl(); control != nil {
+		if err := control.Write(runtime.helloMessage()); err == nil {
+			processes.Connect(control)
+		}
+	}
 	return map[string]any{
 		"reloaded":           true,
 		"preparationSkipped": skipped,
@@ -104,6 +131,10 @@ func (runtime *childRuntime) handleRuntimeReload(ctx context.Context, message Me
 }
 
 func (runtime *childRuntime) handleFileOperation(message Message) (any, error) {
+	files := runtime.currentFiles()
+	if files == nil {
+		return nil, errors.New("container file access is unavailable")
+	}
 	input, err := decodeOperationJSON[ContainerFileRequest](message.Data)
 	if err != nil {
 		return nil, err
@@ -117,68 +148,76 @@ func (runtime *childRuntime) handleFileOperation(message Message) (any, error) {
 		}
 		return fileContext, nil
 	case "file-stat":
-		return runtime.files.Stat(input)
+		return files.Stat(input)
 	case "file-read":
-		return runtime.files.Read(input)
+		return files.Read(input)
 	case "file-list":
-		return runtime.files.List(input)
+		return files.List(input)
 	case "file-mkdir", "file-delete", "file-rename":
-		return runtime.files.Mutate(message.Action, input)
+		return files.Mutate(message.Action, input)
 	case "file-upload-begin":
-		return runtime.files.BeginUpload(input)
+		return files.BeginUpload(input)
 	case "file-upload-chunk":
-		return runtime.files.Upload(input)
+		return files.Upload(input)
 	case "file-upload-commit":
-		return runtime.files.CommitUpload(input)
+		return files.CommitUpload(input)
 	case "file-download-begin":
-		return runtime.files.BeginDownload(input)
+		return files.BeginDownload(input)
 	case "file-download-chunk":
-		return runtime.files.Download(input)
+		return files.Download(input)
 	case "file-release":
-		err := runtime.files.Release(input)
+		err := files.Release(input)
 		return map[string]bool{"released": err == nil}, err
 	case "file-transfer-status":
-		return runtime.files.Status(input)
+		return files.Status(input)
 	default:
 		return nil, errors.New("unsupported container file operation")
 	}
 }
 
 func (runtime *childRuntime) handlePTYOperation(message Message) (CommandView, error) {
+	terminals := runtime.currentTerminals()
+	if terminals == nil {
+		return CommandView{}, errors.New("terminal is unavailable")
+	}
 	switch message.Action {
 	case "pty-open":
 		input, err := decodeOperationJSON[CommandRequest](message.Data)
 		if err != nil {
 			return CommandView{}, err
 		}
-		return runtime.terminals.OpenCommand(input)
+		return terminals.OpenCommand(input)
 	case "pty-read", "pty-close":
 		input, err := decodeOperationJSON[CommandRead](message.Data)
 		if err != nil {
 			return CommandView{}, err
 		}
 		if message.Action == "pty-read" {
-			return runtime.terminals.ReadCommand(input)
+			return terminals.ReadCommand(input)
 		}
-		return runtime.terminals.CloseCommand(input)
+		return terminals.CloseCommand(input)
 	case "pty-input", "pty-resize":
 		input, err := decodeOperationJSON[terminalCommandInput](message.Data)
 		if err != nil {
 			return CommandView{}, err
 		}
-		return runtime.terminals.InputCommand(input, message.Action == "pty-resize")
+		return terminals.InputCommand(input, message.Action == "pty-resize")
 	default:
 		return CommandView{}, errors.New("unsupported PTY operation")
 	}
 }
 
 func (runtime *childRuntime) handleCommandOperation(message Message) (CommandView, error) {
+	commands := runtime.currentCommands()
+	if commands == nil {
+		return CommandView{}, errors.New("command execution is unavailable")
+	}
 	if message.Action == "command-start" {
 		input, err := decodeOperationJSON[CommandRequest](message.Data)
 		if err != nil {
 			return CommandView{}, err
 		}
-		return runtime.commands.Start(input)
+		return commands.Start(input)
 	}
 	input, err := decodeOperationJSON[CommandRead](message.Data)
 	if err != nil {
@@ -186,9 +225,9 @@ func (runtime *childRuntime) handleCommandOperation(message Message) (CommandVie
 	}
 	switch message.Action {
 	case "command-read":
-		return runtime.commands.Read(input)
+		return commands.Read(input)
 	case "command-cancel":
-		return runtime.commands.Cancel(input.ID)
+		return commands.Cancel(input.ID)
 	default:
 		return CommandView{}, errors.New("unsupported command operation")
 	}

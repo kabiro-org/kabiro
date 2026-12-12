@@ -2285,3 +2285,52 @@ test.each([
     expect(events).toEqual([...expected]);
   }),
 );
+
+test("child live hello refresh updates appChannels, appTargets, processes, and SSE subscribers without dropping WS", () =>
+  withHub({ p: true, c: true, actor: "actor-live" }, async (f) => {
+    const closeSpy = spyOn(f.child, "close");
+    f.helloP(true);
+    f.helloC(
+      [
+        { name: "app", kind: "app", target: "http://127.0.0.1:4300" },
+        { name: "app-old", kind: "app", target: "http://127.0.0.1:4301" },
+      ],
+      { terminalCount: 1, terminalBusy: 0, terminalRevision: 2, commandCount: 0 },
+    );
+    f.proc(f.child, "app", "running");
+    f.proc(f.child, "app-old", "running");
+    expect(f.hub.appChannels("attempt").sort()).toEqual(["app", "app-old"]);
+
+    const abort = new AbortController();
+    const sse = f.hub.processEvents.subscribe("attempt", "viewer", abort.signal);
+    const reader = sse.body?.getReader();
+    if (!reader) throw new Error("SSE stream missing");
+    const firstChunk = new TextDecoder().decode((await reader.read()).value);
+    expect(firstChunk).toContain('"name":"app"');
+    expect(firstChunk).toContain('"name":"app-old"');
+
+    // Subsequent hello on the ALREADY-connected child WS refreshes channels & targets live!
+    f.helloC([
+      { name: "app", kind: "app", target: "http://127.0.0.1:4400" },
+      { name: "app-admin", kind: "app", target: "http://127.0.0.1:4401" },
+    ]);
+
+    expect(closeSpy).not.toHaveBeenCalled();
+    expect(f.hub.connected("attempt")).toBe(true);
+    expect(f.hub.ready("attempt")).toBe(true);
+    expect(f.hub.appChannels("attempt").sort()).toEqual(["app", "app-admin"]);
+    expect(f.hub.hasAppChannel("attempt", "app-old")).toBe(false);
+    expect(f.hub.hasAppChannel("attempt", "app-admin")).toBe(true);
+    // Running process for retained app stays, dropped app-old is pruned.
+    expect(f.hub.processes("attempt").map((p) => p.name)).toEqual(["app"]);
+
+    const nextChunk = new TextDecoder().decode((await reader.read()).value);
+    expect(nextChunk).toContain('"name":"app"');
+    expect(nextChunk).not.toContain('"name":"app-old"');
+    abort.abort();
+
+    // Custom timeoutMS on childOperation is honored.
+    await expect(
+      f.hub.childOperation("attempt", { operationId: "op-short", action: "runtime-reload" }, 25),
+    ).rejects.toThrow("Runtime child operation timed out");
+  }));

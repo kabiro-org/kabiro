@@ -548,6 +548,7 @@ func TestReconcileForkedCheckoutAndUpdateCheckout(t *testing.T) {
 		_, err := initGit(ctx, repo, args...)
 		must(t, err)
 	}
+	must(t, os.WriteFile(filepath.Join(repo, ".gitignore"), []byte("node_modules/\n"), 0644))
 	must(t, os.WriteFile(filepath.Join(repo, "app.txt"), []byte("v1"), 0644))
 	must(t, os.WriteFile(filepath.Join(repo, "package-lock.json"), []byte(`{"v":1}`), 0644))
 	for _, args := range [][]string{{"add", "."}, {"commit", "-m", "v1"}} {
@@ -627,7 +628,26 @@ func TestReconcileForkedCheckoutAndUpdateCheckout(t *testing.T) {
 	origin, err := initGit(ctx, checkout, "remote", "get-url", "origin")
 	check(t, err == nil && origin == initIntent.OriginURL, "source-update leaked repository URL", origin)
 
-	// 2. ReconcileForkedCheckout: v2 -> v3 on named branch feature/fork (mutated lockfile, verifies callback).
+	// 2. ReconcileForkedCheckout: v2 -> v3 on named branch feature/fork (mutated lockfile, verifies callback,
+	// removes untracked files and source OpenCode SQLite DB files while preserving .gitignore'd node_modules/).
+	untrackedFile := filepath.Join(checkout, "untracked-user-file.txt")
+	untrackedDir := filepath.Join(checkout, "untracked-dir")
+	must(t, os.WriteFile(untrackedFile, []byte("source-untracked"), 0644))
+	must(t, os.Mkdir(untrackedDir, 0755))
+	must(t, os.WriteFile(filepath.Join(untrackedDir, "nested.txt"), []byte("nested"), 0644))
+	dbFiles := []string{
+		filepath.Join(checkout, ".git", "kabiro-opencode.db"),
+		filepath.Join(checkout, ".git", "kabiro-opencode.db-wal"),
+		filepath.Join(checkout, ".git", "kabiro-opencode.db-shm"),
+	}
+	for _, dbFile := range dbFiles {
+		must(t, os.WriteFile(dbFile, []byte("source-session-db"), 0600))
+	}
+	if os.Geteuid() == 0 {
+		for _, p := range append([]string{untrackedFile, untrackedDir, filepath.Join(untrackedDir, "nested.txt")}, dbFiles...) {
+			must(t, os.Chown(p, 1000, 1000))
+		}
+	}
 	verifyCalled := false
 	forkIntent := Initialization{
 		WorkspaceID: "ws-forked", ProjectID: "proj-fork", Revision: rev3,
@@ -647,7 +667,15 @@ func TestReconcileForkedCheckoutAndUpdateCheckout(t *testing.T) {
 	origin, err = initGit(ctx, checkout, "remote", "get-url", "origin")
 	check(t, err == nil && origin == forkIntent.OriginURL, "fork reconcile leaked clone URL", origin)
 	cached, err = os.ReadFile(cacheFile)
-	check(t, err == nil && string(cached) == "keep-me", "fork reconcile removed cached dependencies")
+	check(t, err == nil && string(cached) == "keep-me", "fork reconcile removed gitignored node_modules cache")
+	_, err = os.Stat(untrackedFile)
+	check(t, os.IsNotExist(err), "fork reconcile left untracked file behind")
+	_, err = os.Stat(untrackedDir)
+	check(t, os.IsNotExist(err), "fork reconcile left untracked directory behind")
+	for _, dbFile := range dbFiles {
+		_, err = os.Stat(dbFile)
+		check(t, os.IsNotExist(err), "fork reconcile left source OpenCode DB file behind", dbFile)
+	}
 	hash3, err := ComputeLockfileHash(checkout)
 	must(t, err)
 	check(t, hash3 != hash1, "mutated lockfile produced identical hash")

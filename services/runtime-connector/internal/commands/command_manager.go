@@ -75,6 +75,10 @@ func (manager *Manager) Context() context.Context {
 	return manager.ctx
 }
 
+func (manager *Manager) Assignment() protocol.Assignment {
+	return manager.assignment
+}
+
 func (manager *Manager) Start(input protocol.CommandRequest) (protocol.CommandView, error) {
 	if !procutil.CommandIDPattern.MatchString(input.ID) || input.Command == "" || len(input.Command) > 64<<10 {
 		return protocol.CommandView{}, errors.New("invalid command identity or input")

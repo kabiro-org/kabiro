@@ -1345,27 +1345,51 @@ describe("Substrate config, Actor/ROOTFS invariants, lock & lifecycle", () => {
   });
 
   test.each([
-    ["tpl-0123456789abcdef", "base-0123456789ab"],
-    ["tpl-abcdef01", "base-abcdef01"],
-    ["runtime", null],
-    ["runtime-0123456789abcdef0123456789abcdef", null],
-    ["browser-0123456789abcdef0123456789abcdef", null],
-  ] as const)("baseTagName(%s) => %s", (input, expected) => {
-    expect(baseTagName(input)).toBe(expected);
+    ["tpl-0123456789abcdef", 0, true],
+    ["tpl-0123456789abcdef", 1, true],
+    ["tpl-abcdef01", 2, true],
+    ["tpl-0123456789abcdef", -1, false],
+    ["tpl-0123456789abcdef", 1.5, false],
+    ["runtime", 0, false],
+    ["runtime-0123456789abcdef0123456789abcdef", 0, false],
+    ["browser-0123456789abcdef0123456789abcdef", 0, false],
+  ] as const)("baseTagName(%s, %s) valid=%s", (input, envVersion, valid) => {
+    const tag = baseTagName(input, envVersion);
+    if (valid) {
+      expect(tag).toMatch(/^base-[a-f0-9]{12}$/);
+    } else {
+      expect(tag).toBeNull();
+    }
+  });
+
+  test("baseTagName isolates development envVersion digests", () => {
+    const tpl = "tpl-0123456789abcdef";
+    const v0 = baseTagName(tpl, 0);
+    const v1 = baseTagName(tpl, 1);
+    expect(v0).not.toBeNull();
+    expect(v1).not.toBeNull();
+    expect(v0).not.toBe(v1);
   });
 
   test("createSubstrateControl tag/revert wrappers and ensureProjectBaseTag/resolveProjectBaseTag lifecycle", async () => {
     clearVerifiedSubstrateMetadataCache();
-    const store = createMockSubstrateStore(fixtureRuntime);
+    let tagSnapshotState = "SNAPSHOT_STORAGE_STATE_COMPLETED";
+    const store = createMockSubstrateStore(fixtureRuntime, {
+      tagSnapshotState: () => tagSnapshotState,
+    });
     const control = createSubstrateControl(store.call);
     const atespace = `proj-${crypto.randomUUID().replaceAll("-", "")}`;
     const templateName = "tpl-0123456789abcdef";
     const actorName = `runtime-${crypto.randomUUID().replaceAll("-", "")}`;
+    const expectedTagV0 = baseTagName(templateName, 0);
+    const expectedTagV1 = baseTagName(templateName, 1);
+    if (!expectedTagV0 || !expectedTagV1) throw new Error("Expected base tag names");
 
     await store.call("CreateAtespace", { atespace: { metadata: { name: atespace } } });
-    await store.call("CreateActorTemplate", {
+    const createdTemplate = (await store.call("CreateActorTemplate", {
       actorTemplate: { metadata: { atespace, name: templateName } },
-    });
+    })) as { metadata: { uid: string } };
+    const templateUID = createdTemplate.metadata.uid;
     await store.call("CreateActor", {
       actor: {
         metadata: { atespace, name: actorName },
@@ -1378,13 +1402,16 @@ describe("Substrate config, Actor/ROOTFS invariants, lock & lifecycle", () => {
     });
 
     // Missing tag returns undefined before creation.
-    expect(await resolveProjectBaseTag(control, atespace, templateName)).toBeUndefined();
+    expect(
+      await resolveProjectBaseTag(control, atespace, templateName, 0, templateUID),
+    ).toBeUndefined();
 
     // Non-project atespace or legacy template name skips tagging.
     expect(
       await ensureProjectBaseTag(control, {
         atespace: "fa-legacy",
         templateName,
+        envVersion: 0,
         actorName,
       }),
     ).toBeNull();
@@ -1392,54 +1419,88 @@ describe("Substrate config, Actor/ROOTFS invariants, lock & lifecycle", () => {
       await ensureProjectBaseTag(control, {
         atespace,
         templateName: "runtime",
+        envVersion: 0,
         actorName,
       }),
     ).toBeNull();
 
-    // Creating base tag once succeeds and second call is idempotent without duplicate CreateTag.
-    const created = await ensureProjectBaseTag(control, { atespace, templateName, actorName });
-    expect(created).toEqual({ atespace, name: "base-0123456789ab" });
-    expect(store.creates.get("Tag")).toBe(1);
-    expect(await ensureProjectBaseTag(control, { atespace, templateName, actorName })).toEqual(
-      created,
-    );
-    expect(store.creates.get("Tag")).toBe(1);
+    // PENDING tag is ignored by resolveProjectBaseTag (never cached or returned).
+    tagSnapshotState = "SNAPSHOT_STORAGE_STATE_PENDING";
+    expect(
+      await ensureProjectBaseTag(control, {
+        atespace,
+        templateName,
+        envVersion: 1,
+        actorName,
+      }),
+    ).toEqual({ atespace, name: expectedTagV1 });
+    expect(
+      await resolveProjectBaseTag(control, atespace, templateName, 1, templateUID),
+    ).toBeUndefined();
+
+    // Creating COMPLETED base tag once succeeds and second call is idempotent without duplicate CreateTag.
+    tagSnapshotState = "SNAPSHOT_STORAGE_STATE_COMPLETED";
+    const created = await ensureProjectBaseTag(control, {
+      atespace,
+      templateName,
+      envVersion: 0,
+      actorName,
+    });
+    expect(created).toEqual({ atespace, name: expectedTagV0 });
+    expect(store.creates.get("Tag")).toBe(2);
+    expect(
+      await ensureProjectBaseTag(control, {
+        atespace,
+        templateName,
+        envVersion: 0,
+        actorName,
+      }),
+    ).toEqual(created);
+    expect(store.creates.get("Tag")).toBe(2);
 
     // ListTags / GetTag / RevertActor / CreateActor({ sourceTag }) / DeleteTag work via typed client.
     const tags = await control.listTags(atespace);
-    expect(tags).toHaveLength(1);
-    expect(tags[0]?.metadata.name).toBe("base-0123456789ab");
-    const fetched = await control.getTag({ atespace, name: "base-0123456789ab" });
+    expect(tags.map((t) => t.metadata.name)).toContain(expectedTagV0);
+    const fetched = await control.getTag({ atespace, name: expectedTagV0 });
     expect(fetched.sourceActor).toEqual({ atespace, name: actorName });
-    expect(await resolveProjectBaseTag(control, atespace, templateName)).toEqual({
+    expect(fetched.status?.actorTemplateUid).toBe(templateUID);
+    expect(fetched.status?.snapshot?.durableSnapshot?.state).toBe(
+      "SNAPSHOT_STORAGE_STATE_COMPLETED",
+    );
+    expect(await resolveProjectBaseTag(control, atespace, templateName, 0, templateUID)).toEqual({
       atespace,
-      name: "base-0123456789ab",
+      name: expectedTagV0,
     });
+    // Mismatched expectedTemplateUid returns undefined.
+    expect(
+      await resolveProjectBaseTag(control, atespace, templateName, 0, crypto.randomUUID()),
+    ).toBeUndefined();
 
     const forkedName = `runtime-${crypto.randomUUID().replaceAll("-", "")}`;
     const forked = (await store.call("CreateActor", {
       actor: {
         metadata: { atespace, name: forkedName },
         actorTemplate: { atespace, name: templateName },
-        sourceTag: { atespace, name: "base-0123456789ab" },
+        sourceTag: { atespace, name: expectedTagV0 },
       },
     })) as { sourceTag?: { atespace: string; name: string } };
-    expect(forked.sourceTag).toEqual({ atespace, name: "base-0123456789ab" });
+    expect(forked.sourceTag).toEqual({ atespace, name: expectedTagV0 });
     await control.revertActor({ actor: { atespace, name: forkedName } });
 
     await control.deleteTag({
-      tag: { atespace, name: "base-0123456789ab" },
+      tag: { atespace, name: expectedTagV0 },
       options: { uid: fetched.metadata.uid, version: fetched.metadata.version },
     });
-    expect(await control.listTags(atespace)).toHaveLength(0);
-    invalidateCachedBaseTag(atespace, "base-0123456789ab");
-    expect(await resolveProjectBaseTag(control, atespace, templateName)).toBeUndefined();
+    invalidateCachedBaseTag(atespace, expectedTagV0);
+    expect(
+      await resolveProjectBaseTag(control, atespace, templateName, 0, templateUID),
+    ).toBeUndefined();
     await expect(
       store.call("CreateActor", {
         actor: {
           metadata: { atespace, name: `runtime-${crypto.randomUUID().replaceAll("-", "")}` },
           actorTemplate: { atespace, name: templateName },
-          sourceTag: { atespace, name: "base-0123456789ab" },
+          sourceTag: { atespace, name: expectedTagV0 },
         },
       }),
     ).rejects.toThrow("source tag not found");

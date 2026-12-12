@@ -365,6 +365,56 @@ export class RuntimeChannelState {
     if (record) delete record.disconnectTimers[role];
   }
 
+  #syncChildHelloActivity(
+    record: AttemptChannelRecord,
+    attemptID: string,
+    message: ConnectorMessage,
+    alreadyReady: boolean,
+  ) {
+    if (!alreadyReady) {
+      if (record.activity) {
+        record.activity.terminals = null;
+        record.activity.busyTerminals = null;
+        record.activity.revision = -1;
+      }
+      this.observeTerminals(attemptID, message);
+      record.commandCount = message.commandCount ?? 0;
+      return;
+    }
+    if (message.terminalCount !== undefined || message.terminalRevision !== undefined) {
+      this.observeTerminals(attemptID, message);
+    }
+    if (message.commandCount !== undefined) {
+      this.#recordValidCommandCount(attemptID, message.commandCount);
+    }
+  }
+
+  #refreshChildChannels(
+    record: AttemptChannelRecord,
+    message: ConnectorMessage,
+    alreadyReady: boolean,
+  ) {
+    const setup = record.processes.get("setup");
+    const nextAppChannels = new Set<string>();
+    record.appChannels.clear();
+    record.appTargets.clear();
+    for (const channel of message.channels ?? []) {
+      if (channel.kind === "app" && isAppProcessName(channel.name)) {
+        nextAppChannels.add(channel.name);
+        record.appChannels.add(channel.name);
+        if (typeof channel.target === "string") record.appTargets.set(channel.name, channel.target);
+      }
+    }
+    if (!alreadyReady) {
+      record.processes.clear();
+      if (setup) record.processes.set("setup", setup);
+      return;
+    }
+    for (const name of [...record.processes.keys()]) {
+      if (name !== "setup" && !nextAppChannels.has(name)) record.processes.delete(name);
+    }
+  }
+
   #handleChildHello(
     socket: ServerWebSocket<RuntimeSocketData>,
     attemptID: string,
@@ -372,27 +422,12 @@ export class RuntimeChannelState {
     checkBrowserApps: (attemptID: string) => void,
   ) {
     const record = this.#attempt(attemptID);
+    const alreadyReady = record.childReady;
     record.childReady = true;
-    if (record.activity) {
-      record.activity.terminals = null;
-      record.activity.busyTerminals = null;
-      record.activity.revision = -1;
-    }
-    this.observeTerminals(attemptID, message);
-    record.commandCount = message.commandCount ?? 0;
+    this.#syncChildHelloActivity(record, attemptID, message, alreadyReady);
     this.#clearDisconnectTimer(attemptID, "child");
-    const setup = record.processes.get("setup");
-    record.processes.clear();
-    if (setup) record.processes.set("setup", setup);
+    this.#refreshChildChannels(record, message, alreadyReady);
     this.processEvents.changed(attemptID);
-    record.appChannels.clear();
-    record.appTargets.clear();
-    for (const channel of message.channels ?? []) {
-      if (channel.kind === "app" && isAppProcessName(channel.name)) {
-        record.appChannels.add(channel.name);
-        if (typeof channel.target === "string") record.appTargets.set(channel.name, channel.target);
-      }
-    }
     checkBrowserApps(attemptID);
     if (this.ready(attemptID)) {
       this.#notifyWaiters(attemptID);

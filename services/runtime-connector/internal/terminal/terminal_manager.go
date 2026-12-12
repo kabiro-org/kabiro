@@ -113,6 +113,10 @@ func NewManager(ctx context.Context, assignment protocol.Assignment, send func(p
 	}
 }
 
+func (manager *Manager) Assignment() protocol.Assignment {
+	return manager.assignment
+}
+
 func stopTerminalSession(session *terminalSession) {
 	_ = session.file.Close()
 	if session.command.Process != nil {

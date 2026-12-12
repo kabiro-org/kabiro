@@ -96,8 +96,9 @@ func ensureRevisionPresentAs(ctx context.Context, checkout, branch, revision str
 
 // ReconcileForkedCheckout updates an existing prepared checkout inherited from
 // a Substrate SourceTag fork to the new attempt's revision/branch. All Git
-// operations run as development UID/GID 1000 so ZERO chown -R is required and
-// untracked caches (node_modules, build caches) are preserved.
+// operations run as development UID/GID 1000 so ZERO chown -R is required,
+// gitignored caches (node_modules, build caches) are preserved, and untracked
+// user files plus source OpenCode session databases are removed.
 func ReconcileForkedCheckout(ctx context.Context, checkout string, input Initialization, verify func(checkoutDir string) error) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -138,6 +139,20 @@ func ReconcileForkedCheckout(ctx context.Context, checkout string, input Initial
 	}
 	if _, err := initGitAs(ctx, checkout, uid, gid, checkoutArgs...); err != nil {
 		return errors.New("source revision checkout failed")
+	}
+	// Remove untracked files/directories without -x so .gitignore'd dependency
+	// and build caches (e.g. node_modules) stay warm across forks.
+	if _, err := initGitAs(ctx, checkout, uid, gid, "clean", "-fd"); err != nil {
+		return errors.New("source fork cleanup failed")
+	}
+	gitDir, err := initGitAs(ctx, checkout, uid, gid, "rev-parse", "--absolute-git-dir")
+	if err != nil || !filepath.IsAbs(gitDir) {
+		return errors.New("source git directory resolution failed")
+	}
+	for _, name := range []string{"kabiro-opencode.db", "kabiro-opencode.db-wal", "kabiro-opencode.db-shm"} {
+		if err := os.Remove(filepath.Join(gitDir, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return errors.New("source agent session cleanup failed")
+		}
 	}
 	if input.Branch != "" {
 		// Best-effort update remote tracking ref for the branch so upstream tracking

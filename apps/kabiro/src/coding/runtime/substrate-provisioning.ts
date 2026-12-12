@@ -17,6 +17,7 @@ import {
   getCachedVerifiedProfile,
   invalidateVerifiedSubstrateMetadata,
   previousCrashedOomResources,
+  resolveProjectBaseTag,
   resolveProjectSubstrateConfig,
   retainedSubstrateConfiguration,
   type SubstrateDatabase,
@@ -501,6 +502,46 @@ export async function provisionAndPrepareBoundResources<T extends BoundNativePro
   if (options.repository?.startsWith("file://") && options.attemptID && options.revision)
     await prepareRuntimeRepository(options.attemptID, options.repository, options.revision);
   return row;
+}
+
+export async function attachWorkspaceBaseTag<
+  Intent extends {
+    environment: { version: number };
+    sourceTag?: { atespace: string; name: string } | undefined;
+  },
+  Row extends BoundNativeProvisioningFacts & { intent: Intent },
+>(
+  sql: SubstrateDatabase["client"],
+  editor: SubstrateCall,
+  workspaceID: string,
+  phase: { attemptID: string; generation: number; atespace: string },
+  provisioned: Row,
+): Promise<Row> {
+  if (provisioned.intent.sourceTag || !provisioned.template) return provisioned;
+  const sourceTag = await resolveProjectBaseTag(
+    editor,
+    phase.atespace,
+    provisioned.template.metadata.name,
+    provisioned.intent.environment.version,
+    provisioned.template.metadata.uid,
+  );
+  if (!sourceTag) return provisioned;
+  const updated = await drizzleTransaction(sql)
+    .update(runtimeAttempt)
+    .set({
+      provisionIntent: query`${runtimeAttempt.provisionIntent} || jsonb_build_object('sourceTag', ${JSON.stringify(sourceTag)}::jsonb)`,
+    })
+    .where(
+      and(
+        eq(runtimeAttempt.id, phase.attemptID),
+        eq(runtimeAttempt.workspaceId, workspaceID),
+        eq(runtimeAttempt.generation, phase.generation),
+        eq(runtimeAttempt.state, "provisioning"),
+      ),
+    )
+    .returning({ id: runtimeAttempt.id });
+  if (updated.length !== 1) return provisioned;
+  return { ...provisioned, intent: { ...provisioned.intent, sourceTag } };
 }
 
 export async function provisionOwnedSubstrateAttempt<

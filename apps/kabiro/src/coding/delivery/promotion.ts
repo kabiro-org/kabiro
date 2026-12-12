@@ -374,7 +374,11 @@ export function createDeliveryPromotion(
     }
   }
 
-  return async function reconcilePromotion(change: PromotionChange, repository: ForgeRepository) {
+  async function reconcilePromotionInner(
+    change: PromotionChange,
+    repository: ForgeRepository,
+    allowStart: boolean,
+  ) {
     const currentPromotion = currentPromotionSubquery(database.db);
     const [promotion] = await database.db
       .select({
@@ -399,7 +403,14 @@ export function createDeliveryPromotion(
       return;
     }
     if (!promotion.replacementAttemptID) {
-      await runtime.startStagingReplacement(promotion.id, promotion.createdBy ?? change.userID);
+      if (!allowStart) return;
+      const started = await runtime.startStagingReplacement(
+        promotion.id,
+        promotion.createdBy ?? change.userID,
+      );
+      if (started?.state === "ready") {
+        await reconcilePromotionInner(change, repository, false);
+      }
       return;
     }
     if (["failed", "stopped"].includes(promotion.replacementState ?? "")) {
@@ -505,5 +516,9 @@ export function createDeliveryPromotion(
       return true;
     });
     if (transitioned) await cleanupDelivery(change, repository, promotion);
+  }
+
+  return function reconcilePromotion(change: PromotionChange, repository: ForgeRepository) {
+    return reconcilePromotionInner(change, repository, true);
   };
 }

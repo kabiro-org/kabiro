@@ -54,6 +54,7 @@ import {
   loadSavedProvision,
   provisionOwnedSubstrateAttempt,
 } from "./substrate-provisioning";
+import { canonicalSubstrateJSON } from "./substrate-template";
 
 type Database = ReturnType<typeof createDatabase>;
 
@@ -296,6 +297,7 @@ export function createSubstrateIsolated(
   provisionerCall?: SubstrateCall,
   shutdownCoding = createCodingRuntimeShutdown(database, hub),
   readConfiguration?: ProjectConfigurationReader,
+  warmReconnectTimeoutMS = 20_000,
 ) {
   const { config, editor, owner } = createSubstrateControls(input, editorCall, provisionerCall);
 
@@ -490,13 +492,22 @@ export function createSubstrateIsolated(
       readProjectEnvironmentIn(sql, config.projectID, "main-preview"),
       resolveProjectSubstrateConfig(sql, config, { applyTier: true, kind: "preview" }),
     ]);
-    const existingRes = existingRow.intent.configuration.resources;
+    const existingCfg = existingRow.intent.configuration;
+    const existingRes = existingCfg.resources;
     const desiredRes = desiredConfig.resources;
+    const canonicalHosts = (hosts: readonly string[]) => [...new Set(hosts)].sort();
+    const canonicalSelector = (selector: Record<string, string>) =>
+      JSON.stringify(canonicalSubstrateJSON(selector));
     if (
       nativeProject.frozen.sha256 !== existingRow.intent.projectTemplate.sha256 ||
       (envRow?.version ?? 0) !== existingRow.intent.environment.version ||
       existingRes?.cpuMilli !== desiredRes?.cpuMilli ||
-      existingRes?.memoryMiB !== desiredRes?.memoryMiB
+      existingRes?.memoryMiB !== desiredRes?.memoryMiB ||
+      existingCfg.workloadImage !== desiredConfig.workloadImage ||
+      JSON.stringify(canonicalHosts(existingCfg.egressHosts)) !==
+        JSON.stringify(canonicalHosts(desiredConfig.egressHosts)) ||
+      canonicalSelector(existingCfg.workerSelector) !==
+        canonicalSelector(desiredConfig.workerSelector)
     )
       return null;
     return { existingAttemptID, existingState: existingAttempt.state, existingRow, contract };
@@ -507,17 +518,20 @@ export function createSubstrateIsolated(
     existingState: string,
     existingRow: IsolatedProvision,
     userID: string,
+    reconnectTimeoutMS = warmReconnectTimeoutMS,
   ): Promise<boolean> {
+    const isConnected = () =>
+      hub.parentConnected(existingAttemptID) && hub.connected(existingAttemptID);
     if (existingState === "paused") {
       await execution(existingRow).resume(userID);
-      if (!hub.connected(existingAttemptID)) {
-        const deadline = Date.now() + (hub.parentConnected(existingAttemptID) ? 5_000 : 100);
-        while (!hub.connected(existingAttemptID) && Date.now() < deadline) {
+      if (!isConnected()) {
+        const deadline = Date.now() + reconnectTimeoutMS;
+        while (!isConnected() && Date.now() < deadline) {
           await hub.waitForUpdate(existingAttemptID, Math.max(10, deadline - Date.now()));
         }
       }
     }
-    return hub.connected(existingAttemptID);
+    return isConnected();
   }
 
   async function commitWarmStagingUpdate(
@@ -590,34 +604,134 @@ export function createSubstrateIsolated(
     });
   }
 
-  async function tryWarmStagingUpdate(
+  async function rollbackWarmStagingUpdate(
     sql: Database["client"],
-    userID: string,
-    promotionID: string,
-    scope: Awaited<ReturnType<typeof substrateIsolatedAuthorityIn>>,
-  ): Promise<string | null> {
+    input: {
+      existingAttemptID: string;
+      existingRow: IsolatedProvision;
+      promotionID: string;
+      repositoryURL: string;
+    },
+  ) {
+    const { existingAttemptID, existingRow, promotionID, repositoryURL } = input;
     try {
-      const candidate = await findWarmStagingCandidate(sql, scope);
-      if (!candidate) return null;
-      const { existingAttemptID, existingState, existingRow, contract } = candidate;
-      if (!(await ensureWarmActorConnected(existingAttemptID, existingState, existingRow, userID)))
-        return null;
+      if (existingRow.intent.repository.startsWith("file://")) {
+        await prepareRuntimeRepository(
+          existingAttemptID,
+          existingRow.intent.repository,
+          existingRow.intent.revision,
+        );
+      }
+      const rollbackSource = await hub.parentOperation(existingAttemptID, {
+        operationId: `${promotionID}:rollback`,
+        action: "source-update",
+        expectedSha: existingRow.intent.revision,
+        repositoryURL,
+      });
+      if (rollbackSource.commitSHA && rollbackSource.commitSHA !== existingRow.intent.revision) {
+        throw new Error("Warm rollback source-update returned an unexpected commit SHA");
+      }
+      const parsedRollback = rollbackSource.data
+        ? (JSON.parse(rollbackSource.data) as { lockfileHash?: unknown })
+        : undefined;
+      const rollbackLockfileHash =
+        typeof parsedRollback?.lockfileHash === "string" ? parsedRollback.lockfileHash : "";
+      const rollbackAssignment = existingRow.intent.systemContract
+        ? buildDeclaredAppAssignment(
+            existingRow.intent.systemContract,
+            existingRow.retained,
+            existingAttemptID,
+          )
+        : existingRow.intent.declaration
+          ? {
+              processes: existingRow.intent.declaration.processes,
+              channels: existingRow.intent.declaration.channels,
+            }
+          : { processes: [], channels: [] };
+      await hub.childOperation(
+        existingAttemptID,
+        {
+          operationId: `${promotionID}:rollback`,
+          action: "runtime-reload",
+          data: JSON.stringify({
+            lockfileHash: rollbackLockfileHash,
+            processes: rollbackAssignment.processes,
+            channels: rollbackAssignment.channels,
+          }),
+        },
+        180_000,
+      );
+    } catch (rollbackCause) {
+      reportFailure("Warm Main Preview rollback failed; marking existing attempt failed")(
+        rollbackCause,
+      );
+      const marked = await drizzleTransaction(sql)
+        .update(runtimeAttempt)
+        .set({
+          state: "failed",
+          failure:
+            "Warm Main Preview update failed and rollback could not restore the previous revision.",
+          updatedAt: query`now()`,
+        })
+        .where(
+          and(
+            eq(runtimeAttempt.id, existingAttemptID),
+            eq(runtimeAttempt.projectId, config.projectID),
+            eq(runtimeAttempt.isolatedKind, "staging"),
+            isNull(runtimeAttempt.deletedAt),
+            ne(runtimeAttempt.state, "stopped"),
+          ),
+        )
+        .returning({ id: runtimeAttempt.id });
+      if (marked.length > 0) await notifyRuntimeAttemptById(sql, existingAttemptID);
+    }
+  }
 
-      if (scope.repository.startsWith("file://"))
-        await prepareRuntimeRepository(existingAttemptID, scope.repository, scope.revision);
-      const connectorParsed = new URL(existingRow.retained.connectorURL);
-      const scheme = connectorParsed.protocol === "ws:" ? "http:" : "https:";
-      const repositoryURL = new URL(
-        `/internal/runtime-source/${existingAttemptID}/${runtimeSourceCapability(existingAttemptID)}`,
-        `${scheme}//${connectorParsed.host}`,
-      ).href;
+  async function applyWarmStagingUpdate(
+    sql: Database["client"],
+    input: {
+      existingAttemptID: string;
+      existingRow: IsolatedProvision;
+      contract: SystemContract;
+      userID: string;
+      promotionID: string;
+      scope: Awaited<ReturnType<typeof substrateIsolatedAuthorityIn>>;
+    },
+  ): Promise<string | null> {
+    const { existingAttemptID, existingRow, contract, userID, promotionID, scope } = input;
+    if (!hub.parentConnected(existingAttemptID) || !hub.connected(existingAttemptID)) return null;
+    const [live] = await drizzleTransaction(sql)
+      .select({ id: runtimeAttempt.id })
+      .from(runtimeAttempt)
+      .where(
+        and(
+          eq(runtimeAttempt.id, existingAttemptID),
+          eq(runtimeAttempt.projectId, config.projectID),
+          eq(runtimeAttempt.isolatedKind, "staging"),
+          isNull(runtimeAttempt.deletedAt),
+          inArray(runtimeAttempt.state, ["starting", "ready"]),
+        ),
+      );
+    if (!live) return null;
 
+    if (scope.repository.startsWith("file://"))
+      await prepareRuntimeRepository(existingAttemptID, scope.repository, scope.revision);
+    const connectorParsed = new URL(existingRow.retained.connectorURL);
+    const scheme = connectorParsed.protocol === "ws:" ? "http:" : "https:";
+    const repositoryURL = new URL(
+      `/internal/runtime-source/${existingAttemptID}/${runtimeSourceCapability(existingAttemptID)}`,
+      `${scheme}//${connectorParsed.host}`,
+    ).href;
+
+    let sourceUpdated = false;
+    try {
       const sourceResult = await hub.parentOperation(existingAttemptID, {
         operationId: promotionID,
         action: "source-update",
         expectedSha: scope.revision,
         repositoryURL,
       });
+      sourceUpdated = true;
       if (sourceResult.commitSHA && sourceResult.commitSHA !== scope.revision)
         throw new Error("Warm source-update returned an unexpected commit SHA");
       const parsedSource = sourceResult.data
@@ -631,15 +745,19 @@ export function createSubstrateIsolated(
         existingRow.retained,
         existingAttemptID,
       );
-      await hub.childOperation(existingAttemptID, {
-        operationId: promotionID,
-        action: "runtime-reload",
-        data: JSON.stringify({
-          lockfileHash,
-          processes: newAppAssignment.processes,
-          channels: newAppAssignment.channels,
-        }),
-      });
+      await hub.childOperation(
+        existingAttemptID,
+        {
+          operationId: promotionID,
+          action: "runtime-reload",
+          data: JSON.stringify({
+            lockfileHash,
+            processes: newAppAssignment.processes,
+            channels: newAppAssignment.channels,
+          }),
+        },
+        180_000,
+      );
 
       const declaration: StagingDeclaration = {
         actorTemplatePath: scope.actorTemplatePath,
@@ -665,6 +783,42 @@ export function createSubstrateIsolated(
         },
       });
       return existingAttemptID;
+    } catch (cause) {
+      if (sourceUpdated) {
+        await rollbackWarmStagingUpdate(sql, {
+          existingAttemptID,
+          existingRow,
+          promotionID,
+          repositoryURL,
+        });
+      }
+      throw cause;
+    }
+  }
+
+  async function tryWarmStagingUpdate(
+    sql: Database["client"],
+    userID: string,
+    promotionID: string,
+    scope: Awaited<ReturnType<typeof substrateIsolatedAuthorityIn>>,
+  ): Promise<string | null> {
+    try {
+      const candidate = await findWarmStagingCandidate(sql, scope);
+      if (!candidate) return null;
+      const { existingAttemptID, existingState, existingRow, contract } = candidate;
+      if (!(await ensureWarmActorConnected(existingAttemptID, existingState, existingRow, userID)))
+        return null;
+
+      return await withRuntimeSingleflight(`runtime:${existingRow.ownerId}`, () =>
+        applyWarmStagingUpdate(sql, {
+          existingAttemptID,
+          existingRow,
+          contract,
+          userID,
+          promotionID,
+          scope,
+        }),
+      );
     } catch (cause) {
       reportFailure("Warm in-place Main Preview update failed; falling back to cold replacement")(
         cause,

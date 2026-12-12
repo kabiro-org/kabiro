@@ -60,7 +60,7 @@ func NewManager(ctx context.Context, assignment protocol.Assignment, output io.W
 	manager := &Manager{
 		ctx:    ctx,
 		output: output,
-		fatal:  make(chan error, len(assignment.Processes)),
+		fatal:  make(chan error, max(len(assignment.Processes), 1)),
 	}
 	manager.applyAssignmentLocked(assignment)
 	return manager
@@ -221,6 +221,8 @@ func (manager *Manager) startProcess(name string, kind processStartKind, failedG
 	process.intentionalStop, process.stopRequested, process.startCancel = false, false, startCancel
 	process.done = make(chan struct{})
 	spec := process.spec
+	workspace := manager.workspace
+	environment := manager.environment
 	manager.mutex.Unlock()
 	manager.emitState(name)
 
@@ -240,8 +242,8 @@ func (manager *Manager) startProcess(name string, kind processStartKind, failedG
 	}
 
 	command := procutil.OwnedCommand(startCtx, spec.Command[0], spec.Command[1:]...)
-	command.Dir = manager.workspace
-	command.Env = procutil.AssignedEnvironment(os.Environ(), manager.environment)
+	command.Dir = workspace
+	command.Env = procutil.AssignedEnvironment(os.Environ(), environment)
 	for key, value := range spec.Env {
 		command.Env = append(command.Env, key+"="+value)
 	}

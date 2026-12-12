@@ -1442,3 +1442,378 @@ func TestChildReconnectDetectsActorForkAndPreservesSameActorResume(t *testing.T)
 	_ = p3.Close()
 	awaitErr(t, done, 5*time.Second, "runChild did not stop after cancel")
 }
+
+func TestChildRuntimeReloadSendsHelloAndRespectsTimeout(t *testing.T) {
+	check(t, runtimeReloadTimeout == 180*time.Second, "unexpected runtimeReloadTimeout")
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	ws := t.TempDir()
+
+	appSrv1 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer appSrv1.Close()
+	appSrv2 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer appSrv2.Close()
+
+	a := validAssignment()
+	a.RuntimeAttemptID = "attempt-reload"
+	a.Generation = 3
+	a.WorkspaceFolder = ws
+	a.RemoteWorkspaceFolder = ws
+	a.Channels = []Channel{{Name: "app", Kind: "app", Target: appSrv1.URL, HealthPath: "/health"}}
+	a.Processes = []Process{{Name: "app", Command: []string{"sh", "-c", "while :; do sleep 0.1; done"}}}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	mgr := newProcessManager(ctx, a, io.Discard)
+	defer mgr.StopAll()
+	must(t, mgr.StartAll())
+
+	received := make(chan Message, 32)
+	srv := startWSServer(t, false, func(conn *websocket.Conn, _ *http.Request) {
+		defer conn.Close()
+		for {
+			var msg Message
+			if err := conn.ReadJSON(&msg); err != nil {
+				return
+			}
+			received <- msg
+		}
+	})
+	rawConn := dialRawWS(t, srv)
+	ctrl := newControlConnection(rawConn)
+	defer ctrl.Close()
+
+	rt := &childRuntime{
+		ctx:        ctx,
+		assignment: a,
+		processes:  mgr,
+		terminals:  newTerminalManager(ctx, a, func(Message) error { return nil }),
+		commands:   newCommandManager(ctx, a, func(Message) error { return nil }),
+	}
+	defer rt.closeResources()
+	rt.setControl(ctrl)
+	mgr.Connect(ctrl)
+
+	reloadPayload := fmt.Sprintf(
+		`{"processes":[{"name":"app","command":["sh","-c","while :; do sleep 0.1; done"]}],"channels":[{"name":"app","kind":"app","target":%q,"healthPath":"/health"}]}`,
+		appSrv2.URL,
+	)
+	rt.handleOperation(Message{
+		Type:        "operation-request",
+		OperationID: "reload-hello-1",
+		Action:      "runtime-reload",
+		Data:        reloadPayload,
+	})
+
+	var gotHello *Message
+	var gotResp *Message
+	helloBeforeResp := false
+	deadline := time.After(5 * time.Second)
+	for gotResp == nil {
+		select {
+		case msg := <-received:
+			switch msg.Type {
+			case "hello":
+				copied := msg
+				gotHello = &copied
+				if gotResp == nil {
+					helloBeforeResp = true
+				}
+			case "operation-response":
+				if msg.OperationID == "reload-hello-1" {
+					copied := msg
+					gotResp = &copied
+				}
+			}
+		case <-deadline:
+			t.Fatal("timed out waiting for hello and operation-response after runtime-reload")
+		}
+	}
+	checkf(t, gotResp.Error == "", "runtime-reload failed: %s", gotResp.Error)
+	check(t, gotHello != nil, "runtime-reload did not send refreshed hello frame")
+	check(t, helloBeforeResp, "refreshed hello frame did not precede operation-response")
+	checkf(t, gotHello.Role == "child" && gotHello.AttemptID == "attempt-reload" && gotHello.Generation == 3, "unexpected hello identity: %+v", gotHello)
+	checkf(t, len(gotHello.Channels) == 1 && gotHello.Channels[0].Target == appSrv2.URL, "hello did not carry updated channels: %+v", gotHello.Channels)
+
+	// Verify bounded context aborts a stuck preparation promptly.
+	rt.preparation = &nativeProjectPreparation{Command: []string{"sh", "-c", "sleep 30"}}
+	shortCtx, shortCancel := context.WithTimeout(ctx, 150*time.Millisecond)
+	defer shortCancel()
+	start := time.Now()
+	_, err := rt.handleRuntimeReload(shortCtx, Message{
+		Type:        "operation-request",
+		OperationID: "reload-timeout",
+		Action:      "runtime-reload",
+		Data:        `{}`,
+	})
+	check(t, err != nil, "timed-out runtime-reload unexpectedly succeeded")
+	checkf(t, time.Since(start) < 2*time.Second, "runtime-reload did not abort promptly on deadline: %v", time.Since(start))
+}
+
+func TestChildForkReconcileRefreshesManagersAndClosesOldWork(t *testing.T) {
+	ws := t.TempDir()
+	const uid1 = "11111111-1111-4111-8111-111111111111"
+	const uid2 = "22222222-2222-4222-8222-222222222222"
+
+	appSrv1 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer appSrv1.Close()
+	appSrv2 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer appSrv2.Close()
+
+	// Part 1: Direct manager refresh proof covering commands, terminals, languages, and processes.
+	t.Run("direct-manager-refresh", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		a1 := validAssignment()
+		a1.RuntimeAttemptID = "attempt-src"
+		a1.Generation = 1
+		a1.WorkspaceFolder = ws
+		a1.RemoteWorkspaceFolder = ws
+		a1.RuntimeEnvironment = map[string]string{"KABIRO_FORK_ENV": "source-actor"}
+		a1.Channels = []Channel{
+			{Name: "ide", Kind: "ide", Target: "http://127.0.0.1:1", HealthPath: "/health"},
+			{Name: "app", Kind: "app", Target: appSrv1.URL, HealthPath: "/health"},
+		}
+		a1.Processes = []Process{{Name: "app", Command: []string{"sh", "-c", "while :; do sleep 0.1; done"}}}
+
+		procs := newProcessManager(ctx, a1, io.Discard)
+		defer procs.StopAll()
+		rt := &childRuntime{ctx: ctx, assignment: a1, processes: procs}
+		var sweepDone chan struct{}
+		must(t, rt.applyAssignmentManagers(ctx, a1, &sweepDone))
+		defer func() {
+			cancel()
+			if sweepDone != nil {
+				<-sweepDone
+			}
+			rt.closeResources()
+		}()
+
+		// Seed active command, active PTY, and active language session under a1.
+		const cmdSrcID = "10000000-0000-4000-8000-000000000001"
+		const ptySrcID = "20000000-0000-4000-8000-000000000001"
+		_, err := rt.currentCommands().Start(CommandRequest{ID: cmdSrcID, Command: "sleep 30", Cwd: ws})
+		must(t, err)
+		_, err = rt.currentTerminals().OpenCommand(CommandRequest{ID: ptySrcID})
+		must(t, err)
+		reader, writer := io.Pipe()
+		defer reader.Close()
+		langInput := &blockedLanguageInput{pipe: writer, started: make(chan struct{}), closed: make(chan struct{})}
+		rt.currentLanguages().RegisterSession("lang-src", "ws-1", ws, exec.Command("unused"), langInput)
+
+		oldCmds := rt.currentCommands()
+		oldTerms := rt.currentTerminals()
+		oldLangs := rt.currentLanguages()
+
+		// Stop active managers before swapping assignment.
+		rt.stopActiveManagers()
+		check(t, oldCmds.ActiveCount() == 0, "stopActiveManagers did not cancel active commands")
+		check(t, oldTerms.SessionCount() == 0, "stopActiveManagers did not close active terminals")
+		awaitSig(t, langInput.closed, time.Second, "stopActiveManagers did not close active language sessions")
+
+		a2 := a1
+		a2.RuntimeAttemptID = "attempt-forked"
+		a2.Generation = 2
+		a2.RuntimeEnvironment = map[string]string{"KABIRO_FORK_ENV": "forked-actor"}
+		a2.Channels = []Channel{
+			{Name: "ide", Kind: "ide", Target: "http://127.0.0.1:1", HealthPath: "/health"},
+			{Name: "app", Kind: "app", Target: appSrv2.URL, HealthPath: "/health"},
+		}
+		procs.Reconfigure(a2)
+		must(t, rt.applyAssignmentManagers(ctx, a2, &sweepDone))
+
+		check(t, rt.currentCommands() != oldCmds, "commands manager was not rebuilt on fork")
+		check(t, rt.currentTerminals() != oldTerms, "terminals manager was not rebuilt on fork")
+		check(t, rt.currentLanguages() != oldLangs, "languages manager was not rebuilt on fork")
+		for name, got := range map[string]Assignment{
+			"commands":  rt.currentCommands().Assignment(),
+			"terminals": rt.currentTerminals().Assignment(),
+			"languages": rt.currentLanguages().Assignment(),
+		} {
+			checkf(t, got.RuntimeAttemptID == "attempt-forked", "%s retained old RuntimeAttemptID: %s", name, got.RuntimeAttemptID)
+			checkf(t, got.RuntimeEnvironment["KABIRO_FORK_ENV"] == "forked-actor", "%s retained old RuntimeEnvironment: %v", name, got.RuntimeEnvironment)
+			ch, ok := got.Channel("app")
+			checkf(t, ok && ch.Target == appSrv2.URL, "%s retained old Channels: %+v", name, got.Channels)
+		}
+	})
+
+	// Part 2: End-to-end runChild reconcileFork verifies old commands/PTYs are closed and new ones see forked env.
+	t.Run("runChild-fork-end-to-end", func(t *testing.T) {
+		var currentUID atomic.Value
+		currentUID.Store(uid1)
+		procEnvLog := filepath.Join(ws, "proc-env.log")
+
+		type peerConn struct {
+			conn  *websocket.Conn
+			hello Message
+			msgs  chan Message
+		}
+		peers := make(chan peerConn, 4)
+		up := websocket.Upgrader{Subprotocols: []string{ConnectorProtocol}}
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			conn, err := up.Upgrade(w, r, nil)
+			if err != nil {
+				return
+			}
+			var hello Message
+			for {
+				if err := conn.ReadJSON(&hello); err != nil {
+					conn.Close()
+					return
+				}
+				if hello.Type == "hello" {
+					break
+				}
+			}
+			msgs := make(chan Message, 64)
+			peers <- peerConn{conn: conn, hello: hello, msgs: msgs}
+			for {
+				var msg Message
+				if err := conn.ReadJSON(&msg); err != nil {
+					close(msgs)
+					conn.Close()
+					return
+				}
+				select {
+				case msgs <- msg:
+				default:
+				}
+			}
+		}))
+		defer srv.Close()
+
+		a1 := validAssignment()
+		a1.RuntimeAttemptID = "attempt-1"
+		a1.Generation = 1
+		a1.WorkspaceFolder = ws
+		a1.RemoteWorkspaceFolder = ws
+		a1.ControlURL = wsURL(srv)
+		a1.RuntimeEnvironment = map[string]string{"KABIRO_FORK_ENV": "source-actor"}
+		a1.Channels = []Channel{
+			{Name: "ide", Kind: "ide", Target: "http://127.0.0.1:1", HealthPath: "/health"},
+			{Name: "app", Kind: "app", Target: appSrv1.URL, HealthPath: "/health"},
+		}
+		a1.Processes = []Process{{Name: "app", Command: []string{"sh", "-c", "printf '%s\\n' \"$KABIRO_FORK_ENV\" >> " + procEnvLog + "; while :; do sleep 0.1; done"}}}
+		a1.SetNativeActorUID(uid1)
+
+		ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+		defer cancel()
+		done := make(chan error, 1)
+		go func() {
+			done <- runChild(ctx, a1, "token-1", childOptions{
+				readActorUID: func() (string, error) { return currentUID.Load().(string), nil },
+				onFork: func(_ context.Context, newUID string) (Assignment, string, error) {
+					a2 := a1
+					a2.RuntimeAttemptID = "attempt-2"
+					a2.Generation = 2
+					a2.RuntimeEnvironment = map[string]string{"KABIRO_FORK_ENV": "forked-actor"}
+					a2.Channels = []Channel{
+						{Name: "ide", Kind: "ide", Target: "http://127.0.0.1:1", HealthPath: "/health"},
+						{Name: "app", Kind: "app", Target: appSrv2.URL, HealthPath: "/health"},
+					}
+					a2.SetNativeActorUID(newUID)
+					return a2, "token-2", nil
+				},
+			})
+		}()
+
+		sendOp := func(p peerConn, opID, action, data string) Message {
+			t.Helper()
+			must(t, p.conn.WriteJSON(Message{Type: "operation-request", OperationID: opID, Action: action, Data: data}))
+			deadline := time.After(5 * time.Second)
+			for {
+				select {
+				case msg, ok := <-p.msgs:
+					check(t, ok, "peer closed before operation-response "+opID)
+					if msg.Type == "operation-response" && msg.OperationID == opID {
+						return msg
+					}
+				case <-deadline:
+					t.Fatalf("timed out waiting for operation-response %s", opID)
+				}
+			}
+		}
+
+		const (
+			cmdBeforeID = "10000000-0000-4000-8000-000000000011"
+			cmdAfterID  = "10000000-0000-4000-8000-000000000012"
+			ptyBeforeID = "20000000-0000-4000-8000-000000000011"
+			ptyAfterID  = "20000000-0000-4000-8000-000000000012"
+		)
+
+		p1 := <-peers
+		resp := sendOp(p1, "op-cmd-1", "command-start", fmt.Sprintf(`{"id":%q,"command":"sleep 30","cwd":%q}`, cmdBeforeID, ws))
+		checkf(t, resp.Error == "", "command-start before fork failed: %s", resp.Error)
+		resp = sendOp(p1, "op-pty-1", "pty-open", fmt.Sprintf(`{"id":%q}`, ptyBeforeID))
+		checkf(t, resp.Error == "", "pty-open before fork failed: %s", resp.Error)
+
+		// Trigger Actor fork.
+		currentUID.Store(uid2)
+		must(t, p1.conn.Close())
+
+		p2 := <-peers
+		checkf(t, p2.hello.AttemptID == "attempt-2" && p2.hello.Generation == 2, "forked hello identity mismatch: %+v", p2.hello)
+		checkf(t, p2.hello.TerminalCount != nil && *p2.hello.TerminalCount == 0, "forked hello retained old terminal count: %+v", p2.hello)
+		checkf(t, p2.hello.CommandCount != nil && *p2.hello.CommandCount == 0, "forked hello retained old command count: %+v", p2.hello)
+		appCh, hasApp := (Assignment{Channels: p2.hello.Channels}).Channel("app")
+		checkf(t, hasApp && appCh.Target == appSrv2.URL, "forked hello channels mismatch: %+v", p2.hello.Channels)
+
+		// Old command history must not leak across the fork.
+		resp = sendOp(p2, "op-old-read", "command-read", fmt.Sprintf(`{"id":%q}`, cmdBeforeID))
+		check(t, resp.Error != "", "forked commands manager retained pre-fork command history")
+
+		// New command must inherit forked RuntimeEnvironment.
+		resp = sendOp(p2, "op-cmd-2", "command-start", fmt.Sprintf(`{"id":%q,"command":"printf '%%s' \"$KABIRO_FORK_ENV\"","cwd":%q}`, cmdAfterID, ws))
+		checkf(t, resp.Error == "", "command-start after fork failed: %s", resp.Error)
+		var cmdOut string
+		for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(25 * time.Millisecond) {
+			r := sendOp(p2, "op-cmd-read-"+fmt.Sprint(time.Now().UnixNano()), "command-read", fmt.Sprintf(`{"id":%q}`, cmdAfterID))
+			checkf(t, r.Error == "", "command-read failed: %s", r.Error)
+			var view CommandView
+			must(t, json.Unmarshal([]byte(r.Data), &view))
+			if view.State == "exited" {
+				cmdOut = string(view.Stdout)
+				break
+			}
+			check(t, !time.Now().After(deadline), "timed out waiting for forked command to exit")
+		}
+		checkf(t, cmdOut == "forked-actor", "forked command saw wrong env: %q", cmdOut)
+
+		// New PTY must inherit forked RuntimeEnvironment.
+		resp = sendOp(p2, "op-pty-2", "pty-open", fmt.Sprintf(`{"id":%q}`, ptyAfterID))
+		checkf(t, resp.Error == "", "pty-open after fork failed: %s", resp.Error)
+		inputPayload, _ := json.Marshal(terminalCommandInput{ID: ptyAfterID, Input: []byte("printf 'PTY=%s\\n' \"$KABIRO_FORK_ENV\"\n")})
+		resp = sendOp(p2, "op-pty-in", "pty-input", string(inputPayload))
+		checkf(t, resp.Error == "", "pty-input after fork failed: %s", resp.Error)
+		for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(25 * time.Millisecond) {
+			r := sendOp(p2, "op-pty-read-"+fmt.Sprint(time.Now().UnixNano()), "pty-read", fmt.Sprintf(`{"id":%q}`, ptyAfterID))
+			checkf(t, r.Error == "", "pty-read failed: %s", r.Error)
+			var view CommandView
+			must(t, json.Unmarshal([]byte(r.Data), &view))
+			if strings.Contains(string(view.Stdout), "PTY=forked-actor") {
+				break
+			}
+			checkf(t, !time.Now().After(deadline), "forked PTY did not observe forked env; output=%q", string(view.Stdout))
+		}
+
+		// Process must also have restarted with forked RuntimeEnvironment.
+		for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(25 * time.Millisecond) {
+			if data, err := os.ReadFile(procEnvLog); err == nil && strings.Contains(string(data), "forked-actor\n") {
+				break
+			}
+			check(t, !time.Now().After(deadline), "forked process did not observe forked env")
+		}
+
+		cancel()
+		_ = p2.conn.Close()
+		awaitErr(t, done, 5*time.Second, "runChild did not stop after cancel")
+	})
+}

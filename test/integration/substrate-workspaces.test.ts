@@ -1257,8 +1257,16 @@ test(
   60_000,
 );
 
-test.each(["fork-from-base-tag", "stale-tag-cold-fallback"] as const)(
-  "Staging suspend creates Project base tag and new Workspaces fork via Actor.SourceTag (%s)",
+test.each([
+  "staging-never-tags",
+  "workspace-fork-from-base-tag",
+  "env-version-rotates-tag",
+  "pending-tag-ignored",
+  "fallback-NotFound",
+  "fallback-FailedPrecondition",
+  "fallback-InvalidArgument",
+] as const)(
+  "Development-only env-versioned Project base tagging & Actor.SourceTag fallback (%s)",
   (scenario) =>
     withTempDir("substrate-base-tag-", async (dir) => {
       clearVerifiedSubstrateMetadataCache();
@@ -1284,11 +1292,16 @@ test.each(["fork-from-base-tag", "stale-tag-cold-fallback"] as const)(
       const sql = f.database.client;
       const ca = join(dir, "ca.pem");
       await writeFile(ca, testCA);
-      const store = createMockSubstrateStore(f.config.runtime);
+      const tagSnapshotState =
+        scenario === "pending-tag-ignored"
+          ? "SNAPSHOT_STORAGE_STATE_PENDING"
+          : "SNAPSHOT_STORAGE_STATE_COMPLETED";
+      const store = createMockSubstrateStore(f.config.runtime, {
+        tagSnapshotState: () => tagSnapshotState,
+      });
       const config = installConfig(f, ca);
       config.resources = { cpuMilli: 1000, memoryMiB: 1024 };
-      let stagingID: string | undefined;
-      let workspaceAttemptID: string | undefined;
+      const trackedAttempts: string[] = [];
       try {
         await sql`DELETE FROM kabiro.development_workspace WHERE id=${f.workspaceID}`;
         await sql`UPDATE kabiro.project SET repository_url=${`file://${repo}`} WHERE id=${f.projectID}`;
@@ -1299,51 +1312,91 @@ test.each(["fork-from-base-tag", "stale-tag-cold-fallback"] as const)(
           forge: envForgejoClient(),
         });
 
-        // Start Main Preview, mark ready, and suspend it -> automatically creates base-<hash> tag!
-        const staging = await runtime.ensureStaging(f.projectID, f.userID);
-        if (!staging) throw new Error("Staging missing");
-        stagingID = staging.id;
         f.hub.ready = () => true;
         f.hub.appChannels = () => ["app"];
         f.hub.processes = () => [{ name: "app", state: "running", output: "" }];
-        await runtime.status(staging.id, "ready");
-        expect((await runtime.pause(staging.id))?.state).toBe("paused");
+
+        if (scenario === "staging-never-tags") {
+          // Staging (main-preview) suspend MUST NEVER create a Project base tag!
+          const staging = await runtime.ensureStaging(f.projectID, f.userID);
+          if (!staging) throw new Error("Staging missing");
+          trackedAttempts.push(staging.id);
+          await runtime.status(staging.id, "ready");
+          expect((await runtime.pause(staging.id))?.state).toBe("paused");
+          expect(store.creates.get("Tag") ?? 0).toBe(0);
+          return;
+        }
+
+        // Start Workspace 1 (development env v0), mark ready, and pause -> creates development base tag!
+        const ws1 = await runtime.start(f.projectID, f.userID);
+        if (!ws1) throw new Error("Workspace 1 missing");
+        trackedAttempts.push(ws1.id);
+        await runtime.status(ws1.id, "ready");
+        expect((await runtime.pause(ws1.id))?.state).toBe("paused");
 
         const projectAtespace = `proj-${f.projectID.replaceAll("-", "")}`;
         const bucket = store.bucket(projectAtespace);
         const tplEntry = [...bucket.entries()].find(([k]) => k.startsWith("ActorTemplate:tpl-"));
         if (!tplEntry) throw new Error("Project template missing");
         const templateName = tplEntry[0].slice("ActorTemplate:".length);
-        const tagName = baseTagName(templateName);
-        if (!tagName) throw new Error("Base tag name missing");
+        const tagNameV0 = baseTagName(templateName, 0);
+        if (!tagNameV0) throw new Error("Base tag name missing");
         expect(store.creates.get("Tag")).toBe(1);
-        expect(bucket.has(`Tag:${tagName}`)).toBe(true);
+        expect(bucket.has(`Tag:${tagNameV0}`)).toBe(true);
 
-        if (scenario === "stale-tag-cold-fallback") {
+        // Create a second developer to start Workspace 2 in the same project.
+        const secondUserID = crypto.randomUUID();
+        await sql`INSERT INTO auth."user"(id,name,email,email_verified)
+          VALUES(${secondUserID},'Second dev',${`${secondUserID}@kabiro.local`},true)`;
+        await sql`INSERT INTO kabiro.project_membership(project_id,user_id,role,updated_by)
+          VALUES(${f.projectID},${secondUserID},'developer',${f.userID})`;
+
+        if (scenario === "env-version-rotates-tag") {
+          // Rotating development environment increments envVersion -> yields new tag name; never inherits v0!
+          await sql`UPDATE kabiro.project
+            SET environments = jsonb_set(environments, '{development}', '{"version":1,"secretKey":"dev-k1"}'::jsonb, true)
+            WHERE id=${f.projectID}`;
+        } else if (scenario === "fallback-NotFound") {
           // Delete tag behind the cache's back so resolveProjectBaseTag hits cache,
           // CreateActor gets NotFound, and createNativeActorOnce falls back cleanly without sourceTag!
-          bucket.delete(`Tag:${tagName}`);
+          bucket.delete(`Tag:${tagNameV0}`);
+        } else if (scenario === "fallback-FailedPrecondition") {
+          // Mutate tag to PENDING behind cache -> CreateActor gets FailedPrecondition -> cold fallback!
+          const rawTag = bucket.get(`Tag:${tagNameV0}`) as Record<string, unknown>;
+          rawTag["status"] = {
+            ...(rawTag["status"] as object),
+            snapshot: { durableSnapshot: { state: "SNAPSHOT_STORAGE_STATE_PENDING" } },
+          };
+        } else if (scenario === "fallback-InvalidArgument") {
+          // Mutate tag actorTemplateUid behind cache -> CreateActor gets InvalidArgument -> cold fallback!
+          const rawTag = bucket.get(`Tag:${tagNameV0}`) as Record<string, unknown>;
+          rawTag["status"] = {
+            ...(rawTag["status"] as object),
+            actorTemplateUid: crypto.randomUUID(),
+          };
         }
 
-        const ws = await runtime.start(f.projectID, f.userID);
-        if (!ws) throw new Error("Workspace missing");
-        workspaceAttemptID = ws.id;
-        const actor = nativeActor.parse(bucket.get(`Actor:runtime-${ws.id.replaceAll("-", "")}`));
-        if (scenario === "fork-from-base-tag") {
-          expect(actor.sourceTag).toEqual({ atespace: projectAtespace, name: tagName });
+        const ws2 = await runtime.start(f.projectID, secondUserID);
+        if (!ws2) throw new Error("Workspace 2 missing");
+        trackedAttempts.push(ws2.id);
+        const actor = nativeActor.parse(bucket.get(`Actor:runtime-${ws2.id.replaceAll("-", "")}`));
+        if (scenario === "workspace-fork-from-base-tag") {
+          expect(actor.sourceTag).toEqual({ atespace: projectAtespace, name: tagNameV0 });
         } else {
           expect(actor.sourceTag).toBeUndefined();
-          expect((await runtime.get(ws.id))?.native?.state).toBe("ACTOR_STATE_RUNNING");
+          expect((await runtime.get(ws2.id))?.native?.state).toBe("ACTOR_STATE_RUNNING");
+          const [row] = await sql<{ rejected: boolean; intentTag: unknown; bindingTag: unknown }[]>`
+            SELECT COALESCE((meta->>'createRejected')::boolean, false) AS rejected,
+              provision_intent->'sourceTag' AS "intentTag",
+              meta->'bindingIntent'->'sourceTag' AS "bindingTag"
+            FROM kabiro.runtime_attempt WHERE id=${ws2.id}`;
+          expect(row).toEqual({ rejected: false, intentTag: null, bindingTag: null });
         }
       } finally {
         clearVerifiedSubstrateMetadataCache();
-        if (stagingID) {
-          f.hub.revoke(stagingID);
-          await removeRuntimeRepository(stagingID);
-        }
-        if (workspaceAttemptID) {
-          f.hub.revoke(workspaceAttemptID);
-          await removeRuntimeRepository(workspaceAttemptID);
+        for (const id of trackedAttempts) {
+          f.hub.revoke(id);
+          await removeRuntimeRepository(id);
         }
         await f.dispose();
       }
