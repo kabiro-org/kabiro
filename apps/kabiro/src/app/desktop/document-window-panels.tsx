@@ -3,10 +3,6 @@ import { readPersonalTicketDraft, type Ticket } from "../../coding/change/contra
 import { openLocalConnect } from "../../coding/workspace/client";
 import { TicketAttentionControls } from "../../planning/inbox/ticket-people";
 import { ticketReference } from "../../planning/projects/contracts";
-import { EpicProposalWorkspace } from "../../planning/tickets/epic-proposal-workspace";
-import { TicketDraftWorkspace } from "../../planning/tickets/ticket-draft-workspace";
-import { TicketWorkspace } from "../../planning/tickets/ticket-workspace";
-import { TrashWorkspace } from "../../planning/tickets/trash-workspace";
 import {
   getKnowledgeSources,
   restoreKnowledgePage,
@@ -19,6 +15,18 @@ import { resolveLocalConnectContext } from "./desktop-modals";
 import { type DocumentWindowModel, useDesktopWorkspace } from "./kabiro-view-models";
 import { LazyRuntimeWorkspaceTabs as RuntimeWorkspaceTabs } from "./runtime-navigation";
 
+const EpicProposalWorkspace = lazy(async () => ({
+  default: (await import("../../planning/tickets/epic-proposal-workspace")).EpicProposalWorkspace,
+}));
+const TicketDraftWorkspace = lazy(async () => ({
+  default: (await import("../../planning/tickets/ticket-draft-workspace")).TicketDraftWorkspace,
+}));
+const TicketWorkspace = lazy(async () => ({
+  default: (await import("../../planning/tickets/ticket-workspace")).TicketWorkspace,
+}));
+const TrashWorkspace = lazy(async () => ({
+  default: (await import("../../planning/tickets/trash-workspace")).TrashWorkspace,
+}));
 const InboxWorkspace = lazy(async () => ({
   default: (await import("../../planning/inbox/workspace")).InboxWorkspace,
 }));
@@ -32,6 +40,10 @@ const SystemStudioWorkspace = lazy(async () => ({
   default: (await import("../../coding/system-topology/system-studio-workspace"))
     .SystemStudioWorkspace,
 }));
+
+export function prefetchTicketWorkspace(): void {
+  void TicketWorkspace.preload().catch(() => {});
+}
 
 function createTicketFromWikiSelection(
   model: DocumentWindowModel,

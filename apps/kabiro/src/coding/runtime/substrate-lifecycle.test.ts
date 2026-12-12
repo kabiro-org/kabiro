@@ -7,6 +7,7 @@ import {
 } from "../../../../../test/fixtures/native-project";
 import { fixtureRuntime } from "../../../../../test/fixtures/substrate";
 import { selectRuntimeOwner } from "./controller";
+import { executionIdleMS, executionQuietMS, executionReviewMS } from "./idle";
 import { drainNativeOperations, trackNativeOperation } from "./native-lock";
 import {
   requireDurableROOTFS,
@@ -17,15 +18,23 @@ import {
 import {
   absentBoundNativeResource,
   applyProjectExecutionPolicy,
+  assertCurrentSubstrateDatabase,
   boundNativeCreateRejected,
+  clearVerifiedSubstrateMetadataCache,
+  deleteNativeResource,
+  getCachedVerifiedProfile,
+  invalidateVerifiedSubstrateMetadata,
+  type SubstrateDatabase,
   type SubstrateWorkspaceConfiguration,
 } from "./substrate-configuration";
+import { createSubstrateExecContext, egress, profile } from "./substrate-exec-actor";
 import {
   type BoundNativeProvisioningFacts,
   boundNativeProvisioningChecks,
   boundNativeProvisioningKinds,
   boundNativeProvisioningResource,
   provisionBoundNativeResources,
+  verifyRetainedWorkspaceResources,
 } from "./substrate-provisioning";
 import { substrateResourceReservation } from "./substrate-resources";
 import { renderSubstrateTemplate } from "./substrate-template";
@@ -381,7 +390,7 @@ describe("Substrate config, Actor/ROOTFS invariants, lock & lifecycle", () => {
     const ret = retainedSubstrateConfiguration;
     const resv = substrateResourceReservation;
 
-    expect(inst(cfg)).toEqual({ ...cfg, resources: { cpuMilli: 1500, memoryMiB: 3072 } });
+    expect(inst(cfg)).toEqual({ ...cfg, resources: { cpuMilli: 1000, memoryMiB: 1536 } });
     for (const extra of [
       { projectID: crypto.randomUUID() },
       { setupID: crypto.randomUUID() },
@@ -398,8 +407,8 @@ describe("Substrate config, Actor/ROOTFS invariants, lock & lifecycle", () => {
       resv(kept),
       inst({ ...cfg, resources: { cpuMilli: 2000, memoryMiB: 4096 } }).resources,
     ]).toEqual([
-      { cpuMilli: 1500, memoryMiB: 3072 },
-      { cpuMilli: 1500, memoryMiB: 3072 },
+      { cpuMilli: 1000, memoryMiB: 1536 },
+      { cpuMilli: 1000, memoryMiB: 1536 },
       { cpuMilli: 1500, memoryMiB: 1024 },
       { cpuMilli: 2000, memoryMiB: 4096 },
     ]);
@@ -677,38 +686,74 @@ describe("Substrate config, Actor/ROOTFS invariants, lock & lifecycle", () => {
     {
       name: "merges project egressHosts while preserving small tier base resources",
       tier: "small" as const,
+      kind: "workspace" as const,
       projectHosts: ["cdn.contentful.com", "aiplatform.googleapis.com"],
       oomStepFrom: null,
+      expectedCpuMilli: 1000,
       expectedMemoryMiB: 2048,
       expectedHosts: ["registry.npmjs.org", "cdn.contentful.com", "aiplatform.googleapis.com"],
     },
     {
-      name: "applies medium tier resources when selected",
+      name: "uses preview compute tier for staging preview instead of workspace base resources",
+      tier: "small" as const,
+      kind: "preview" as const,
+      projectHosts: [],
+      oomStepFrom: null,
+      expectedCpuMilli: 1000,
+      expectedMemoryMiB: 1024,
+      expectedHosts: ["registry.npmjs.org"],
+    },
+    {
+      name: "uses medium preview compute tier for staging preview",
       tier: "medium" as const,
+      kind: "preview" as const,
       projectHosts: ["cdn.contentful.com"],
       oomStepFrom: null,
+      expectedCpuMilli: 1500,
+      expectedMemoryMiB: 1536,
+      expectedHosts: ["registry.npmjs.org", "cdn.contentful.com"],
+    },
+    {
+      name: "applies medium tier resources when selected",
+      tier: "medium" as const,
+      kind: "workspace" as const,
+      projectHosts: ["cdn.contentful.com"],
+      oomStepFrom: null,
+      expectedCpuMilli: 2500,
       expectedMemoryMiB: 6144,
       expectedHosts: ["registry.npmjs.org", "cdn.contentful.com"],
     },
     {
       name: "steps up memory after OOM crash up to small tier ceiling",
       tier: "small" as const,
+      kind: "workspace" as const,
       projectHosts: [],
       oomStepFrom: { cpuMilli: 1000, memoryMiB: 2048 },
+      expectedCpuMilli: 2500,
       expectedMemoryMiB: 3072,
       expectedHosts: ["registry.npmjs.org"],
     },
     {
       name: "steps up memory after 4GiB OOM crash on medium tier to 6GiB",
       tier: "medium" as const,
+      kind: "workspace" as const,
       projectHosts: [],
       oomStepFrom: { cpuMilli: 3000, memoryMiB: 4096 },
+      expectedCpuMilli: 2500,
       expectedMemoryMiB: 6144,
       expectedHosts: ["registry.npmjs.org"],
     },
   ])(
     "applyProjectExecutionPolicy: $name",
-    ({ tier, projectHosts, oomStepFrom, expectedMemoryMiB, expectedHosts }) => {
+    ({
+      tier,
+      kind,
+      projectHosts,
+      oomStepFrom,
+      expectedCpuMilli,
+      expectedMemoryMiB,
+      expectedHosts,
+    }) => {
       const base = {
         egressHosts: ["registry.npmjs.org"],
         resources: { cpuMilli: 1000, memoryMiB: 2048 },
@@ -716,8 +761,9 @@ describe("Substrate config, Actor/ROOTFS invariants, lock & lifecycle", () => {
       const result = applyProjectExecutionPolicy(
         base,
         { computeTier: tier, egressHosts: [...projectHosts], cpuMilli: null, memoryMiB: null },
-        { applyTier: true, oomStepFrom },
+        { applyTier: true, kind, oomStepFrom },
       );
+      expect(result.resources?.cpuMilli).toBe(expectedCpuMilli);
       expect(result.resources?.memoryMiB).toBe(expectedMemoryMiB);
       expect(result.egressHosts).toEqual([...expectedHosts]);
     },
@@ -734,5 +780,191 @@ describe("Substrate config, Actor/ROOTFS invariants, lock & lifecycle", () => {
       { applyTier: true, oomStepFrom: { cpuMilli: 1000, memoryMiB: 2048 } },
     );
     expect(clamped.resources?.memoryMiB).toBe(2560);
+  });
+
+  test("assertCurrentSubstrateDatabase caches database name per client and idle defaults are right-sized", async () => {
+    let queries = 0;
+    const mockSQL = (async () => {
+      queries++;
+      return [{ name: "kabiro_cached" }];
+    }) as unknown as SubstrateDatabase["client"];
+    await assertCurrentSubstrateDatabase(mockSQL, "kabiro_cached", "wrong db");
+    await assertCurrentSubstrateDatabase(mockSQL, "kabiro_cached", "wrong db");
+    expect(queries).toBe(1);
+    await expect(assertCurrentSubstrateDatabase(mockSQL, "other_db", "wrong db")).rejects.toThrow(
+      "wrong db",
+    );
+    expect(queries).toBe(1);
+
+    expect(executionIdleMS({})).toBe(15 * 60_000);
+    expect(executionQuietMS({})).toBe(5 * 60_000);
+    expect(executionReviewMS({})).toBe(10 * 60_000);
+  });
+
+  test("verified substrate metadata cache deduplicates immutable profile/egress RPCs and invalidates on delete", async () => {
+    clearVerifiedSubstrateMetadataCache();
+    const projectID = crypto.randomUUID();
+    const workspaceID = crypto.randomUUID();
+    const atespaceUID = crypto.randomUUID();
+    const templateUID = crypto.randomUUID();
+    const atespace = "fa-cache-test-atespace";
+    const templateName = "runtime";
+    const template = renderSubstrateTemplate(
+      atespace,
+      {
+        workloadImage: `registry.test/native@sha256:${"a".repeat(64)}`,
+        workerSelector: { "kabiro.dev/deployment": "owned" },
+      },
+      nativeProjectBootstrap({ assignment: { runtimeAttemptId: crypto.randomUUID() } }),
+      nativeProjectDefinition,
+      templateName,
+    );
+    const fullTemplate = {
+      ...template,
+      metadata: {
+        atespace,
+        name: templateName,
+        uid: templateUID,
+        version: "1",
+        createTime: "2026-11-20T12:00:00Z",
+      },
+    };
+    const templateSHA = substrateTemplateSHA256(fullTemplate);
+    const space = {
+      metadata: {
+        name: atespace,
+        uid: atespaceUID,
+        version: "1",
+        createTime: "2026-11-20T12:00:00Z",
+      },
+    };
+    const calls: string[] = [];
+    const ctx = createSubstrateExecContext(
+      {} as SubstrateDatabase,
+      {} as never,
+      "owned-secret",
+      {
+        deployment: "fresh-workspaces",
+        database: "kabiro",
+        projectID,
+        workspaceID,
+        generation: 1,
+        connection: {
+          bridge: "/usr/local/bin/kabiro-substrate-control",
+          endpoint: "api.ate-system.svc:443",
+          serverName: "api.ate-system.svc",
+          caFile: "/run/kabiro/ca.pem",
+          tokenFile: "/run/kabiro/token",
+        },
+        connectorURL: "wss://kabiro.test/internal/runtime-connect",
+        atespace,
+        templateName,
+        atespaceUID,
+        templateUID,
+        templateVersion: "1",
+        templateSHA256: templateSHA,
+        profile: "test-profile",
+        runtime: fixtureRuntime,
+        egressHosts: [],
+      },
+      async () => {},
+      async (method) => {
+        calls.push(method);
+        if (method === "GetAtespace") return structuredClone(space);
+        if (method === "GetActorTemplate") return structuredClone(fullTemplate);
+        if (method === "GetActorEgressPolicy") {
+          return {
+            metadata: {
+              atespace,
+              name: "default",
+              uid: crypto.randomUUID(),
+              version: "1",
+              createTime: "2026-11-20T12:00:00Z",
+            },
+            rules: ctx.egressRules,
+          };
+        }
+        if (method === "DeleteActorTemplate") return {};
+        throw new Error(`Unexpected ${method}`);
+      },
+    );
+
+    await profile(ctx);
+    await profile(ctx);
+    await egress(ctx);
+    await egress(ctx);
+    expect(calls).toEqual(["GetAtespace", "GetActorTemplate", "GetActorEgressPolicy"]);
+
+    // verifyRetainedWorkspaceResources skips GetAtespace & GetActorTemplate while still checking live AccessPolicy.
+    const retainedCalls: string[] = [];
+    const attempted = new Date("2026-11-20T12:00:00Z");
+    const policy = {
+      metadata: {
+        name: "default",
+        uid: crypto.randomUUID(),
+        version: "1",
+        createTime: attempted.toISOString(),
+      },
+      bindings: [{ role: "editor", members: ["user:system:serviceaccount:owned:kabiro-control"] }],
+    };
+    await verifyRetainedWorkspaceResources(
+      async (method) => {
+        retainedCalls.push(method);
+        if (method === "GetAtespaceAccessPolicy") return structuredClone(policy);
+        throw new Error(`Should not refetch cached ${method}`);
+      },
+      atespace,
+      "user:system:serviceaccount:owned:kabiro-control",
+      templateSHA,
+      {
+        atespace: space,
+        policy,
+        template: { metadata: fullTemplate.metadata },
+        atespaceAttemptedAt: attempted,
+        policyAttemptedAt: attempted,
+        templateAttemptedAt: attempted,
+        atespaceRejected: false,
+        policyRejected: false,
+        templateRejected: false,
+      },
+      { templateName },
+    );
+    expect(retainedCalls).toEqual(["GetAtespaceAccessPolicy"]);
+
+    // Explicit delete invalidates both profile and egress cache entries.
+    expect(
+      getCachedVerifiedProfile({
+        atespace,
+        templateName,
+        templateVersion: "1",
+        atespaceUID,
+        templateUID,
+        templateSHA256: templateSHA,
+      }),
+    ).toBeDefined();
+    await deleteNativeResource(ctx.call, "template", { atespace, name: templateName }, templateUID);
+    expect(
+      getCachedVerifiedProfile({
+        atespace,
+        templateName,
+        templateVersion: "1",
+        atespaceUID,
+        templateUID,
+        templateSHA256: templateSHA,
+      }),
+    ).toBeUndefined();
+
+    // After invalidation, profile and egress re-verify live.
+    const beforeCount = calls.length;
+    await profile(ctx);
+    await egress(ctx);
+    expect(calls.slice(beforeCount)).toEqual([
+      "GetAtespace",
+      "GetActorTemplate",
+      "GetActorEgressPolicy",
+    ]);
+
+    invalidateVerifiedSubstrateMetadata(atespace);
+    clearVerifiedSubstrateMetadataCache();
   });
 });

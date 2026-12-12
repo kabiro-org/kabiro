@@ -342,8 +342,6 @@ export const settingsOpsEn = {
   monitoringIncidentPrepared: "Ticket prepared",
   monitoringIncidentInsufficientContext: "More context needed",
   monitoringIncidentNotAppDefect: "No application fix",
-  monitoringIncidentImplementing: "Fix in progress",
-  monitoringIncidentDelivered: "Delivered",
   monitoringIncidentBlocked: "Needs attention",
   monitoringIncidentUncertain: "Outcome unknown",
   monitoringNoticeReenabled: "Input enabled for new requests. Earlier work is not resumed.",
@@ -413,8 +411,6 @@ export const settingsOpsEn = {
   monitoringDelegationHuman: "Human approval to implement",
   monitoringDisableInput: "Disable input",
   monitoringRotateKeyMenu: "Rotate key…",
-  monitoringNeedsAttentionError:
-    "Source access or authority changed. Review this Input before enabling new work.",
   monitoringRotateTitle: "Rotate key for {{ name }}?",
   monitoringRotateDesc:
     "The old URL will stop working. Rotation disables this Input and stops pending automatic work. Retained Tickets and accepted merges are not undone.",

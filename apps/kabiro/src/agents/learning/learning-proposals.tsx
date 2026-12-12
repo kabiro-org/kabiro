@@ -1,10 +1,108 @@
 import { createSignal, For, Show } from "solid-js";
-import { type LearningView, learningBatchAgeMs } from "#domain/learning";
-import { formatNumber, formatPlural, t } from "../../app/i18n/client";
+import { type LearningView, learningBatchAgeMs, learningBatchSize } from "#domain/learning";
+import { formatDateTime, formatNumber, formatPlural, t } from "../../app/i18n/client";
 import { Checkbox } from "../../app/ui/checkbox";
 import { SettingsCard } from "../../app/ui/settings-controls";
 import { SettingsDialog } from "../../app/ui/settings-dialog";
-import { type LearningReviewNow, ReviewNow, waitingDate } from "./work-chart";
+
+export type LearningReviewNow = (request: { developerOnly: boolean; cases: number }) => void;
+
+const waitingDate = (value: string) =>
+  formatDateTime(value, {
+    month: "short",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+    timeZone: "UTC",
+  });
+
+function ReviewNow(props: {
+  view: LearningView;
+  busy?: boolean | undefined;
+  onReviewNow?: LearningReviewNow | undefined;
+}) {
+  const [confirming, setConfirming] = createSignal(false);
+  const cases = () => Math.min(props.view.waiting, learningBatchSize);
+  return (
+    <Show
+      when={!props.view.reviewRunning && !props.view.reviewRequestedAt}
+      fallback={
+        <p
+          class="work-note m-0 max-w-[72ch] text-xs leading-[var(--leading-body)] text-ink-muted"
+          role="status"
+          data-review-state
+        >
+          {props.view.reviewRunning
+            ? t("knowledge.learningReviewRunning")
+            : t("knowledge.learningReviewRequestedStatus", {
+                clock: `${waitingDate(props.view.reviewRequestedAt ?? "")} UTC`,
+              })}
+        </p>
+      }
+    >
+      <Show
+        when={confirming()}
+        fallback={
+          <div class="control-actions work-review-now-actions my-2 justify-start">
+            <button
+              type="button"
+              class="quiet-button"
+              data-review-now
+              disabled={props.busy}
+              onClick={() => setConfirming(true)}
+            >
+              {t("knowledge.learningReviewNow")}
+            </button>
+          </div>
+        }
+      >
+        <fieldset
+          class="work-review-now my-3 grid min-w-0 max-w-[72ch] gap-2 border-0 border-t border-line-subtle px-0 pt-3 pb-0"
+          aria-label={t("knowledge.learningConfirmReviewNowAria")}
+        >
+          <p
+            class="work-note m-0 max-w-[72ch] text-xs leading-[var(--leading-body)] text-ink-muted"
+            data-review-now-confirmation
+          >
+            {formatPlural(
+              cases(),
+              {
+                one: "knowledge.learningReviewNowConfirmOne",
+                other: "knowledge.learningReviewNowConfirmOther",
+              },
+              { count: formatNumber(cases()), calls: t("knowledge.learningReviewCallsPassed") },
+            )}
+          </p>
+          <div class="control-actions">
+            <button
+              type="button"
+              class="quiet-button"
+              disabled={props.busy}
+              onClick={() => setConfirming(false)}
+            >
+              {t("common.cancel")}
+            </button>
+            <button
+              type="button"
+              class="primary-button"
+              data-review-now-confirm
+              disabled={props.busy}
+              onClick={() => {
+                setConfirming(false);
+                props.onReviewNow?.({
+                  developerOnly: props.view.waitingDeveloperOnly,
+                  cases: cases(),
+                });
+              }}
+            >
+              {t("knowledge.learningStartPaidReview")}
+            </button>
+          </div>
+        </fieldset>
+      </Show>
+    </Show>
+  );
+}
 
 export type LearningDecision = (
   id: string,
@@ -306,7 +404,6 @@ export function PendingProposalsCard(props: {
   onReviewNow?: LearningReviewNow | undefined;
   onDecide?: LearningDecision | undefined;
   onShowEvidence: (proposalId: string) => void;
-  onReviewNowAnchorRef: (element: HTMLDivElement) => void;
 }) {
   return (
     <Show
@@ -322,10 +419,7 @@ export function PendingProposalsCard(props: {
         }
       >
         <Show when={props.view.waiting}>
-          <div
-            class="work-waiting-bar grid gap-2 rounded-sm border border-line-subtle bg-[color-mix(in_srgb,var(--material-panel)_55%,transparent)] p-3"
-            ref={props.onReviewNowAnchorRef}
-          >
+          <div class="work-waiting-bar grid gap-2 rounded-sm border border-line-subtle bg-[color-mix(in_srgb,var(--material-panel)_55%,transparent)] p-3">
             <p
               class="work-note m-0 max-w-[72ch] text-xs leading-[var(--leading-body)] text-ink-muted"
               data-waiting={props.view.waiting}

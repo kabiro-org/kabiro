@@ -16,7 +16,11 @@ export const defaultInputInstructions =
 
 export const inputInstructions = trimmed(6000);
 
-export const inputDelegation = z.enum(["prepare-ticket", "application-fix-and-delivery"]);
+export const inputDelegation = z.literal("prepare-ticket");
+
+const legacyInputDelegation = z
+  .enum(["prepare-ticket", "application-fix-and-delivery"])
+  .transform((): z.infer<typeof inputDelegation> => "prepare-ticket");
 
 export const monitoringSave = z.strictObject({
   commandId: z.uuid(),
@@ -31,7 +35,7 @@ export const monitoringSave = z.strictObject({
     .refine((ids) => new Set(ids).size === ids.length),
   enabled: z.boolean(),
   captureOtelPayloads: z.boolean().default(false),
-  delegation: inputDelegation.default("prepare-ticket"),
+  delegation: legacyInputDelegation.default("prepare-ticket"),
 });
 
 export const monitoringChange = z.strictObject({ commandId: z.uuid(), expectedVersion: posInt });
@@ -42,8 +46,6 @@ const monitoringIncidentState = z.enum([
   "insufficient-context",
   "not-application-defect",
   "prepared",
-  "implementing",
-  "delivered",
   "blocked",
   "uncertain",
 ]);
@@ -67,7 +69,6 @@ export const monitoringView = z.object({
       delegation: inputDelegation,
       delegatedBy: z.uuid(),
       policyId: z.uuid(),
-      delegationCurrent: z.boolean(),
     }),
   ),
   incidents: z.array(

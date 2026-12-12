@@ -46,6 +46,7 @@ const serviceFunctions = {
     getChanges: "changes",
     getRuntimeAttempts: "attempts",
     getProjectPreviews: "previews",
+    getProjectLifecycle: "projectLifecycle",
     ensureStaging: "ensureStaging",
   },
   agent: {

@@ -532,12 +532,12 @@ export function createRuntimeController(
     },
     async resumeForApp(attemptID: string, userID: string) {
       await access.requireRuntime(userID, attemptID, "app");
-      await (await execution(attemptID)).resume(userID);
-      return this.get(attemptID);
+      const observed = await (await execution(attemptID)).resume(userID);
+      return getRuntimeAttempt(database, async () => observed, attemptID);
     },
     async resumeForSource(attemptID: string, userID: string) {
-      await (await execution(attemptID)).resume(userID, true);
-      return this.get(attemptID);
+      const observed = await (await execution(attemptID)).resume(userID, true);
+      return getRuntimeAttempt(database, async () => observed, attemptID);
     },
     async pause(attemptID: string) {
       await options.onAttemptDeactivated?.(attemptID);

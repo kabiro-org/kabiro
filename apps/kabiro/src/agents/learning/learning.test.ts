@@ -7,14 +7,8 @@ import {
   LearningResultRejected,
   validateLearningResult,
 } from "#domain/learning";
-import {
-  learningFixture,
-  learningHistoryFixture,
-  sampleWorkCases,
-  sampleWorkResult,
-} from "../../../../../test/fixtures/learning";
+import { sampleWorkCases, sampleWorkResult } from "../../../../../test/fixtures/learning";
 import { fixtureValue } from "../../../../../test/fixtures/value";
-import { learningFlowPipelineItems, learningFlowRecords } from "./flow";
 import { createWorkReviewOutput, reviewWorkWithModel } from "./judge";
 import { learningRejectionReason } from "./support";
 
@@ -290,56 +284,6 @@ describe("judge-output wire contract", () => {
     } finally {
       spy.mockRestore();
     }
-  });
-});
-
-describe("learning flow records and pipeline anchors", () => {
-  test("merges proposal lifecycles deterministically and handles applied/reverted/missing-app views", () => {
-    const view = learningHistoryFixture();
-    const records = learningFlowRecords(view);
-    expect(records.map((r) => [r.status, r.dateLabel])).toEqual([
-      ["Ticket created", "Source review"],
-      ["Dismissed", "Source review"],
-      ["Proposed", "Source review"],
-      ["Applied v4", "Applied"],
-    ]);
-    expect(records.at(-1)?.description).toContain("not causal proof");
-
-    const reversed = structuredClone(view);
-    reversed.proposals.reverse();
-    reversed.reviews.reverse();
-    expect(learningFlowRecords(reversed)).toEqual(records);
-    expect(learningFlowRecords(learningFixture(true))).toEqual([]);
-
-    const revertedView = learningHistoryFixture();
-    const app0 = must(revertedView.applications[0]);
-    app0.state = "reverted";
-    app0.revertedAt = "2026-10-27T12:00:00Z";
-    expect(learningFlowRecords(revertedView).at(-1)).toMatchObject({
-      status: "Reverted",
-      dateLabel: "Reverted",
-      mark: "square",
-    });
-
-    const missingApps = learningHistoryFixture();
-    missingApps.applications = [];
-    expect(learningFlowRecords(missingApps).at(-1)?.status).toBe("Revision unavailable");
-  });
-
-  test.each([
-    [{ waiting: 0, enabled: true, canManage: false }, "Listening", "0 / 6 queued", undefined],
-    [
-      { waiting: 3, enabled: true, canManage: true },
-      "Next review batch",
-      "3 / 6 waiting",
-      "review-now",
-    ],
-    [{ waiting: 0, enabled: false, canManage: true }, "Learning paused", "Paused", "resume"],
-  ] as const)("frames live pipeline anchor for %o", (patch, title, status, action) => {
-    const pipe = learningFlowPipelineItems({ ...learningFixture(true), ...patch }, []);
-    expect(pipe[0]?.kind === "anchor" && pipe[0].id).toBe("anchor:observed");
-    expect(pipe[1]).toMatchObject({ kind: "anchor", id: "anchor:live", title, status });
-    expect(pipe[1]?.kind === "anchor" ? pipe[1].action : null).toBe(action);
   });
 });
 

@@ -49,6 +49,13 @@ export const getProjectPreviews = createServerFn({ method: "POST" })
   .handler(async ({ data: [projectID] }) =>
     kabiroRead((context) => context.runtime.previews(context.actorID, z.uuid().parse(projectID))),
   );
+export const getProjectLifecycle = createServerFn({ method: "POST" })
+  .validator((args: [projectID: string]) => args)
+  .handler(async ({ data: [projectID] }) =>
+    kabiroRead((context) =>
+      context.runtime.projectLifecycle(context.actorID, z.uuid().parse(projectID)),
+    ),
+  );
 export const ensureStaging = createServerFn({ method: "POST" })
   .validator((args: [projectID: string]) => args)
   .handler(async ({ data: [projectID] }) =>
@@ -57,4 +64,4 @@ export const ensureStaging = createServerFn({ method: "POST" })
     ),
   );
 
-registerSharedReads(getChanges, getRuntimeAttempts, getProjectPreviews);
+registerSharedReads(getChanges, getRuntimeAttempts, getProjectPreviews, getProjectLifecycle);

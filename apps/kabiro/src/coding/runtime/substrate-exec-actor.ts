@@ -14,7 +14,6 @@ import {
   createPersistentSubstrateControl,
   type NativeActor,
   nativeActor,
-  nativeMetadata,
   nativeRuntime,
   nativeSnapshot,
   type SubstrateCall,
@@ -29,7 +28,13 @@ import { CommandError } from "../../shared/command-error";
 import { removeRuntimeRepository } from "./git-http";
 import type { RuntimeHub } from "./hub";
 import { trackNativeOperation } from "./native-lock";
-import { absentBoundNativeResource, isNotFoundRPC } from "./substrate-configuration";
+import {
+  absentBoundNativeResource,
+  invalidateVerifiedSubstrateMetadata,
+  isNotFoundRPC,
+  verifySubstrateEgress,
+  verifySubstrateProfile,
+} from "./substrate-configuration";
 import {
   hasUnsettledBootstrapIn,
   substrateBootstrapContinuationBlocked,
@@ -265,13 +270,6 @@ const sameCanonical = (actual: unknown, expected: unknown) =>
   JSON.stringify(canonicalSubstrateJSON(actual)) ===
   JSON.stringify(canonicalSubstrateJSON(expected));
 
-const egressRuleSchema = z.object({
-  tlsPassthrough: z.object({
-    hostnames: z.array(z.string()),
-    ports: z.object({ numbers: z.array(z.number()) }),
-  }),
-});
-
 export function requireSubstrateActor(
   value: unknown,
   binding: Pick<Binding, "atespace" | "actorName" | "actorUID" | "attemptedAt" | "intent">,
@@ -478,30 +476,17 @@ export async function insertAttemptIntentIn(
   });
 }
 
-export async function egress(ctx: SubstrateExecContext) {
-  let value: unknown;
-  try {
-    value = await ctx.call("GetActorEgressPolicy", { actor: ctx.ref, name: "default" });
-  } catch (error) {
-    if (!isNotFoundRPC(error)) throw error;
-    value = await ctx.call("CreateActorEgressPolicy", {
-      actor: ctx.ref,
-      egressPolicy: {
-        metadata: { atespace: ctx.atespace, name: "default" },
-        rules: ctx.egressRules,
-      },
-    });
-  }
-  const policy = z.object({ metadata: nativeMetadata, rules: z.unknown() }).parse(value);
-  const parsedRules = z.array(egressRuleSchema).safeParse(policy.rules);
-  if (
-    policy.metadata.atespace !== ctx.atespace ||
-    policy.metadata.name !== "default" ||
-    !parsedRules.success ||
-    !sameCanonical(parsedRules.data, ctx.egressRules)
-  )
-    throw new Error("Native Connector egress differs from its pinned restricted policy");
-}
+export const egress = (ctx: SubstrateExecContext) =>
+  verifySubstrateEgress({
+    call: ctx.call,
+    atespace: ctx.atespace,
+    actorName: ctx.actorName,
+    templateName: ctx.templateName,
+    templateVersion: ctx.config.templateVersion,
+    templateUID: ctx.config.templateUID,
+    ref: ctx.ref,
+    egressRules: ctx.egressRules,
+  });
 
 const bindingIdentitySchema = z.object({
   projectID: z.string(),
@@ -555,42 +540,16 @@ export function locked<T>(
   );
 }
 
-export async function profile(ctx: SubstrateExecContext) {
-  const [rawSpace, rawTemplate] = await Promise.all([
-    ctx.call("GetAtespace", { atespace: { name: ctx.atespace } }),
-    ctx.call("GetActorTemplate", {
-      actorTemplate: { atespace: ctx.atespace, name: ctx.templateName },
-    }),
-  ]);
-  const space = z.object({ metadata: nativeMetadata }).parse(rawSpace);
-  const template = z
-    .object({
-      metadata: nativeMetadata,
-      snapshotConfig: z
-        .object({
-          preferredFidelity: z.enum(["SNAPSHOT_FIDELITY_ROOTFS", "SNAPSHOT_FIDELITY_MEMORY"]),
-          goldenSnapshotConfig: z
-            .object({
-              mode: z.enum(["GOLDEN_SNAPSHOT_MODE_DISABLED", "GOLDEN_SNAPSHOT_MODE_ENABLED"]),
-            })
-            .loose(),
-        })
-        .loose(),
-    })
-    .loose()
-    .parse(rawTemplate);
-  if (
-    space.metadata.name !== ctx.atespace ||
-    space.metadata.uid !== ctx.config.atespaceUID ||
-    template.metadata.atespace !== ctx.atespace ||
-    template.metadata.name !== ctx.templateName ||
-    template.metadata.uid !== ctx.config.templateUID ||
-    template.metadata.version !== ctx.config.templateVersion ||
-    substrateTemplateSHA256(template) !== ctx.config.templateSHA256
-  )
-    throw new Error("Native Atespace/template/profile binding changed");
-  return template;
-}
+export const profile = (ctx: SubstrateExecContext) =>
+  verifySubstrateProfile({
+    call: ctx.call,
+    atespace: ctx.atespace,
+    templateName: ctx.templateName,
+    atespaceUID: ctx.config.atespaceUID,
+    templateUID: ctx.config.templateUID,
+    templateVersion: ctx.config.templateVersion,
+    templateSHA256: ctx.config.templateSHA256,
+  });
 
 export const getActor = (ctx: SubstrateExecContext) =>
   absentBoundNativeResource(ctx.call, "GetActor", { actor: ctx.ref });
@@ -897,6 +856,7 @@ async function deleteNativeActorAndTemplate(
 ) {
   await profile(ctx);
   const value = await getActor(ctx);
+  invalidateVerifiedSubstrateMetadata(ctx.atespace, ctx.actorName);
   if (value) {
     if (!saved.actorUID) throw new Error("Delete requires previously observed original Actor UID");
     const actor = await remember(ctx, sql, saved, value);
@@ -909,6 +869,7 @@ async function deleteNativeActorAndTemplate(
     throw new Error(
       "Unknown create outcome retained; absent Actor without an original UID is not confirmed deletion",
     );
+  invalidateVerifiedSubstrateMetadata(ctx.atespace, ctx.templateName);
   if (!ctx.config.atespace || ctx.templateName === "runtime") return;
   try {
     await ctx.call("DeleteActorTemplate", {

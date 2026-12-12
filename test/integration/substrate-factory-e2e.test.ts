@@ -446,7 +446,7 @@ run(
       cpuMillicores: "1500",
       memoryBytes: mib(1536),
     });
-    expect((await h.allocation()).memoryMiB).toBe(baseline.memoryMiB + 1536);
+    expect((await h.allocation()).memoryMiB).toBe(baseline.memoryMiB + 1024);
     await h.native.closePreviewDesktop(h.attemptID);
     expect(await h.allocation()).toEqual(baseline);
 

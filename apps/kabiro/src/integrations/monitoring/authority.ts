@@ -24,7 +24,7 @@ export type MonitoringAuthority = {
   instructions: string;
   delegation: z.infer<typeof inputDelegation>;
 };
-export const ACTIVE_INCIDENT_STATES = ["queued", "diagnosing", "implementing"] as const;
+export const ACTIVE_INCIDENT_STATES = ["queued", "diagnosing"] as const;
 
 export async function hasProjectDevelopmentAuthorityIn(
   sql: DatabaseTransaction,
@@ -119,7 +119,7 @@ export function retainedInputAssignments(value: { sourceAssignments: MCPAssignme
   return value.sourceAssignments ?? [];
 }
 
-export async function validateInputAssignmentsIn(
+async function validateInputAssignmentsIn(
   database: Database,
   sql: DatabaseTransaction,
   assignments: MCPAssignment[],
@@ -203,7 +203,6 @@ export async function monitoringAuthorityIn(
       sourceAssignments: monitoringHook.sourceAssignments,
       sourceIds: monitoringHook.sourceIds,
       instructions: query<string>`coalesce(${monitoringHook.instructions},${defaultInputInstructions})`,
-      delegation: monitoringHook.delegation,
     })
     .from(monitoringHook)
     .where(
@@ -217,7 +216,6 @@ export async function monitoringAuthorityIn(
     )
     .for("share");
   if (!hook) throw new CommandError("conflict", "Monitoring delegation changed or was disabled");
-  const delegation = hook.delegation as MonitoringAuthority["delegation"];
   await manageMonitoringIn(sql, hook.userId, incident.projectId);
   const assignments = await validateInputAssignmentsIn(
     database,
@@ -243,7 +241,7 @@ export async function monitoringAuthorityIn(
     userId: hook.userId,
     sourceIds: hook.sourceIds,
     instructions: hook.instructions,
-    delegation,
+    delegation: "prepare-ticket",
     assignments,
   };
 }

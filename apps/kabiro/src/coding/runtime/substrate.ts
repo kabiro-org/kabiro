@@ -34,7 +34,12 @@ import type { CodingRuntimeShutdown } from "../../agents/agent/api";
 import { CommandError } from "../../shared/command-error";
 import type { RuntimeHub } from "./hub";
 import { trackNativeOperation } from "./native-lock";
-import { boundNativeCreateRejected } from "./substrate-configuration";
+import {
+  boundNativeCreateRejected,
+  invalidateVerifiedSubstrateMetadata,
+  type SubstrateActorObservation,
+  substrateActorView,
+} from "./substrate-configuration";
 import {
   allow,
   authorizeWithPrincipalFallback,
@@ -337,6 +342,7 @@ async function createNativeActorOnce(
     [expression`(${runtimeAttempt.meta}->>'createAttemptedAt') IS NULL`],
   );
   const saved = await binding(ctx, sql);
+  invalidateVerifiedSubstrateMetadata(ctx.atespace, ctx.actorName);
   let created: unknown;
   try {
     created = await ctx.call("CreateActor", {
@@ -602,28 +608,16 @@ function startExecution(ctx: SubstrateExecContext, userID: string, sourceOnly = 
   });
 }
 
-function getExecution(ctx: SubstrateExecContext) {
+function getExecution(ctx: SubstrateExecContext): Promise<SubstrateActorObservation> {
   return locked(ctx, async (sql) => {
     const saved = await binding(ctx, sql);
     if (saved.deleted)
-      return {
-        engine: "substrate" as const,
-        state: "deleted",
-        coldRestart: true as const,
-        portable: false as const,
-      };
+      return { engine: "substrate", state: "deleted", coldRestart: true, portable: false };
     const actor = await observe(ctx, sql, saved);
     if (actor.status.state === "ACTOR_STATE_CRASHED") await recordCrashedAttemptIn(ctx, sql, actor);
     if (actor.status.state === "ACTOR_STATE_SUSPENDED" && saved.checkpoint)
       requireDurableROOTFS(actor, saved, nativeSnapshot.parse(saved.checkpoint));
-    return {
-      engine: "substrate" as const,
-      actorUID: actor.metadata.uid,
-      state: actor.status.state,
-      version: actor.metadata.version,
-      coldRestart: true as const,
-      portable: false as const,
-    };
+    return substrateActorView(actor);
   });
 }
 
@@ -634,7 +628,9 @@ function resumeExecution(ctx: SubstrateExecContext, userID: string, sourceOnly =
     if (isRetiredBinding(saved)) throw new Error("Native Actor is stopping");
     const before = await observe(ctx, sql, saved);
     await requireSettledBootstrap(ctx, sql, saved, before.status.lastAssignedGeneration);
-    await resumeActorIn(ctx, sql, saved, before, userID, sourceOnly);
+    const actor = await resumeActorIn(ctx, sql, saved, before, userID, sourceOnly);
+    if (actor.status.state === "ACTOR_STATE_CRASHED") await recordCrashedAttemptIn(ctx, sql, actor);
+    return substrateActorView(actor);
   });
 }
 

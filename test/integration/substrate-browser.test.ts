@@ -292,8 +292,8 @@ run(
     expect(binding?.template_uid).toBe(f.template()?.metadata.uid);
     expect(await computeAllocationIn(f.sql, f.projectID)).toEqual({
       sandboxes: before.sandboxes + 1,
-      cpuMilli: before.cpuMilli + 1500,
-      memoryMiB: before.memoryMiB + 1536,
+      cpuMilli: before.cpuMilli + 1000,
+      memoryMiB: before.memoryMiB + 1024,
     });
     await f.controller.closeTurn(f.turn.id);
     expect(f.actor()).toBeUndefined();
@@ -384,8 +384,8 @@ run(
     expect(await f.native.ensurePreviewDesktop(f.attemptID, f.userID)).toBeTruthy();
     expect(await alloc()).toEqual({
       sandboxes: baseline.sandboxes + 1,
-      cpuMilli: baseline.cpuMilli + 1000,
-      memoryMiB: baseline.memoryMiB + 1024,
+      cpuMilli: baseline.cpuMilli + 667,
+      memoryMiB: baseline.memoryMiB + 683,
     });
     await f.makeNative().reconcilePreviewDesktops();
     expect(f.count("DeleteActor")).toBe(1);

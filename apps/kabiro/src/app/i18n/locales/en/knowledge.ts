@@ -218,56 +218,12 @@ export const knowledgeEn = {
   learningScopeProject: "Project",
   learningScopeExact: "Exact",
 
-  // Learning work chart
-  learningMetricOutcomes: "Work",
-  learningMetricQuality: "Reviewed quality",
-  learningMetricCost: "Model cost",
-  learningMetricElapsed: "Elapsed time",
-  learningDurationMin: "{{ value }} min",
-  learningDurationSec: "{{ value }} sec",
-  learningChartDayCost: "{{ date }}. {{ cost }} known estimate",
-  learningChartDayCostIncomplete: "{{ date }}. {{ cost }} plus unknown costs",
-  learningChartDayNoOps: "{{ date }}. No settled operations",
-  learningChartDayElapsed: "{{ date }}. Median {{ duration }}, including queue and execution",
-  learningChartDayQuality:
-    "{{ date }}. {{ supported }} supported, {{ problems }} problems, {{ unknown }} unknown, of {{ reviewed }} reviewed cases",
-  learningChartDayOutcomes:
-    "{{ date }}. {{ completed }} completed, {{ failed }} failed or interrupted, {{ unknown }} unknown, of {{ operations }} settled operations",
+  // Learning verdicts & labels
   learningSupported: "Supported",
   learningProblem: "Problem",
   learningInsufficientEvidence: "Insufficient evidence",
-  learningCompleted: "Completed",
-  learningFailedInterrupted: "Failed / interrupted",
   learningUnknown: "Unknown",
-  learningKnownEstimate: "Known estimate",
-  learningMedianElapsed: "Median operation elapsed",
-  learningWorkTrends: "Work trends",
-  learningMetric: "Metric",
-  learningChartMetric: "Chart metric",
-  learningPeriod28Days: "28 days · UTC",
-  learningViewDailyData: "View daily data",
-  learningMetricByDay: "{{ metric }} by day",
-  learningIncompleteCost: "Incomplete cost",
-  learningChartHintQuality:
-    "Judged cases only. Missing evidence stays unknown; this is not the quality of all work.",
-  learningChartHintElapsed:
-    "Queue to settlement, not active model time. Different activities are not a matched benchmark.",
-  learningChartHintCost:
-    "Saved model-price estimates, including work review. Missing prices are not zero.",
-  learningChartHintOutcomes:
-    "Settled model operations. Completed does not mean independently verified.",
-  learningDailyData: "Daily data",
-  learningDailyDataSubtitle: "Last 28 days, UTC. Empty quality cells mean no reviewed evidence.",
-  learningColDate: "Date",
-  learningColOperations: "Operations",
-  learningColReviewed: "Reviewed",
-  learningColSupportedProblems: "Supported / problems",
-  learningColAvoidableRework: "Avoidable rework",
-  learningColKnownCost: "Known cost",
-  learningColElapsedMedian: "Elapsed median",
-  learningReworkKnownRatio: "{{ avoidable }} / {{ known }} known",
   learningPlusUnknown: "+ unknown",
-  learningNoObservation: "No observation",
 
   // Learning dashboard
   learningWaitingStartsAt: "Starts at 6 selected cases or {{ clock }}.",
@@ -360,71 +316,19 @@ export const knowledgeEn = {
   learningShareExactEditTicket: "Share exact edit as Ticket",
   learningRequestSettingsEditTicket: "Request settings edit in Ticket",
 
-  // Learning flow
+  // Learning summary strip
   learningFlowAria: "Learning history overview",
-  learningPipelineTitle: "Learning pipeline",
-  learningFlowDecisionsOne: "{{ count }} decision · Click any node to inspect",
-  learningFlowDecisionsOther: "{{ count }} decisions · Click any node to inspect",
-  learningFlowLiveHint: "Live observation flow · Click any stage for status",
-  learningFlowPagerAria: "Browse earlier learning records",
-  learningFlowEarlier: "← Earlier",
-  learningFlowNewer: "Newer →",
-  learningFlowDiagramAria:
-    "Self-learning pipeline from observed work through review decisions to the active batch. Use the labeled buttons to inspect each stage.",
-  learningFlowLast28Days: "Last 28 days",
   learningFlowObservedWork: "Observed work",
-  learningFlowWaitingForWork: "Waiting for work",
-  learningFlowObservedDesc:
-    "Completed work and failures are collected automatically in the background without extra AI calls.",
   learningFlowNextBatch: "Next batch",
-  learningFlowListening: "Listening",
-  learningFlowQueuedZero: "0 / 6 queued",
-  learningFlowQueueDesc:
-    "Ready for new work. One batched review runs automatically after 6 selected cases or 24 hours.",
-  learningFlowReviewCompare: "Review & compare",
+  learningFlowPendingLabel: "Pending proposals",
   learningFlowReviewRunning: "Review running",
   learningFlowProposalCountOne: "{{ count }} proposal",
   learningFlowProposalCountOther: "{{ count }} proposals",
-  learningFlowGradingBatch: "Grading batch",
-  learningFlowReadyForDecision: "Ready for decision",
-  learningFlowReviewsRetainedOne: "{{ count }} review retained",
-  learningFlowReviewsRetainedOther: "{{ count }} reviews retained",
-  learningFlowAwaitingFirstBatch: "Awaiting first batch",
-  learningFlowEvidenceReview: "Evidence review",
-  learningFlowProposalsReadyOne:
-    "{{ count }} grounded improvement proposal is ready to inspect and compare against the baseline.",
-  learningFlowProposalsReadyOther:
-    "{{ count }} grounded improvement proposals are ready to inspect and compare against the baseline.",
-  learningFlowGradingDesc: "A batched review is grading retained cases from recent work.",
-  learningFlowReviewDesc:
-    "Batched reviews grade retained evidence and propose exact, reviewable edits only when grounded.",
-  learningFlowHumanApproval: "Human approval",
   learningFlowAdoptedChanges: "Adopted changes",
   learningFlowActiveCount: "{{ count }} active",
-  learningFlowRevertedCount: "{{ count }} reverted",
   learningFlowNoneActive: "None active",
-  learningFlowActiveRules: "Active rules",
-  learningFlowAdoptedActiveOne:
-    "{{ count }} verified improvement is active. Every edit remains reversible with full baseline history.",
-  learningFlowAdoptedActiveOther:
-    "{{ count }} verified improvements are active. Every edit remains reversible with full baseline history.",
-  learningFlowAdoptedDesc:
-    "Approved or verified improvements apply cleanly to future sessions with one-click Undo.",
-  learningFlowActivePass: "Active pass",
-  learningFlowReviewingBatch: "Reviewing batch",
-  learningFlowLoopPaused: "Loop paused",
   learningFlowPaused: "Paused",
-  learningFlowBatchQueued: "Batch queued",
   learningFlowQueuedOf: "{{ count }} of {{ total }} queued",
-  learningFlowClosedLoopActive: "Closed loop active",
-  learningFlowActiveRulesOne: "{{ count }} active rule",
-  learningFlowActiveRulesOther: "{{ count }} active rules",
-  learningFlowCadenceAria: "28-day observation cadence",
-  learningFlowCadenceTip: "{{ date }} · {{ observed }} observed, {{ reviewed }} reviewed",
-  learningFlowRecentDecisions: "Recent learning decisions",
-  learningInspectDecision: "Inspect decision & evidence",
-  learningReviewWaitingBatch: "Review waiting batch",
-  learningBrowseReviewHistory: "Browse review history",
 
   // Learning history
   learningAppliedImprovementsAria: "Applied improvements",

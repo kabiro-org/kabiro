@@ -106,6 +106,30 @@ export function createRuntimeService(options: {
       await options.access.requireProject(userID, projectID);
       return appPreviewsSchema.parse({ previews: await options.previews(projectID, userID) });
     },
+    async projectLifecycle(userID: string, projectID: string) {
+      await options.access.requireProject(userID, projectID);
+      const [changeRows, attemptRows, previewRows] = await Promise.all([
+        options.changes.list(projectID, userID),
+        options.runtime.list(projectID, userID),
+        options.previews(projectID, userID),
+      ]);
+      return {
+        ...changesResponseSchema.parse({
+          changes: changeRows.map((row) => ({
+            ...row,
+            deliveryApprovedAt: time(row.deliveryApprovedAt),
+          })),
+        }),
+        ...attemptsResponseSchema.parse({
+          attempts: attemptRows.map((row) => ({
+            ...row,
+            createdAt: time(row.createdAt),
+            updatedAt: time(row.updatedAt),
+          })),
+        }),
+        ...appPreviewsSchema.parse({ previews: previewRows }),
+      };
+    },
     async ensureStaging(userID: string, projectID: string) {
       await options.access.requireProject(userID, projectID);
       return attempt(await options.runtime.ensureStaging(projectID, userID));

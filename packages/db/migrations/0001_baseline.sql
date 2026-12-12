@@ -136,7 +136,7 @@ $$;
 
 CREATE FUNCTION kabiro.invalidate_kabiro_reads() RETURNS trigger LANGUAGE plpgsql AS $$
 <<projection>>
-DECLARE nil CONSTANT uuid := '00000000-0000-0000-0000-000000000000'; record jsonb; project uuid; ticket uuid; change uuid; conversation uuid; audience text := 'shared'; person uuid; dev_only boolean := false;
+DECLARE nil CONSTANT uuid := '00000000-0000-0000-0000-000000000000'; record jsonb; project uuid; ticket uuid; change uuid; conversation uuid; workspace uuid; audience text := 'shared'; person uuid; dev_only boolean := false;
 BEGIN
   IF TG_TABLE_NAME = 'project' THEN
     IF TG_OP = 'DELETE' THEN IF OLD.id IS NOT NULL THEN PERFORM pg_notify('kabiro_read_invalidation', json_build_object('projectId',OLD.id,'scope','projects','resourceId',OLD.id,'audience','shared')::text); END IF; RETURN NULL; END IF;
@@ -163,6 +163,11 @@ BEGIN
       WHEN 'candidate_review' THEN IF (OLD.state,OLD.turn_id,OLD.ui_required,OLD.supersedes_id,OLD.repair_prompted_at,OLD.completed_at,OLD.result IS NOT NULL) IS NOT DISTINCT FROM (NEW.state,NEW.turn_id,NEW.ui_required,NEW.supersedes_id,NEW.repair_prompted_at,NEW.completed_at,NEW.result IS NOT NULL) THEN RETURN NULL; END IF;
       WHEN 'inbox_receipt' THEN IF (OLD.user_id,OLD.item_id,OLD.seen_event_id,OLD.archived) IS NOT DISTINCT FROM (NEW.user_id,NEW.item_id,NEW.seen_event_id,NEW.archived) THEN RETURN NULL; END IF;
       WHEN 'ticket_follower' THEN IF (OLD.ticket_id,OLD.user_id,OLD.following) IS NOT DISTINCT FROM (NEW.ticket_id,NEW.user_id,NEW.following) THEN RETURN NULL; END IF;
+      WHEN 'runtime_attempt' THEN IF (OLD.state,OLD.failure,OLD.ready_at,OLD.app_ready_at,OLD.declared_apps,OLD.stop_intended_at,OLD.deleted_at,OLD.revision,OLD.meta->>'computeWaitReason',OLD.browser_sessions,OLD.preview_desktop) IS NOT DISTINCT FROM (NEW.state,NEW.failure,NEW.ready_at,NEW.app_ready_at,NEW.declared_apps,NEW.stop_intended_at,NEW.deleted_at,NEW.revision,NEW.meta->>'computeWaitReason',NEW.browser_sessions,NEW.preview_desktop) THEN RETURN NULL; END IF;
+      WHEN 'change' THEN IF (OLD.state,OLD.version,OLD.head_sha,OLD.integration_base_sha,OLD.commit_error,OLD.failure,OLD.cancel_requested_at,OLD.cancelled_at,OLD.runtime_attempt_id,OLD.session_runtime_attempt_id,OLD.opencode_session_id,OLD.session_state,OLD.session_active_turn_id,OLD.session_stop_pending,OLD.delivery_approvals,OLD.staging_promotions,OLD.meta) IS NOT DISTINCT FROM (NEW.state,NEW.version,NEW.head_sha,NEW.integration_base_sha,NEW.commit_error,NEW.failure,NEW.cancel_requested_at,NEW.cancelled_at,NEW.runtime_attempt_id,NEW.session_runtime_attempt_id,NEW.opencode_session_id,NEW.session_state,NEW.session_active_turn_id,NEW.session_stop_pending,NEW.delivery_approvals,NEW.staging_promotions,NEW.meta) THEN RETURN NULL; END IF;
+      WHEN 'verification' THEN IF (OLD.state,OLD.summary,OLD.action_run_id,OLD.action_run_url,OLD.runtime_attempt_id,OLD.completed_at,OLD.meta->>'repairPromptedAt',OLD.meta->'diagnosis'->>'kind') IS NOT DISTINCT FROM (NEW.state,NEW.summary,NEW.action_run_id,NEW.action_run_url,NEW.runtime_attempt_id,NEW.completed_at,NEW.meta->>'repairPromptedAt',NEW.meta->'diagnosis'->>'kind') THEN RETURN NULL; END IF;
+      WHEN 'ticket' THEN IF (OLD.title,OLD.description,OLD.state,OLD.version,OLD.epic_id,OLD.source_ticket_id,OLD.trashed_at,OLD.trashed_by,OLD.trash_stop_pending,OLD.trash_error,OLD.converted_to_epic_id,OLD.responsible_user_id,OLD.responsibility_version,OLD.requirement_approval_id,OLD.approved_requirement_revision_id,OLD.approved_technical_design_revision_id,OLD.requirement_approved_by,OLD.requirement_approved_at) IS NOT DISTINCT FROM (NEW.title,NEW.description,NEW.state,NEW.version,NEW.epic_id,NEW.source_ticket_id,NEW.trashed_at,NEW.trashed_by,NEW.trash_stop_pending,NEW.trash_error,NEW.converted_to_epic_id,NEW.responsible_user_id,NEW.responsibility_version,NEW.requirement_approval_id,NEW.approved_requirement_revision_id,NEW.approved_technical_design_revision_id,NEW.requirement_approved_by,NEW.requirement_approved_at) THEN RETURN NULL; END IF;
+      WHEN 'conversation_entry' THEN IF (OLD.kind,OLD.actor,OLD.mode,OLD.body,OLD.visibility,OLD.payload,OLD.citations,OLD.in_reply_to_entry_id,OLD.requirement_revision_id) IS NOT DISTINCT FROM (NEW.kind,NEW.actor,NEW.mode,NEW.body,NEW.visibility,NEW.payload,NEW.citations,NEW.in_reply_to_entry_id,NEW.requirement_revision_id) THEN RETURN NULL; END IF;
       ELSE
         record := to_jsonb(NEW);
         IF (to_jsonb(OLD)-ARRAY['updated_at','session_updated_at','owner_expires_at','owner_token','lease_owner','lease_expires_at']) = (record-ARRAY['updated_at','session_updated_at','owner_expires_at','owner_token','lease_owner','lease_expires_at']) THEN RETURN NULL; END IF;
@@ -188,10 +193,14 @@ BEGIN
     IF TG_OP = 'DELETE' THEN project := OLD.project_id; ELSE project := NEW.project_id; END IF;
     IF project IS NOT NULL THEN PERFORM kabiro.notify_read_invalidation(project,'knowledge',project,'shared'); END IF; RETURN NULL;
   END IF;
-  IF TG_TABLE_NAME = 'candidate_review' THEN IF TG_OP = 'DELETE' THEN change := OLD.change_id; ELSE change := NEW.change_id; END IF;
+  IF TG_TABLE_NAME IN ('candidate_review','verification') THEN IF TG_OP = 'DELETE' THEN change := OLD.change_id; ELSE change := NEW.change_id; END IF;
   ELSIF TG_TABLE_NAME = 'conversation_context' THEN IF TG_OP = 'DELETE' THEN conversation := OLD.conversation_id; change := OLD.change_id; dev_only := OLD.kind = 'coding'; ELSE conversation := NEW.conversation_id; change := NEW.change_id; dev_only := NEW.kind = 'coding'; END IF;
   ELSIF TG_TABLE_NAME = 'ticket_revision' THEN IF TG_OP = 'DELETE' THEN ticket := OLD.ticket_id; dev_only := OLD.kind = 'technical_design'; ELSE ticket := NEW.ticket_id; dev_only := NEW.kind = 'technical_design'; END IF;
   ELSIF TG_TABLE_NAME = 'ticket_follower' THEN IF TG_OP = 'DELETE' THEN ticket := OLD.ticket_id; audience := OLD.user_id::text; ELSE ticket := NEW.ticket_id; audience := NEW.user_id::text; END IF;
+  ELSIF TG_TABLE_NAME = 'ticket' THEN IF TG_OP = 'DELETE' THEN project := OLD.project_id; ticket := OLD.id; ELSE project := NEW.project_id; ticket := NEW.id; END IF;
+  ELSIF TG_TABLE_NAME = 'change' THEN IF TG_OP = 'DELETE' THEN project := OLD.project_id; ticket := OLD.ticket_id; change := OLD.id; ELSE project := NEW.project_id; ticket := NEW.ticket_id; change := NEW.id; END IF;
+  ELSIF TG_TABLE_NAME = 'runtime_attempt' THEN IF TG_OP = 'DELETE' THEN project := OLD.project_id; change := OLD.change_id; workspace := OLD.workspace_id; ELSE project := NEW.project_id; change := NEW.change_id; workspace := NEW.workspace_id; END IF;
+  ELSIF TG_TABLE_NAME = 'conversation_entry' THEN IF TG_OP = 'DELETE' THEN conversation := OLD.conversation_id; dev_only := OLD.visibility = 'developer' OR OLD.payload->>'visibility' = 'developer'; ELSE conversation := NEW.conversation_id; dev_only := NEW.visibility = 'developer' OR NEW.payload->>'visibility' = 'developer'; END IF;
   ELSIF TG_TABLE_NAME = 'project_membership' THEN
     IF TG_OP = 'DELETE' THEN project := OLD.project_id; person := OLD.user_id; ELSE project := NEW.project_id; person := NEW.user_id; END IF;
     PERFORM pg_notify('kabiro_read_invalidation', json_build_object('kind','auth','userId',person)::text);
@@ -199,9 +208,8 @@ BEGIN
   ELSE
     IF record IS NULL THEN record := CASE WHEN TG_OP = 'DELETE' THEN to_jsonb(OLD) ELSE to_jsonb(NEW) END; END IF;
     project := (CASE WHEN record->>'scope_type' = 'project' THEN record->>'scope_id' ELSE record->>'project_id' END)::uuid;
-    ticket := (CASE WHEN TG_TABLE_NAME = 'ticket' THEN record->>'id' WHEN record->>'scope_type' = 'ticket' THEN record->>'scope_id' ELSE record->>'ticket_id' END)::uuid;
-    change := CASE WHEN TG_TABLE_NAME = 'change' THEN (record->>'id')::uuid
-      WHEN TG_TABLE_NAME = 'review_message' THEN (SELECT change_id FROM kabiro.review_feedback WHERE id = (record->>'feedback_id')::uuid)
+    ticket := (CASE WHEN record->>'scope_type' = 'ticket' THEN record->>'scope_id' ELSE record->>'ticket_id' END)::uuid;
+    change := CASE WHEN TG_TABLE_NAME = 'review_message' THEN (SELECT change_id FROM kabiro.review_feedback WHERE id = (record->>'feedback_id')::uuid)
       WHEN record->>'scope_type' = 'change' THEN (record->>'scope_id')::uuid ELSE (record->>'change_id')::uuid END;
     conversation := (CASE WHEN TG_TABLE_NAME = 'ticket_conversation' THEN record->>'id' ELSE record->>'conversation_id' END)::uuid;
   END IF;
@@ -210,10 +218,7 @@ BEGIN
   ELSIF ticket IS NOT NULL AND project IS NULL THEN SELECT project_id INTO project FROM kabiro.ticket WHERE id = projection.ticket;
   END IF;
   IF TG_TABLE_NAME = 'agent_turn' AND ticket IS NULL THEN audience := record->>'created_by'; END IF;
-  IF audience = 'shared' AND (dev_only OR
-    (TG_TABLE_NAME = 'conversation_entry' AND (record->>'visibility' = 'developer' OR record->'payload'->>'visibility' = 'developer')) OR
-    (TG_TABLE_NAME = 'agent_turn' AND (record->'authority'->>'visibility' = 'developer' OR record->'authority'->>'mode' = 'build' OR record->'input'->>'intent' IN ('technical-planning','full-planning')))
-  ) THEN audience := 'developer'; END IF;
+  IF audience = 'shared' AND (dev_only OR (TG_TABLE_NAME = 'agent_turn' AND (record->'authority'->>'visibility' = 'developer' OR record->'authority'->>'mode' = 'build' OR record->'input'->>'intent' IN ('technical-planning','full-planning')))) THEN audience := 'developer'; END IF;
   IF project IS NULL OR audience IS NULL THEN RETURN NULL; END IF;
   PERFORM kabiro.notify_read_invalidation(project,'inbox',project,audience);
   IF TG_TABLE_NAME = 'ticket' THEN PERFORM kabiro.notify_read_invalidation(project,'planning',project,'shared'); END IF;
@@ -224,7 +229,7 @@ BEGIN
     ELSIF TG_OP = 'DELETE' THEN IF jsonb_array_length(OLD.staging_promotions) > 0 THEN PERFORM kabiro.notify_read_invalidation(project,'releases',project,'shared'); END IF;
     ELSIF OLD.staging_promotions IS DISTINCT FROM NEW.staging_promotions THEN PERFORM kabiro.notify_read_invalidation(project,'releases',project,'shared'); END IF;
   END IF;
-  IF TG_TABLE_NAME = 'runtime_attempt' AND record->>'workspace_id' IS NOT NULL THEN PERFORM kabiro.notify_read_invalidation(w.project_id,'personal-coding',w.id,w.owner_user_id::text) FROM kabiro.development_workspace w WHERE w.id = (record->>'workspace_id')::uuid AND w.kind = 'personal' AND w.owner_user_id IS NOT NULL; END IF;
+  IF workspace IS NOT NULL THEN PERFORM kabiro.notify_read_invalidation(w.project_id,'personal-coding',w.id,w.owner_user_id::text) FROM kabiro.development_workspace w WHERE w.id = workspace AND w.kind = 'personal' AND w.owner_user_id IS NOT NULL; END IF;
   IF TG_NARGS > 0 AND TG_ARGV[0] = 'conversation' THEN PERFORM kabiro.notify_read_invalidation(project,'conversation',COALESCE(ticket,project),audience); END IF;
   IF ticket IS NOT NULL THEN PERFORM kabiro.notify_read_invalidation(project,'ticket',ticket,audience); END IF;
   IF change IS NOT NULL THEN PERFORM kabiro.notify_read_invalidation(project,'review',change,audience); END IF;
@@ -1938,5 +1943,5 @@ INSERT INTO kabiro.installation_setting(key,state,payload) VALUES
   ('attachment_storage','ready',jsonb_build_object('id',gen_random_uuid()));
 
 -- Baseline registration.
-INSERT INTO kabiro.schema_migration(version,source_digest) VALUES(1,'76d0eb835637557ae19164e4ce45a7c642a5d571d94717b9daafa509a597c490');
+INSERT INTO kabiro.schema_migration(version,source_digest) VALUES(1,'39254c04d114427f37f23e39c4fa5bf9c3763e42fcd21634a95643dcadde91c4');
 COMMIT;

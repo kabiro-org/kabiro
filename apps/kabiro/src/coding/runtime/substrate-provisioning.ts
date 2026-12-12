@@ -9,12 +9,16 @@ import {
   absentBoundNativeResource,
   assertCurrentSubstrateDatabase,
   boundNativeCreateRejected,
+  getCachedVerifiedProfile,
+  invalidateVerifiedSubstrateMetadata,
   previousCrashedOomResources,
   resolveProjectSubstrateConfig,
   retainedSubstrateConfiguration,
   type SubstrateDatabase,
   type SubstrateWorkspaceConfiguration,
+  setCachedVerifiedProfile,
   substrateAtespaceName,
+  verifiedSubstrateTemplateSchema,
 } from "./substrate-configuration";
 import { type renderSubstrateTemplate, substrateTemplateSHA256 } from "./substrate-template";
 
@@ -175,6 +179,8 @@ export function boundNativeProvisioningChecks(
   };
   return (kind: Kind) => ({
     ...decl[kind],
+    atespace,
+    templateSHA256,
     requireOriginal(value: Resource, original: Resource | null, attempted: Date | null) {
       if (
         !attempted ||
@@ -217,11 +223,37 @@ type ProvisionBoundInput<T extends BoundNativeProvisioningFacts> = {
   remember(kind: Kind, value: Resource): Promise<unknown>;
 };
 
+async function createOneBoundResource<T extends BoundNativeProvisioningFacts>(
+  input: ProvisionBoundInput<T>,
+  kind: Kind,
+  check: ReturnType<ReturnType<typeof boundNativeProvisioningChecks>>,
+  creator: SubstrateCall,
+  row: T,
+  rememberVal: (v: Resource) => Resource,
+): Promise<T> {
+  if (kind !== "policy")
+    invalidateVerifiedSubstrateMetadata(
+      check.atespace,
+      kind === "template" ? check.name : undefined,
+    );
+  try {
+    const created = boundNativeProvisioningResource.parse(
+      await creator(check.createMethod, check.createRequest),
+    );
+    check.requireOriginal(created, row[kind], row[`${kind}AttemptedAt`]);
+    await input.remember(kind, rememberVal(created));
+  } catch (error) {
+    if (boundNativeCreateRejected(error)) await input.reject(kind);
+    throw error;
+  }
+  return input.read();
+}
+
 async function provisionOneBoundResource<T extends BoundNativeProvisioningFacts>(
   input: ProvisionBoundInput<T>,
   kind: Kind,
   initial: T,
-): Promise<T> {
+): Promise<{ row: T; observed: Resource }> {
   let row = initial;
   const check = input.checks(kind);
   const isShared = Boolean(input.sharedAtespace && kind !== "template");
@@ -233,19 +265,8 @@ async function provisionOneBoundResource<T extends BoundNativeProvisioningFacts>
     await input.authorize();
     await input.dispatch(kind);
     row = await input.read();
-    if (!isShared) {
-      try {
-        const created = boundNativeProvisioningResource.parse(
-          await creator(check.createMethod, check.createRequest),
-        );
-        check.requireOriginal(created, row[kind], row[`${kind}AttemptedAt`]);
-        await input.remember(kind, rememberVal(created));
-      } catch (error) {
-        if (boundNativeCreateRejected(error)) await input.reject(kind);
-        throw error;
-      }
-      row = await input.read();
-    }
+    if (!isShared)
+      row = await createOneBoundResource(input, kind, check, creator, row, rememberVal);
   }
   const observer = isShared || kind === "template" || row.policy ? input.editor : input.owner;
   const actual = boundNativeProvisioningResource.parse(
@@ -256,19 +277,40 @@ async function provisionOneBoundResource<T extends BoundNativeProvisioningFacts>
     await input.remember(kind, rememberVal(actual));
     row = await input.read();
   }
-  return row;
+  return { row, observed: actual };
 }
 
 export async function provisionBoundNativeResources<T extends BoundNativeProvisioningFacts>(
   input: ProvisionBoundInput<T>,
 ): Promise<T> {
   let row = await input.read();
+  const observed: Partial<Record<Kind, Resource>> = {};
   for (const kind of boundNativeProvisioningKinds) {
     if (row[`${kind}Rejected`])
       throw new Error(
         `Native ${input.label} Create was rejected; foreign resources are never adopted`,
       );
-    row = await provisionOneBoundResource(input, kind, row);
+    const result = await provisionOneBoundResource(input, kind, row);
+    row = result.row;
+    observed[kind] = result.observed;
+  }
+  const space = observed.atespace;
+  const templateCheck = input.checks("template");
+  const parsedTemplate = observed.template
+    ? verifiedSubstrateTemplateSchema.safeParse(observed.template)
+    : null;
+  if (space && parsedTemplate?.success) {
+    setCachedVerifiedProfile(
+      {
+        atespace: templateCheck.atespace,
+        templateName: parsedTemplate.data.metadata.name,
+        templateVersion: parsedTemplate.data.metadata.version,
+        atespaceUID: space.metadata.uid,
+        templateUID: parsedTemplate.data.metadata.uid,
+        templateSHA256: templateCheck.templateSHA256,
+      },
+      parsedTemplate.data,
+    );
   }
   return row;
 }
@@ -281,23 +323,46 @@ export async function verifyRetainedWorkspaceResources(
   original: BoundNativeProvisioningFacts,
   options?: { sharedAtespace?: boolean; templateName?: string },
 ) {
+  const templateName = options?.templateName ?? original.template?.metadata.name ?? "runtime";
   const checks = boundNativeProvisioningChecks(
     "Workspace",
     atespace,
     editorPrincipal,
-    { metadata: { name: options?.templateName ?? original.template?.metadata.name ?? "runtime" } },
+    { metadata: { name: templateName } },
     templateSHA256,
     Boolean(options?.sharedAtespace),
   );
+  const profileKey =
+    original.atespace &&
+    original.template &&
+    original.atespaceAttemptedAt &&
+    original.templateAttemptedAt
+      ? {
+          atespace,
+          templateName,
+          templateVersion: original.template.metadata.version,
+          atespaceUID: original.atespace.metadata.uid,
+          templateUID: original.template.metadata.uid,
+          templateSHA256,
+        }
+      : null;
+  const profileCached = profileKey !== null && getCachedVerifiedProfile(profileKey) !== undefined;
+  const kindsToVerify: readonly Kind[] = profileCached ? ["policy"] : boundNativeProvisioningKinds;
+  const verified: Partial<Record<Kind, Resource>> = {};
   await Promise.all(
-    boundNativeProvisioningKinds.map(async (kind) => {
+    kindsToVerify.map(async (kind) => {
       const check = checks(kind);
       const actual = boundNativeProvisioningResource.parse(
         await editor(check.getMethod, check.getRequest),
       );
       check.requireOriginal(actual, original[kind], original[`${kind}AttemptedAt`]);
+      verified[kind] = actual;
     }),
   );
+  if (!profileCached && profileKey && verified.atespace && verified.template) {
+    const parsedTemplate = verifiedSubstrateTemplateSchema.safeParse(verified.template);
+    if (parsedTemplate.success) setCachedVerifiedProfile(profileKey, parsedTemplate.data);
+  }
 }
 
 export async function provisionAndPrepareBoundResources<T extends BoundNativeProvisioningFacts>(
@@ -377,6 +442,7 @@ export async function provisionOwnedSubstrateAttempt<
       intent: Intent;
     }): Promise<boolean>;
     applyTier(fresh: boolean): boolean;
+    resourceKind?: "workspace" | "preview" | undefined;
     authorizeIn(tx: DatabaseTransaction, attemptID: string): Promise<Scope>;
     buildPlan(input: {
       selected: SubstrateWorkspaceConfiguration;
@@ -417,6 +483,7 @@ export async function provisionOwnedSubstrateAttempt<
   const attemptID = runtimeIdentity(opts.ownerID, generation).attemptID;
   const desired = await resolveProjectSubstrateConfig(sql, opts.config, {
     applyTier: opts.applyTier(fresh),
+    ...(opts.resourceKind ? { kind: opts.resourceKind } : {}),
     oomStepFrom: replaced ? await previousCrashedOomResources(sql, opts.ownerID, opts.kind) : null,
   });
   const selected = fresh

@@ -18,11 +18,7 @@ import {
 } from "../../platform/server-functions/conversations";
 import { getDelivery } from "../../platform/server-functions/delivery";
 import { serverCall } from "../../platform/server-functions/result";
-import {
-  getChanges,
-  getProjectPreviews,
-  getRuntimeAttempts,
-} from "../../platform/server-functions/runtime";
+import { getProjectLifecycle } from "../../platform/server-functions/runtime";
 import { getTicketDetail } from "../../platform/server-functions/tickets";
 import { plainErrorMessage } from "../../shared/command-error";
 import type { WorkspaceTab } from "../../shared/workspace-tabs";
@@ -156,37 +152,26 @@ export function createDesktopReads(dependencies: DesktopReadsDependencies) {
     }
   }
 
-  function applyCoreLifecycleResults(
+  function applyCoreLifecycle(
     projectID: string,
-    changeResult: PromiseSettledResult<{ changes: Change[] }>,
-    attemptResult: PromiseSettledResult<{ attempts: RuntimeAttempt[] }>,
-    previewResult: PromiseSettledResult<{ previews: AppPreview[] }>,
-  ): unknown {
-    let firstFailure: unknown;
-    let anyFulfilled = false;
-    const apply = <T>(result: PromiseSettledResult<T>, onFulfilled: (value: T) => void) => {
-      if (result.status === "fulfilled") {
-        anyFulfilled = true;
-        onFulfilled(result.value);
-      } else {
-        firstFailure ??= result.reason;
-      }
-    };
-    apply(changeResult, ({ changes }) => dependencies.setChanges(changes));
-    apply(attemptResult, ({ attempts }) => {
-      dependencies.setAttempts(attempts);
-      const staging = attempts.find(
-        (attempt) =>
-          attempt.projectId === projectID &&
-          attempt.runtimeKind === "staging" &&
-          attempt.currentStaging &&
-          attempt.state === "ready",
-      );
-      dependencies.workspaces.followStaging(projectID, staging?.id);
-    });
-    apply(previewResult, ({ previews }) => dependencies.setAppPreviews(previews));
-    if (anyFulfilled) dependencies.setLifecycleProjectID(projectID);
-    return firstFailure;
+    lifecycle: {
+      changes: Change[];
+      attempts: RuntimeAttempt[];
+      previews: AppPreview[];
+    },
+  ) {
+    dependencies.setChanges(lifecycle.changes);
+    dependencies.setAttempts(lifecycle.attempts);
+    const staging = lifecycle.attempts.find(
+      (attempt) =>
+        attempt.projectId === projectID &&
+        attempt.runtimeKind === "staging" &&
+        attempt.currentStaging &&
+        attempt.state === "ready",
+    );
+    dependencies.workspaces.followStaging(projectID, staging?.id);
+    dependencies.setAppPreviews(lifecycle.previews);
+    dependencies.setLifecycleProjectID(projectID);
   }
 
   function applyLifecycleAgentResult(
@@ -284,24 +269,24 @@ export function createDesktopReads(dependencies: DesktopReadsDependencies) {
         })
       : undefined;
 
-    const [changeResult, attemptResult, previewResult] = await Promise.allSettled([
-      serverCall(getChanges(withSignal(signal, [projectID]))),
-      serverCall(getRuntimeAttempts(withSignal(signal, [projectID]))),
-      serverCall(getProjectPreviews(withSignal(signal, [projectID]))),
-    ]);
-    if (dependencies.selectedProjectID() !== projectID) return;
     let firstFailure: unknown;
-    lifecycleCoreUpdating = true;
+    let lifecycle:
+      | { changes: Change[]; attempts: RuntimeAttempt[]; previews: AppPreview[] }
+      | undefined;
     try {
-      firstFailure = applyCoreLifecycleResults(
-        projectID,
-        changeResult,
-        attemptResult,
-        previewResult,
-      );
-      lastAgentDeliveryKey = agentDeliveryKey();
-    } finally {
-      lifecycleCoreUpdating = false;
+      lifecycle = await serverCall(getProjectLifecycle(withSignal(signal, [projectID])));
+    } catch (cause) {
+      firstFailure = cause;
+    }
+    if (dependencies.selectedProjectID() !== projectID) return;
+    if (lifecycle) {
+      lifecycleCoreUpdating = true;
+      try {
+        applyCoreLifecycle(projectID, lifecycle);
+        lastAgentDeliveryKey = agentDeliveryKey();
+      } finally {
+        lifecycleCoreUpdating = false;
+      }
     }
     if (
       dependencies.detail()?.ticket.trashedAt &&

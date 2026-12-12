@@ -229,7 +229,7 @@ voice:
   # Allows one-time initial weight pull into the retained PVC; set false for pre-seeded air-gapped installs.
   allowModelDownloadEgress: true
   resources:
-    requests: {cpu: 250m, memory: 768Mi}
+    requests: {cpu: 100m, memory: 384Mi}
     limits: {cpu: "2", memory: 2Gi}
 
 # Shared stateless browser-only Theia IDE frontend served via Kabiro's authenticated edge proxy

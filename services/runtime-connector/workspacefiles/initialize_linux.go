@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"kabiro.dev/services/runtime-connector/internal/repositoryurl"
@@ -150,6 +151,119 @@ func initGit(ctx context.Context, directory string, args ...string) (string, err
 	return strings.TrimSpace(string(output)), nil
 }
 
+func hasCommit(ctx context.Context, checkout, revision string) bool {
+	_, err := initGit(ctx, checkout, "cat-file", "-e", revision+"^{commit}")
+	return err == nil
+}
+
+func ensureRevisionPresent(ctx context.Context, checkout, branch, revision string) error {
+	if hasCommit(ctx, checkout, revision) {
+		return nil
+	}
+	// Ensure FETCH_HEAD never retains the clone-only capability URL.
+	defer os.Remove(filepath.Join(checkout, ".git", "FETCH_HEAD"))
+
+	// Fast path: fetch just the target commit when the server supports SHA-in-want.
+	_ = retryTransientSource(ctx, sourceConnectDelays, func() error {
+		_, err := initGit(ctx, checkout, "fetch", "--no-write-fetch-head", "--depth=1", "origin", revision)
+		return err
+	})
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if hasCommit(ctx, checkout, revision) {
+		return nil
+	}
+
+	// Fallback: widen fetch refspec on detached clones (commit may live on a
+	// non-default branch) and unshallow so deep-history checkouts never fail.
+	if branch == "" {
+		if _, err := initGit(ctx, checkout, "config", "--local", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*"); err != nil {
+			return errors.New("source origin configuration failed")
+		}
+	}
+	fetchArgs := []string{"fetch", "--no-write-fetch-head"}
+	if _, err := os.Lstat(filepath.Join(checkout, ".git", "shallow")); err == nil {
+		fetchArgs = append(fetchArgs, "--unshallow")
+	}
+	fetchArgs = append(fetchArgs, "origin")
+	return retryTransientSource(ctx, sourceConnectDelays, func() error {
+		_, err := initGit(ctx, checkout, fetchArgs...)
+		return err
+	})
+}
+
+func chownCheckout(ctx context.Context, checkout string, uid, gid int) error {
+	if uid >= 0 && gid >= 0 && os.Geteuid() == uid && os.Getegid() == gid {
+		var st unix.Stat_t
+		if err := unix.Lstat(checkout, &st); err == nil && st.Uid == uint32(uid) && st.Gid == uint32(gid) {
+			return nil
+		}
+	}
+	walkCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	paths := make(chan string, 128)
+	errCh := make(chan error, 1)
+	recordErr := func(err error) {
+		select {
+		case errCh <- err:
+			cancel()
+		default:
+		}
+	}
+
+	const workers = 8
+	var wg sync.WaitGroup
+	wg.Add(workers)
+	for range workers {
+		go func() {
+			defer wg.Done()
+			for name := range paths {
+				if walkCtx.Err() != nil {
+					return
+				}
+				if err := os.Lchown(name, uid, gid); err != nil {
+					recordErr(err)
+					return
+				}
+			}
+		}()
+	}
+
+	walkErr := filepath.WalkDir(checkout, func(name string, _ os.DirEntry, err error) error {
+		if canceled := walkCtx.Err(); canceled != nil {
+			return canceled
+		}
+		if err != nil {
+			return err
+		}
+		select {
+		case paths <- name:
+			return nil
+		case <-walkCtx.Done():
+			return walkCtx.Err()
+		}
+	})
+	close(paths)
+	wg.Wait()
+
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	select {
+	case err := <-errCh:
+		if err != nil {
+			return errors.New("source checkout ownership could not be prepared")
+		}
+	default:
+	}
+	if walkErr != nil {
+		return errors.New("source checkout ownership could not be prepared")
+	}
+	return nil
+}
+
 func preparedCheckout(ctx context.Context, directory, projectID string) bool {
 	info, err := os.Lstat(filepath.Join(directory, ".git"))
 	if err != nil || !info.IsDir() {
@@ -274,8 +388,13 @@ func initialize(ctx context.Context, parent string, input Initialization, uid, g
 		return errors.New("source initialization checkout is unavailable")
 	}
 	if !preparedCheckout(ctx, checkout, input.ProjectID) {
+		cloneArgs := []string{"clone", "--no-checkout", "--no-hardlinks", "--single-branch", "--depth", "50"}
+		if input.Branch != "" {
+			cloneArgs = append(cloneArgs, "--branch", input.Branch)
+		}
+		cloneArgs = append(cloneArgs, "--", input.RepositoryURL, checkout)
 		if err := retryTransientSource(ctx, sourceConnectDelays, func() error {
-			_, err := initGit(ctx, "", "clone", "--no-checkout", "--no-hardlinks", "--", input.RepositoryURL, checkout)
+			_, err := initGit(ctx, "", cloneArgs...)
 			var transient *transientSourceError
 			if errors.As(err, &transient) {
 				// Git can leave a nonempty destination on transport failure.
@@ -287,6 +406,9 @@ func initialize(ctx context.Context, parent string, input Initialization, uid, g
 			}
 			return err
 		}); err != nil {
+			return err
+		}
+		if err := ensureRevisionPresent(ctx, checkout, input.Branch, input.Revision); err != nil {
 			return err
 		}
 		checkoutArgs := []string{"checkout", "--detach", input.Revision}
@@ -319,16 +441,8 @@ func initialize(ctx context.Context, parent string, input Initialization, uid, g
 			return err
 		}
 	}
-	if err := filepath.WalkDir(checkout, func(name string, entry os.DirEntry, err error) error {
-		if canceled := ctx.Err(); canceled != nil {
-			return canceled
-		}
-		if err != nil {
-			return err
-		}
-		return os.Lchown(name, uid, gid)
-	}); err != nil {
-		return errors.New("source checkout ownership could not be prepared")
+	if err := chownCheckout(ctx, checkout, uid, gid); err != nil {
+		return err
 	}
 	if err := ctx.Err(); err != nil {
 		return err

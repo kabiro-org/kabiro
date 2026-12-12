@@ -198,7 +198,7 @@ test("Input intake serializes the fifty-unsettled bound, rolls back overflow and
     });
     for (const [state, fp] of [
       ["diagnosing", "request-0"],
-      ["implementing", "request-1"],
+      ["diagnosing", "request-1"],
     ] as const)
       await f.database.client`UPDATE kabiro.monitoring_incident SET state=${state}
         WHERE hook_id=${f.hookId} AND fingerprint=${monitoringSignals({ fingerprint: fp })[0]?.fingerprint ?? ""}`;

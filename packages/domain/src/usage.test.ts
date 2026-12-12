@@ -45,15 +45,17 @@ test("execution policy, model settings, role inheritance, and usage pricing", ()
   ]).toEqual([false, false, true, true]);
 
   const tiers = [
-    ["small", "workspace", 1500, 3072],
+    ["small", "workspace", 1000, 1536],
     ["medium", "workspace", 2500, 6144],
     ["large", "workspace", 4000, 12288],
     ["small", "browser", 1500, 1536],
+    ["small", "preview", 1000, 1024],
     ["medium", "preview", 1500, 1536],
     ["large", "browser", 3000, 4096],
   ] as const;
   for (const [tier, kind, cpuMilli, memoryMiB] of tiers)
     expect(EP.computeTierResources(tier, kind)).toEqual({ cpuMilli, memoryMiB });
+  expect(EP.defaultExecutionPolicy().overcommitPercent).toBe(150);
 
   const step = (c: number, m: number, ceil?: [number, number]) =>
     EP.nextOomStepUp(

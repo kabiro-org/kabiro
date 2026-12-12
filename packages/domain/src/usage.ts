@@ -127,7 +127,7 @@ const COMPUTE_TIER_RESOURCES: Readonly<
   Record<ComputeTier, Readonly<Record<ComputeWorkloadKind, ComputeSize>>>
 > = {
   small: {
-    workspace: { cpuMilli: 1500, memoryMiB: 3072 },
+    workspace: { cpuMilli: 1000, memoryMiB: 1536 },
     browser: { cpuMilli: 1500, memoryMiB: 1536 },
     preview: { cpuMilli: 1000, memoryMiB: 1024 },
   },
@@ -247,7 +247,7 @@ export const executionPolicy = z.strictObject({
   cpuMilli: nonNegInt.max(1_000_000).nullable().default(null),
   memoryMiB: nonNegInt.max(10_000_000).nullable().default(null),
   computeTier: computeTier.default("small"),
-  overcommitPercent: z.int().min(100).max(300).default(100),
+  overcommitPercent: z.int().min(100).max(300).default(150),
   egressHosts: egressHostsList,
 });
 

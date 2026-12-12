@@ -354,8 +354,6 @@ export const settingsOpsDe: MatchingTranslations<typeof settingsOpsEn> = {
   monitoringIncidentPrepared: "Ticket vorbereitet",
   monitoringIncidentInsufficientContext: "Mehr Kontext erforderlich",
   monitoringIncidentNotAppDefect: "Kein Anwendungsfehler",
-  monitoringIncidentImplementing: "Behebung läuft",
-  monitoringIncidentDelivered: "Ausgeliefert",
   monitoringIncidentBlocked: "Erfordert Aufmerksamkeit",
   monitoringIncidentUncertain: "Ergebnis unbekannt",
   monitoringNoticeReenabled:
@@ -426,8 +424,6 @@ export const settingsOpsDe: MatchingTranslations<typeof settingsOpsEn> = {
   monitoringDelegationHuman: "Menschliche Freigabe zur Umsetzung",
   monitoringDisableInput: "Input deaktivieren",
   monitoringRotateKeyMenu: "Schlüssel rotieren…",
-  monitoringNeedsAttentionError:
-    "Quellzugriff oder Berechtigungen haben sich geändert. Prüfe diesen Input, bevor neue Arbeit gestartet wird.",
   monitoringRotateTitle: "Schlüssel für {{ name }} rotieren?",
   monitoringRotateDesc:
     "Die alte URL funktioniert danach nicht mehr. Die Rotation deaktiviert diesen Input und stoppt ausstehende automatische Arbeit. Vorhandene Tickets und übernommene Merges bleiben unberührt.",

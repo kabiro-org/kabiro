@@ -418,6 +418,7 @@ export function createSubstrateIsolated(
         return Boolean(retired);
       },
       applyTier: (fresh) => fresh && purpose.isolatedKind === "staging",
+      resourceKind: purpose.isolatedKind === "staging" ? "preview" : "workspace",
       authorizeIn: (tx, attemptID) =>
         substrateIsolatedAuthorityIn(tx, config.projectID, purpose, userID, attemptID),
       buildPlan: (args) =>

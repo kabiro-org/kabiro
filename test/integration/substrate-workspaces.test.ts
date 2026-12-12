@@ -361,8 +361,8 @@ test(
         expect(store.creates.get("Actor")).toBe(1);
         expect(await computeAllocationIn(sql, null)).toEqual({
           sandboxes: 1,
-          cpuMilli: 1500,
-          memoryMiB: 3072,
+          cpuMilli: 1000,
+          memoryMiB: 1536,
         });
         expect(
           (
@@ -375,17 +375,17 @@ test(
         await sql`INSERT INTO auth."user"(id,name,email) VALUES(${other},'Dev',${`${other}@kabiro.local`})`;
         await sql`INSERT INTO kabiro.project(id,name,slug,repository_url,default_branch,actor_template_path,created_by) VALUES(${otherProjectID},'Second',${`second-${otherProjectID}`},${`file://${repo}`},'main','.kabiro/actor-template.json',${other})`;
         await sql`INSERT INTO kabiro.project_membership(project_id,user_id,role,updated_by) VALUES(${otherProjectID},${other},'developer',${other})`;
-        await sql`INSERT INTO kabiro.execution_policy(scope,version,policy,updated_by) VALUES('kabiro',1,${JSON.stringify({ ...defaultExecutionPolicy(), cpuMilli: 3499, memoryMiB: 7168 })}::jsonb,${f.userID}) ON CONFLICT(scope) DO UPDATE SET policy=EXCLUDED.policy`;
+        await sql`INSERT INTO kabiro.execution_policy(scope,version,policy,updated_by) VALUES('kabiro',1,${JSON.stringify({ ...defaultExecutionPolicy(), cpuMilli: 2999, memoryMiB: 5632 })}::jsonb,${f.userID}) ON CONFLICT(scope) DO UPDATE SET policy=EXCLUDED.policy`;
         await expect(controller().start(otherProjectID, other)).rejects.toMatchObject({
           code: "conflict",
         });
-        await sql`UPDATE kabiro.execution_policy SET policy=${JSON.stringify({ ...defaultExecutionPolicy(), cpuMilli: 3500, memoryMiB: 7168 })}::jsonb WHERE scope='kabiro'`;
+        await sql`UPDATE kabiro.execution_policy SET policy=${JSON.stringify({ ...defaultExecutionPolicy(), cpuMilli: 3000, memoryMiB: 5632 })}::jsonb WHERE scope='kabiro'`;
         extraAttemptID = (await controller().start(otherProjectID, other))?.id;
         expect(extraAttemptID).toBeDefined();
         expect(await computeAllocationIn(sql, null)).toEqual({
           sandboxes: 2,
-          cpuMilli: 3500,
-          memoryMiB: 7168,
+          cpuMilli: 3000,
+          memoryMiB: 5632,
         });
       } finally {
         await removeRuntimeRepository(f.attemptID);

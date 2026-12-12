@@ -238,57 +238,12 @@ export const knowledgeDe: MatchingTranslations<typeof knowledgeEn> = {
   learningScopeProject: "Projekt",
   learningScopeExact: "Exakt",
 
-  // Learning work chart
-  learningMetricOutcomes: "Arbeit",
-  learningMetricQuality: "Geprüfte Qualität",
-  learningMetricCost: "Modellkosten",
-  learningMetricElapsed: "Dauer",
-  learningDurationMin: "{{ value }} Min.",
-  learningDurationSec: "{{ value }} Sek.",
-  learningChartDayCost: "{{ date }}. {{ cost }} bekannte Schätzung",
-  learningChartDayCostIncomplete: "{{ date }}. {{ cost }} plus unbekannte Kosten",
-  learningChartDayNoOps: "{{ date }}. Keine abgeschlossenen Vorgänge",
-  learningChartDayElapsed: "{{ date }}. Median {{ duration }}, inkl. Warteschlange und Ausführung",
-  learningChartDayQuality:
-    "{{ date }}. {{ supported }} bestätigt, {{ problems }} Probleme, {{ unknown }} unbekannt, von {{ reviewed }} geprüften Fällen",
-  learningChartDayOutcomes:
-    "{{ date }}. {{ completed }} abgeschlossen, {{ failed }} fehlgeschlagen oder unterbrochen, {{ unknown }} unbekannt, von {{ operations }} abgeschlossenen Vorgängen",
+  // Learning verdicts & labels
   learningSupported: "Bestätigt",
   learningProblem: "Problem",
   learningInsufficientEvidence: "Unzureichende Belege",
-  learningCompleted: "Abgeschlossen",
-  learningFailedInterrupted: "Fehlgeschlagen / unterbrochen",
   learningUnknown: "Unbekannt",
-  learningKnownEstimate: "Bekannte Schätzung",
-  learningMedianElapsed: "Median-Vorgangsdauer",
-  learningWorkTrends: "Arbeitstrends",
-  learningMetric: "Kennzahl",
-  learningChartMetric: "Diagramm-Kennzahl",
-  learningPeriod28Days: "28 Tage · UTC",
-  learningViewDailyData: "Tagesdaten ansehen",
-  learningMetricByDay: "{{ metric }} pro Tag",
-  learningIncompleteCost: "Unvollständige Kosten",
-  learningChartHintQuality:
-    "Nur bewertete Fälle. Fehlende Belege bleiben unbekannt; dies spiegelt nicht die Qualität aller Arbeiten wider.",
-  learningChartHintElapsed:
-    "Von der Warteschlange bis zum Abschluss, nicht die reine Modellzeit. Unterschiedliche Aktivitäten sind kein direkter Benchmark.",
-  learningChartHintCost:
-    "Gespeicherte Modellpreis-Schätzungen inkl. Arbeitsprüfung. Fehlende Preise bedeuten nicht null.",
-  learningChartHintOutcomes:
-    "Abgeschlossene Modellvorgänge. Abgeschlossen bedeutet nicht unabhängig verifiziert.",
-  learningDailyData: "Tagesdaten",
-  learningDailyDataSubtitle:
-    "Letzte 28 Tage, UTC. Leere Qualitätszellen bedeuten, dass keine geprüften Belege vorliegen.",
-  learningColDate: "Datum",
-  learningColOperations: "Vorgänge",
-  learningColReviewed: "Geprüft",
-  learningColSupportedProblems: "Bestätigt / Probleme",
-  learningColAvoidableRework: "Vermeidbare Nacharbeit",
-  learningColKnownCost: "Bekannte Kosten",
-  learningColElapsedMedian: "Median-Dauer",
-  learningReworkKnownRatio: "{{ avoidable }} / {{ known }} bekannt",
   learningPlusUnknown: "+ unbekannt",
-  learningNoObservation: "Keine Beobachtung",
 
   // Learning dashboard
   learningWaitingStartsAt: "Startet bei 6 ausgewählten Fällen oder um {{ clock }}.",
@@ -386,72 +341,19 @@ export const knowledgeDe: MatchingTranslations<typeof knowledgeEn> = {
   learningShareExactEditTicket: "Exakte Änderung als Ticket teilen",
   learningRequestSettingsEditTicket: "Einstellungsänderung als Ticket anfragen",
 
-  // Learning flow
+  // Learning summary strip
   learningFlowAria: "Übersicht des Lernverlaufs",
-  learningPipelineTitle: "Lern-Pipeline",
-  learningFlowDecisionsOne: "{{ count }} Entscheidung · Klicke auf einen Knoten zum Prüfen",
-  learningFlowDecisionsOther: "{{ count }} Entscheidungen · Klicke auf einen Knoten zum Prüfen",
-  learningFlowLiveHint: "Live-Beobachtungsverlauf · Klicke auf eine Stufe für den Status",
-  learningFlowPagerAria: "Frühere Lerneinträge durchblättern",
-  learningFlowEarlier: "← Früher",
-  learningFlowNewer: "Neuer →",
-  learningFlowDiagramAria:
-    "Selbstlern-Pipeline von beobachteter Arbeit über Prüfentscheidungen bis zum aktiven Batch. Nutze die beschrifteten Schaltflächen, um jede Stufe zu prüfen.",
-  learningFlowLast28Days: "Letzte 28 Tage",
   learningFlowObservedWork: "Beobachtete Arbeit",
-  learningFlowWaitingForWork: "Wartet auf Arbeit",
-  learningFlowObservedDesc:
-    "Abgeschlossene Arbeit und Fehler werden automatisch im Hintergrund ohne zusätzliche KI-Aufrufe erfasst.",
   learningFlowNextBatch: "Nächster Batch",
-  learningFlowListening: "Beobachtet",
-  learningFlowQueuedZero: "0 / 6 vorgemerkt",
-  learningFlowQueueDesc:
-    "Bereit für neue Arbeit. Eine gebündelte Prüfung startet automatisch nach 6 ausgewählten Fällen oder 24 Stunden.",
-  learningFlowReviewCompare: "Prüfen & vergleichen",
+  learningFlowPendingLabel: "Ausstehende Vorschläge",
   learningFlowReviewRunning: "Prüfung läuft",
   learningFlowProposalCountOne: "{{ count }} Vorschlag",
   learningFlowProposalCountOther: "{{ count }} Vorschläge",
-  learningFlowGradingBatch: "Batch wird bewertet",
-  learningFlowReadyForDecision: "Bereit zur Entscheidung",
-  learningFlowReviewsRetainedOne: "{{ count }} Prüfung gespeichert",
-  learningFlowReviewsRetainedOther: "{{ count }} Prüfungen gespeichert",
-  learningFlowAwaitingFirstBatch: "Wartet auf ersten Batch",
-  learningFlowEvidenceReview: "Belegprüfung",
-  learningFlowProposalsReadyOne:
-    "{{ count }} belegter Verbesserungsvorschlag steht zur Prüfung und zum Vergleich mit der Basis bereit.",
-  learningFlowProposalsReadyOther:
-    "{{ count }} belegte Verbesserungsvorschläge stehen zur Prüfung und zum Vergleich mit der Basis bereit.",
-  learningFlowGradingDesc:
-    "Eine gebündelte Prüfung bewertet gespeicherte Fälle aus aktueller Arbeit.",
-  learningFlowReviewDesc:
-    "Gebündelte Prüfungen bewerten gespeicherte Belege und schlagen nur bei klarer Grundlage exakte, prüfbare Änderungen vor.",
-  learningFlowHumanApproval: "Manuelle Freigabe",
   learningFlowAdoptedChanges: "Übernommene Änderungen",
   learningFlowActiveCount: "{{ count }} aktiv",
-  learningFlowRevertedCount: "{{ count }} zurückgesetzt",
   learningFlowNoneActive: "Keine aktiv",
-  learningFlowActiveRules: "Aktive Regeln",
-  learningFlowAdoptedActiveOne:
-    "{{ count }} geprüfte Verbesserung ist aktiv. Jede Änderung bleibt mit vollständiger Basishistorie rückgängig machbar.",
-  learningFlowAdoptedActiveOther:
-    "{{ count }} geprüfte Verbesserungen sind aktiv. Jede Änderung bleibt mit vollständiger Basishistorie rückgängig machbar.",
-  learningFlowAdoptedDesc:
-    "Freigegebene oder geprüfte Verbesserungen greifen sauber in künftigen Sitzungen mit Ein-Klick-Rückgängig.",
-  learningFlowActivePass: "Aktiver Durchlauf",
-  learningFlowReviewingBatch: "Batch wird geprüft",
-  learningFlowLoopPaused: "Schleife pausiert",
   learningFlowPaused: "Pausiert",
-  learningFlowBatchQueued: "Batch vorgemerkt",
   learningFlowQueuedOf: "{{ count }} von {{ total }} vorgemerkt",
-  learningFlowClosedLoopActive: "Regelkreis aktiv",
-  learningFlowActiveRulesOne: "{{ count }} aktive Regel",
-  learningFlowActiveRulesOther: "{{ count }} aktive Regeln",
-  learningFlowCadenceAria: "28-Tage-Beobachtungsrhythmus",
-  learningFlowCadenceTip: "{{ date }} · {{ observed }} beobachtet, {{ reviewed }} geprüft",
-  learningFlowRecentDecisions: "Aktuelle Lernentscheidungen",
-  learningInspectDecision: "Entscheidung & Belege prüfen",
-  learningReviewWaitingBatch: "Wartenden Batch prüfen",
-  learningBrowseReviewHistory: "Prüfverlauf durchsuchen",
 
   // Learning history
   learningAppliedImprovementsAria: "Übernommene Verbesserungen",

@@ -1,9 +1,9 @@
 import type { JSX } from "@solidjs/web";
 import { createRootRoute, HeadContent, Outlet, Scripts } from "@tanstack/solid-router";
-import "@fontsource-variable/inter";
-import "@fontsource/sansita/400-italic.css";
-import "@fontsource/ibm-plex-mono/400.css";
-import "@fontsource/ibm-plex-mono/500.css";
+import "@fontsource-variable/inter/wght.css";
+import "@fontsource/sansita/latin-400-italic.css";
+import "@fontsource/ibm-plex-mono/latin-400.css";
+import "@fontsource/ibm-plex-mono/latin-500.css";
 import { Kabiro } from "../app/desktop/kabiro-entry";
 import { PREPAINT_LOCALE_SCRIPT } from "../app/i18n/client";
 import { KabiroNavigationProvider } from "../app/navigation/router";

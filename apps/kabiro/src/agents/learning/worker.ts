@@ -20,7 +20,7 @@ import {
 } from "../models/api";
 import { knownModelRejection } from "../models/execution-policy";
 import { installationPlanningConnection } from "../models/resolver";
-import { reviewWork, workReviewInstructions } from "./judge";
+import { reviewWork } from "./judge";
 import { collectLearningCases, type LearningSourceCursor } from "./sources";
 import {
   eligiblePendingCasePredicate,
@@ -60,13 +60,6 @@ async function resolveJudgeModelIn(
     modelId,
     reference: reference ?? null,
     fallback,
-    judgeKey: hash({
-      modelId,
-      reference,
-      endpoint: fallback?.baseURL ?? null,
-      rubric: learningRubric,
-      instructions: workReviewInstructions,
-    }),
   };
 }
 
@@ -135,7 +128,7 @@ async function admitInTransaction(
   const actorId = await findAuthorizedActorIn(sql, scope, preview.candidates, preview.manager);
   if (!actorId) return null;
 
-  const { modelId, reference, fallback, judgeKey } = await resolveJudgeModelIn(
+  const { modelId, reference, fallback } = await resolveJudgeModelIn(
     sql,
     models,
     connections,
@@ -178,7 +171,7 @@ async function admitInTransaction(
     rubric: learningRubric,
     modelId,
     modelConnection: reference,
-    judgeKey,
+    judgeKey: modelId,
     state: "running",
     input: preparedInput.stored,
     inputDigest,

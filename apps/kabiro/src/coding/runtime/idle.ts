@@ -40,14 +40,14 @@ export function executionIdleMS(environment: Readonly<Record<string, string | un
 /** Grace for a Workspace with no open IDE or Preview connection and nothing in flight. */
 export function executionQuietMS(environment: Readonly<Record<string, string | undefined>>) {
   return Math.min(
-    minutes(environment, "KABIRO_EXECUTION_QUIET_MINUTES", "10"),
+    minutes(environment, "KABIRO_EXECUTION_QUIET_MINUTES", "5"),
     executionIdleMS(environment),
   );
 }
 
 /** How long a submitted Change keeps its Sandbox warm for review and Verification. */
 export function executionReviewMS(environment: Readonly<Record<string, string | undefined>>) {
-  return minutes(environment, "KABIRO_EXECUTION_REVIEW_MINUTES", "30");
+  return minutes(environment, "KABIRO_EXECUTION_REVIEW_MINUTES", "10");
 }
 
 // Activity stays in memory. Restart starts a new grace; it never stores user heartbeats.

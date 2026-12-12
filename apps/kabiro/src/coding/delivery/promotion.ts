@@ -18,18 +18,14 @@ import { CommandError } from "../../shared/command-error";
 import type { RuntimeAttemptView } from "../runtime/types";
 import { bounded, currentPromotionSubquery } from "./controller-projection";
 
-function patchStagingPromotion(promotionID: string, patch: SQL): SQL {
-  return query`(
+const patchPromotion = (promotionID: string, patch: SQL): SQL =>
+  query`(
     SELECT COALESCE(jsonb_agg(
-      CASE
-        WHEN el->>'id' = ${promotionID} THEN el || ${patch}
-        ELSE el
-      END
+      CASE WHEN el->>'id' = ${promotionID} THEN el || ${patch} ELSE el END
       ORDER BY idx
     ), '[]'::jsonb)
     FROM jsonb_array_elements(${changeModel.stagingPromotions}) WITH ORDINALITY AS t(el, idx)
   )`;
-}
 
 // Persist a new Promotion, never reset the failed operation or repeat merge.
 // The command's identity is also the new immutable Promotion identity.
@@ -42,19 +38,17 @@ export async function retryPromotion(
   defaultHead: (repositoryURL: string) => Promise<string>,
 ) {
   const [target] = await database.db
-    .select({
-      projectID: changeModel.projectId,
-      repositoryURL: project.repositoryUrl,
-    })
+    .select({ projectID: changeModel.projectId, repositoryURL: project.repositoryUrl })
     .from(changeModel)
     .innerJoin(project, eq(project.id, changeModel.projectId))
     .innerJoin(ticket, and(eq(ticket.id, changeModel.ticketId), isNull(ticket.trashedAt)))
     .where(eq(changeModel.id, changeID));
   if (!target) throw new CommandError("not-found", "Change not found");
   const headSHA = await defaultHead(target.repositoryURL);
+
   return database.client.begin(async (sql) => {
     const db = drizzleTransaction(sql);
-    // Lock project before change, ticket to match promotion.ts lock order.
+    // Lock project before change, ticket to match reconcilePromotion lock order.
     const [staging] = await db
       .select({
         attemptID: query<string | null>`(${project.stagingPreview}->>'runtimeAttemptId')::uuid`,
@@ -62,17 +56,16 @@ export async function retryPromotion(
       .from(project)
       .where(eq(project.id, target.projectID))
       .for("no key update");
+
     const lockedChange = alias(changeModel, "change");
     const lockedTicket = alias(ticket, "ticket");
     const [change] = await db
       .select({
         projectID: lockedChange.projectId,
         state: lockedChange.state,
-        repositoryURL: project.repositoryUrl,
         stagingPromotions: lockedChange.stagingPromotions,
       })
       .from(lockedChange)
-      .innerJoin(project, eq(project.id, lockedChange.projectId))
       .innerJoin(
         lockedTicket,
         and(eq(lockedTicket.id, lockedChange.ticketId), isNull(lockedTicket.trashedAt)),
@@ -81,12 +74,14 @@ export async function retryPromotion(
       .for("update", { of: [lockedChange, lockedTicket] });
     if (!change) throw new CommandError("not-found", "Change not found");
     await projectDevelopmentAuthorityIn(sql, userID, change.projectID);
+
     const replayed = change.stagingPromotions.find((item) => item.id === commandID);
     if (replayed) {
       if (replayed.supersedesId !== promotionID || replayed.createdBy !== userID)
         throw new CommandError("conflict", "Promotion retry changed target");
       return false;
     }
+
     const promotion = currentPromotionSubquery(db);
     const [previous] = await db
       .select({
@@ -108,6 +103,7 @@ export async function retryPromotion(
       .innerJoin(changeModel, eq(changeModel.id, promotion.changeId))
       .leftJoin(runtimeAttempt, eq(runtimeAttempt.id, promotion.replacementRuntimeAttemptId))
       .where(eq(promotion.changeId, changeID));
+
     if (!previous || previous.id !== promotionID)
       throw new CommandError(
         "conflict",
@@ -132,6 +128,7 @@ export async function retryPromotion(
       );
     if (headSHA !== previous.commitSHA)
       throw new CommandError("conflict", "The default branch changed after this merge.");
+
     const activeKey = `delivery.promotion:${change.projectID}`;
     const nextOrdinal = previous.ordinal + 1;
     const idempotencyKey = `delivery.promotion:${changeID}:${nextOrdinal}`;
@@ -151,6 +148,7 @@ export async function retryPromotion(
       .limit(1);
     if (activeConflict)
       throw new CommandError("conflict", "Another Main Preview promotion is already active.");
+
     const now = new Date().toISOString();
     const record: StagingPromotionRecord = {
       id: commandID,
@@ -186,6 +184,9 @@ type PromotionChange = {
   userID: string;
   runtimeAttemptID: string | null;
 };
+
+type CleanupStep = "stoppedPreviousStaging" | "pausedWorkspace" | "retiredBranch";
+
 export function createDeliveryPromotion(
   database: ReturnType<typeof createDatabase>,
   runtime: {
@@ -197,25 +198,135 @@ export function createDeliveryPromotion(
   retireBranch: (id: string) => Promise<void>,
   broadcastPhraser?: BroadcastPhraser,
 ) {
-  type CleanupStep = "stoppedPreviousStaging" | "pausedWorkspace" | "retiredBranch";
-  type CleanupTracker = {
-    status: "pending" | "failed";
-    completedSteps: Set<CleanupStep>;
-  };
-  const MAX_CLEANUP_TRACKERS = 256;
-  const cleanupByPromotion = new Map<string, CleanupTracker>();
-  const trackCleanup = (promotionID: string, tracker: CleanupTracker) => {
-    if (cleanupByPromotion.has(promotionID)) {
-      cleanupByPromotion.delete(promotionID);
-    } else if (cleanupByPromotion.size >= MAX_CLEANUP_TRACKERS) {
-      const oldest = cleanupByPromotion.keys().next().value;
-      if (oldest !== undefined) cleanupByPromotion.delete(oldest);
-    }
-    cleanupByPromotion.set(promotionID, tracker);
-  };
-  async function reconcilePromotion(change: PromotionChange, repository: ForgeRepository) {
-    const currentPromotion = currentPromotionSubquery(database.db);
+  const completedCleanup = new Map<string, Set<CleanupStep>>();
+
+  async function patchChangePromotion(changeID: string, promotionID: string, patch: SQL) {
+    await database.db
+      .update(changeModel)
+      .set({ stagingPromotions: patchPromotion(promotionID, patch) })
+      .where(eq(changeModel.id, changeID));
+  }
+
+  async function syncRuntimeCleanup(
+    done: Set<CleanupStep>,
+    previousAttemptID: string | null,
+    workspaceAttemptID: string | null,
+  ) {
+    const ids = [
+      ...(previousAttemptID && !done.has("stoppedPreviousStaging") ? [previousAttemptID] : []),
+      ...(workspaceAttemptID && !done.has("pausedWorkspace") ? [workspaceAttemptID] : []),
+    ];
+    if (!ids.length) return;
     const rows = await database.db
+      .select({
+        id: runtimeAttempt.id,
+        state: runtimeAttempt.state,
+        deletedAt: runtimeAttempt.deletedAt,
+      })
+      .from(runtimeAttempt)
+      .where(inArray(runtimeAttempt.id, ids));
+    const byID = new Map(rows.map((row) => [row.id, row]));
+    const previous = previousAttemptID ? byID.get(previousAttemptID) : undefined;
+    if (previous?.state === "stopped" && previous.deletedAt !== null)
+      done.add("stoppedPreviousStaging");
+    const workspace = workspaceAttemptID ? byID.get(workspaceAttemptID) : undefined;
+    if (workspace && ["paused", "stopped"].includes(workspace.state)) done.add("pausedWorkspace");
+  }
+
+  async function verificationCleanupSteps(changeID: string, repository: ForgeRepository) {
+    const rows = await database.db
+      .select({
+        id: verification.id,
+        runtimeAttemptID: verification.runtimeAttemptId,
+        runtimeState: runtimeAttempt.state,
+        runtimeDeletedAt: runtimeAttempt.deletedAt,
+        runnerID: query<string | null>`${verification.meta}->>'runnerId'`,
+      })
+      .from(verification)
+      .leftJoin(runtimeAttempt, eq(runtimeAttempt.id, verification.runtimeAttemptId))
+      .where(eq(verification.changeId, changeID));
+
+    const steps: Promise<unknown>[] = [];
+    for (const recorded of rows) {
+      const stopped = recorded.runtimeState === "stopped" && recorded.runtimeDeletedAt !== null;
+      if (recorded.runtimeAttemptID && !stopped)
+        steps.push(runtime.stop(recorded.runtimeAttemptID));
+      if (!recorded.runnerID) continue;
+      steps.push(
+        forge.deleteRunner(repository, Number(recorded.runnerID)).then(() =>
+          database.db
+            .update(verification)
+            .set({
+              meta: query`${verification.meta} || jsonb_build_object('runnerId', NULL::bigint)`,
+              updatedAt: query`now()`,
+            })
+            .where(eq(verification.id, recorded.id)),
+        ),
+      );
+    }
+    return steps;
+  }
+
+  async function cleanupDelivery(
+    change: PromotionChange,
+    repository: ForgeRepository,
+    promotion: { id: string; previousAttemptID: string | null },
+  ) {
+    let done = completedCleanup.get(promotion.id);
+    if (!done) {
+      done = new Set<CleanupStep>();
+      completedCleanup.set(promotion.id, done);
+    }
+    const completed = done;
+
+    try {
+      await syncRuntimeCleanup(completed, promotion.previousAttemptID, change.runtimeAttemptID);
+      const steps = await verificationCleanupSteps(change.id, repository);
+      if (promotion.previousAttemptID && !completed.has("stoppedPreviousStaging"))
+        steps.push(
+          runtime
+            .stop(promotion.previousAttemptID)
+            .then(() => void completed.add("stoppedPreviousStaging")),
+        );
+      if (change.runtimeAttemptID && !completed.has("pausedWorkspace"))
+        steps.push(
+          runtime.pause(change.runtimeAttemptID).then(() => void completed.add("pausedWorkspace")),
+        );
+
+      const settled = await Promise.allSettled(steps);
+      if (!completed.has("retiredBranch")) {
+        settled.push(
+          ...(await Promise.allSettled([
+            retireBranch(change.id).then(() => void completed.add("retiredBranch")),
+          ])),
+        );
+      }
+      const failed = settled.find((item) => item.status === "rejected");
+      if (failed) throw failed.reason;
+
+      await patchChangePromotion(
+        change.id,
+        promotion.id,
+        query`jsonb_build_object(
+          'lastError', NULL::text,
+          'completedAt', COALESCE(NULLIF(el->>'completedAt', '')::timestamptz, now()),
+          'updatedAt', now()
+        )`,
+      );
+      completedCleanup.delete(promotion.id);
+    } catch (cause) {
+      const error = bounded(cause instanceof Error ? cause.message : "Delivery cleanup failed");
+      await patchChangePromotion(
+        change.id,
+        promotion.id,
+        query`jsonb_build_object('lastError', ${error}::text, 'updatedAt', now())`,
+      );
+    }
+  }
+
+  return async function reconcilePromotion(change: PromotionChange, repository: ForgeRepository) {
+    const currentPromotion = currentPromotionSubquery(database.db);
+    const [promotion] = await database.db
       .select({
         id: currentPromotion.id,
         commitSHA: currentPromotion.commitSha,
@@ -230,7 +341,7 @@ export function createDeliveryPromotion(
       .from(currentPromotion)
       .leftJoin(runtimeAttempt, eq(runtimeAttempt.id, currentPromotion.replacementRuntimeAttemptId))
       .where(eq(currentPromotion.changeId, change.id));
-    const promotion = rows[0];
+
     if (!promotion || promotion.state === "failed") return;
     if (promotion.state === "succeeded") {
       if (!promotion.completedAt || promotion.lastError !== null)
@@ -242,21 +353,17 @@ export function createDeliveryPromotion(
       return;
     }
     if (["failed", "stopped", "cleanup-failed"].includes(promotion.replacementState ?? "")) {
-      await database.db
-        .update(changeModel)
-        .set({
-          stagingPromotions: patchStagingPromotion(
-            promotion.id,
-            query`jsonb_build_object(
-              'state', 'failed',
-              'activeKey', NULL::text,
-              'lastError', 'Replacement Staging failed before readiness',
-              'completedAt', now(),
-              'updatedAt', now()
-            )`,
-          ),
-        })
-        .where(eq(changeModel.id, change.id));
+      await patchChangePromotion(
+        change.id,
+        promotion.id,
+        query`jsonb_build_object(
+          'state', 'failed',
+          'activeKey', NULL::text,
+          'lastError', 'Replacement Staging failed before readiness',
+          'completedAt', now(),
+          'updatedAt', now()
+        )`,
+      );
       await database.client
         .begin((tx) =>
           broadcastWorkerGateIn(
@@ -275,6 +382,7 @@ export function createDeliveryPromotion(
       return;
     }
     if (promotion.replacementState !== "ready") return;
+
     const transitioned = await database.client.begin(async (transaction) => {
       const db = drizzleTransaction(transaction);
       // Lock project (FOR NO KEY UPDATE) before change, ticket to match lock order without
@@ -287,7 +395,7 @@ export function createDeliveryPromotion(
       const [delivered] = await db
         .update(changeModel)
         .set({
-          stagingPromotions: patchStagingPromotion(
+          stagingPromotions: patchPromotion(
             promotion.id,
             query`jsonb_build_object(
               'state', 'succeeded',
@@ -333,150 +441,5 @@ export function createDeliveryPromotion(
       return true;
     });
     if (transitioned) await cleanupDelivery(change, repository, promotion);
-  }
-
-  async function buildVerificationCleanupSteps(
-    changeID: string,
-    repository: ForgeRepository,
-  ): Promise<Promise<unknown>[]> {
-    const verifications = await database.db
-      .select({
-        id: verification.id,
-        runtimeAttemptID: verification.runtimeAttemptId,
-        runtimeState: runtimeAttempt.state,
-        runtimeDeletedAt: runtimeAttempt.deletedAt,
-        runnerID: query<string | null>`${verification.meta}->>'runnerId'`,
-      })
-      .from(verification)
-      .leftJoin(runtimeAttempt, eq(runtimeAttempt.id, verification.runtimeAttemptId))
-      .where(eq(verification.changeId, changeID));
-    const steps: Promise<unknown>[] = [];
-    for (const recorded of verifications) {
-      const alreadyStopped =
-        recorded.runtimeState === "stopped" && recorded.runtimeDeletedAt !== null;
-      if (recorded.runtimeAttemptID && !alreadyStopped)
-        steps.push(runtime.stop(recorded.runtimeAttemptID));
-      if (recorded.runnerID) {
-        steps.push(
-          forge.deleteRunner(repository, Number(recorded.runnerID)).then(() =>
-            database.db
-              .update(verification)
-              .set({
-                meta: query`${verification.meta} || jsonb_build_object('runnerId', NULL::bigint)`,
-                updatedAt: query`now()`,
-              })
-              .where(eq(verification.id, recorded.id)),
-          ),
-        );
-      }
-    }
-    return steps;
-  }
-
-  async function recordCleanupOutcome(
-    changeID: string,
-    promotionID: string,
-    lastError: string | null,
-  ) {
-    const patch =
-      lastError === null
-        ? query`jsonb_build_object(
-            'lastError', NULL::text,
-            'completedAt', COALESCE(NULLIF(el->>'completedAt', '')::timestamptz, now()),
-            'updatedAt', now()
-          )`
-        : query`jsonb_build_object(
-            'lastError', ${lastError}::text,
-            'updatedAt', now()
-          )`;
-    await database.db
-      .update(changeModel)
-      .set({ stagingPromotions: patchStagingPromotion(promotionID, patch) })
-      .where(eq(changeModel.id, changeID));
-  }
-
-  async function syncCompletedRuntimeCleanup(
-    tracker: CleanupTracker,
-    previousAttemptID: string | null,
-    workspaceAttemptID: string | null,
-  ) {
-    const attemptIDs = [
-      ...(previousAttemptID && !tracker.completedSteps.has("stoppedPreviousStaging")
-        ? [previousAttemptID]
-        : []),
-      ...(workspaceAttemptID && !tracker.completedSteps.has("pausedWorkspace")
-        ? [workspaceAttemptID]
-        : []),
-    ];
-    if (attemptIDs.length === 0) return;
-    const rows = await database.db
-      .select({
-        id: runtimeAttempt.id,
-        state: runtimeAttempt.state,
-        deletedAt: runtimeAttempt.deletedAt,
-      })
-      .from(runtimeAttempt)
-      .where(inArray(runtimeAttempt.id, attemptIDs));
-    const byID = new Map(rows.map((row) => [row.id, row]));
-    const previous = previousAttemptID ? byID.get(previousAttemptID) : undefined;
-    if (previous?.state === "stopped" && previous.deletedAt !== null)
-      tracker.completedSteps.add("stoppedPreviousStaging");
-    const workspace = workspaceAttemptID ? byID.get(workspaceAttemptID) : undefined;
-    if (workspace && ["paused", "stopped"].includes(workspace.state))
-      tracker.completedSteps.add("pausedWorkspace");
-  }
-
-  async function cleanupDelivery(
-    change: PromotionChange,
-    repository: ForgeRepository,
-    promotion: { id: string; previousAttemptID: string | null },
-  ) {
-    const tracker: CleanupTracker = cleanupByPromotion.get(promotion.id) ?? {
-      status: "pending",
-      completedSteps: new Set<CleanupStep>(),
-    };
-    tracker.status = "pending";
-    trackCleanup(promotion.id, tracker);
-    try {
-      const done = (step: CleanupStep) => tracker.completedSteps.has(step);
-      const mark = (step: CleanupStep) => {
-        tracker.completedSteps.add(step);
-      };
-      const failures: unknown[] = [];
-      const collectFailures = (settledList: PromiseSettledResult<unknown>[]) => {
-        for (const settled of settledList) {
-          if (settled.status === "rejected") failures.push(settled.reason);
-        }
-      };
-      await syncCompletedRuntimeCleanup(
-        tracker,
-        promotion.previousAttemptID,
-        change.runtimeAttemptID,
-      );
-      const steps = await buildVerificationCleanupSteps(change.id, repository);
-      if (promotion.previousAttemptID && !done("stoppedPreviousStaging"))
-        steps.push(
-          runtime.stop(promotion.previousAttemptID).then(() => mark("stoppedPreviousStaging")),
-        );
-      if (change.runtimeAttemptID && !done("pausedWorkspace"))
-        steps.push(runtime.pause(change.runtimeAttemptID).then(() => mark("pausedWorkspace")));
-      collectFailures(await Promise.allSettled(steps));
-      if (!done("retiredBranch")) {
-        collectFailures(
-          await Promise.allSettled([retireBranch(change.id).then(() => mark("retiredBranch"))]),
-        );
-      }
-      if (failures.length) throw failures[0];
-      await recordCleanupOutcome(change.id, promotion.id, null);
-      cleanupByPromotion.delete(promotion.id);
-    } catch (cause) {
-      tracker.status = "failed";
-      await recordCleanupOutcome(
-        change.id,
-        promotion.id,
-        bounded(cause instanceof Error ? cause.message : "Delivery cleanup failed"),
-      );
-    }
-  }
-  return reconcilePromotion;
+  };
 }

@@ -453,25 +453,26 @@ printf '%s\n%s\n' "$MUTATION_TOKEN" "$ADMIN_TOKEN"`);
   ]);
 
   const startupID = crypto.randomUUID();
-  const child = Bun.spawn([process.execPath, "apps/kabiro/src/server.ts"], {
-    env: {
-      ...process.env,
-      ...runtimeEnvironment,
-      KABIRO_OPENBAO_TOKEN_FILE: openbao.tokenFile,
-      KABIRO_OPENBAO_MOUNT: "kabiro",
-      KABIRO_WIKI_WEBHOOK_URL: internalURL,
-      KABIRO_FORGEJO_TOKEN: forgeTokens.mutation,
-      KABIRO_FORGEJO_ADMIN_TOKEN: forgeTokens.admin,
-      KABIRO_STARTUP_ID: startupID,
-      KABIRO_READY_FILE: readyFile,
-      KABIRO_PLANNING_CACHE_EPOCH: planningCacheEpoch,
-    },
-    stdin: "ignore",
-    stdout: "inherit",
-    stderr: "inherit",
+  Object.assign(process.env, runtimeEnvironment, {
+    KABIRO_OPENBAO_TOKEN_FILE: openbao.tokenFile,
+    KABIRO_OPENBAO_MOUNT: "kabiro",
+    KABIRO_WIKI_WEBHOOK_URL: internalURL,
+    KABIRO_FORGEJO_TOKEN: forgeTokens.mutation,
+    KABIRO_FORGEJO_ADMIN_TOKEN: forgeTokens.admin,
+    KABIRO_STARTUP_ID: startupID,
+    KABIRO_READY_FILE: readyFile,
+    KABIRO_PLANNING_CACHE_EPOCH: planningCacheEpoch,
   });
+
+  // Run the HTTP server and lifecycle in this same Bun process (PID 1) instead
+  // of spawning a duplicate child process that wastes ~140 MB idle RSS.
+  const { startKabiroServer } = await import("../../apps/kabiro/src/server");
+  const serverHandle = await startKabiroServer();
+
   let stopping = false;
   let sealCheckInFlight = false;
+  let exitCode: number | null = null;
+  const shutdownRequested = Promise.withResolvers<number>();
   const sealCheckTimer = setInterval(() => {
     if (stopping || sealCheckInFlight) return;
     sealCheckInFlight = true;
@@ -497,19 +498,38 @@ printf '%s\n%s\n' "$MUTATION_TOKEN" "$ADMIN_TOKEN"`);
       });
   }, 30_000);
   sealCheckTimer.unref?.();
-  const stop = () => {
-    if (stopping) return;
-    stopping = true;
-    clearInterval(sealCheckTimer);
-    void rm(readyFile, { force: true });
-    if (child.exitCode === null) child.kill("SIGTERM");
-  };
-  process.once("SIGTERM", stop);
-  process.once("SIGINT", stop);
 
+  let shutdownDone: Promise<void> | undefined;
+  const stop = (code = 0) => {
+    if (!stopping) {
+      stopping = true;
+      exitCode = code;
+      clearInterval(sealCheckTimer);
+      void rm(readyFile, { force: true });
+      shutdownRequested.resolve(code);
+    }
+    shutdownDone ??= serverHandle.close();
+    return shutdownDone;
+  };
+  const onSignal = () => {
+    void stop(0);
+  };
+  process.once("SIGTERM", onSignal);
+  process.once("SIGINT", onSignal);
+
+  let startupError: unknown;
   try {
     const loopback = `http://127.0.0.1:${process.env["KABIRO_PORT"] ?? "3000"}`;
-    await waitForKabiro({ server: child, baseURL: loopback, startupID });
+    await waitForKabiro({
+      server: {
+        get exitCode() {
+          return exitCode;
+        },
+        exited: shutdownRequested.promise,
+      },
+      baseURL: loopback,
+      startupID,
+    });
     const sourceFile = resolve(directory, "forge-identity.json");
     const retainedSource = await readFile(sourceFile, "utf8").catch(
       (cause: NodeJS.ErrnoException) => {
@@ -602,16 +622,25 @@ printf '%s\n%s\n' "$MUTATION_TOKEN" "$ADMIN_TOKEN"`);
         })();
 
     await forgeIdentityTask;
-    await writeFile(readyFile, JSON.stringify({ startupID }), { mode: 0o600 });
-    console.log(
-      `Kabiro Kubernetes installation is ready in ${((Date.now() - bootStart) / 1000).toFixed(1)}s`,
-    );
-    process.exitCode = await child.exited;
+    if (!stopping) {
+      await writeFile(readyFile, JSON.stringify({ startupID }), { mode: 0o600 });
+      console.log(
+        `Kabiro Kubernetes installation is ready in ${((Date.now() - bootStart) / 1000).toFixed(1)}s`,
+      );
+      process.exitCode = await shutdownRequested.promise;
+    }
+  } catch (cause) {
+    if (!stopping) {
+      startupError = cause;
+      throw cause;
+    }
   } finally {
+    process.off("SIGTERM", onSignal);
+    process.off("SIGINT", onSignal);
     await rm(readyFile, { force: true });
-    stop();
-    await child.exited;
+    await stop(startupError ? 1 : 0);
   }
+  process.exit(0);
 }
 
 if (import.meta.main) await startKubernetesInstallation();

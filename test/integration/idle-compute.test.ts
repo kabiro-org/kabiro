@@ -42,9 +42,9 @@ test("idle compute records Pause before execution and leaves Workspace source/ap
       await database.client`SELECT requirement_approval_id AS id FROM kabiro.ticket WHERE id=${owned.ticketID} AND requirement_approval_id IS NOT NULL`,
     ).toHaveLength(1);
     expect(executionIdleMS({})).toBe(15 * 60_000);
-    expect(executionQuietMS({})).toBe(10 * 60_000);
+    expect(executionQuietMS({})).toBe(5 * 60_000);
     expect(executionQuietMS({ KABIRO_EXECUTION_IDLE_MINUTES: "1" })).toBe(60_000);
-    expect(executionReviewMS({})).toBe(30 * 60_000);
+    expect(executionReviewMS({})).toBe(10 * 60_000);
     expect(executionIdleMS({ KABIRO_EXECUTION_IDLE_MINUTES: "0" })).toBe(0);
     expect(() => executionIdleMS({ KABIRO_EXECUTION_IDLE_MINUTES: "1441" })).toThrow("0–1440");
     // Keep the oldest 64 candidates busy. A bounded sweep must eventually reach the idle tail.

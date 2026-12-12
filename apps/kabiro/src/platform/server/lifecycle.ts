@@ -233,9 +233,16 @@ export function startKabiroLifecycle(
   };
 }
 
+const MAX_IDLE_BACKOFF_MS = 60_000;
+
 export type BackgroundJobHandle = {
-  /** Schedule an immediate coalesced run (no-op if stopping). */
+  /** Schedule an immediate coalesced run and snap backoff back to the base cadence (no-op if stopping). */
   wake(): void;
+};
+
+export type BackgroundJobOptions = {
+  /** Upper bound in ms for adaptive idle backoff (defaults to max(delay, 60_000)). */
+  readonly maxIdleDelayMs?: number;
 };
 
 export type LaneTask = {
@@ -245,9 +252,41 @@ export type LaneTask = {
   readonly everyMs?: number;
 };
 
+function isActiveSweepOutcome(outcome: unknown): boolean {
+  if (outcome === true) return true;
+  if (typeof outcome === "number") return Number.isFinite(outcome) && outcome > 0;
+  if (Array.isArray(outcome)) return outcome.length > 0;
+  if (outcome && typeof outcome === "object") {
+    if ("active" in outcome && typeof outcome.active === "boolean") return outcome.active;
+    return Object.values(outcome).some(
+      (value) => typeof value === "number" && Number.isFinite(value) && value > 0,
+    );
+  }
+  return false;
+}
+
+function nextBackoffState(input: {
+  hadError: boolean;
+  foundWork: boolean;
+  baseDelay: number;
+  currentDelay: number;
+  maxIdleDelay: number;
+  idleStreak: number;
+}) {
+  if (input.hadError || input.foundWork) {
+    return { idleStreak: 0, currentDelay: input.baseDelay };
+  }
+  const idleStreak = input.idleStreak + 1;
+  const currentDelay =
+    idleStreak > 1 ? Math.min(input.maxIdleDelay, input.currentDelay * 2) : input.baseDelay;
+  return { idleStreak, currentDelay };
+}
+
 // One process owns these observations. Skipped ticks are not queued or replayed.
+// Clean idle sweeps back off smoothly up to maxIdleDelayMs (default 60s) and snap
+// immediately back to the fast base cadence on active work, failures, or .wake().
 export function createBackgroundJobs(ready: () => Promise<boolean> = async () => true) {
-  const timers = new Set<ReturnType<typeof setInterval>>();
+  const cancelTimers = new Set<() => void>();
   const running = new Set<Promise<void>>();
   const wakes = new Set<() => void>();
   let stopping = false;
@@ -268,72 +307,154 @@ export function createBackgroundJobs(ready: () => Promise<boolean> = async () =>
     operation: () => Promise<unknown>,
     delay: number,
     immediate = false,
+    options?: BackgroundJobOptions,
   ): BackgroundJobHandle {
+    const baseDelay = Math.max(1, delay);
+    const maxIdleDelay = Math.max(baseDelay, options?.maxIdleDelayMs ?? MAX_IDLE_BACKOFF_MS);
     let active = false;
     let pendingWake = false;
+    let wakeQueued = false;
+    let idleStreak = 0;
+    let currentDelay = baseDelay;
+    let scheduledTimer: ReturnType<typeof setTimeout> | undefined;
+
+    const clearScheduled = () => {
+      if (scheduledTimer === undefined) return;
+      clearTimeout(scheduledTimer);
+      scheduledTimer = undefined;
+    };
+    cancelTimers.add(clearScheduled);
+
+    const scheduleNext = (waitMs: number) => {
+      clearScheduled();
+      if (stopping) return;
+      scheduledTimer = setTimeout(() => {
+        scheduledTimer = undefined;
+        run(false);
+      }, waitMs);
+      scheduledTimer.unref();
+    };
+
+    const finishRun = (ran: boolean, hadError: boolean, foundWork: boolean) => {
+      if (stopping) return;
+      if (pendingWake) {
+        pendingWake = false;
+        idleStreak = 0;
+        currentDelay = baseDelay;
+        queueMicrotask(() => run(true));
+        return;
+      }
+      if (!ran) {
+        scheduleNext(baseDelay);
+        return;
+      }
+      const next = nextBackoffState({
+        hadError,
+        foundWork,
+        baseDelay,
+        currentDelay,
+        maxIdleDelay,
+        idleStreak,
+      });
+      idleStreak = next.idleStreak;
+      currentDelay = next.currentDelay;
+      scheduleNext(currentDelay);
+    };
+
     const run = (fromWake = false) => {
       if (stopping) return;
+      clearScheduled();
+      if (fromWake) {
+        idleStreak = 0;
+        currentDelay = baseDelay;
+      }
       if (active) {
         if (fromWake) pendingWake = true;
         return;
       }
       active = true;
       pendingWake = false;
+      let ran = false;
+      let hadError = false;
+      let foundWork = false;
       const task = Promise.resolve()
         .then(async () => {
           if (stopping || !(await checkReady()) || stopping) return;
-          await operation();
+          ran = true;
+          foundWork = isActiveSweepOutcome(await operation());
         })
         .then(
           () => {},
-          (cause) => logFailure(failure, cause),
+          (cause) => {
+            hadError = true;
+            logFailure(failure, cause);
+          },
         )
         .finally(() => {
           active = false;
           running.delete(task);
-          if (pendingWake && !stopping) {
-            pendingWake = false;
-            queueMicrotask(() => run(false));
-          }
+          finishRun(ran, hadError, foundWork);
         });
       running.add(task);
     };
-    const timer = setInterval(() => run(false), delay);
-    timer.unref();
-    timers.add(timer);
-    if (immediate) {
-      wakes.add(() => run(false));
-      run(false);
-    }
-    return {
-      wake() {
-        if (!stopping) queueMicrotask(() => run(true));
-      },
+
+    const wake = () => {
+      if (stopping) return;
+      idleStreak = 0;
+      currentDelay = baseDelay;
+      clearScheduled();
+      if (active) {
+        pendingWake = true;
+        return;
+      }
+      if (wakeQueued) return;
+      wakeQueued = true;
+      queueMicrotask(() => {
+        wakeQueued = false;
+        run(true);
+      });
     };
+
+    if (immediate) {
+      wakes.add(wake);
+      run(false);
+    } else {
+      scheduleNext(baseDelay);
+    }
+    return { wake };
   }
 
-  function lane(delay: number, tasks: readonly LaneTask[], immediate = false): BackgroundJobHandle {
+  function lane(
+    delay: number,
+    tasks: readonly LaneTask[],
+    immediate = false,
+    options?: BackgroundJobOptions,
+  ): BackgroundJobHandle {
     const lastRunAt = new WeakMap<LaneTask, number>();
     return every(
       "Background job lane failed",
       async () => {
         const now = Date.now();
+        let activeOrFailed = false;
         for (const task of tasks) {
-          if (stopping) return;
+          if (stopping) return activeOrFailed;
           if (task.everyMs !== undefined) {
             const previous = lastRunAt.get(task);
             if (previous !== undefined && now - previous < task.everyMs) continue;
             lastRunAt.set(task, now);
           }
           try {
-            await task.run();
+            if (isActiveSweepOutcome(await task.run())) activeOrFailed = true;
           } catch (cause) {
+            activeOrFailed = true;
             logFailure(task.failure, cause);
           }
         }
+        return activeOrFailed;
       },
       delay,
       immediate,
+      options,
     );
   }
 
@@ -341,25 +462,27 @@ export function createBackgroundJobs(ready: () => Promise<boolean> = async () =>
   // trigger all immediate jobs the moment readiness flips true, then stop.
   const readyProbe = setInterval(() => {
     if (stopping || isReady) {
-      clearInterval(readyProbe);
-      timers.delete(readyProbe);
+      clearReadyProbe();
       return;
     }
     void checkReady().then((ok) => {
       if (!ok || stopping) return;
-      clearInterval(readyProbe);
-      timers.delete(readyProbe);
+      clearReadyProbe();
       for (const wake of wakes) wake();
     });
   }, 1_000);
+  const clearReadyProbe = () => {
+    clearInterval(readyProbe);
+    cancelTimers.delete(clearReadyProbe);
+  };
   readyProbe.unref();
-  timers.add(readyProbe);
+  cancelTimers.add(clearReadyProbe);
 
   function close() {
     if (closing) return closing;
     stopping = true;
-    for (const timer of timers) clearInterval(timer);
-    timers.clear();
+    for (const cancel of cancelTimers) cancel();
+    cancelTimers.clear();
     wakes.clear();
     closing = Promise.all([...running]).then(() => {});
     return closing;

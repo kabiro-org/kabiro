@@ -50,8 +50,6 @@ type IncidentState =
   | "insufficient-context"
   | "not-application-defect"
   | "prepared"
-  | "implementing"
-  | "delivered"
   | "blocked"
   | "uncertain";
 

@@ -260,6 +260,53 @@ describe("createBackgroundJobs", () => {
       log.mockRestore();
     }
   });
+
+  test("backs off smoothly on clean idle sweeps, keeps fast cadence on active work, and snaps back immediately on wake()", async () => {
+    const jobs = createBackgroundJobs();
+    const idleTimestamps: number[] = [];
+    const activeTimestamps: number[] = [];
+    let isActive = false;
+    try {
+      const idleHandle = jobs.every(
+        "idle sweep failed",
+        async () => {
+          idleTimestamps.push(Date.now());
+          return isActive;
+        },
+        15,
+        true,
+        { maxIdleDelayMs: 160 },
+      );
+      jobs.every(
+        "active sweep failed",
+        async () => {
+          activeTimestamps.push(Date.now());
+          return { processed: 1 };
+        },
+        15,
+        true,
+        { maxIdleDelayMs: 160 },
+      );
+
+      // Let both lanes run over ~250ms: active stays at ~15ms while idle steps 15 -> 30 -> 60 -> 120 -> 160ms.
+      await Bun.sleep(250);
+      const idleBeforeWake = idleTimestamps.length;
+      const activeCount = activeTimestamps.length;
+      expect(activeCount).toBeGreaterThan(idleBeforeWake);
+      expect(idleBeforeWake).toBeLessThanOrEqual(7);
+
+      // Calling wake() while backed off runs immediately and snaps cadence back to 15ms.
+      isActive = true;
+      idleHandle.wake();
+      await Bun.sleep(10);
+      expect(idleTimestamps.length).toBeGreaterThanOrEqual(idleBeforeWake + 1);
+      const afterWake = idleTimestamps.length;
+      await Bun.sleep(65);
+      expect(idleTimestamps.length).toBeGreaterThanOrEqual(afterWake + 2);
+    } finally {
+      await jobs.close();
+    }
+  });
 });
 
 describe("startKabiroLifecycle", () => {

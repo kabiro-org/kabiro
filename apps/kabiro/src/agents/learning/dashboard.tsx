@@ -1,26 +1,103 @@
 import { createSignal, Show } from "solid-js";
-import type { LearningView } from "#domain/learning";
-import { formatNumber, formatPlural, t } from "../../app/i18n/client";
+import { type LearningDay, type LearningView, learningBatchSize } from "#domain/learning";
+import { formatCurrency, formatNumber, formatPlural, t } from "../../app/i18n/client";
 import { SettingsCard } from "../../app/ui/settings-controls";
 import { SettingsDialog } from "../../app/ui/settings-dialog";
-import { LearningFlow } from "./learning-flow";
 import { LearningEvidenceDetails, LearningHistory } from "./learning-history";
 import {
   type LearningDecision,
+  type LearningReviewNow,
   PendingProposalsCard,
   ProposalEvidenceDialog,
 } from "./learning-proposals";
-import { type LearningReviewNow, money, sum, WorkChart } from "./work-chart";
 
 export type { LearningReviewNow };
 
 const FEW_CASES = 10;
+
+const money = (nano: string | number) =>
+  formatCurrency(Number(nano) / 1e9, "USD", {
+    maximumFractionDigits: Number(nano) < 1e9 ? 4 : 2,
+  });
+
+const sum = (
+  days: LearningDay[],
+  key:
+    | "operations"
+    | "reviewed"
+    | "supported"
+    | "problems"
+    | "avoidable"
+    | "reworkKnown"
+    | "selected"
+    | "observed",
+) => days.reduce((total, day) => total + day[key], 0);
 
 function reworkNote(reworkKnown: number): string {
   if (!reworkKnown) return t("knowledge.learningUntilReviewed");
   return reworkKnown < FEW_CASES
     ? t("knowledge.learningTooFewForRate")
     : t("knowledge.learningKnownCases");
+}
+
+function LearningSummaryStrip(props: {
+  view: LearningView;
+  observed: number;
+  reviewed: number;
+  proposedCount: number;
+}) {
+  const activeCount = () =>
+    props.view.applications.filter((item) => item.state === "applied").length;
+
+  const queueStatus = () => {
+    if (!props.view.enabled) return t("knowledge.learningFlowPaused");
+    if (props.view.reviewRunning) return t("knowledge.learningFlowReviewRunning");
+    return t("knowledge.learningFlowQueuedOf", {
+      count: formatNumber(props.view.waiting),
+      total: formatNumber(learningBatchSize),
+    });
+  };
+
+  return (
+    <SettingsCard class="work-hero-card">
+      <section class="learning-summary grid gap-3" aria-label={t("knowledge.learningFlowAria")}>
+        <dl class="work-summary m-0 grid grid-cols-4 gap-3 tabular-nums max-[760px]:grid-cols-2 [&>div]:rounded-sm [&>div]:border [&>div]:border-line-subtle [&>div]:bg-[color-mix(in_srgb,var(--material-panel)_48%,transparent)] [&>div]:p-3 [&_dt]:mb-1 [&_dt]:font-sans! [&_dt]:text-xs! [&_dt]:font-medium! [&_dt]:tracking-normal! [&_dt]:normal-case! [&_dt]:text-ink-muted! [&_dd]:m-0 [&_dd]:text-base [&_dd]:font-semibold [&_dd_small]:text-xs [&_dd_small]:font-normal">
+          <div class="learning-flow-anchor">
+            <dt>{t("knowledge.learningFlowObservedWork")}</dt>
+            <dd>
+              {formatNumber(props.observed)}
+              <small> · {formatNumber(props.reviewed)}</small>
+            </dd>
+          </div>
+          <div class="learning-flow-anchor">
+            <dt>{t("knowledge.learningFlowNextBatch")}</dt>
+            <dd>{queueStatus()}</dd>
+          </div>
+          <div>
+            <dt>{t("knowledge.learningFlowPendingLabel")}</dt>
+            <dd>
+              {formatPlural(
+                props.proposedCount,
+                {
+                  one: "knowledge.learningFlowProposalCountOne",
+                  other: "knowledge.learningFlowProposalCountOther",
+                },
+                { count: formatNumber(props.proposedCount) },
+              )}
+            </dd>
+          </div>
+          <div>
+            <dt>{t("knowledge.learningFlowAdoptedChanges")}</dt>
+            <dd>
+              {activeCount() > 0
+                ? t("knowledge.learningFlowActiveCount", { count: formatNumber(activeCount()) })
+                : t("knowledge.learningFlowNoneActive")}
+            </dd>
+          </div>
+        </dl>
+      </section>
+    </SettingsCard>
+  );
 }
 
 function AutomationPolicyCard(props: {
@@ -201,9 +278,6 @@ function WorkQualitySummaryCard(props: {
             {t("knowledge.learningDetailScopeOwnHint")}
           </p>
         </Show>
-        <Show when={total("operations") || total("observed") || total("reviewed")}>
-          <WorkChart days={props.view.days} />
-        </Show>
       </div>
     </SettingsCard>
   );
@@ -220,8 +294,6 @@ export function LearningDashboard(props: {
   onReviewNow?: LearningReviewNow | undefined;
   onOpenTicket?: ((id: string, projectId: string) => void) | undefined;
 }) {
-  let dashboard: HTMLElement | undefined;
-  let reviewNowAnchor: HTMLDivElement | undefined;
   const [historyOpen, setHistoryOpen] = createSignal(false);
   const [methodOpen, setMethodOpen] = createSignal(false);
   const [evidenceProposalId, setEvidenceProposalId] = createSignal<string | undefined>();
@@ -237,19 +309,6 @@ export function LearningDashboard(props: {
   function openHistory(reviewId?: string) {
     setFocusedReviewId(reviewId);
     setHistoryOpen(true);
-  }
-
-  function inspectRecord(id: string) {
-    if (id.startsWith("work-review-")) {
-      openHistory(id.slice("work-review-".length));
-      return;
-    }
-    setHistoryOpen(false);
-    queueMicrotask(() => {
-      const target = dashboard?.querySelector<HTMLElement>(`#${CSS.escape(id)}`);
-      target?.scrollIntoView({ block: "center", behavior: "instant" });
-      target?.focus({ preventScroll: true });
-    });
   }
 
   function inspectSource(reviewId: string, reference: string, kind: "case" | "evidence") {
@@ -277,25 +336,15 @@ export function LearningDashboard(props: {
     <section
       class="learning-dashboard min-w-0 text-sm text-ink [&_code]:text-xs [&_code]:[overflow-wrap:anywhere] [&_summary]:cursor-pointer [&_summary]:[overflow-wrap:anywhere] [&_summary]:hover:text-river-deep pointer-coarse:[&_summary]:box-border pointer-coarse:[&_summary]:min-h-11 pointer-coarse:[&_summary]:py-3"
       aria-label={t("knowledge.learningDashboardAria")}
-      ref={dashboard}
     >
-      {/* 1. Hero Self-Learning Pipeline Visualization */}
+      {/* 1. Summary Metrics Strip */}
       <Show when={props.view.projectId}>
-        <SettingsCard class="work-hero-card">
-          <LearningFlow
-            view={props.view}
-            busy={props.busy}
-            onInspect={inspectRecord}
-            onOpenHistory={() => openHistory()}
-            onResumeLearning={
-              props.view.canManage && !props.view.enabled ? props.onToggle : undefined
-            }
-            onScrollToReviewNow={() => {
-              reviewNowAnchor?.scrollIntoView({ block: "center", behavior: "smooth" });
-              reviewNowAnchor?.querySelector<HTMLButtonElement>("button")?.focus();
-            }}
-          />
-        </SettingsCard>
+        <LearningSummaryStrip
+          view={props.view}
+          observed={total("observed")}
+          reviewed={total("reviewed")}
+          proposedCount={proposed().length}
+        />
       </Show>
 
       {/* 2. Pending Proposals & Waiting Review Action */}
@@ -306,12 +355,9 @@ export function LearningDashboard(props: {
         onReviewNow={props.onReviewNow}
         onDecide={props.onDecide}
         onShowEvidence={(proposalId) => setEvidenceProposalId(proposalId)}
-        onReviewNowAnchorRef={(element) => {
-          reviewNowAnchor = element;
-        }}
       />
 
-      {/* 3. Automation Policy Card (Vercel-style rows + footer) */}
+      {/* 3. Automation Policy Card */}
       <Show when={props.view.projectId}>
         <AutomationPolicyCard
           view={props.view}
@@ -340,7 +386,7 @@ export function LearningDashboard(props: {
         onRefresh={props.onRefresh}
       />
 
-      {/* Modals for deep inspection & methodology only */}
+      {/* Modals for deep inspection & methodology */}
       <Show when={props.view.projectId}>
         <SettingsDialog
           open={methodOpen()}

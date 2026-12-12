@@ -103,31 +103,19 @@ export function MonitoringHookList(props: {
                     <div class="input-row-title flex flex-wrap items-center gap-2">
                       <span
                         class={`size-2 flex-none rounded-full ${
-                          !hook().enabled
-                            ? "bg-ink-faint"
-                            : hook().delegationCurrent
-                              ? "bg-[var(--color-success)]"
-                              : "bg-[var(--color-danger)]"
+                          hook().enabled ? "bg-[var(--color-success)]" : "bg-ink-faint"
                         }`}
-                        title={
-                          !hook().enabled
-                            ? t("common.disabled")
-                            : hook().delegationCurrent
-                              ? t("common.enabled")
-                              : t("settingsOps.monitoringIncidentBlocked")
-                        }
+                        title={hook().enabled ? t("common.enabled") : t("common.disabled")}
                       />
                       <h3 class="m-0 wrap-anywhere text-sm font-semibold text-ink">
                         {hook().name}
                       </h3>
-                      <Show when={!hook().enabled || !hook().delegationCurrent}>
+                      <Show when={!hook().enabled}>
                         <span
-                          class="input-state text-xs font-medium text-ink-muted data-[state=attention]:text-danger"
-                          data-state={!hook().enabled ? "disabled" : "attention"}
+                          class="input-state text-xs font-medium text-ink-muted"
+                          data-state="disabled"
                         >
-                          {!hook().enabled
-                            ? t("common.disabled")
-                            : t("settingsOps.monitoringIncidentBlocked")}
+                          {t("common.disabled")}
                         </span>
                       </Show>
                       <Show when={hook().captureOtelPayloads}>
@@ -188,11 +176,6 @@ export function MonitoringHookList(props: {
                     </Show>
                   </div>
                 </div>
-                <Show when={hook().enabled && !hook().delegationCurrent}>
-                  <p class="input-error m-0 mt-2 wrap-anywhere max-w-[70ch] text-xs text-danger">
-                    {t("settingsOps.monitoringNeedsAttentionError")}
-                  </p>
-                </Show>
                 <Show when={rotatingId() === hook().id}>
                   <div class="input-confirmation mt-3 rounded-sm border border-line-subtle bg-window p-3 [&>:not(:first-child)]:mt-2">
                     <h4
@@ -312,7 +295,7 @@ export function MonitoringHookList(props: {
                       </small>
                     </div>
                     <span
-                      class="input-state text-xs text-ink-muted wrap-anywhere tabular-nums data-[state=enabled]:text-success data-[state=prepared]:text-success data-[state=delivered]:text-success data-[state=attention]:text-danger data-[state=blocked]:text-danger data-[state=uncertain]:text-danger @max-[600px]/workspace:max-w-[10rem] @max-[600px]/workspace:text-right"
+                      class="input-state text-xs text-ink-muted wrap-anywhere tabular-nums data-[state=enabled]:text-success data-[state=prepared]:text-success data-[state=blocked]:text-danger data-[state=uncertain]:text-danger @max-[600px]/workspace:max-w-[10rem] @max-[600px]/workspace:text-right"
                       data-state={event().state}
                     >
                       {incidentStateLabel(event().state)}

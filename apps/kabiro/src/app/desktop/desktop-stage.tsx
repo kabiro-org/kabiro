@@ -12,7 +12,6 @@ import { ticketReference } from "../../planning/projects/contracts";
 import { t } from "../i18n/client";
 import { CopyButton, PaneBoundary } from "../ui/feedback";
 import { type ContextMenuItem, ContextMenuPopover, createContextMenu } from "../ui/menu";
-import { AssistantPanel } from "./assistant-panel";
 import { DesktopRuntimePanes } from "./desktop-runtime-panes";
 import {
   desktopSpaceLabel,
@@ -22,16 +21,20 @@ import {
   type SplitPaneSlot,
   shouldSwapForLeftSlot,
 } from "./desktop-space-state";
-import { DocumentWindowPanels } from "./document-window-panels";
+import { DocumentWindowPanels, prefetchTicketWorkspace } from "./document-window-panels";
 import { useDesktopWorkspace } from "./kabiro-view-models";
 import { ProjectBoard } from "./project-board";
 import { DOCK_DRAG_MIME, readDockDragPayload } from "./top-dock";
 import { TiledDesktopSplit, WindowHeader } from "./window-header";
 
+const AssistantPanel = lazy(async () => ({
+  default: (await import("./assistant-panel")).AssistantPanel,
+}));
 const SettingsWorkspace = lazy(async () => ({
   default: (await import("./settings-workspace")).SettingsWorkspace,
 }));
 
+const IDLE_PREFETCH_DELAY_MS = 1_200;
 const SPLIT_HYSTERESIS_PX = 32;
 const DRAG_LEAVE_GRACE_MS = 90;
 
@@ -55,6 +58,14 @@ export function DesktopStage() {
   const [dropSide, setDropSide] = createSignal<"left" | "right" | null>(null);
   const [dockDragActive, setDockDragActive] = createSignal(false);
   let dragLeaveTimer: ReturnType<typeof setTimeout> | undefined;
+  let panesWarmed = false;
+
+  function warmDesktopPanes() {
+    if (panesWarmed) return;
+    panesWarmed = true;
+    prefetchTicketWorkspace();
+    void AssistantPanel.preload().catch(() => {});
+  }
 
   function clearDragLeaveTimer() {
     if (dragLeaveTimer !== undefined) {
@@ -70,6 +81,16 @@ export function DesktopStage() {
   }
 
   onSettled(() => {
+    let idleHandle: number | undefined;
+    const idleTimer = setTimeout(() => {
+      if (typeof window.requestIdleCallback === "function") {
+        idleHandle = window.requestIdleCallback(warmDesktopPanes, {
+          timeout: IDLE_PREFETCH_DELAY_MS,
+        });
+      } else {
+        warmDesktopPanes();
+      }
+    }, IDLE_PREFETCH_DELAY_MS);
     const onDragStart = (event: DragEvent) => {
       if (isDockDrag(event)) setDockDragActive(true);
     };
@@ -83,6 +104,10 @@ export function DesktopStage() {
     window.addEventListener("pointerdown", resetDrag, true);
     window.addEventListener("pointermove", onPointerRecover, true);
     return () => {
+      clearTimeout(idleTimer);
+      if (idleHandle !== undefined && typeof window.cancelIdleCallback === "function") {
+        window.cancelIdleCallback(idleHandle);
+      }
       clearDragLeaveTimer();
       window.removeEventListener("dragstart", onDragStart, true);
       window.removeEventListener("dragend", resetDrag, true);
@@ -495,6 +520,7 @@ export function DesktopStage() {
           data-slot={slotFor("board")}
           hidden={!paneVisible("board")}
           inert={!paneVisible("board")}
+          onPointerEnter={warmDesktopPanes}
         >
           <Show when={!isBoardTransparent() && paneVisible("board")}>
             <WindowHeader

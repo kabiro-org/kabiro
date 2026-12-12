@@ -26,7 +26,6 @@ import {
   manageMonitoringIn,
   monitoringAuthorityIn,
   retainedInputAssignments,
-  validateInputAssignmentsIn,
 } from "./authority";
 import {
   deriveDeployOtelToken,
@@ -113,7 +112,6 @@ async function lockAuthenticatedHookIn(
       digest: monitoringHook.secretDigest,
       enabled: monitoringHook.enabled,
       delegatedBy: monitoringHook.delegatedBy,
-      delegation: monitoringHook.delegation,
       instructions: monitoringHook.instructions,
       captureOtelPayloads: monitoringHook.captureOtelPayloads,
       sourceIds: monitoringHook.sourceIds,
@@ -180,7 +178,6 @@ async function ingestIncidentSignals(
     policyId: string;
     version: number;
     delegatedBy: string;
-    delegation: "prepare-ticket" | "application-fix-and-delivery";
     instructions: string | null;
     captureOtelPayloads: boolean;
     sourceIds: string[];
@@ -251,7 +248,7 @@ async function ingestIncidentSignals(
       meta: {
         policySnapshot: {
           delegatedBy: hook.delegatedBy,
-          delegation: hook.delegation,
+          delegation: "prepare-ticket" as const,
           instructions: hook.instructions,
           captureOtelPayloads: hook.captureOtelPayloads,
           sourceIds: hook.sourceIds,
@@ -513,27 +510,6 @@ function hookWebhookUrl(origin: string, signingKey: string, id: string, commandI
   return `${origin}/hooks/inputs/${id}/${hookKey(signingKey, id, commandId)}`;
 }
 
-async function isDelegationCurrent(
-  database: MonitoringDatabase,
-  sql: DatabaseTransaction,
-  projectId: string,
-  hook: {
-    enabled: boolean;
-    delegatedBy: string;
-  },
-  assignments: ReturnType<typeof retainedInputAssignments>,
-): Promise<boolean> {
-  if (!hook.enabled) return false;
-  try {
-    await manageMonitoringIn(sql, hook.delegatedBy, projectId);
-    await validateInputAssignmentsIn(database, sql, assignments, projectId, hook.delegatedBy);
-    return true;
-  } catch (cause) {
-    if (!(cause instanceof CommandError)) throw cause;
-    return false;
-  }
-}
-
 async function viewMonitoring(deps: MonitoringControllerDeps, projectId: string, userId: string) {
   return deps.database.client.begin(async (sql) => {
     const db = drizzleTransaction(sql);
@@ -557,27 +533,18 @@ async function viewMonitoring(deps: MonitoringControllerDeps, projectId: string,
       .where(eq(monitoringHook.projectId, projectId))
       .orderBy(asc(monitoringHook.name), asc(monitoringHook.id));
 
-    const checked = [];
-    for (const hook of hooks) {
+    const checked = hooks.map((hook) => {
       const assignments = retainedInputAssignments({
         sourceAssignments: hook.sourceAssignments,
       });
-      const delegationCurrent = await isDelegationCurrent(
-        deps.database,
-        sql,
-        projectId,
-        hook,
-        assignments,
-      );
-      checked.push({
+      return {
         ...hook,
         delegation: "prepare-ticket" as const,
         lastReceivedAt: hook.receivedCount > 0 ? hook.receivedWindow : null,
         sourceIds: assignments.map((source) => source.connectionId),
         connectionIds: hook.connectionIds,
-        delegationCurrent,
-      });
-    }
+      };
+    });
 
     const incidents = await db
       .select({
