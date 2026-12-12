@@ -632,6 +632,8 @@ function dirtyFileMarker(status: PersonalCodingDirtyFile["status"]): string {
 export function PersonalCodingQueuedStrip(props: {
   items: readonly QueuedCodingPromptItem[];
   isAvailable: boolean;
+  paused?: boolean | undefined;
+  onRetry?: (() => void) | undefined;
   onRemove: (id: string) => void;
 }) {
   const queuedLabel = () => t("desktop.formQueuedCount", { count: props.items.length });
@@ -646,9 +648,25 @@ export function PersonalCodingQueuedStrip(props: {
         <span class="font-mono text-[10.5px] font-semibold tracking-[0.04em] uppercase text-river-deep">
           {queuedLabel()}
         </span>
-        <Show when={!props.isAvailable}>
-          <span class="font-mono text-[10.5px] text-ink-faint">{t("desktop.workspaceWaking")}</span>
-        </Show>
+        <div class="flex items-center gap-2">
+          <Show when={!props.isAvailable}>
+            <span class="font-mono text-[10.5px] text-ink-faint">
+              {t("desktop.workspaceWaking")}
+            </span>
+          </Show>
+          <Show when={props.paused && props.onRetry}>
+            {(retry) => (
+              <Button
+                variant="quiet"
+                size="xs"
+                class="h-5 min-h-5 px-2 text-[10.5px]"
+                onClick={() => retry()()}
+              >
+                {t("common.retry")}
+              </Button>
+            )}
+          </Show>
+        </div>
       </div>
       <div class="flex flex-wrap gap-1.5">
         <For each={props.items} keyed={(item) => item.id}>

@@ -1391,8 +1391,6 @@ CREATE TABLE "kabiro"."ticket" (
 	"approved_technical_design_revision_id" uuid,
 	"requirement_approved_by" uuid,
 	"requirement_approved_at" timestamp with time zone,
-	"approved_monitoring_incident_id" uuid,
-	"approved_monitoring_policy_id" uuid,
 	CONSTRAINT "ticket_id_project_id_key" UNIQUE("id","project_id"),
 	CONSTRAINT "ticket_requirement_approval_id_key" UNIQUE("requirement_approval_id"),
 	CONSTRAINT "ticket_requirement_approval_id_id_key" UNIQUE("requirement_approval_id","id"),
@@ -1710,7 +1708,6 @@ ALTER TABLE "kabiro"."ticket" ADD CONSTRAINT "ticket_source_ticket_id_fkey" FORE
 ALTER TABLE "kabiro"."ticket" ADD CONSTRAINT "ticket_trashed_by_fkey" FOREIGN KEY ("trashed_by") REFERENCES "auth"."user"("id") ON DELETE no action ON UPDATE no action;
 ALTER TABLE "kabiro"."ticket" ADD CONSTRAINT "ticket_responsible_user_id_fkey" FOREIGN KEY ("responsible_user_id") REFERENCES "auth"."user"("id") ON DELETE no action ON UPDATE no action;
 ALTER TABLE "kabiro"."ticket" ADD CONSTRAINT "ticket_requirement_approved_by_fkey" FOREIGN KEY ("requirement_approved_by") REFERENCES "auth"."user"("id") ON DELETE no action ON UPDATE no action;
-ALTER TABLE "kabiro"."ticket" ADD CONSTRAINT "ticket_approved_monitoring_incident_id_fkey" FOREIGN KEY ("approved_monitoring_incident_id") REFERENCES "kabiro"."monitoring_incident"("id") ON DELETE no action ON UPDATE no action;
 ALTER TABLE "kabiro"."ticket" ADD CONSTRAINT "ticket_approved_requirement_revision_id_id_fkey" FOREIGN KEY ("approved_requirement_revision_id","id") REFERENCES "kabiro"."requirement_revision"("id","ticket_id") ON DELETE no action ON UPDATE no action;
 ALTER TABLE "kabiro"."ticket" ADD CONSTRAINT "ticket_approved_technical_design_fk" FOREIGN KEY ("approved_technical_design_revision_id","id","approved_requirement_revision_id") REFERENCES "kabiro"."ticket_revision"("id","ticket_id","requirement_revision_id") ON DELETE no action ON UPDATE no action;
 ALTER TABLE "kabiro"."ticket_conversation" ADD CONSTRAINT "ticket_conversation_active_coding_context_id_fkey" FOREIGN KEY ("active_coding_context_id") REFERENCES "kabiro"."conversation_context"("id") ON DELETE no action ON UPDATE no action;
@@ -1941,5 +1938,5 @@ INSERT INTO kabiro.installation_setting(key,state,payload) VALUES
   ('attachment_storage','ready',jsonb_build_object('id',gen_random_uuid()));
 
 -- Baseline registration.
-INSERT INTO kabiro.schema_migration(version,source_digest) VALUES(1,'6214b71a959ee6e75b5a51130c924050f3b56273032e9cf676d0d3889fb77cca');
+INSERT INTO kabiro.schema_migration(version,source_digest) VALUES(1,'76d0eb835637557ae19164e4ce45a7c642a5d571d94717b9daafa509a597c490');
 COMMIT;

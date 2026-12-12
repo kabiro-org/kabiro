@@ -481,8 +481,6 @@ export function createSubstrateBrowsers(
         if (connection.scope.attemptID === attemptId) return sessionId;
       return undefined;
     },
-    sessionBelongsToChange: (sessionId: string, changeId: string) =>
-      connections.get(sessionId)?.scope.changeID === changeId,
     ensurePreviewDesktop(attemptID: string, userID: string) {
       return preview.ensurePreviewDesktop(attemptID, userID, () =>
         this.findLiveSessionForAttempt(attemptID),

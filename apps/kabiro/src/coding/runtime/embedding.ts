@@ -1,6 +1,5 @@
 import { Readable } from "node:stream";
 import { createBrotliDecompress, createGunzip, createInflate } from "node:zlib";
-import rendererSource from "modern-screenshot/dist/index.js" with { type: "text" };
 import { previewBridge } from "../review/api";
 
 export function previewBridgeResponse(kabiroOrigin: string) {
@@ -8,16 +7,6 @@ export function previewBridgeResponse(kabiroOrigin: string) {
     headers: {
       "content-type": "text/javascript; charset=utf-8",
       "cache-control": "private, max-age=300",
-      "x-content-type-options": "nosniff",
-    },
-  });
-}
-
-export function previewRendererResponse() {
-  return new Response(rendererSource, {
-    headers: {
-      "content-type": "text/javascript; charset=utf-8",
-      "cache-control": "private, max-age=3600",
       "x-content-type-options": "nosniff",
     },
   });

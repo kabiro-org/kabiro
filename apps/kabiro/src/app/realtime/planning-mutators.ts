@@ -160,8 +160,6 @@ export function createPlanningMutators(deps: PlanningMutatorDeps): PlanningMutat
           approvedTechnicalDesignRevisionId: null,
           requirementApprovedBy: null,
           requirementApprovedAt: null,
-          approvedMonitoringIncidentId: null,
-          approvedMonitoringPolicyId: null,
         };
         let inserted = false;
         if (board.activeProjectId() === args.projectId) {

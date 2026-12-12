@@ -959,7 +959,7 @@ test("PlanningProvider isolates optimistic background/board/knowledge mutations 
         trashStopPending: false, trashError: null, convertedToEpicId: null,
         responsibleUserId: null, requirementApprovalId: null, approvedRequirementRevisionId: null,
         approvedTechnicalDesignRevisionId: null, requirementApprovedBy: null,
-        requirementApprovedAt: null, approvedMonitoringIncidentId: null, approvedMonitoringPolicyId: null,
+        requirementApprovedAt: null,
       });
       const makePage = (id, sortOrder, icon = "knowledge") => ({
         id, projectId: PROJ_A, slug: "p-" + sortOrder, title: "Page " + sortOrder, state: "active",

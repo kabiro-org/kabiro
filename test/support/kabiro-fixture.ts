@@ -115,9 +115,7 @@ export async function deleteKabiroProject(
             approved_requirement_revision_id = NULL,
             approved_technical_design_revision_id = NULL,
             requirement_approved_by = NULL,
-            requirement_approved_at = NULL,
-            approved_monitoring_incident_id = NULL,
-            approved_monitoring_policy_id = NULL
+            requirement_approved_at = NULL
         WHERE project_id = ${projectID}
       `;
       await transaction`

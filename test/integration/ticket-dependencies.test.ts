@@ -221,8 +221,6 @@ async function createFixture() {
                 approvedBy: u,
                 approvedAt: new Date().toISOString(),
                 candidateReviewId: null,
-                monitoringIncidentId: null,
-                monitoringPolicyId: null,
               },
             ])}::jsonb,
               meta = meta || jsonb_build_object(

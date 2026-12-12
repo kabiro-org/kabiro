@@ -182,8 +182,6 @@ async function deliveryFixture() {
               approvedBy: owned.userID,
               approvedAt: new Date().toISOString(),
               candidateReviewId: owned.reviewID,
-              monitoringIncidentId: null,
-              monitoringPolicyId: null,
             },
           ])}::jsonb
           WHERE id=${owned.changeID}`;

@@ -112,7 +112,6 @@ export type TicketWorkspaceProps = {
     technicalPlanningPending?: boolean | undefined;
   };
   ticketReference: string;
-  storageKey: string;
   change?: ChangeView | undefined;
   delivery?: DeliveryView | undefined;
   deliveryBlock?: DeliveryBlock | undefined;

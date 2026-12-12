@@ -10,7 +10,6 @@ import {
   createDeliveryService,
 } from "../../apps/kabiro/src/coding/delivery/controller";
 import { createVisualReviewController } from "../../apps/kabiro/src/coding/review/controller";
-import { createMonitoringController } from "../../apps/kabiro/src/integrations/monitoring/controller";
 import { createAccessController } from "../../apps/kabiro/src/platform/access/controller";
 import type { KabiroServices } from "../../apps/kabiro/src/platform/server-functions/context";
 import {
@@ -46,8 +45,8 @@ const passed = candidateReviewResultInput.parse({
   ui: "not-applicable",
 });
 
-async function setup(autofix = false) {
-  const f = await candidateReviewFixture(undefined, undefined, autofix);
+async function setup() {
+  const f = await candidateReviewFixture();
   const sql = f.database.client;
   await sql`UPDATE kabiro.change
     SET meta = meta || jsonb_build_object(
@@ -76,17 +75,12 @@ async function setup(autofix = false) {
   let head = f.commit;
   let base = sha("a");
   let merges = 0;
-  let changedFiles = ["src/invoice.ts", "test/invoice.test.ts"];
-  let baseReads = 0;
-  let beforeMergeRead: (() => Promise<void>) | undefined;
+  const changedFiles = ["src/invoice.ts", "test/invoice.test.ts"];
   const reviews: string[] = [];
   const corrections: string[] = [];
   const forge = {
     getPullRequest: async () => ({ number: 1, headSha: head, merged: false }),
-    getDefaultBranch: async () => {
-      if (++baseReads > 1) await beforeMergeRead?.();
-      return { headSha: base };
-    },
+    getDefaultBranch: async () => ({ headSha: base }),
     listFiles: async (_repo: unknown, ref: string) =>
       changedFiles.map((path) => ({ path, sha: ref === sha("a") ? sha("b") : sha("c"), size: 10 })),
     listActionRuns: async () => [],
@@ -168,12 +162,6 @@ async function setup(autofix = false) {
     complete,
     merges: () => merges,
     base: () => base,
-    setFiles: (files: string[]) => {
-      changedFiles = files;
-    },
-    beforeMergeRead: (cb: () => Promise<void>) => {
-      beforeMergeRead = cb;
-    },
     setHead: (v: string) => {
       head = v;
     },
@@ -183,8 +171,8 @@ async function setup(autofix = false) {
   };
 }
 
-async function withSetup<T>(fn: (f: DeliveryFixture) => Promise<T>, autofix = false) {
-  const f = await setup(autofix);
+async function withSetup<T>(fn: (f: DeliveryFixture) => Promise<T>) {
+  const f = await setup();
   try {
     return await fn(f);
   } finally {
@@ -192,126 +180,8 @@ async function withSetup<T>(fn: (f: DeliveryFixture) => Promise<T>, autofix = fa
   }
 }
 
-const waitMergeState = (f: DeliveryFixture, state: string) =>
-  observe(
-    () => f.controller.get(f.changeID),
-    (v) => v?.["mergeState"] === state,
-  );
-
 const approvalRows = (f: DeliveryFixture) =>
   f.sql`SELECT el->>'id' AS id FROM kabiro.change, jsonb_array_elements(delivery_approvals) AS el WHERE id=${f.changeID}`;
-
-test("Autofix records delegated Delivery provenance and merges only the exact independently reviewed application candidate", () =>
-  withSetup(async (f) => {
-    const monitoring = fixtureValue(f.monitoring, "Missing owned monitoring delegation");
-    await expect(f.controller.approve(f.changeID, f.userID, monitoring.incidentID)).rejects.toThrow(
-      "eligible",
-    );
-    await f.complete(passed);
-    const review = await f.turns.getByCommand(f.reviewID);
-    expect(review?.authority).toMatchObject({
-      mode: "build",
-      monitoringIncidentId: monitoring.incidentID,
-    });
-    expect(
-      await f.sql`SELECT id FROM kabiro.agent_turn WHERE id=${review?.id ?? null} AND COALESCE(meta->'admittedMcp', '{}'::jsonb) <> '{}'::jsonb`,
-    ).toHaveLength(0);
-    await f.controller.approve(f.changeID, f.userID, monitoring.incidentID);
-    await waitMergeState(f, "succeeded");
-    expect(f.merges()).toBe(1);
-    expect(f.base()).toBe(f.commit);
-    const [approval] = await f.sql<
-      {
-        incident: string;
-        policy: string;
-        commit: string;
-        review: string;
-      }[]
-    >`SELECT el->>'monitoringIncidentId' AS incident,el->>'monitoringPolicyId' AS policy,el->>'commitSha' AS commit,el->>'candidateReviewId' AS review
-      FROM kabiro.change, jsonb_array_elements(delivery_approvals) AS el WHERE id=${f.changeID}`;
-    expect(approval).toEqual({
-      incident: monitoring.incidentID,
-      policy: monitoring.policyID,
-      commit: f.commit,
-      review: f.reviewID,
-    });
-    expect(
-      await f.sql`SELECT id FROM kabiro.audit_event
-        WHERE kind='monitoring.evidence' AND scope_type='incident' AND scope_id=${monitoring.incidentID}
-          AND payload->>'kind'='delivery-candidate' AND payload->>'commitSha'=${f.commit}`,
-    ).toHaveLength(1);
-  }, true));
-
-test.each(["package.json", ".forgejo/workflows/check.yml", "infra/runtime.ts"])(
-  "Autofix cannot approve operational or dependency changes in %s",
-  (path) =>
-    withSetup(async (f) => {
-      const monitoring = fixtureValue(f.monitoring, "Missing owned monitoring delegation");
-      await f.complete(passed);
-      f.setFiles([path]);
-      await expect(
-        f.controller.approve(f.changeID, f.userID, monitoring.incidentID),
-      ).rejects.toThrow("application-code");
-      expect(f.merges()).toBe(0);
-      expect(await approvalRows(f)).toHaveLength(0);
-    }, true),
-);
-
-test("Autofix cannot approve an open human Thread or stale candidate", () =>
-  withSetup(async (f) => {
-    const monitoring = fixtureValue(f.monitoring, "Missing owned monitoring delegation");
-    await f.complete(passed);
-    const human = createVisualReviewController(f.database);
-    const feedback = await human.create(f.changeID, f.userID, {
-      commandId: uid(),
-      kind: "thread",
-      body: "The observed edge case still needs checking.",
-    });
-    await expect(f.controller.approve(f.changeID, f.userID, monitoring.incidentID)).rejects.toThrow(
-      "open review Threads",
-    );
-    await human.update(f.changeID, f.userID, {
-      commandId: uid(),
-      feedbackId: feedback.feedbackId,
-      expectedVersion: 1,
-      action: "resolve",
-    });
-    f.setHead(sha("e"));
-    await expect(f.controller.approve(f.changeID, f.userID, monitoring.incidentID)).rejects.toThrow(
-      "eligible",
-    );
-    expect(f.merges()).toBe(0);
-  }, true));
-
-test("disabling Autofix after approval but before merge fences the irreversible command", () =>
-  withSetup(async (f) => {
-    const [reached, release] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
-    try {
-      const monitoring = fixtureValue(f.monitoring, "Missing owned monitoring delegation");
-      await f.complete(passed);
-      f.beforeMergeRead(async () => {
-        reached.resolve();
-        await release.promise;
-      });
-      await f.controller.approve(f.changeID, f.userID, monitoring.incidentID);
-      await reached.promise;
-      await createMonitoringController(
-        f.database,
-        "owned-key",
-        "https://kabiro.example",
-        () => {},
-      ).change(f.projectID, monitoring.hookID, f.userID, "disable", {
-        commandId: uid(),
-        expectedVersion: 1,
-      });
-      release.resolve();
-      await waitMergeState(f, "failed");
-      expect(f.merges()).toBe(0);
-      expect(f.base()).toBe(sha("a"));
-    } finally {
-      release.resolve();
-    }
-  }, true));
 
 test("ordinary comments do not block Delivery, but open and implemented Threads do", () =>
   withSetup(async (f) => {

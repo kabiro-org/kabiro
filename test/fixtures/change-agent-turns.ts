@@ -44,10 +44,6 @@ export async function fixture(
   baseSHA = "a".repeat(40),
   externalDatabase?: ReturnType<typeof createDatabase>,
   connector?: string | { runtime: "deferred-native" },
-  approvalSetup?: (
-    sql: DatabaseTransaction,
-    context: { userID: string; projectID: string; ticketID: string },
-  ) => Promise<{ incidentID: string; policyID: string }>,
   environmentSetup?: (
     sql: DatabaseTransaction,
     context: { userID: string; projectID: string },
@@ -104,15 +100,12 @@ export async function fixture(
       VALUES (${ticketID}, ${projectID}, 'Owned Build regression', ${userID})`;
       await sql`INSERT INTO kabiro.requirement_revision(id, ticket_id, ordinal, canonical_content, content_digest, created_by)
       VALUES (${revisionID}, ${ticketID}, 1, ${canonical}, ${createHash("sha256").update(canonical).digest("hex")}, ${userID})`;
-      const basis = await approvalSetup?.(sql, { userID, projectID, ticketID });
       await environmentSetup?.(sql, { userID, projectID });
       await sql`UPDATE kabiro.ticket
         SET requirement_approval_id = ${approvalID},
             approved_requirement_revision_id = ${revisionID},
             requirement_approved_by = ${userID},
-            requirement_approved_at = now(),
-            approved_monitoring_incident_id = ${basis?.incidentID ?? null},
-            approved_monitoring_policy_id = ${basis?.policyID ?? null}
+            requirement_approved_at = now()
         WHERE id = ${ticketID}`;
       await sql`INSERT INTO kabiro.change(id, project_id, ticket_id, requirement_approval_id, branch_name, base_sha, state, created_by)
         VALUES (${changeID}, ${projectID}, ${ticketID}, ${approvalID}, ${`kabiro/change-${suffix}`}, ${baseSHA}, 'active', ${userID})`;
@@ -625,9 +618,7 @@ export async function fixture(
                 approved_requirement_revision_id = NULL,
                 approved_technical_design_revision_id = NULL,
                 requirement_approved_by = NULL,
-                requirement_approved_at = NULL,
-                approved_monitoring_incident_id = NULL,
-                approved_monitoring_policy_id = NULL
+                requirement_approved_at = NULL
             WHERE id = ${ticketID} AND requirement_approval_id = ${approvalID} AND requirement_approved_by = ${userID}`;
           await sql`DELETE FROM kabiro.requirement_revision WHERE ticket_id = ${ticketID} AND created_by = ${userID}`;
           await sql`DELETE FROM kabiro.conversation_entry WHERE conversation_id IN

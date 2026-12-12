@@ -24,7 +24,6 @@ import {
 } from "#domain/agent-execution";
 import type { CodingReasoning, ModelConnectionReference } from "#domain/models";
 import { requireDeliveredPrerequisites } from "../../coding/change/api";
-import { monitoringChangeAuthorityIn } from "../../integrations/monitoring/authority";
 import { attachmentContextIn } from "../../planning/attachments/api";
 import { searchExpression } from "../../planning/knowledge/api";
 import { projectAuthorityIn, projectDevelopmentAuthorityIn } from "../../platform/access/authority";
@@ -76,7 +75,6 @@ type ChangeContext = {
   projectID: string;
   ticketID: string;
   revisionID: string;
-  monitoringIncidentID: string | null;
   title: string;
   description: string;
   canonicalContent: string;
@@ -194,7 +192,7 @@ async function loadLockedChangeContextIn(
     );
   const rows = await sql<ChangeContext[]>`
     SELECT change.project_id AS "projectID", change.ticket_id AS "ticketID",
-      revision.id AS "revisionID", ticket.approved_monitoring_incident_id AS "monitoringIncidentID",ticket.title, ticket.description,
+      revision.id AS "revisionID", ticket.title, ticket.description,
       revision.canonical_content AS "canonicalContent", conversation.id AS "conversationID",
       (SELECT json_build_object('sourceCommit',meta->>'sourceCommit','content',canonical_content::jsonb,'sources',coalesce(meta->'citations','[]'::jsonb))::text
         FROM kabiro.ticket_revision WHERE id=ticket.approved_technical_design_revision_id AND kind='technical_design') AS "technicalDesign",
@@ -267,7 +265,6 @@ async function resolveModelConfigIn(
   userID: string,
   input: ChangeAgentInput,
   current: ChangeContext,
-  monitoringIncidentID: string | null | undefined,
   budget: Awaited<ReturnType<typeof codingBudgetIn>>,
 ) {
   const modelID =
@@ -276,7 +273,7 @@ async function resolveModelConfigIn(
       : await defaultModel(sql, {
           projectID: current.projectID,
           userID,
-          personal: !monitoringIncidentID,
+          personal: true,
         });
   const modelConnection = await resolveConnection?.(sql);
   const codingReasoning =
@@ -398,22 +395,6 @@ async function resolveAdmissionPolicyIn(
     .orderBy(agentTurn.createdAt, agentTurn.id)
     .limit(1);
   const firstAuthority = firstTurn ? agentTurnAuthorityInput.parse(firstTurn.authority) : undefined;
-  const monitoringIncidentID =
-    input.kind === "change-start"
-      ? current.monitoringIncidentID
-      : input.kind === "change-repair" && firstAuthority?.mode === "build"
-        ? firstAuthority.monitoringIncidentId
-        : undefined;
-  if (monitoringIncidentID) {
-    const delegated = await monitoringChangeAuthorityIn(
-      database,
-      sql,
-      changeID,
-      monitoringIncidentID,
-    );
-    if (delegated.userId !== userID)
-      throw new CommandError("forbidden", "Autofix must use its recorded Project delegation");
-  }
   const { modelID, modelConnection, codingReasoning } = await resolveModelConfigIn(
     database,
     sql,
@@ -423,7 +404,6 @@ async function resolveAdmissionPolicyIn(
     userID,
     input,
     current,
-    monitoringIncidentID,
     budget,
   );
   const assignedSkills = firstAuthority
@@ -434,13 +414,12 @@ async function resolveAdmissionPolicyIn(
     : await skills.resolveAssignment("build", sql, {
         projectID: current.projectID,
         userID,
-        personal: !monitoringIncidentID,
+        personal: true,
       });
   const admittedSkills = await skills.load(assignedSkills.revisionIds, sql);
   await assertSessionReadyForAdmissionIn(db, changeID, current, input);
   return {
     budget,
-    monitoringIncidentID,
     modelID,
     modelConnection,
     codingReasoning,
@@ -701,9 +680,6 @@ export function createChangeAdmission(
         modelId: policy.modelID,
         ...(policy.modelConnection ? { modelConnection: policy.modelConnection } : {}),
         ...(policy.codingReasoning ? { codingReasoning: policy.codingReasoning } : {}),
-        ...(policy.monitoringIncidentID
-          ? { monitoringIncidentId: policy.monitoringIncidentID }
-          : {}),
         skillRevisionIds: policy.assignedSkills.revisionIds,
         requiredSkillRevisionIds: policy.assignedSkills.requiredRevisionIds,
         requirementRevisionId: current.revisionID,

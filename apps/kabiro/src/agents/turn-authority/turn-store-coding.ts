@@ -2,7 +2,6 @@ import { and, eq, sql as expression } from "drizzle-orm";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { agentTurn, change, ticket, ticketConversation } from "#db/schema";
 import type { AgentTurnRecord } from "#domain/agent-execution";
-import { monitoringChangeAuthorityIn } from "../../integrations/monitoring/authority";
 import { lockChangeIn } from "../../platform/access/api";
 import { projectAuthorityIn } from "../../platform/access/authority";
 import {
@@ -126,7 +125,7 @@ async function validateBuildAuthorityIn(
 }
 
 export async function currentAuthorityIn(
-  database: Database,
+  _database: Database,
   sql: DatabaseTransaction,
   record: AgentTurnRecord,
   _renewingPreparation = false,
@@ -148,15 +147,6 @@ export async function currentAuthorityIn(
   }
   try {
     await projectAuthorityIn(sql, command.createdBy, command.projectId);
-    if (scope?.kind === "build" && scope.authority.monitoringIncidentId) {
-      const delegated = await monitoringChangeAuthorityIn(
-        database,
-        sql,
-        scope.command.changeId,
-        scope.authority.monitoringIncidentId,
-      );
-      if (delegated.userId !== command.createdBy) return false;
-    }
   } catch (cause) {
     if (cause instanceof CommandError) return false;
     throw cause;

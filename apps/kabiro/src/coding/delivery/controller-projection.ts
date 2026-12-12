@@ -349,9 +349,6 @@ export async function getDeliveryView(database: Database, changeID: string) {
       (SELECT count(*)::int FROM kabiro.review_feedback
         WHERE change_id=change.id AND kind='thread' AND state<>'resolved') AS "openReviewThreads",
       approval.approved_at AS "approvedAt",
-      approval.monitoring_policy_id AS "monitoringPolicyId",
-      autofix.id AS "monitoringIncidentId",autofix.state AS "monitoringState",
-      autofix.reason AS "monitoringReason",
       CASE WHEN change.meta->'merge'->>'commitSha'=verification.commit_sha
         THEN change.meta->'merge'->>'state' END AS "mergeState",
       CASE WHEN change.meta->'merge'->>'commitSha'=verification.commit_sha
@@ -365,7 +362,6 @@ export async function getDeliveryView(database: Database, changeID: string) {
       replacement.state AS "replacementRuntimeState",
       left(replacement.failure,2000) AS "promotionFailure"
     FROM kabiro.change change
-    LEFT JOIN kabiro.monitoring_incident autofix ON autofix.ticket_id=change.ticket_id
     LEFT JOIN LATERAL (
       SELECT input,state FROM kabiro.agent_turn WHERE change_id=change.id
       ORDER BY created_at DESC,id DESC LIMIT 1
@@ -386,8 +382,7 @@ export async function getDeliveryView(database: Database, changeID: string) {
     LEFT JOIN kabiro.agent_turn review_turn ON review_turn.id=review.turn_id
     LEFT JOIN LATERAL (
       SELECT
-        (el->>'approvedAt')::timestamptz AS approved_at,
-        (el->>'monitoringPolicyId')::uuid AS monitoring_policy_id
+        (el->>'approvedAt')::timestamptz AS approved_at
       FROM jsonb_array_elements(change.delivery_approvals) AS el
       WHERE el->>'verificationId' = verification.id::text
         AND (

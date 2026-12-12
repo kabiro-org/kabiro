@@ -483,8 +483,6 @@ export async function wireRuntime({
       try {
         if (data.mode === "preview" && data.attemptID) {
           await accessController.requireRuntime(data.userID, data.attemptID, "app");
-        } else if (data.mode === "qa-live" && data.changeId) {
-          await accessController.requireChange(data.userID, data.changeId);
         }
         return true;
       } catch (cause) {

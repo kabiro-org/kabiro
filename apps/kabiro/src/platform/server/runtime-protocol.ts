@@ -1,10 +1,6 @@
 import { appRequestFailureResponse } from "../../coding/runtime/app-request-failure";
 import { runtimeDocumentRequest } from "../../coding/runtime/demand";
-import {
-  previewBridgeResponse,
-  previewRendererResponse,
-  scopeRuntimeEmbedding,
-} from "../../coding/runtime/embedding";
+import { previewBridgeResponse, scopeRuntimeEmbedding } from "../../coding/runtime/embedding";
 import { previewAttachmentFailure } from "../../coding/runtime/preview-attachment-failure";
 import { CommandError } from "../../shared/command-error";
 import { runtimeAppOriginRoute } from "../../shared/runtime-origins";
@@ -88,7 +84,6 @@ export function createRuntimeProtocol(services: RuntimeServices) {
   function reviewAssetResponse(request: Request, suffix: string | undefined): Response | undefined {
     if (request.method !== "GET") return undefined;
     if (suffix === "/__kabiro/review-bridge.js") return previewBridgeResponse(kabiroOrigin);
-    if (suffix === "/__kabiro/review-renderer.js") return previewRendererResponse();
     return undefined;
   }
 

@@ -436,8 +436,6 @@ try {
           approvedBy: userID,
           approvedAt: new Date().toISOString(),
           candidateReviewId: null,
-          monitoringIncidentId: null,
-          monitoringPolicyId: null,
         },
       ])}::jsonb
       WHERE id = ${changeID}

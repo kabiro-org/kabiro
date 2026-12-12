@@ -3,10 +3,6 @@ import { candidateReviewResultInput } from "#domain/review";
 import { optionalEnum, optionalString } from "../../shared/optional-values";
 
 export const deliveryViewSchema = z.object({
-  monitoringIncidentId: optionalString,
-  monitoringState: optionalString,
-  monitoringReason: optionalString,
-  monitoringPolicyId: optionalString,
   openReviewThreads: z.number().int().nonnegative().optional(),
   verificationId: optionalString,
   checksStopId: optionalString,

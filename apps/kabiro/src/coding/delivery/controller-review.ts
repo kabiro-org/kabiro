@@ -14,7 +14,6 @@ import { alias } from "drizzle-orm/pg-core";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import {
   agentTurn,
-  auditEvent,
   candidateReview,
   change as changeTable,
   project,
@@ -25,8 +24,6 @@ import {
 import { candidateReviewResultInput } from "#domain/review";
 import { forgeRepositoryFromURL } from "#forge/repository";
 import { submittedCandidate } from "../../agents/agent/api";
-import { monitoringCandidate } from "../../integrations/monitoring/api";
-import { monitoringChangeAuthorityIn } from "../../integrations/monitoring/authority";
 import { createAccessController } from "../../platform/access/api";
 import { projectAuthorityIn, projectDevelopmentAuthorityIn } from "../../platform/access/authority";
 import { lockChangeIn } from "../../platform/access/workspace";
@@ -47,15 +44,11 @@ import {
 
 type ApprovalTx = ReturnType<typeof drizzleTransaction>;
 
-function eligibleReviewPredicate(
-  sql: Database["client"] | DatabaseTransaction,
-  allowHumanIncomplete: boolean,
-) {
+function eligibleReviewPredicate(sql: Database["client"] | DatabaseTransaction) {
   return sql`(
     review.state = 'passed'
     OR (
-      ${allowHumanIncomplete}::boolean
-      AND review.state = 'incomplete'
+      review.state = 'incomplete'
       AND NOT EXISTS (
         SELECT 1
         FROM jsonb_array_elements(COALESCE(review.result->'findings', '[]'::jsonb)) finding
@@ -370,39 +363,6 @@ async function reclaimDeliveryQueueSlotIn(tx: ApprovalTx, projectID: string, cha
     throw new CommandError("conflict", "This candidate no longer owns the Project Delivery slot.");
 }
 
-async function verifyDelegatedDeliveryIn(
-  database: Database,
-  transaction: DatabaseTransaction,
-  tx: ApprovalTx,
-  params: {
-    changeID: string;
-    userID: string;
-    monitoringIncidentID: string | undefined;
-  },
-) {
-  const { changeID, userID, monitoringIncidentID } = params;
-  const delegated = monitoringIncidentID
-    ? await monitoringChangeAuthorityIn(database, transaction, changeID, monitoringIncidentID)
-    : null;
-  if (delegated && delegated.userId !== userID)
-    throw new CommandError("forbidden", "Autofix must use its recorded Project delegation");
-  if (delegated) {
-    const [human] = await tx
-      .select({ id: agentTurn.id })
-      .from(agentTurn)
-      .where(
-        and(eq(agentTurn.changeId, changeID), query`${agentTurn.input}->>'kind'='change-prompt'`),
-      )
-      .limit(1);
-    if (human)
-      throw new CommandError(
-        "conflict",
-        "A human took over this Change. Automatic Delivery is disabled.",
-      );
-  }
-  return delegated;
-}
-
 async function verifyChangeReadyForDeliveryIn(
   transaction: DatabaseTransaction,
   tx: ApprovalTx,
@@ -410,10 +370,9 @@ async function verifyChangeReadyForDeliveryIn(
     changeID: string;
     baseSHA: string;
     verification: { id: string; commitSHA: string; reviewID: string };
-    allowHumanIncomplete: boolean;
   },
 ) {
-  const { changeID, baseSHA, verification, allowHumanIncomplete } = params;
+  const { changeID, baseSHA, verification } = params;
   const [current] = await transaction<
     Array<{ state: string; requirementsCurrent: boolean }>
   >`SELECT change.state,ticket.approved_requirement_revision_id=(SELECT id FROM kabiro.requirement_revision
@@ -440,7 +399,7 @@ async function verifyChangeReadyForDeliveryIn(
     JOIN kabiro.agent_turn turn ON turn.id=review.turn_id
     WHERE review.id=${verification.reviewID} AND review.change_id=${changeID}
       AND review.commit_sha=${verification.commitSHA} AND review.base_sha=${baseSHA}
-      AND ${eligibleReviewPredicate(transaction, allowHumanIncomplete)}
+      AND ${eligibleReviewPredicate(transaction)}
       AND turn.state='completed' AND verification.state='succeeded'
       AND review.ordinal=(SELECT MAX(ordinal) FROM kabiro.candidate_review WHERE verification_id=verification.id)
     FOR SHARE OF review,verification,turn`;
@@ -469,7 +428,6 @@ export async function approveDelivery(
   },
   changeID: string,
   userID: string,
-  monitoringIncidentID?: string,
 ) {
   const { database, db, forge, coordination, integration, reconcile } = deps;
   const access = deps.access ?? createAccessController(database);
@@ -495,13 +453,6 @@ export async function approveDelivery(
       "conflict",
       "Another Change or its Staging recovery owns Delivery. This candidate stays queued.",
     );
-  if (monitoringIncidentID) {
-    const delegated = await database.client.begin((sql) =>
-      monitoringChangeAuthorityIn(database, sql, changeID, monitoringIncidentID),
-    );
-    if (delegated.userId !== userID)
-      throw new CommandError("forbidden", "Autofix must use its recorded Project delegation");
-  }
   const repository = forgeRepositoryFromURL(change.repositoryURL);
   const pullRequest = await forge.getPullRequest(
     repository,
@@ -509,7 +460,6 @@ export async function approveDelivery(
     change.branchName,
   );
   const base = await forge.getDefaultBranch(repository);
-  const allowHumanIncomplete = !monitoringIncidentID;
   const verifications = await database.client<
     Array<{ id: string; actionRunID: string; commitSHA: string; reviewID: string }>
   >`
@@ -520,7 +470,7 @@ export async function approveDelivery(
     JOIN kabiro.agent_turn turn ON turn.id=review.turn_id
     WHERE verification.change_id = ${changeID} AND verification.commit_sha = ${change.commitSHA}
       AND verification.state = 'succeeded'
-      AND ${eligibleReviewPredicate(database.client, allowHumanIncomplete)}
+      AND ${eligibleReviewPredicate(database.client)}
       AND turn.state='completed'
       AND review.change_id=verification.change_id AND review.commit_sha=verification.commit_sha
       AND review.base_sha=${change.baseSHA}
@@ -546,9 +496,6 @@ export async function approveDelivery(
   }
   const approvalID = crypto.randomUUID();
   const mergeID = crypto.randomUUID();
-  const candidateDigest = monitoringIncidentID
-    ? await monitoringCandidate(forge, repository, change.baseSHA, verification.commitSHA)
-    : null;
   await database.client.begin(async (transaction) => {
     const tx = drizzleTransaction(transaction);
     await projectDevelopmentAuthorityIn(transaction, userID, change.projectID);
@@ -567,25 +514,17 @@ export async function approveDelivery(
       .innerJoin(lockedTicket, eq(lockedTicket.id, lockedChange.ticketId))
       .where(eq(lockedChange.id, changeID))
       .for("update", { of: [lockedChange, lockedTicket] });
-    const delegated = await verifyDelegatedDeliveryIn(database, transaction, tx, {
-      changeID,
-      userID,
-      monitoringIncidentID,
-    });
     await verifyChangeReadyForDeliveryIn(transaction, tx, {
       changeID,
       baseSHA: change.baseSHA,
       verification,
-      allowHumanIncomplete,
     });
     const currentApprovals = lockedRow?.deliveryApprovals ?? [];
-    const policyId = delegated?.policyId ?? null;
     const existingApproval = currentApprovals.find(
       (a) =>
         a.verificationId === verification.id &&
         a.candidateReviewId === verification.reviewID &&
-        a.approvedBy === userID &&
-        a.monitoringPolicyId === policyId,
+        a.approvedBy === userID,
     );
     const effectiveApprovalID = existingApproval?.id ?? approvalID;
     const nextApprovals = existingApproval
@@ -599,24 +538,8 @@ export async function approveDelivery(
             approvedBy: userID,
             approvedAt: new Date().toISOString(),
             candidateReviewId: verification.reviewID,
-            monitoringIncidentId: monitoringIncidentID ?? null,
-            monitoringPolicyId: policyId,
           },
         ];
-    if (delegated && candidateDigest)
-      await tx.insert(auditEvent).values({
-        id: crypto.randomUUID(),
-        kind: "monitoring.evidence",
-        scopeType: "incident",
-        scopeId: delegated.id,
-        actorId: delegated.userId,
-        payload: {
-          kind: "delivery-candidate",
-          digest: candidateDigest,
-          path: null,
-          commitSha: verification.commitSHA,
-        },
-      });
     const currentMerge = lockedRow?.merge ?? null;
     const shouldCreateMerge =
       !currentMerge ||

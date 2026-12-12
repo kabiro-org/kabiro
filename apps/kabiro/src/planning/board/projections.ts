@@ -78,8 +78,6 @@ export const ticketFields = {
   approvedTechnicalDesignRevisionId: ticketTable.approvedTechnicalDesignRevisionId,
   requirementApprovedBy: ticketTable.requirementApprovedBy,
   requirementApprovedAt: ticketTable.requirementApprovedAt,
-  approvedMonitoringIncidentId: ticketTable.approvedMonitoringIncidentId,
-  approvedMonitoringPolicyId: ticketTable.approvedMonitoringPolicyId,
 };
 
 export const dependencyFields = {

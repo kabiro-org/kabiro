@@ -2,12 +2,10 @@ import { and, eq, inArray, sql as query } from "drizzle-orm";
 import type { z } from "zod";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import {
-  change,
   libraryItem,
   type MonitoringPolicySnapshot,
   monitoringHook,
   monitoringIncident,
-  ticket,
 } from "#db/schema";
 import { defaultInputInstructions, type inputDelegation } from "#domain/monitoring";
 import { type MCPAssignment, resolveMCPChoice } from "#domain/skills-and-mcp";
@@ -46,11 +44,8 @@ export async function manageMonitoringIn(
   sql: DatabaseTransaction,
   userId: string,
   projectId: string,
-  delegation: MonitoringAuthority["delegation"] = "prepare-ticket",
 ) {
   await projectAuthorityIn(sql, userId, projectId, true);
-  if (delegation === "application-fix-and-delivery")
-    await projectDevelopmentAuthorityIn(sql, userId, projectId);
 }
 async function monitoringAssignmentIn(
   database: Database,
@@ -223,7 +218,7 @@ export async function monitoringAuthorityIn(
     .for("share");
   if (!hook) throw new CommandError("conflict", "Monitoring delegation changed or was disabled");
   const delegation = hook.delegation as MonitoringAuthority["delegation"];
-  await manageMonitoringIn(sql, hook.userId, incident.projectId, delegation);
+  await manageMonitoringIn(sql, hook.userId, incident.projectId);
   const assignments = await validateInputAssignmentsIn(
     database,
     sql,
@@ -231,8 +226,6 @@ export async function monitoringAuthorityIn(
     incident.projectId,
     hook.userId,
   );
-  if (delegation === "application-fix-and-delivery" && !assignments.length)
-    throw new CommandError("conflict", "Automatic fixes require a connected read-only source");
   const [active] = await db
     .select({ id: monitoringIncident.id })
     .from(monitoringIncident)
@@ -253,38 +246,4 @@ export async function monitoringAuthorityIn(
     delegation,
     assignments,
   };
-}
-
-export async function monitoringChangeAuthorityIn(
-  database: Database,
-  sql: DatabaseTransaction,
-  changeId: string,
-  incidentId: string,
-) {
-  const [basis] = await drizzleTransaction(sql)
-    .select({ id: change.id })
-    .from(change)
-    .innerJoin(
-      ticket,
-      and(
-        eq(ticket.id, change.ticketId),
-        eq(ticket.requirementApprovalId, change.requirementApprovalId),
-      ),
-    )
-    .innerJoin(monitoringIncident, eq(monitoringIncident.id, ticket.approvedMonitoringIncidentId))
-    .where(
-      and(
-        eq(change.id, changeId),
-        eq(monitoringIncident.id, incidentId),
-        eq(monitoringIncident.ticketId, change.ticketId),
-        eq(monitoringIncident.projectId, change.projectId),
-        eq(monitoringIncident.policyId, ticket.approvedMonitoringPolicyId),
-      ),
-    );
-  if (!basis)
-    throw new CommandError("conflict", "Autofix no longer matches its delegated requirements");
-  const authority = await monitoringAuthorityIn(database, sql, incidentId);
-  if (authority.delegation !== "application-fix-and-delivery")
-    throw new CommandError("forbidden", "This Input does not delegate implementation or Delivery");
-  return authority;
 }

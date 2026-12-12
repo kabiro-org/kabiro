@@ -19,10 +19,7 @@ import {
   assertAgentTurnAuthority,
 } from "#domain/agent-execution";
 import { createMCPLibrary } from "../../integrations/mcp/library-service";
-import {
-  inputTicketAssignmentsIn,
-  monitoringChangeAuthorityIn,
-} from "../../integrations/monitoring/authority";
+import { inputTicketAssignmentsIn } from "../../integrations/monitoring/authority";
 import { freezeAttachmentContextIn } from "../../planning/attachments/api";
 import {
   assertInstallationAdmittingIn,
@@ -54,7 +51,6 @@ async function bindAdmittedTurnMcpIn(
   database: Database,
   transaction: DatabaseTransaction,
   record: AgentTurnRecord,
-  monitoring: Awaited<ReturnType<typeof monitoringChangeAuthorityIn>> | null,
 ) {
   const { command, authority } = record;
   if (authority.mode === "build" && authority.review) return;
@@ -88,8 +84,7 @@ async function bindAdmittedTurnMcpIn(
     return;
   }
   const inputSources =
-    monitoring?.assignments ??
-    (authority.mode === "build" && command.ticketId
+    authority.mode === "build" && command.ticketId
       ? await inputTicketAssignmentsIn(
           database,
           transaction,
@@ -97,7 +92,7 @@ async function bindAdmittedTurnMcpIn(
           command.projectId,
           command.createdBy,
         )
-      : []);
+      : [];
   if (inputSources.length) {
     const admitted = Object.fromEntries(
       inputSources.map((source) => [
@@ -126,7 +121,7 @@ async function bindAdmittedTurnMcpIn(
     command.projectId,
     command.createdBy,
     authority.mode === "build" ? "build" : "planning",
-    !monitoring,
+    true,
   );
 }
 
@@ -150,21 +145,6 @@ async function admitTurnIn(
   const command = agentTurnCommandInput.parse(rawCommand);
   const authority = agentTurnAuthorityInput.parse(rawAuthority);
   assertAgentTurnAuthority(command, authority);
-  const monitoring =
-    authority.mode === "build" && authority.monitoringIncidentId && "changeId" in command
-      ? await monitoringChangeAuthorityIn(
-          database,
-          transaction,
-          command.changeId,
-          authority.monitoringIncidentId,
-        )
-      : null;
-  if (
-    monitoring &&
-    (monitoring.userId !== command.createdBy || monitoring.projectId !== command.projectId)
-  ) {
-    throw new CommandError("forbidden", "Autofix must use its recorded Project delegation");
-  }
   const digest = fingerprintCommand(command);
   const db = drizzleTransaction(transaction);
   const [existing] = await db
@@ -225,7 +205,7 @@ async function admitTurnIn(
     );
   }
   const record = toTurnRecord(inserted);
-  await bindAdmittedTurnMcpIn(database, transaction, record, monitoring);
+  await bindAdmittedTurnMcpIn(database, transaction, record);
   await persistInput?.(transaction, record);
   await freezeAttachmentContextIn(transaction, record);
   return { turn: record, replayed: false };

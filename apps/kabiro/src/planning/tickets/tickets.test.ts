@@ -69,7 +69,6 @@ function makeWorkspaceProps(overrides: Partial<TicketWorkspaceProps> = {}): Tick
       technicalPlanningPending: false,
     },
     ticketReference: "BILL-1",
-    storageKey: "test:t-1",
     latestRevision: { id: "rev-1", ordinal: 1, canonicalContent: "{}", contentDigest: "digest-1" },
     pending: false,
     epics: [],

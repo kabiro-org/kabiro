@@ -4,8 +4,6 @@ import { change as changeTable, project, type StagingPromotionRecord } from "#db
 import type { ForgeRepository } from "#forge/contracts";
 import { ForgeAmbiguousWriteError } from "#forge/forge";
 import { forgeRepositoryFromURL } from "#forge/repository";
-import { monitoringChangeAuthorityIn } from "../../integrations/monitoring/authority";
-import { CommandError } from "../../shared/command-error";
 import {
   bounded,
   type Database,
@@ -33,23 +31,6 @@ type MergeMetaRow = {
   pullRequestNumber: number | string;
   approvalId: string;
 };
-
-const delegatedMergeInFlight = new Map<string, Promise<{ headSha: string }>>();
-
-async function withChangeMergeSingleflight(
-  changeID: string,
-  run: () => Promise<{ headSha: string }>,
-): Promise<{ headSha: string }> {
-  const existing = delegatedMergeInFlight.get(changeID);
-  if (existing) return existing;
-  const task = run().finally(() => {
-    if (delegatedMergeInFlight.get(changeID) === task) {
-      delegatedMergeInFlight.delete(changeID);
-    }
-  });
-  delegatedMergeInFlight.set(changeID, task);
-  return task;
-}
 
 async function updateChangeMetaEntry(
   db: DrizzleDB,
@@ -266,7 +247,6 @@ export async function reconcileMerge(
           commitSHA: merge.commitSha,
           baseSHA: merge.baseSha,
           pullRequestNumber: String(merge.pullRequestNumber),
-          monitoringIncidentID: matchedApproval.monitoringIncidentId,
         }
       : undefined;
   if (!operation || operation.state === "failed") return;
@@ -429,38 +409,15 @@ export async function reconcileMerge(
   try {
     const pullRequestNumber = operation.pullRequestNumber;
     const commitSHA = operation.commitSHA;
-    const monitoringIncidentID = operation.monitoringIncidentID;
-    async function performMerge() {
-      return forge.mergeFastForward(
-        repository,
-        Number(pullRequestNumber),
-        commitSHA,
-        change.defaultBranch,
-      );
-    }
-    async function delegatedMerge() {
-      return withChangeMergeSingleflight(change.id, async () => {
-        // Recheck delegated authority in a short locked transaction before
-        // issuing the external fast-forward merge, without holding a DB
-        // connection across the Forgejo HTTP call.
-        await database.client.begin(async (sql) => {
-          await drizzleTransaction(sql)
-            .select({ id: changeTable.id })
-            .from(changeTable)
-            .where(eq(changeTable.id, change.id))
-            .for("update");
-          if (monitoringIncidentID)
-            await monitoringChangeAuthorityIn(database, sql, change.id, monitoringIncidentID);
-        });
-        return performMerge();
-      });
-    }
     const merged =
       base.headSha === operation.commitSHA
         ? { headSha: base.headSha }
-        : operation.monitoringIncidentID
-          ? await delegatedMerge()
-          : await performMerge();
+        : await forge.mergeFastForward(
+            repository,
+            Number(pullRequestNumber),
+            commitSHA,
+            change.defaultBranch,
+          );
     await database.client.begin(async (transaction) => {
       const tx = drizzleTransaction(transaction);
       // Lock project before change to match promotion.ts lock order.
@@ -498,32 +455,6 @@ export async function reconcileMerge(
     });
   } catch (cause) {
     const message = failureMessage(cause, "Merge failed");
-    if (cause instanceof CommandError && operation.monitoringIncidentID && !outcomeUnknown) {
-      await database.client.begin(async (transaction) => {
-        const tx = drizzleTransaction(transaction);
-        await tx
-          .select({ id: changeTable.id })
-          .from(changeTable)
-          .where(eq(changeTable.id, change.id))
-          .for("update");
-        await updateChangeMetaEntry(
-          tx,
-          change.id,
-          "merge",
-          operation.id,
-          { state: "failed", error: message },
-          {
-            completedAtNow: true,
-            extraWhere: query`${changeTable.meta}->'merge'->>'state' = 'executing'`,
-          },
-        );
-        await tx
-          .update(changeTable)
-          .set({ state: "active", failure: message, version: query`${changeTable.version}+1` })
-          .where(and(eq(changeTable.id, change.id), eq(changeTable.state, "delivering")));
-      });
-      return;
-    }
     await updateChangeMetaEntry(db, change.id, "merge", operation.id, {
       state: "ambiguous",
       error: message,

@@ -12,7 +12,7 @@ import {
   parseOtlpTraces,
   redactOtelText,
 } from "./otel";
-import { monitoringCandidate, monitoringSignals } from "./payload";
+import { monitoringSignals } from "./payload";
 import { createMonitoringRoutes } from "./routes";
 import { createMonitoringDraft, monitoringSaveNotice } from "./settings-types";
 
@@ -798,37 +798,7 @@ describe("monitoring sources, routes, candidate diff, and settings notice", () =
     ).toBe(404);
   });
 
-  test("monitoringCandidate rejects unchanged/deleted-test candidates and monitoringSaveNotice formats disclaimers", async () => {
-    const repo = { owner: "owned", name: "candidate" };
-    const base = "a".repeat(40);
-    const cand = "b".repeat(40);
-    const src = { path: "src/invoice.ts", sha: "c".repeat(40), size: 10 };
-    const reg = { path: "test/invoice.test.ts", sha: "d".repeat(40), size: 10 };
-    await expect(
-      monitoringCandidate({ listFiles: async () => [src, reg] }, repo, base, cand),
-    ).rejects.toThrow("application-code");
-    await expect(
-      monitoringCandidate(
-        {
-          listFiles: async (_r, ref) =>
-            ref === base ? [src, reg] : [{ ...src, sha: "e".repeat(40) }],
-        },
-        repo,
-        base,
-        cand,
-      ),
-    ).rejects.toThrow("application-code");
-    expect(
-      await monitoringCandidate(
-        {
-          listFiles: async (_r, ref) => [ref === base ? src : { ...src, sha: "e".repeat(40) }, reg],
-        },
-        repo,
-        base,
-        cand,
-      ),
-    ).toMatch(/^[a-f0-9]{64}$/);
-
+  test("monitoringSaveNotice formats disclaimers and createMonitoringDraft initializes defaults", () => {
     expect(monitoringSaveNotice(0, false)).toBe("Input enabled for new requests.");
     expect(monitoringSaveNotice(2, false)).toBe(
       "Input enabled for new requests. Earlier work is not resumed.",

@@ -396,7 +396,7 @@ export function TicketTechnicalSection(props: {
             revision={revision()}
             productRevisionID={props.workspace.latestRevision?.id}
             editable={!props.workspace.change && !props.workspace.latestRevision?.approvalId}
-            storageKey={`${props.workspace.storageKey}:technical`}
+            storageKey={`ticket-edit:${props.workspace.userID ?? "anonymous"}:${props.workspace.current.ticket.id}:technical`}
             busy={props.workspace.pending || Boolean(props.workspace.planningBusy)}
             onPlan={props.workspace.onTechnicalPlanning}
             onSave={props.workspace.onSaveTechnicalDesign}

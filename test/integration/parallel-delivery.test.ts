@@ -218,7 +218,7 @@ async function additionalTicket(f: Fixture, change = false) {
         await tx`SET LOCAL session_replication_role=replica`;
         await tx`UPDATE kabiro.project SET delivery_queue_change_id=NULL WHERE delivery_queue_change_id IN (SELECT id FROM kabiro.change WHERE ticket_id=${ticketID})`;
         await tx`DELETE FROM kabiro.change WHERE ticket_id=${ticketID}`;
-        await tx`UPDATE kabiro.ticket SET requirement_approval_id=NULL,approved_requirement_revision_id=NULL,approved_technical_design_revision_id=NULL,requirement_approved_by=NULL,requirement_approved_at=NULL,approved_monitoring_incident_id=NULL,approved_monitoring_policy_id=NULL WHERE id=${ticketID}`;
+        await tx`UPDATE kabiro.ticket SET requirement_approval_id=NULL,approved_requirement_revision_id=NULL,approved_technical_design_revision_id=NULL,requirement_approved_by=NULL,requirement_approved_at=NULL WHERE id=${ticketID}`;
         await tx`DELETE FROM kabiro.requirement_revision WHERE ticket_id=${ticketID}`;
         await tx`DELETE FROM kabiro.ticket_dependency WHERE ticket_id=${ticketID} OR prerequisite_id=${ticketID}`;
         await tx`DELETE FROM kabiro.ticket WHERE id=${ticketID} AND project_id=${f.projectID}`;
@@ -243,8 +243,6 @@ async function seedApprovalAndMerge(
         approvedBy: f.userID,
         approvedAt: new Date().toISOString(),
         candidateReviewId: f.reviewID,
-        monitoringIncidentId: null,
-        monitoringPolicyId: null,
       },
     ])}::jsonb,
       meta = meta || jsonb_build_object(

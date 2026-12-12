@@ -599,7 +599,7 @@ describe("native Browser template and desktop VNC handler", () => {
     );
   });
 
-  test("desktop VNC handler enforces read-only QA mode and schedules preview/cold-start idle cleanup", async () => {
+  test("desktop VNC handler streams interactive preview sessions and schedules preview/cold-start idle cleanup", async () => {
     const opened: Array<{ sessionId: string; readOnly: boolean }> = [];
     const sent: Uint8Array[] = [];
     const closed: string[] = [];
@@ -612,7 +612,6 @@ describe("native Browser template and desktop VNC handler", () => {
           return { send: (c) => sent.push(c), close: () => closed.push(sessionId) };
         },
         findLiveSessionForAttempt: (id) => (id === "attempt-1" ? "session-preview" : undefined),
-        sessionBelongsToChange: (s, c) => s === "session-qa" && c === "change-1",
       },
       {
         idleTimeoutMs: 25,
@@ -639,27 +638,6 @@ describe("native Browser template and desktop VNC handler", () => {
       } as unknown as ServerWebSocket<DesktopVncSocketData>;
       return { socket, rx };
     };
-    expect([
-      handler.hasLiveSessionForChange("session-qa", "change-1"),
-      handler.hasLiveSessionForChange("session-qa", "change-other"),
-      handler.hasLiveSessionForChange("session-unknown", "change-1"),
-    ]).toEqual([true, false, false]);
-
-    const qa = makeSock({
-      kind: "desktop-vnc",
-      mode: "qa-live",
-      readOnly: false,
-      userID: "u1",
-      sessionId: "session-qa",
-    });
-    handler.open(qa.socket);
-    await Bun.sleep(10);
-    expect([opened[0], qa.rx[0]]).toEqual([
-      { sessionId: "session-qa", readOnly: true },
-      new Uint8Array([82, 70, 66]),
-    ]);
-    handler.close(qa.socket);
-    expect(closed).toContain("session-qa");
 
     const prev = makeSock({
       kind: "desktop-vnc",
@@ -670,13 +648,15 @@ describe("native Browser template and desktop VNC handler", () => {
     });
     handler.open(prev.socket);
     await Bun.sleep(10);
-    expect([opened[1], handler.activePreviewViewers("attempt-1")]).toEqual([
+    expect([opened[0], prev.rx[0], handler.activePreviewViewers("attempt-1")]).toEqual([
       { sessionId: "session-preview", readOnly: false },
+      new Uint8Array([82, 70, 66]),
       1,
     ]);
     handler.message(prev.socket, Buffer.from([1, 2, 3]));
     expect(sent[0]).toEqual(new Uint8Array([1, 2, 3]));
     handler.close(prev.socket);
+    expect(closed).toContain("session-preview");
     expect(handler.activePreviewViewers("attempt-1")).toBe(0);
     await Bun.sleep(45);
     expect(cleaned).toEqual(["attempt-1"]);
@@ -686,7 +666,6 @@ describe("native Browser template and desktop VNC handler", () => {
       {
         openVnc: async () => ({ send() {}, close() {} }),
         findLiveSessionForAttempt: () => undefined,
-        sessionBelongsToChange: () => false,
       },
       {
         idleTimeoutMs: 20,
@@ -753,7 +732,6 @@ describe("native Browser template and desktop VNC handler", () => {
           if (stage === "mid-resolve" && id === "attempt-target") return undefined;
           return id === "attempt-target" ? "session-target" : "session-other";
         },
-        sessionBelongsToChange: () => true,
       },
       {
         idleTimeoutMs: 50,
@@ -800,20 +778,10 @@ describe("native Browser template and desktop VNC handler", () => {
       sessionID: "sess-keep",
       attemptID: "attempt-target",
     });
-    const qaLive = makeSock({
-      kind: "desktop-vnc",
-      mode: "qa-live",
-      readOnly: true,
-      userID: "u-revoked",
-      sessionID: "sess-revoked",
-      sessionId: "session-qa",
-      changeId: "change-1",
-    });
 
     if (stage === "attached") {
       handler.open(bystander.socket);
       handler.open(target.socket);
-      handler.open(qaLive.socket);
       await Bun.sleep(10);
       expect(handler.activePreviewViewers("attempt-target")).toBe(2);
     } else {
@@ -849,13 +817,11 @@ describe("native Browser template and desktop VNC handler", () => {
       handler.close(target.socket);
       expect(handler.activePreviewViewers("attempt-target")).toBe(1);
       expect(streamCloses.filter((s) => s === "session-target")).toHaveLength(1);
-      expect(streamCloses.filter((s) => s === "session-qa")).toHaveLength(1);
-      expect(qaLive.closeCalls).toEqual([{ code: 1008, reason: expectedReason }]);
       expect(bystander.closeCalls).toEqual([]);
       if (action === "sweep") {
         expect(swept).toEqual(
           expect.arrayContaining([
-            expect.objectContaining({ sessionID: "sess-revoked", changeId: "change-1" }),
+            expect.objectContaining({ sessionID: "sess-revoked", attemptID: "attempt-target" }),
             expect.objectContaining({ sessionID: "sess-keep" }),
           ]),
         );

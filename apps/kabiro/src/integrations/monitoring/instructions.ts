@@ -26,14 +26,13 @@ export async function editInputInstructionsIn(
       projectId: monitoringHook.projectId,
       policyId: monitoringHook.policyId,
       version: monitoringHook.version,
-      delegation: monitoringHook.delegation,
       instructions: monitoringHook.instructions,
     })
     .from(monitoringHook)
     .where(eq(monitoringHook.id, input.hookId))
     .for("update");
   if (!hook) throw new CommandError("not-found", "Input not found");
-  await manageMonitoringIn(sql, input.userId, hook.projectId, hook.delegation);
+  await manageMonitoringIn(sql, input.userId, hook.projectId);
   if (hook.instructions === instructions)
     throw new CommandError("invalid", "The edit does not change the saved Input task.");
   await db

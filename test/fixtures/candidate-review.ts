@@ -7,28 +7,13 @@ import { createReviewAdmission } from "../../apps/kabiro/src/agents/agent/review
 import { createAgentTurnStore } from "../../apps/kabiro/src/agents/agent/turn-store";
 import type { createSubstrateBrowsers, RuntimeHub } from "../../apps/kabiro/src/coding/runtime/api";
 import { buildModelID, fixture } from "./change-agent-turns";
-import { seedMonitoringDelegation } from "./monitoring";
 
 export async function candidateReviewFixture(
   canonical?: string,
   database?: ReturnType<typeof createDatabase>,
-  autofix = false,
-  environmentSetup?: Parameters<typeof fixture>[5],
+  environmentSetup?: Parameters<typeof fixture>[4],
 ) {
-  let monitoring: Awaited<ReturnType<typeof seedMonitoringDelegation>> | undefined;
-  const owned = await fixture(
-    canonical,
-    undefined,
-    database,
-    undefined,
-    autofix
-      ? async (sql, context) => {
-          monitoring = await seedMonitoringDelegation(sql, context);
-          return monitoring;
-        }
-      : undefined,
-    environmentSetup,
-  );
+  const owned = await fixture(canonical, undefined, database, undefined, environmentSetup);
   await owned.database
     .client`UPDATE kabiro.project SET repository_url='https://owned-build.kabiro.invalid/owned/review.git' WHERE id=${owned.projectID}`;
   const turns = createAgentTurnStore(owned.database);
@@ -123,7 +108,6 @@ export async function candidateReviewFixture(
         restoreEnvironment();
       }
     },
-    monitoring,
     turns,
     initial: initial.turn,
     commit,

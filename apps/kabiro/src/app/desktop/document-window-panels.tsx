@@ -228,7 +228,6 @@ export function DocumentWindowPanels(props: { onCloseWindow?: (() => void) | und
                 feedbackID={model.inboxFeedbackID()}
                 drafts={model.ticketDrafts}
                 current={current()}
-                storageKey={`ticket-edit:${model.bootstrap.session.user.id}:${current().ticket.id}`}
                 onConfirmRequirements={model.confirmRequirements}
                 clarificationAction={model.ticketClarificationAction()}
                 awaitingAnswer={

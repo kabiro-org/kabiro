@@ -55,8 +55,6 @@ test("a human-approved Build retains the prepared Input's exact shared sources i
       seeded.connectionID,
     ]);
     expect(first.turn.authority.mode).toBe("build");
-    if (first.turn.authority.mode === "build")
-      expect(first.turn.authority.monitoringIncidentId).toBeUndefined();
   } finally {
     await f.dispose();
   }

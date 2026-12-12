@@ -513,22 +513,6 @@ run(
       } as unknown as ServerWebSocket<DesktopVncSocketData>;
       return { socket, received };
     };
-    const qa = await h.openQaBrowser();
-    await qa.openCall();
-    const qaViewer = makeWs({
-      kind: "desktop-vnc",
-      mode: "qa-live",
-      readOnly: false,
-      userID: h.userID,
-      sessionId: qa.grant.sessionID,
-    });
-    vnc.open(qaViewer.socket);
-    await Bun.sleep(20);
-    expect(h.vncFrames[0]?.readOnly).toBe(true);
-    expect(new TextDecoder().decode(qaViewer.received[0])).toBe("RFB 003.008\n");
-    vnc.close(qaViewer.socket);
-    await h.browserController.closeTurn(qa.turn.id);
-
     const previewViewer = makeWs({
       kind: "desktop-vnc",
       mode: "preview",
@@ -538,9 +522,10 @@ run(
     });
     vnc.open(previewViewer.socket);
     await Bun.sleep(40);
-    expect(h.vncFrames[1]?.readOnly).toBe(false);
+    expect(h.vncFrames[0]?.readOnly).toBe(false);
+    expect(new TextDecoder().decode(previewViewer.received[0])).toBe("RFB 003.008\n");
     vnc.message(previewViewer.socket, Buffer.from([5, 1, 0, 50, 0, 50]));
-    expect(h.vncFrames[1]?.sent).toHaveLength(1);
+    expect(h.vncFrames[0]?.sent).toHaveLength(1);
 
     vnc.cleanupAttempt(h.attemptID);
     expect(previewViewer.socket.readyState).toBe(3);

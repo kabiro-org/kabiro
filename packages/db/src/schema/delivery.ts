@@ -28,8 +28,6 @@ export type DeliveryApprovalRecord = {
   approvedBy: string;
   approvedAt: string;
   candidateReviewId: string | null;
-  monitoringIncidentId: string | null;
-  monitoringPolicyId: string | null;
 };
 
 export type StagingPromotionRecord = {

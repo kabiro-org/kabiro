@@ -18,7 +18,6 @@ import { authUser } from "./auth";
 import { agentTurn } from "./coding";
 import { conversationEntry } from "./conversations";
 import type { TicketState } from "./enums";
-import { monitoringIncident } from "./monitoring";
 import { kabiroSchema } from "./namespaces";
 import { project } from "./projects";
 
@@ -210,8 +209,6 @@ export const ticket = kabiroSchema.table(
     approvedTechnicalDesignRevisionId: uuid("approved_technical_design_revision_id"),
     requirementApprovedBy: uuid("requirement_approved_by"),
     requirementApprovedAt: timestamp("requirement_approved_at", { withTimezone: true }),
-    approvedMonitoringIncidentId: uuid("approved_monitoring_incident_id"),
-    approvedMonitoringPolicyId: uuid("approved_monitoring_policy_id"),
   },
   (table): PgTableExtraConfigValue[] => [
     index("ticket_epic_idx").using(
@@ -272,11 +269,6 @@ export const ticket = kabiroSchema.table(
       columns: [table.requirementApprovedBy],
       foreignColumns: [authUser.id],
       name: "ticket_requirement_approved_by_fkey",
-    }),
-    foreignKey({
-      columns: [table.approvedMonitoringIncidentId],
-      foreignColumns: [monitoringIncident.id],
-      name: "ticket_approved_monitoring_incident_id_fkey",
     }),
     foreignKey({
       columns: [table.approvedRequirementRevisionId, table.id],

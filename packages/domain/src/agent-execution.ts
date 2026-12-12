@@ -111,7 +111,6 @@ export const agentTurnAuthorityInput = z.discriminatedUnion("mode", [
     requirementRevisionId: z.uuid(),
     ...commonAuthorityFields,
     codingReasoning: codingReasoningInput.optional(),
-    monitoringIncidentId: z.uuid().optional(),
     review: z
       .strictObject({
         reviewId: z.uuid(),

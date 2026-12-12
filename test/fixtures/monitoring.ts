@@ -60,7 +60,7 @@ export async function seedMonitoringDelegation(
         allowed_tools=${JSON.stringify([{ name: tool.name, digest: tool.digest }])}::jsonb,
         authorized_by=${context.userID}
     WHERE id=${connectionID} AND kind='mcp'`;
-  const delegation = context.delegation ?? "application-fix-and-delivery";
+  const delegation = context.delegation ?? "prepare-ticket";
   const policySnapshot = {
     delegatedBy: context.userID,
     delegation,

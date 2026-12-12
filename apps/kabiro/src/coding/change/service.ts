@@ -110,7 +110,6 @@ export function createTicketService(options: {
             createdAt: requirementRevision.createdAt,
             approvalId: ticket.requirementApprovalId,
             approvedAt: ticket.requirementApprovedAt,
-            monitoringIncidentId: ticket.approvedMonitoringIncidentId,
             author: authUser.name,
           })
           .from(requirementRevision)
@@ -138,7 +137,6 @@ export function createTicketService(options: {
             authorKind: ticketRevision.authorKind,
             proposalEntryId: ticketRevision.proposalEntryId,
             approvalId: ticket.requirementApprovalId,
-            monitoringIncidentId: ticket.approvedMonitoringIncidentId,
           })
           .from(ticketRevision)
           .leftJoin(authUser, eq(authUser.id, ticketRevision.createdBy))

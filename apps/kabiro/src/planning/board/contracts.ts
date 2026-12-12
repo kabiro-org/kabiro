@@ -132,8 +132,6 @@ export const planningTicketSchema = z.object({
   approvedTechnicalDesignRevisionId: z.uuid().nullable(),
   requirementApprovedBy: z.uuid().nullable(),
   requirementApprovedAt: z.number().nullable(),
-  approvedMonitoringIncidentId: z.uuid().nullable(),
-  approvedMonitoringPolicyId: z.uuid().nullable(),
 });
 
 export type PlanningTicket = z.infer<typeof planningTicketSchema>;

@@ -127,19 +127,18 @@ export function PersonalCodingPanel(props: PersonalCodingPanelProps) {
   const [textareaElement, setTextareaElement] = createSignal<HTMLTextAreaElement | undefined>();
   let threadRef: HTMLDivElement | undefined;
   let textareaRef: HTMLTextAreaElement | undefined;
+  let autoWakeCount = 0;
 
   const sessionOptions = () => {
     const sessionId = selectedSessionId();
-    return {
-      space: space(),
-      ...(sessionId ? { sessionId } : {}),
-    };
+    return { space: space(), ...(sessionId ? { sessionId } : {}) };
   };
 
   createChangeEffect(
     () => props.projectID,
     () => {
       setResolvedWorkspaceID(undefined);
+      autoWakeCount = 0;
     },
   );
 
@@ -148,9 +147,7 @@ export function PersonalCodingPanel(props: PersonalCodingPanelProps) {
     ([, nextSpace]) => {
       const pending = untrack(() => props.pendingSessionAction);
       setSelectedSessionId(
-        pending && pending.space === nextSpace && pending.kind === "select"
-          ? pending.sessionId
-          : undefined,
+        pending?.space === nextSpace && pending.kind === "select" ? pending.sessionId : undefined,
       );
       setDiffOpen(false);
       setActiveDiff(null);
@@ -438,13 +435,6 @@ export function PersonalCodingPanel(props: PersonalCodingPanelProps) {
 
   // Automatically start/wake the Personal Workspace whenever this panel is visible with no
   // resolved workspace yet or with a paused/stopped workspace. Never auto-loop on failed attempts.
-  let autoWakeCount = 0;
-  createChangeEffect(
-    () => props.projectID,
-    () => {
-      autoWakeCount = 0;
-    },
-  );
   createChangeEffect(
     () => {
       const projectID = props.projectID;
@@ -577,14 +567,10 @@ export function PersonalCodingPanel(props: PersonalCodingPanelProps) {
         setDraft(nextText);
         queueMicrotask(() => {
           resizeComposer(textarea);
-          if (request.replace) {
-            textarea.setSelectionRange(nextText.length, nextText.length);
-          }
+          if (request.replace) textarea.setSelectionRange(nextText.length, nextText.length);
         });
       }
-      if (request.focus && !textarea.disabled) {
-        textarea.focus({ preventScroll: true });
-      }
+      if (request.focus && !textarea.disabled) textarea.focus({ preventScroll: true });
       props.onConsumeComposerRequest?.(request.nonce);
     },
   );
@@ -660,6 +646,7 @@ export function PersonalCodingPanel(props: PersonalCodingPanelProps) {
         pendingForm={pendingForm()}
         formSubmitting={busyAction() === "replying"}
         queuedPrompts={queuedPrompts()}
+        queuePaused={queueDrainPaused()}
         showChangeReceipt={showChangeReceipt()}
         branch={view()?.branch}
         focus={props.focus}
@@ -680,6 +667,7 @@ export function PersonalCodingPanel(props: PersonalCodingPanelProps) {
         onStop={() => void stop()}
         onReplyForm={(form, answer) => void replyForm(form, answer)}
         onCancelForm={(form, message) => void cancelForm(form, message)}
+        onRetryQueue={() => setQueueDrainPaused(false)}
         onRemoveQueued={removeQueuedPrompt}
         onToggleDiff={() => setDiffOpen((v) => !v)}
         onUndoLast={() => void undoLast()}
@@ -719,6 +707,7 @@ function PersonalCodingComposer(props: {
   pendingForm: PersonalCodingPendingForm | null;
   formSubmitting: boolean;
   queuedPrompts: readonly QueuedCodingPrompt[];
+  queuePaused: boolean;
   showChangeReceipt: boolean;
   branch: string | null | undefined;
   focus?: StudioFocus | undefined;
@@ -736,6 +725,7 @@ function PersonalCodingComposer(props: {
   onStop: () => void;
   onReplyForm: (form: PersonalCodingPendingForm, answer: PersonalCodingFormAnswer) => void;
   onCancelForm: (form: PersonalCodingPendingForm, message?: string) => void;
+  onRetryQueue: () => void;
   onRemoveQueued: (id: string) => void;
   onToggleDiff: () => void;
   onUndoLast: () => void;
@@ -803,6 +793,8 @@ function PersonalCodingComposer(props: {
         <PersonalCodingQueuedStrip
           items={props.queuedPrompts}
           isAvailable={props.isAvailable}
+          paused={props.queuePaused}
+          onRetry={props.onRetryQueue}
           onRemove={props.onRemoveQueued}
         />
       </Show>

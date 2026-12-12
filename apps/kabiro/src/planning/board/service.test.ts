@@ -359,8 +359,6 @@ test("query inputs and snapshot schemas validate epoch-ms planning payloads", ()
     approvedTechnicalDesignRevisionId: null,
     requirementApprovedBy: null,
     requirementApprovedAt: null,
-    approvedMonitoringIncidentId: null,
-    approvedMonitoringPolicyId: null,
   };
   const sampleOutline = {
     id: TICKET_ID,
