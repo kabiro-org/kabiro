@@ -352,7 +352,7 @@ export function MCPLibraryDetail(props: {
   const showToolSelection = () =>
     props.item.editable &&
     Boolean(props.item.connection?.tools.length) &&
-    ["review", "ready"].includes(props.item.connection?.state ?? "");
+    props.item.connection?.state === "ready";
   const hasProjectGrant = () =>
     Boolean(props.item.connection?.projectGrants.includes(props.projectId ?? ""));
   return (

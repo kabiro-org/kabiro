@@ -428,7 +428,6 @@ describe("native Agent process and OpenCode model configuration", () => {
     modelToken: "owned",
     modelID: "owned",
     modelIDs: ["owned"],
-    browserToolsImage: `registry.test/browser@sha256:${"a".repeat(64)}`,
     browserURL: "https://kabiro.test/browser",
     browserToken: "owned",
   };

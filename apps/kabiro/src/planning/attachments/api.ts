@@ -1,6 +1,7 @@
 export {
   assertMessageAttachmentsIn,
   attachmentContextIn,
+  configuredAttachmentLimits,
   freezeAttachmentContextIn,
   freezeFeedbackAttachmentsIn,
   readableAttachmentIn,

@@ -49,12 +49,7 @@ export function WorkspaceHistoricalRevision(props: {
               </a>
             )}
           </Show>
-          <Show
-            when={
-              props.revision.kind !== "proposed" &&
-              props.revision.id !== props.selectedPage?.currentRevisionId
-            }
-          >
+          <Show when={props.revision.id !== props.selectedPage?.currentRevisionId}>
             <button
               type="button"
               class="workspace-action"
@@ -119,11 +114,7 @@ export function WorkspaceVersionHistoryPanel(props: {
               : t("knowledge.wikiAiAuthor"),
           createdAt: revision.createdAt,
           state:
-            revision.kind === "proposed"
-              ? t("knowledge.wikiRevisionProposed")
-              : revision.kind === "human"
-                ? t("knowledge.wikiHumanEdit")
-                : t("knowledge.wikiAiUpdate"),
+            revision.kind === "human" ? t("knowledge.wikiHumanEdit") : t("knowledge.wikiAiUpdate"),
         }))}
         onSelect={props.onSelect}
         onClose={props.onClose}

@@ -223,7 +223,7 @@ function changeViewQuery(db: Database["db"], filter?: SQL) {
         eq(failedVerification.id, verified.runtimeAttemptId),
         inArray(verified.state, ["pending", "runner-starting", "running"]),
         or(
-          inArray(failedVerification.state, ["failed", "cleanup-failed"]),
+          eq(failedVerification.state, "failed"),
           and(eq(failedVerification.state, "stopped"), isNotNull(failedVerification.failure)),
         ),
       ),

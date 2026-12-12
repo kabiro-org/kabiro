@@ -46,7 +46,7 @@ export type KabiroServices = {
   mcp: ReturnType<typeof createMCPService>;
   monitoring: ReturnType<typeof createMonitoringService>;
   review: ReturnType<typeof createReviewService>;
-  attachments: Pick<ReturnType<typeof createAttachmentStore>, "usage" | "metadata" | "begin">;
+  attachments: Pick<ReturnType<typeof createAttachmentStore>, "metadata" | "begin">;
   workspaces: ReturnType<typeof createWorkspaceService>;
   knowledge: ReturnType<typeof createKnowledgeService>;
   tickets: ReturnType<typeof createTicketService>;

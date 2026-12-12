@@ -35,8 +35,6 @@ const (
 	desktopGeometry      = "1280x720"
 	desktopRFBPort       = 5900
 	desktopReadyPath     = "/tmp/kabiro-desktop-display.json"
-	desktopCastPath      = "/tmp/kabiro-review.cast"
-	desktopCastMaxBytes  = 8 << 20
 	desktopShellMaxBytes = 256 << 10
 )
 
@@ -91,27 +89,6 @@ func (s desktopSessionState) env() []string {
 		env = append(env, "AGENT_DESKTOP_SESSION="+s.AgentSessionID)
 	}
 	return env
-}
-
-func writeFileNoFollow(path string, data []byte, perm os.FileMode) error {
-	if info, err := os.Lstat(path); err == nil && !info.Mode().IsRegular() {
-		return errors.New("refusing to write non-regular file")
-	}
-	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC|syscall.O_NOFOLLOW, perm)
-	if err != nil {
-		return err
-	}
-	info, statErr := file.Stat()
-	if statErr != nil || !info.Mode().IsRegular() {
-		_ = file.Close()
-		return errors.New("refusing to write non-regular file")
-	}
-	_, writeErr := file.Write(data)
-	closeErr := file.Close()
-	if writeErr != nil {
-		return writeErr
-	}
-	return closeErr
 }
 
 func writeDesktopSessionState(path string, state desktopSessionState) error {

@@ -89,11 +89,9 @@ const runtimeStateLabels: Record<string, string> = {
   pausing: "Pausing",
   paused: "Paused",
   resuming: "Resuming",
-  "stop-intended": "Stopping",
   stopping: "Stopping",
   stopped: "Stopped",
   failed: "Failed",
-  "cleanup-failed": "Cleanup unconfirmed",
 };
 
 // Menu detail for a recorded compute state. Unknown states stay readable instead of raw.

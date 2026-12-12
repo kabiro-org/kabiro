@@ -4,7 +4,10 @@ import { createMcpHandler, McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import type { DatabaseTransaction } from "#db/client";
 import { createMCPConnections } from "../../apps/kabiro/src/integrations/mcp/connections";
-import { mcpDigest } from "../../apps/kabiro/src/integrations/mcp/controller-library";
+import {
+  decodeMCPTools,
+  mcpDigest,
+} from "../../apps/kabiro/src/integrations/mcp/controller-library";
 import { createMonitoringController } from "../../apps/kabiro/src/integrations/monitoring/controller";
 import { monitoringDigest } from "../../apps/kabiro/src/integrations/monitoring/payload";
 import type { MonitoringRateLimiter } from "../../apps/kabiro/src/integrations/monitoring/rate-limit";
@@ -19,7 +22,6 @@ export async function seedMonitoringDelegation(
     userID: string;
     projectID: string;
     ticketID: string;
-    delegation?: "prepare-ticket";
   },
 ) {
   const connectionID = crypto.randomUUID(),
@@ -67,10 +69,8 @@ export async function seedMonitoringDelegation(
     VALUES(${connectionID},'mcp','project',${context.projectID},1,${JSON.stringify([rev])}::jsonb,
       ${revisionID},'ready',1,${epoch},${JSON.stringify([tool])}::jsonb,
       ${JSON.stringify([{ name: tool.name, digest: tool.digest }])}::jsonb,${context.userID})`;
-  const delegation = context.delegation ?? "prepare-ticket";
   const policySnapshot = {
     delegatedBy: context.userID,
-    delegation,
     instructions: null,
     captureOtelPayloads: false,
     sourceIds: [connectionID],
@@ -172,7 +172,7 @@ export async function monitoringFixture(
       expectedVersion: 0,
     });
     const full = await database.client.begin((sql) => mcp.library.connectionIn(sql, id));
-    const tool = full.tools[0];
+    const tool = (await decodeMCPTools(full.tools))[0];
     if (!tool) throw new Error("Owned source tool missing");
     await mcp.library.review(id, userId, full.version, [{ name: tool.name, digest: tool.digest }]);
     return { id, revisionId };
@@ -192,7 +192,6 @@ export async function monitoringFixture(
       name: "Owned Autofix",
       connectionIds: [source.id],
       enabled: true,
-      delegation: "application-fix-and-delivery",
     });
     if (!saved.url) throw new Error("Owned webhook URL missing");
     const url = saved.url;

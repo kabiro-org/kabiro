@@ -491,7 +491,6 @@ export function createSubstrateBrowsers(
     async openVnc(
       sessionId: string,
       opts: {
-        readOnly: boolean;
         onData: (chunk: Uint8Array) => void;
         onClose: (reason?: string) => void;
       },

@@ -71,7 +71,17 @@ type SubstrateBootstrap = {
   entryTokens: Record<string, string>;
 };
 
+const bootstrapCACache = new Map<string, string>();
+
+export function clearSubstrateBootstrapCACache() {
+  bootstrapCACache.clear();
+}
+
 export function substrateBootstrapCA(kabiroCAFile?: string) {
+  const registryCAFile = process.env["KABIRO_REGISTRY_CA_FILE"];
+  const cacheKey = `${kabiroCAFile ?? ""}\0${registryCAFile ?? ""}`;
+  const cached = bootstrapCACache.get(cacheKey);
+  if (cached !== undefined) return cached;
   const publicCA = (file: string) => {
     const pem = readFileSync(file, "utf8");
     if (!pem.includes("-----BEGIN CERTIFICATE-----") || pem.includes("PRIVATE KEY"))
@@ -79,16 +89,21 @@ export function substrateBootstrapCA(kabiroCAFile?: string) {
     return pem;
   };
   const kabiroCA = kabiroCAFile ? publicCA(kabiroCAFile) : "";
-  const registryCAFile = process.env["KABIRO_REGISTRY_CA_FILE"];
+  let bundle: string;
   if (
     !registryCAFile ||
     registryCAFile === "/etc/ssl/certs/ca-certificates.crt" ||
     registryCAFile === kabiroCAFile
-  )
-    return kabiroCA;
-  const registryCA = publicCA(registryCAFile).trim();
-  if (!kabiroCA) return `${registryCA}\n`;
-  return kabiroCA.includes(registryCA) ? kabiroCA : `${kabiroCA.trimEnd()}\n${registryCA}\n`;
+  ) {
+    bundle = kabiroCA;
+  } else {
+    const registryCA = publicCA(registryCAFile).trim();
+    if (!kabiroCA) bundle = `${registryCA}\n`;
+    else
+      bundle = kabiroCA.includes(registryCA) ? kabiroCA : `${kabiroCA.trimEnd()}\n${registryCA}\n`;
+  }
+  bootstrapCACache.set(cacheKey, bundle);
+  return bundle;
 }
 
 export function renderSubstrateTemplate(

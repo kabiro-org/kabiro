@@ -357,8 +357,8 @@ test("collectReferencedBlobKeys finds top-level JSONB, structured envelope, text
       INSERT INTO kabiro.learning_case(id,project_id,reviewer_id,developer_only,activity,outcome,settled_at,snapshot,selected)
       VALUES(${`case:${crypto.randomUUID()}`},${f.projectID},${f.userID},false,'coding','failed',now(),${JSON.stringify({ targets: [], data: caseSnapRef })}::jsonb,true)`;
     await f.database.client`
-      INSERT INTO kabiro.learning_review(id,project_id,developer_only,reviewer_id,rubric,model_id,judge_key,state,input,input_digest,owner_token,owner_expires_at)
-      VALUES(${crypto.randomUUID()},${f.projectID},false,${f.userID},'r','m','judge-1','completed',${JSON.stringify([{ id: "c1", activity: "coding", $cases: reviewInputRef }])}::jsonb,${"b".repeat(64)},${crypto.randomUUID()},now())`;
+      INSERT INTO kabiro.learning_review(id,project_id,developer_only,reviewer_id,rubric,model_id,state,input,owner_token,owner_expires_at)
+      VALUES(${crypto.randomUUID()},${f.projectID},false,${f.userID},'r','m','completed',${JSON.stringify([{ id: "c1", activity: "coding", $cases: reviewInputRef }])}::jsonb,${crypto.randomUUID()},now())`;
     await f.database.client`
       UPDATE kabiro.ticket_conversation
       SET contexts = ${JSON.stringify([{ id: crypto.randomUUID(), archivedSession: sessionRef, transcript: transcriptRef }])}::jsonb

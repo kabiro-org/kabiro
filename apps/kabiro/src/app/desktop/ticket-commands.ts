@@ -395,9 +395,7 @@ export function createTicketCommands(dependencies: TicketCommandsDependencies) {
           target?.mergeState === "succeeded" &&
           target?.promotionState === "failed" &&
           target.replacementRuntimeAttemptId &&
-          ["failed", "stopped", "stop-intended", "stopping", "cleanup-failed"].includes(
-            target.replacementRuntimeState ?? "",
-          )
+          ["failed", "stopped", "stopping"].includes(target.replacementRuntimeState ?? "")
         )
           await serverCall(stopRuntimeAttempt({ data: [target.replacementRuntimeAttemptId] }));
         return serverCall(retryStagingPromotion({ data: [changeID, { commandId, promotionId }] }));

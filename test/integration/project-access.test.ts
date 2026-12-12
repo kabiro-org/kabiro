@@ -364,16 +364,10 @@ test("membership scopes planning, entity commands and runtime grants including r
       title: "Member planning",
       description: "",
     });
-    await planning.updateTicket(user.id, {
-      projectId: first.projectID,
-      ticketId: ticketID,
-      expectedVersion: 1,
-      title: "Member planning updated",
-    });
     await planning.moveTicket(user.id, {
       projectId: first.projectID,
       ticketId: ticketID,
-      expectedVersion: 2,
+      expectedVersion: 1,
       state: "backlog",
     });
     await expect(
@@ -382,14 +376,6 @@ test("membership scopes planning, entity commands and runtime grants including r
         projectId: second.projectID,
         title: "Denied",
         description: "",
-      }),
-    ).rejects.toThrow("Project not found");
-    await expect(
-      planning.updateTicket(user.id, {
-        projectId: second.projectID,
-        ticketId: second.ticketID,
-        expectedVersion: 1,
-        title: "Denied",
       }),
     ).rejects.toThrow("Project not found");
     await expect(
@@ -454,18 +440,10 @@ test("membership scopes planning, entity commands and runtime grants including r
       searchProjectTickets(database, first.projectID, "regression", user.id),
     ).rejects.toThrow("Project not found");
     await expect(
-      planning.updateTicket(user.id, {
-        projectId: first.projectID,
-        ticketId: ticketID,
-        expectedVersion: 3,
-        title: "Revoked",
-      }),
-    ).rejects.toThrow("Project not found");
-    await expect(
       planning.moveTicket(user.id, {
         projectId: first.projectID,
         ticketId: ticketID,
-        expectedVersion: 3,
+        expectedVersion: 2,
         state: "ready",
       }),
     ).rejects.toThrow("Project not found");

@@ -2,7 +2,7 @@ import type { TransactionSql } from "postgres";
 import type { createDatabase } from "#db/client";
 import { effectiveComputeReservation } from "#domain/usage";
 import { CommandError } from "../../shared/command-error";
-import { type ComputeResources, computeAllocationIn, policyIn } from "./policy";
+import { type ComputeResources, computeScopedAllocationsIn, policyIn } from "./policy";
 
 type SQL = ReturnType<typeof createDatabase>["client"] | TransactionSql;
 
@@ -24,10 +24,11 @@ export async function admitComputeIn(
     throw new Error("Compute resource reservation must be positive finite integers");
   await sql`SELECT pg_advisory_xact_lock(hashtextextended('kabiro-execution-capacity', 0))`;
   const policy = await policyIn(sql, projectID);
+  const allocations = await computeScopedAllocationsIn(sql, projectID);
   const burstable = Boolean(options.burstable);
   for (const scope of [
-    { id: null, policy: policy.kabiro },
-    ...(projectID ? [{ id: projectID, policy: policy.effective }] : []),
+    { used: allocations.kabiro, policy: policy.kabiro },
+    ...(projectID ? [{ used: allocations.project, policy: policy.effective }] : []),
   ]) {
     const reserved = effectiveComputeReservation(
       resources,
@@ -35,9 +36,8 @@ export async function admitComputeIn(
       burstable,
     );
     const reservation = { sandboxes: 1, ...reserved };
-    const used = await computeAllocationIn(sql, scope.id);
     for (const key of ["sandboxes", "cpuMilli", "memoryMiB"] as const) {
-      const next = used[key] + reservation[key];
+      const next = scope.used[key] + reservation[key];
       const limit = scope.policy[key];
       if (limit !== null && next > limit) throw new ComputeCapacityError();
     }

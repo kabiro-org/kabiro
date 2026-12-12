@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { desktopBackgroundKeys } from "#domain/interface";
 import { knowledgeIcons, knowledgePageIconInput, moveKnowledgePageInput } from "#domain/knowledge";
-import { posInt, trimmed } from "#domain/schema-primitives";
+import { posInt } from "#domain/schema-primitives";
 import {
   assignTicketEpicInput,
   createEpicInput,
@@ -26,19 +26,6 @@ export const projectBackgroundInput = z.strictObject({
     error: "Choose a background from the Project artwork collection",
   }),
 });
-
-export const updateTicketInput = z
-  .strictObject({
-    projectId: z.uuid(),
-    ticketId: z.uuid(),
-    expectedVersion: posInt,
-    title: trimmed(200).optional(),
-    description: z.string().max(10_000).optional(),
-  })
-  .refine(
-    (value) => value.title !== undefined || value.description !== undefined,
-    "Ticket update is empty",
-  );
 
 export const moveTicketInput = z.strictObject({
   projectId: z.uuid(),

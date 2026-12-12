@@ -72,8 +72,6 @@ func (worker *nativeBrowserWorker) handle(ctx context.Context, message protocol.
 			response.Data, err = worker.call(scope)
 		case "desktop-call":
 			response.Data, err = worker.callDesktop(ctx, scope)
-		case "terminal-recording-finish":
-			response.Data, err = worker.finishTerminalCast()
 		case "browser-renew":
 			// Renewal before the first tool call must not create execution.
 			worker.runtime.authority.Lock()
@@ -346,16 +344,13 @@ func (worker *nativeBrowserWorker) callDesktop(ctx context.Context, scope browse
 		return "", errors.New("desktop session is no longer active")
 	}
 	if scope.Call.Name == "desktop_shell" {
-		if runtime.terminalCast == nil {
-			runtime.terminalCast = newTerminalCastRecorder(100, 30, "QA Terminal Session")
-		}
 		if runtime.desktopSandboxDir == "" {
 			var err error
 			if runtime.desktopSandboxDir, err = createDisposableSandboxDir(); err != nil {
 				return "", err
 			}
 		}
-		return runDisposableShellInDir(ctx, runtime.terminalCast, runtime.desktopSandboxDir, scope.Call.Arguments)
+		return runDisposableShellInDir(ctx, runtime.desktopSandboxDir, scope.Call.Arguments)
 	}
 	if state, ok := readDesktopSessionState(desktopReadyPath); ok {
 		runtime.desktopDriver = newAgentDesktopDriverFromState(state)
@@ -364,26 +359,6 @@ func (worker *nativeBrowserWorker) callDesktop(ctx context.Context, scope browse
 	}
 	output, err := runtime.desktopDriver.Execute(ctx, scope.Call.Name, scope.Call.Arguments)
 	return string(output), err
-}
-
-func (worker *nativeBrowserWorker) finishTerminalCast() (string, error) {
-	runtime := worker.runtime
-	runtime.mu.Lock()
-	defer runtime.mu.Unlock()
-	if runtime.terminalCast == nil {
-		return "", errors.New("no terminal replay recorded in this session")
-	}
-	raw := runtime.terminalCast.Bytes()
-	if len(raw) == 0 || len(raw) > desktopCastMaxBytes {
-		return "", errors.New("terminal replay exceeds its bound")
-	}
-	if err := writeFileNoFollow(desktopCastPath, raw, 0600); err != nil {
-		return "", errors.New("terminal replay file could not be persisted")
-	}
-	runtime.terminalBytes = int64(len(raw))
-	durationMs := max(time.Since(runtime.terminalCast.started).Milliseconds(), 100)
-	data, _ := json.Marshal(map[string]any{"bytes": runtime.terminalBytes, "durationMs": durationMs, "format": "terminal", "cast": string(raw)})
-	return string(data), nil
 }
 
 // ensurePreviewDesktop starts the lightweight --preview desktop worker on

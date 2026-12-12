@@ -16,7 +16,6 @@ import {
   sql,
 } from "drizzle-orm";
 import { z } from "zod";
-import { bindAttachmentReferencesIn } from "#db/attachment-binding";
 import type { createDatabase } from "#db/client";
 import { notifyInvalidation, ticketInvalidationEvents } from "#db/invalidation";
 import {
@@ -52,7 +51,6 @@ import {
   projectBackgroundInput,
   ticketDependencyInput,
   updateEpicInput,
-  updateTicketInput,
 } from "./contracts";
 import {
   addTicketDependency,
@@ -429,47 +427,6 @@ export function createPlanningService(
           .limit(1);
         if (!created) throw new CommandError("not-found", "Ticket not found");
         return mapTicket(created);
-      });
-    },
-
-    async updateTicket(
-      userID: string,
-      rawInput: z.input<typeof updateTicketInput>,
-    ): Promise<PlanningTicket> {
-      const args = updateTicketInput.parse(rawInput);
-      return withProjectTx(userID, args.projectId, async (tx, uid) => {
-        const current = await assertEditableTicket(
-          tx,
-          args.projectId,
-          args.ticketId,
-          args.expectedVersion,
-        );
-        if (args.description !== undefined) {
-          try {
-            await bindAttachmentReferencesIn(tx, {
-              projectId: args.projectId,
-              actorId: uid,
-              kind: "ticket",
-              referenceId: args.ticketId,
-              content: args.description,
-              shared: true,
-            });
-          } catch (cause) {
-            if (isAttachmentContextError(cause)) throw new CommandError("invalid", cause.message);
-            throw cause;
-          }
-        }
-        return casUpdateTicket(
-          tx,
-          args.projectId,
-          current.id,
-          args.expectedVersion,
-          {
-            ...(args.title === undefined ? {} : { title: args.title }),
-            ...(args.description === undefined ? {} : { description: args.description }),
-          },
-          "Ticket update failed",
-        );
       });
     },
 

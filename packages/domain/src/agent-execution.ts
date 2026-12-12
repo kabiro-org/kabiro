@@ -1,3 +1,4 @@
+import { z } from "zod";
 import {
   type AgentTurnState,
   interviewAnswerInput,
@@ -20,7 +21,6 @@ import {
   trimmed,
 } from "./schema-primitives";
 import { skillRevisionIDsInput } from "./skills-and-mcp";
-import { z } from "zod";
 
 const changeAgentCommandInput = z.strictObject({
   commandId: z.uuid(),
@@ -278,10 +278,6 @@ export const buildBrowserToolCatalogue = buildToolCatalogue(buildBrowserCallInpu
   browser_press_key: "Press one allowed navigation or activation key in the current App.",
 });
 
-const desktopDriverName = z.enum(["agent-desktop", "cua-driver"]);
-
-export type DesktopDriverName = z.infer<typeof desktopDriverName>;
-
 const desktopRef = z.string().regex(/^@[a-z0-9_-]{1,32}:[a-z0-9_-]{1,32}$/);
 
 export const desktopCallInput = z.discriminatedUnion("name", [
@@ -359,18 +355,8 @@ export const desktopToolCatalogue = buildToolCatalogue(desktopCallInput, {
   desktop_launch:
     "Launch an allowed desktop application inside the isolated virtual desktop session.",
   desktop_shell:
-    "Run a read-only-origin verification command inside the disposable candidate-checkout sandbox. Records a real PTY terminal replay (.cast) with zero Workspace write or push authority.",
+    "Run a read-only-origin verification command inside the disposable candidate-checkout sandbox with zero Workspace write or push authority.",
 });
-
-export function desktopQaInstructions(turnID: string, driver: DesktopDriverName = "agent-desktop") {
-  return [
-    "Kabiro virtual desktop & QA sandbox:",
-    `Current turn: ${turnID} (driver: ${driver}, visible X11 cursor enabled).`,
-    "For declared web Apps, prefer kabiro_browser_browser_* (CDP) for DOM speed, console logs, and HTTP observations; pointer moves and clicks mirror onto the visible X11 cursor in the desktop recording.",
-    "For native desktop apps, multi-window flows, browser chrome, or popups outside DOM, use kabiro_browser_desktop_snapshot and kabiro_browser_desktop_* tools.",
-    "For CLI tools, API probes, or non-UI verification against the exact candidate commit, use kabiro_browser_desktop_shell inside the disposable candidate-checkout sandbox. Output is recorded to a chaptered terminal replay (.cast); no Workspace mutations or git pushes are possible.",
-  ].join("\n");
-}
 
 const checkStatus = z.enum(["success", "failure", "cancelled", "skipped", "pending", "unknown"]);
 

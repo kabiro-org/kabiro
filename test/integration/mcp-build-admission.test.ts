@@ -5,7 +5,10 @@ import { createChangeAdmission } from "../../apps/kabiro/src/agents/agent/change
 import { createAgentTurnStore } from "../../apps/kabiro/src/agents/agent/turn-store";
 import { projectResearchTools } from "../../apps/kabiro/src/agents/orchestrator/research-service";
 import { createMCPConnections } from "../../apps/kabiro/src/integrations/mcp/connections";
-import { mcpDigest } from "../../apps/kabiro/src/integrations/mcp/controller-library";
+import {
+  decodeMCPTools,
+  mcpDigest,
+} from "../../apps/kabiro/src/integrations/mcp/controller-library";
 import {
   createMCPSourceEndpoint,
   mcpSourceAlias,
@@ -30,7 +33,6 @@ test("a human-approved Build retains the prepared Input's exact shared sources i
         userID: f.userID,
         projectID: f.projectID,
         ticketID: f.ticketID,
-        delegation: "prepare-ticket",
       }),
     );
     await f.database
@@ -116,7 +118,7 @@ test.each([true, false])(
       const connection = await f.database.client.begin((sql) =>
         connections.library.connectionIn(sql, id),
       );
-      const tool = connection.tools[0];
+      const tool = (await decodeMCPTools(connection.tools))[0];
       if (!tool) throw new Error("Owned source tool missing");
       await connections.library.review(id, managerId, connection.version, [
         { name: tool.name, digest: tool.digest },

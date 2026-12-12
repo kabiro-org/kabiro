@@ -801,7 +801,6 @@ export function renderBoundSubstrateTemplate(options: {
   processes: SubstrateAssignmentProcess[];
   sourceWorkspaceID: string;
   branch?: string;
-  browserToolsImage?: string;
 }) {
   const atespace = substrateAtespaceName(options.attemptID, options.config.atespace);
   const templateName = options.config.atespace
@@ -842,7 +841,6 @@ export function renderBoundSubstrateTemplate(options: {
         channels: options.channels,
         processes: options.processes,
         environmentVersion: options.environmentVersion,
-        ...(options.browserToolsImage ? { browserToolsImage: options.browserToolsImage } : {}),
       },
       source: {
         workspaceId: options.sourceWorkspaceID,

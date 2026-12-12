@@ -505,20 +505,12 @@ export function createSubstrateIsolated(
             inArray(runtimeAttempt.isolatedKind, ["staging", "publication"]),
             isNotNull(runtimeAttempt.provisionIntent),
             isNotNull(runtimeAttempt.atespace),
-            inArray(runtimeAttempt.state, [
-              "create-intended",
-              "starting",
-              "ready",
-              "stop-intended",
-              "stopping",
-              "cleanup-failed",
-            ]),
+            inArray(runtimeAttempt.state, ["create-intended", "starting", "ready", "stopping"]),
           ),
         );
       await recoverProvisions(rows, "Isolated runtime recovery skipped an attempt", async (row) => {
         const runtime = await this.forAttempt(row.id);
-        if (["stop-intended", "stopping", "cleanup-failed"].includes(row.state))
-          await runtime?.stop();
+        if (row.state === "stopping") await runtime?.stop();
         else if (row.state === "create-intended")
           await runtime?.start((await saved(row.id)).intent.createdBy);
         else await runtime?.recover();

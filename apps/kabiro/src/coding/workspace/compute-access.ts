@@ -6,13 +6,7 @@ import { workspaceAuthorityIn, workspaceWriteAuthorityIn } from "../../platform/
 import { CommandError } from "../../shared/command-error";
 import type { createRuntimeController, RuntimeHub } from "../runtime/api";
 
-const UNUSABLE_ATTEMPT_STATES = new Set([
-  "stopped",
-  "stop-intended",
-  "stopping",
-  "failed",
-  "cleanup-failed",
-]);
+const UNUSABLE_ATTEMPT_STATES = new Set(["stopped", "stopping", "failed"]);
 const WAITABLE_ATTEMPT_STATES = new Set([
   "create-intended",
   "starting",

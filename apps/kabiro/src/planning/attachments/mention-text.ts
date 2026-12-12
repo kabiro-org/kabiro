@@ -1,8 +1,6 @@
 import { createSignal } from "solid-js";
 import type { AttachmentInput, AttachmentSummary } from "#domain/conversation";
 import { mentionText } from "#domain/ticket";
-import type { getAttachmentUsage } from "../../platform/server-functions/attachments";
-import type { ServerValue } from "../../platform/server-functions/result";
 
 // Composers show "@Name" while the stored Markdown keeps the exact person link.
 // Mentions the person chose (or restored from saved content) are remembered by
@@ -101,7 +99,7 @@ export const ACCEPTED_IMAGES = ".png,.jpg,.jpeg,.webp";
 export const BUSY_UPLOAD_MESSAGE = "A file is still uploading. Add the next file when it finishes.";
 
 export type AttachmentPrivacy = "save" | "autosave" | "send" | "personal" | "create" | "feedback";
-export type AttachmentLimits = ServerValue<ReturnType<typeof getAttachmentUsage>>["limits"];
+export type AttachmentLimits = { fileBytes: number; messageBytes: number };
 
 export type LimitsState =
   | { kind: "loading" }

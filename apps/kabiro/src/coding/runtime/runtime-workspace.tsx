@@ -40,7 +40,6 @@ function runtimeTabStatus(params: {
   const { attempt, app, reconnecting, waited, pending } = params;
   if (attempt?.state === "resuming" && attempt.failure) return restoreUnknownHeadline;
   if (reconnecting) return t("workspace.runtimeReconnecting");
-  if (attempt?.state === "cleanup-failed") return t("workspace.runtimeCleanupFailed");
   if (attempt?.runtimeKind === "staging" && attempt.state === "failed") {
     return t("workspace.runtimeMainPreviewFailed");
   }
@@ -319,7 +318,6 @@ function RuntimeWorkspace(props: {
             <PaneBoundary>
               <VncStage
                 url={`${location.protocol === "https:" ? "wss:" : "ws:"}//${location.host}/runtime/${encodeURIComponent(props.attemptID ?? "")}/desktop/vnc`}
-                mode="preview"
                 active={props.active !== false}
               />
             </PaneBoundary>

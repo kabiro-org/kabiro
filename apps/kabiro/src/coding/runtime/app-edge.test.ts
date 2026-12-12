@@ -4,7 +4,6 @@ import type { ServerWebSocket } from "bun";
 import { fixtureValue } from "../../../../../test/fixtures/value";
 import { appRuntimeOrigin } from "../../shared/runtime-origins";
 import type { WorkspaceTab } from "../../shared/workspace-tabs";
-import { runtimeAppOrigins, runtimePublicKabiroOrigin } from "./substrate-configuration";
 import { appRequestFailureResponse } from "./app-request-failure";
 import type { RuntimeAttempt } from "./contracts";
 import { createRuntimeDemand, runtimeDocumentRequest } from "./demand";
@@ -17,6 +16,7 @@ import {
   runtimeStateLabel,
   runtimeWorkspaceURL,
 } from "./runtime-workspace-state";
+import { runtimeAppOrigins, runtimePublicKabiroOrigin } from "./substrate-configuration";
 
 const R = (url: string, init?: RequestInit) => new Request(url, init);
 
@@ -50,7 +50,7 @@ describe("runtime workspace state, demand, and origins", () => {
       retryableMainPreview({ ...st, state: "failed" }, pid),
       retryableMainPreview({ ...st, state: "stopped" }, pid),
     ]).toEqual([true, true]);
-    for (const s of "starting create-intended stopping cleanup-failed ready".split(" "))
+    for (const s of "starting create-intended stopping ready".split(" "))
       expect(retryableMainPreview({ ...st, state: s }, pid)).toBe(false);
     expect([
       retryableMainPreview({ ...st, state: "failed" }, "other-project"),
@@ -166,7 +166,6 @@ describe("runtime workspace state, demand, and origins", () => {
       ["ready", "Running"],
       ["create-intended", "Starting"],
       ["paused", "Paused"],
-      ["cleanup-failed", "Cleanup unconfirmed"],
       [undefined, "Preparing"],
       ["quarantined", "Quarantined"],
     ] as const)

@@ -59,7 +59,7 @@ export function createChangeCancellation(database: Database, runtime: RuntimeCon
             });
             return;
           }
-          if (current.runtimeState === "failed" || current.runtimeState === "cleanup-failed") {
+          if (current.runtimeState === "failed") {
             await settleCancellingChange(changeID, {
               state: "failed",
               failure: current.failure ?? "Runtime cleanup failed",

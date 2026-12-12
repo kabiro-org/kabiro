@@ -260,7 +260,6 @@ export function createReleaseController(options: ReleaseControllerOptions) {
               commandId: command.commandID,
               version: command.version,
               commitSha: command.commitSHA,
-              workflow: contract ? publicationWorkflow : null,
               contract,
               notes: command.notes,
               createdBy: userID,

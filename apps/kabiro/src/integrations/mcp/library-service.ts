@@ -27,6 +27,10 @@ import {
   viewMCPLibraryIn,
 } from "./controller-library";
 
+export function decodeMCPTools(raw: BlobRef | MCPTool[]): Promise<MCPTool[]> {
+  return readJsonBlob<MCPTool[]>(raw);
+}
+
 async function reviewMCPConnection(
   database: MCPDatabase,
   id: string,
@@ -34,55 +38,68 @@ async function reviewMCPConnection(
   version: number,
   selected: Array<{ name: string; digest: string }>,
 ) {
-  await database.client.begin(async (sql) => {
-    const db = drizzleTransaction(sql);
-    await authorizeIn(sql, id, userId);
-    await lockMCPKeyIn(sql, `mcp-connect:${id}`);
-    const connection = await connectionIn(sql, id);
-    if (connection.version !== version || !["review", "ready"].includes(connection.state))
-      throw new CommandError("conflict", "Reconnect before updating enabled MCP tools");
-    try {
-      validateMCPSelection(z.array(mcpTool).parse(connection.tools), selected);
-    } catch (cause) {
-      throw new CommandError(
-        "conflict",
-        cause instanceof Error ? cause.message : "Review the current MCP tool contracts",
-      );
-    }
-    const [updated] = await db
-      .update(libraryItem)
-      .set({
-        connectionState: "ready",
-        allowedTools: selected,
-        connectionVersion: expression<number>`${libraryItem.connectionVersion}+1`,
-        connectionUpdatedAt: expression<Date>`now()`,
-      })
-      .where(
-        and(
-          eq(libraryItem.kind, "mcp"),
-          eq(libraryItem.id, id),
-          isNotNull(libraryItem.connectionState),
-        ),
-      )
-      .returning({
-        scope: libraryItem.scope,
-        projectId: libraryItem.projectId,
-        ownerId: libraryItem.ownerId,
-        projectGrants: libraryItem.projectGrants,
-      });
-    if (updated) {
-      await notifyInvalidation(
-        sql,
-        mcpSourceInvalidationEvents({
-          scope: updated.scope,
-          projectId: updated.projectId,
-          ownerId: updated.ownerId,
-          grantedProjectIds: Object.keys(updated.projectGrants ?? {}),
-        }),
-      );
-    }
-  });
-  return { saved: true };
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const [pre] = await database.db
+      .select({ version: libraryItem.connectionVersion, tools: libraryItem.tools })
+      .from(libraryItem)
+      .where(and(eq(libraryItem.kind, "mcp"), eq(libraryItem.id, id)));
+    const decodedTools =
+      pre && pre.version === version
+        ? await decodeMCPTools(pre.tools as BlobRef | MCPTool[])
+        : null;
+    const outcome = await database.client.begin(async (sql) => {
+      const db = drizzleTransaction(sql);
+      await authorizeIn(sql, id, userId);
+      await lockMCPKeyIn(sql, `mcp-connect:${id}`);
+      const connection = await connectionIn(sql, id);
+      if (connection.version !== version || connection.state !== "ready")
+        throw new CommandError("conflict", "Reconnect before updating enabled MCP tools");
+      if (decodedTools === null) return "retry" as const;
+      try {
+        validateMCPSelection(z.array(mcpTool).parse(decodedTools), selected);
+      } catch (cause) {
+        throw new CommandError(
+          "conflict",
+          cause instanceof Error ? cause.message : "Review the current MCP tool contracts",
+        );
+      }
+      const [updated] = await db
+        .update(libraryItem)
+        .set({
+          connectionState: "ready",
+          allowedTools: selected,
+          connectionVersion: expression<number>`${libraryItem.connectionVersion}+1`,
+          connectionUpdatedAt: expression<Date>`now()`,
+        })
+        .where(
+          and(
+            eq(libraryItem.kind, "mcp"),
+            eq(libraryItem.id, id),
+            isNotNull(libraryItem.connectionState),
+          ),
+        )
+        .returning({
+          scope: libraryItem.scope,
+          projectId: libraryItem.projectId,
+          ownerId: libraryItem.ownerId,
+          projectGrants: libraryItem.projectGrants,
+        });
+      if (updated) {
+        await notifyInvalidation(
+          sql,
+          mcpSourceInvalidationEvents({
+            scope: updated.scope,
+            projectId: updated.projectId,
+            ownerId: updated.ownerId,
+            grantedProjectIds: Object.keys(updated.projectGrants ?? {}),
+          }),
+        );
+      }
+      return "saved" as const;
+    });
+    if (outcome === "saved") return { saved: true };
+  }
+  throw new CommandError("conflict", "Reconnect before updating enabled MCP tools");
 }
 
 async function grantMCPConnection(
@@ -251,7 +268,7 @@ async function admitMCPTurnIn(
     }
     const full = await connectionIn(sql, connection.id);
     await usableIn(sql, full, projectId, userId);
-    const approvedTools = full.tools.filter((tool) =>
+    const approvedTools = connection.tools.filter((tool) =>
       full.allowedTools.some((allowed) => allowed.name === tool.name),
     );
     const payload = {

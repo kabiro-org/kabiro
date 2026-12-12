@@ -100,6 +100,9 @@ export const accountAccess = kabiroSchema.table(
     index("account_access_revocation_idx")
       .on(table.userId)
       .where(sql`(${table.revocation}->>'state') = 'pending'::text`),
+    index("account_access_external_identities_gin_idx")
+      .using("gin", table.externalIdentities.op("jsonb_path_ops"))
+      .where(sql`${table.externalIdentities} <> '[]'::jsonb`),
     foreignKey({
       columns: [table.disabledBy],
       foreignColumns: [authUser.id],

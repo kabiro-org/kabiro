@@ -18,9 +18,7 @@ const acknowledgements: string[] = [];
 const publications: unknown[] = [];
 let selected = scenario === "another-ticket" ? crypto.randomUUID() : changeID;
 let stops = 0;
-const state = ["ready", "starting", "stopped", "cleanup-failed"].includes(scenario)
-  ? scenario
-  : "failed";
+const state = ["ready", "starting", "stopped"].includes(scenario) ? scenario : "failed";
 const delivery = deliveryViewSchema.parse({
   openReviewThreads: 0,
   mergeState: "succeeded",

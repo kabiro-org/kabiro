@@ -16,7 +16,6 @@ import {
   planningTrashQueryInput,
   ticketDependencyInput,
   updateEpicInput,
-  updateTicketInput,
 } from "../../planning/board/contracts";
 import { kabiroRead, kabiroWrite } from "./context";
 import { registerSharedReads } from "./shared-reads";
@@ -56,14 +55,6 @@ export const createPlanningTicket = createServerFn({ method: "POST" })
   .handler(async ({ data: [input] }) =>
     kabiroWrite((context) =>
       context.planning.createTicket(context.actorID, createTicketInput.parse(input)),
-    ),
-  );
-
-export const updatePlanningTicket = createServerFn({ method: "POST" })
-  .validator((args: [input: z.input<typeof updateTicketInput>]) => args)
-  .handler(async ({ data: [input] }) =>
-    kabiroWrite((context) =>
-      context.planning.updateTicket(context.actorID, updateTicketInput.parse(input)),
     ),
   );
 

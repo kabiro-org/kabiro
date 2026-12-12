@@ -15,15 +15,13 @@ import {
   attachmentMarkdown,
   attachmentURL,
 } from "#domain/conversation";
+import { bootstrapAttachmentLimits } from "../../app/bootstrap/client";
 import { formatPlural, t } from "../../app/i18n/client";
 import { createChangeEffect, createLiveQuery } from "../../app/realtime/reads";
 import { AttachmentPendingProvider } from "../../app/ui/attachment-pending";
 import { Feedback } from "../../app/ui/feedback";
 import { Icon } from "../../app/ui/icon";
-import {
-  getAttachmentMetadata,
-  getAttachmentUsage,
-} from "../../platform/server-functions/attachments";
+import { getAttachmentMetadata } from "../../platform/server-functions/attachments";
 import { serverCall } from "../../platform/server-functions/result";
 import {
   readAttachmentContent,
@@ -206,20 +204,10 @@ export function AttachmentPicker(props: {
   const ids = () => attachmentIDs(props.content ?? "");
   const uploaded = () => draft().files.filter((file) => ids().includes(file.id));
   const prepared = () => (props.compact ? draft().queued : [...uploaded(), ...draft().queued]);
-  const usageLimits = createLiveQuery({
-    scope: project,
-    staleCacheKey: (id) => `attachment:usage:${id}`,
-    readSource: () => null,
-    fetch: async (id, signal) =>
-      (await serverCall(getAttachmentUsage({ data: [id], ...(signal ? { signal } : {}) }))).limits,
-    fallbackError: "unavailable",
+  const limitsState = (): LimitsState => ({
+    kind: "ready",
+    limits: bootstrapAttachmentLimits(),
   });
-  const limitsState = (): LimitsState => {
-    const limits = usageLimits.data();
-    if (limits) return { kind: "ready", limits };
-    if (usageLimits.error()) return { kind: "unavailable" };
-    return { kind: "loading" };
-  };
   const [dragging, setDragging] = createSignal(false);
 
   const isMessage = () => ["send", "personal", "feedback"].includes(props.privacy ?? "save");
@@ -276,11 +264,11 @@ export function AttachmentPicker(props: {
       key,
       isMessage: isMessage(),
       content: props.content ?? "",
+      limits: bootstrapAttachmentLimits(),
       drafts,
       beginScopeUpload: scope?.begin,
       prepare: props.prepare,
       isActive: () => !disposed && identity() === key,
-      onLimits: (limits) => usageLimits.mutate(limits),
       onFinished: () => {
         if (input) input.value = "";
       },

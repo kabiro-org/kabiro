@@ -111,7 +111,6 @@ export const knowledgeEn = {
   wikiHistoryPanel: "Wiki history",
   wikiCurrentVersion: "Current version",
   wikiAiAuthor: "AI",
-  wikiRevisionProposed: "Proposed",
 
   // Inbox mentions
   inboxMembersLoadFailed: "Project members could not be loaded. Type @ again to retry.",

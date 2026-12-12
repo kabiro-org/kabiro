@@ -280,7 +280,7 @@ async function settlePrimaryReviewIn(
   }
   const [saved] = await db
     .update(candidateReview)
-    .set({ result, uiRequired })
+    .set({ result })
     .where(and(eq(candidateReview.id, current.id), isNull(candidateReview.result)))
     .returning({ changeId: candidateReview.changeId });
   if (saved) await notifyChangeById(db, saved.changeId);

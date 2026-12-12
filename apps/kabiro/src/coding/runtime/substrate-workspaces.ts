@@ -153,17 +153,8 @@ async function agentConfiguration(
   secret: string,
   attemptID: string,
   generation: number,
-  browserToolsImage: string | null,
   binding: unknown,
 ) {
-  const validBrowserImage =
-    browserToolsImage && /^[a-zA-Z0-9.:/-]+@sha256:[a-f0-9]{64}$/.test(browserToolsImage)
-      ? browserToolsImage
-      : null;
-  if (changeID && !validBrowserImage)
-    throw new Error(
-      "Configure KABIRO_BROWSER_TOOLS_IMAGE with the pinned Build browser image before starting implementation",
-    );
   const [admitted] = changeID
     ? await database.db
         .select({
@@ -195,7 +186,6 @@ async function agentConfiguration(
     modelIDs: admitted ? [modelID] : modelEnvironment().models,
     provider: admitted?.provider ?? "openai",
     ...(admitted?.reasoningEffort ? { reasoningEffort: admitted.reasoningEffort } : {}),
-    browserToolsImage: validBrowserImage ?? "",
     browserURL: substrateKabiroURL(`/internal/build-browser/${attemptID}`, binding),
     browserToken: runtimeBuildBrowserToken(secret, attemptID, generation),
   };
@@ -520,7 +510,6 @@ async function prepareWorkspaceProvisionPlan(options: {
     options.secret,
     attemptID,
     generation,
-    process.env["KABIRO_BROWSER_TOOLS_IMAGE"] ?? null,
     config,
   );
   const appAssignment = systemContract
@@ -549,7 +538,6 @@ async function prepareWorkspaceProvisionPlan(options: {
     processes,
     sourceWorkspaceID: workspaceID,
     branch,
-    ...(agent.browserToolsImage ? { browserToolsImage: agent.browserToolsImage } : {}),
   });
   const intent: WorkspaceIntent = {
     configuration: config,

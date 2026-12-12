@@ -96,7 +96,7 @@ export async function substrateIsolatedAuthorityIn(
         AND change.meta->'merge'->>'state'='succeeded' AND change.meta->'merge'->>'mergeSha'=change.meta->'merge'->>'commitSha'
         AND ticket.trashed_at IS NULL
         AND NOT EXISTS(SELECT 1 FROM jsonb_array_elements(change.staging_promotions) AS newer WHERE (newer->>'ordinal')::integer>(promotion->>'ordinal')::integer)
-        AND ((promotion->>'state' IN ('pending','starting','switching') AND change.state='delivering' AND change.cancel_requested_at IS NULL)
+        AND ((promotion->>'state' IN ('pending','starting') AND change.state='delivering' AND change.cancel_requested_at IS NULL)
           OR (promotion->>'state'='succeeded' AND change.state='delivered'
             AND (project.staging_preview->>'runtimeAttemptId')=${attemptID} AND project.staging_preview->>'revision'=promotion->>'commitSha'))
         AND ((promotion->>'replacementRuntimeAttemptId') IS NULL OR promotion->>'replacementRuntimeAttemptId'=${attemptID})

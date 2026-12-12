@@ -324,7 +324,6 @@ async function openNativeBrowserSocket(
       return result.promise;
     },
     async openVncStream(options: {
-      readOnly: boolean;
       onData: (chunk: Uint8Array) => void;
       onClose: (reason?: string) => void;
     }) {
@@ -341,7 +340,7 @@ async function openNativeBrowserSocket(
         }
       }, 10_000);
       try {
-        send({ type: "vnc-open", id, readOnly: options.readOnly });
+        send({ type: "vnc-open", id });
         await streamReady.promise;
       } catch (cause) {
         vncStreams.delete(id);

@@ -36,6 +36,15 @@ import { fixtureValue } from "../fixtures/value";
 const uid = () => crypto.randomUUID();
 const must = <T>(v: T | undefined, label = "fixture") => fixtureValue(v, label);
 const enc = (t: string) => new TextEncoder().encode(t);
+async function reservedBytes(
+  database: Awaited<ReturnType<typeof fixture>>["database"],
+  projectID: string,
+) {
+  const [row] = await database.client<
+    { used: number }[]
+  >`SELECT COALESCE(sum(reserved_bytes),0)::float8 AS used FROM kabiro.attachment WHERE project_id=${projectID} AND state<>'deleted'`;
+  return row?.used ?? 0;
+}
 const decodeText = async (data: Uint8Array) => ({
   text: new TextDecoder().decode(data),
   previews: [],
@@ -163,9 +172,7 @@ test("native Attachment functions preserve private upload identity, publication 
       f.userID,
     );
     expect(await must(put).json()).toMatchObject({ id: input.id, state: "ready" });
-    expect(await call("getAttachmentUsage", [f.projectID])).toMatchObject({
-      usedBytes: bytes.byteLength * 2,
-    });
+    expect(await reservedBytes(f.database, f.projectID)).toBe(bytes.byteLength * 2);
     await f.database.client.begin((tx) =>
       bindAttachmentReferencesIn(drizzleTransaction(tx), {
         projectId: f.projectID,
@@ -185,7 +192,9 @@ test("native Attachment functions preserve private upload identity, publication 
     await expect(call("getAttachmentMetadata", [input.id], other)).rejects.toMatchObject({
       status: 404,
     });
-    await expect(call("getAttachmentUsage", [f.projectID], other)).rejects.toMatchObject({
+    await expect(
+      call("beginAttachment", [makeInput(f.projectID, "revoked.txt", bytes)], other),
+    ).rejects.toMatchObject({
       status: 404,
     });
     expect(await call("getAttachmentMetadata", [input.id])).toMatchObject({
@@ -280,7 +289,7 @@ test("private uploads, publication, exact Build snapshots and retained history u
       .client`UPDATE kabiro.attachment SET created_at=now()-interval '2 days' WHERE id=${input.id}`;
     await store.sweep();
     expect((await store.metadata(o.userID, input.id)).state).toBe("ready");
-    expect((await store.usage(o.projectID, o.userID)).usedBytes).toBe(bytes.byteLength * 4);
+    expect(await reservedBytes(o.database, o.projectID)).toBe(bytes.byteLength * 4);
     const origLimit = process.env["KABIRO_ATTACHMENT_FILE_BYTES"];
     try {
       process.env["KABIRO_ATTACHMENT_FILE_BYTES"] = "1";
@@ -613,20 +622,20 @@ test("cumulative storage does not block concurrent uploads and cleanup retains r
         (r) => r.status === "fulfilled",
       ),
     ).toHaveLength(2);
-    expect((await store.usage(f.projectID, f.userID)).usedBytes).toBe(hist + 120);
+    expect(await reservedBytes(f.database, f.projectID)).toBe(hist + 120);
     await f.database
       .client`UPDATE kabiro.attachment SET created_at=now()-interval '2 days' WHERE id IN ${f.database.client(contenders.map((i) => i.input.id))}`;
     await store.sweep();
-    expect((await store.usage(f.projectID, f.userID)).usedBytes).toBe(hist + 60);
+    expect(await reservedBytes(f.database, f.projectID)).toBe(hist + 60);
     expect((await store.metadata(f.userID, recent.input.id)).state).toBe("ready");
     await f.database
       .client`UPDATE kabiro.attachment SET created_at=now()-interval '2 days' WHERE id=${recent.input.id}`;
     failDelete = true;
     await expect(store.sweep()).rejects.toThrow("uncertain deletion");
-    expect((await store.usage(f.projectID, f.userID)).usedBytes).toBe(hist + 60);
+    expect(await reservedBytes(f.database, f.projectID)).toBe(hist + 60);
     failDelete = false;
     await store.sweep();
-    expect((await store.usage(f.projectID, f.userID)).usedBytes).toBe(hist);
+    expect(await reservedBytes(f.database, f.projectID)).toBe(hist);
   } finally {
     await f.dispose();
   }

@@ -35,11 +35,7 @@ function observeEntry(
     else if (gen?.state === "failed") [state, failure] = ["failed", "Wiki generation needs retry."];
   } else if (taskName === "main-preview" && entry.state === "running" && previewState) {
     if (previewState === "ready") [state, failure] = ["ready", null];
-    else if (
-      previewState === "failed" ||
-      previewState === "cleanup-failed" ||
-      previewState === "stopped"
-    )
+    else if (previewState === "failed" || previewState === "stopped")
       [state, failure] = ["failed", "Main-Preview startup needs retry."];
   }
   return {

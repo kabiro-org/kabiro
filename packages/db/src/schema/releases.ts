@@ -23,7 +23,6 @@ export const projectRelease = kabiroSchema.table(
     commandId: uuid("command_id").notNull(),
     version: text("version").notNull(),
     commitSha: text("commit_sha").notNull(),
-    workflow: text("workflow"),
     contract: jsonb("contract"),
     notes: text("notes").notNull(),
     state: text("state")

@@ -65,7 +65,6 @@ function appendLibraryRevision(
 
 type SkillLibraryRecord = {
   id: string;
-  storageKey: string;
   scope: "system" | "project" | "personal";
   ownerId: string | null;
   projectId: string | null;
@@ -181,7 +180,6 @@ async function listSkillLibrariesIn(sql: DatabaseTransaction) {
   const rows = await drizzleTransaction(sql)
     .select({
       id: libraryItem.id,
-      storageKey: libraryItem.storageKey,
       scope: libraryItem.scope,
       ownerId: libraryItem.ownerId,
       projectId: libraryItem.projectId,
@@ -191,18 +189,15 @@ async function listSkillLibrariesIn(sql: DatabaseTransaction) {
     })
     .from(libraryItem)
     .where(eq(libraryItem.kind, "skill"))
-    .orderBy(libraryItem.scope, libraryItem.storageKey);
-  return rows.map((row): SkillLibraryRecord => {
-    if (!row.storageKey)
-      throw new CommandError("unavailable", "Skill library entry is missing its storage key");
-    return {
+    .orderBy(libraryItem.scope, libraryItem.id);
+  return rows.map(
+    (row): SkillLibraryRecord => ({
       ...row,
-      storageKey: row.storageKey,
       scope: skillScopeInput.parse(row.scope),
       revisions: Array.isArray(row.revisions) ? row.revisions : [],
       choices: (row.choices ?? {}) as Record<string, LibraryChoiceRecord>,
-    };
-  });
+    }),
+  );
 }
 
 function sharedTurnSkillExists(
@@ -382,7 +377,6 @@ async function seedStarterSkillsIn(
       .values({
         id: starter.id,
         kind: "skill",
-        storageKey: `library-${starter.id}`,
         scope: "system",
         latestRevision: 1,
         revisions: [initialRevision],
@@ -457,7 +451,6 @@ async function viewSkillLibraryIn(
         const sortedRevisions = [...library.revisions].sort((a, b) => b.revision - a.revision);
         return {
           id: library.id,
-          storageKey: library.storageKey,
           scope: library.scope,
           ownerId: library.ownerId,
           projectId: library.projectId,
@@ -528,7 +521,6 @@ async function lockSkillLibraryIn(
   const [row] = await drizzleTransaction(sql)
     .select({
       id: libraryItem.id,
-      storageKey: libraryItem.storageKey,
       scope: libraryItem.scope,
       ownerId: libraryItem.ownerId,
       projectId: libraryItem.projectId,
@@ -540,11 +532,8 @@ async function lockSkillLibraryIn(
     .where(and(eq(libraryItem.kind, "skill"), eq(libraryItem.id, libraryId)))
     .for("update");
   if (!row) return undefined;
-  if (!row.storageKey)
-    throw new CommandError("unavailable", "Skill library entry is missing its storage key");
   return {
     ...row,
-    storageKey: row.storageKey,
     scope: skillScopeInput.parse(row.scope),
     revisions: Array.isArray(row.revisions) ? row.revisions : [],
     choices: (row.choices ?? {}) as Record<string, LibraryChoiceRecord>,
@@ -565,7 +554,6 @@ async function saveSkillIn(
       throw new CommandError("conflict", "The previous skill version is unavailable");
     const candidate: SkillLibraryRecord = {
       id: input.libraryId,
-      storageKey: `library-${input.libraryId}`,
       scope: input.scope,
       ownerId: input.scope === "personal" ? userId : null,
       projectId: input.scope === "project" ? (input.projectId ?? null) : null,
@@ -578,7 +566,6 @@ async function saveSkillIn(
       .values({
         id: candidate.id,
         kind: "skill",
-        storageKey: candidate.storageKey,
         scope: candidate.scope,
         ownerId: candidate.ownerId,
         projectId: candidate.projectId,

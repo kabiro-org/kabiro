@@ -1,5 +1,7 @@
 import { createHmac } from "node:crypto";
+import { configuredAttachmentLimits } from "../../planning/attachments/api";
 import { sessionSchema } from "../../platform/access/contracts";
+import { objectStorageConfigured } from "../../platform/storage/objects";
 import type { UIPreference } from "../preferences/contracts";
 import { type Bootstrap, bootstrapSchema } from "./contracts";
 
@@ -39,6 +41,10 @@ export function createBootstrapService(options: {
         planningCacheScope,
         forgeOrigins: options.forgeOrigins,
         modelRelayConfigured,
+        attachmentLimits: {
+          ...configuredAttachmentLimits(),
+          configured: objectStorageConfigured(),
+        },
       });
     },
   };

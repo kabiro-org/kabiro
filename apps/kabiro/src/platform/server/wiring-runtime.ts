@@ -474,7 +474,7 @@ export async function wireRuntime({
     await desktopVncHandler.sweep(async (data) => {
       if (!(await isActiveSessionAuthorized(data.userID, data.sessionID))) return false;
       try {
-        if (data.mode === "preview" && data.attemptID) {
+        if (data.attemptID) {
           await accessController.requireRuntime(data.userID, data.attemptID, "app");
         }
         return true;

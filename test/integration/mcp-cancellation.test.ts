@@ -3,6 +3,7 @@ import { createMcpHandler, McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import type { MCPAssignment } from "#domain/skills-and-mcp";
 import { createMCPConnections } from "../../apps/kabiro/src/integrations/mcp/connections";
+import { decodeMCPTools } from "../../apps/kabiro/src/integrations/mcp/controller-library";
 import { kabiroProcess } from "../fixtures/kabiro-process";
 
 const uid = () => crypto.randomUUID();
@@ -86,7 +87,7 @@ test.each(["initialize", "tools/call"] as const)(
       );
       await connections.connect(id, userId, { commandId: uid(), revisionId, expectedVersion: 0 });
       const full = await database.client.begin((sql) => connections.library.connectionIn(sql, id));
-      const tool = full.tools[0];
+      const tool = (await decodeMCPTools(full.tools))[0];
       if (!tool) throw new Error("Owned read tool missing");
       await connections.library.review(id, userId, full.version, [
         { name: tool.name, digest: tool.digest },

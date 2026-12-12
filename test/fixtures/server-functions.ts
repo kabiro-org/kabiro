@@ -107,7 +107,6 @@ const serviceFunctions = {
     cancelPersonalCodingForm: "cancelPersonalCodingForm",
   },
   attachments: {
-    getAttachmentUsage: "usage",
     getAttachmentMetadata: "metadata",
     beginAttachment: "begin",
   },

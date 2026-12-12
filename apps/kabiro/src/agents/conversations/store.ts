@@ -572,14 +572,10 @@ export async function insertContextIn(transaction: DatabaseTransaction, context:
     .for("update");
   if (!row) throw new CommandError("not-found", "Conversation not found.");
   const ordinal = row.contexts.reduce((max, item) => Math.max(max, item.ordinal), 0) + 1;
-  const hasArchivedSession = coding?.archive !== undefined && coding.archive.session !== undefined;
-  const hasTranscript = coding?.archive !== undefined && coding.archive.transcript !== undefined;
-  const [archivedSession, transcript] = await Promise.all([
-    hasArchivedSession
-      ? prepareContextSession(coding.archive?.session)
-      : Promise.resolve(undefined),
-    hasTranscript ? prepareContextTranscript(coding.archive?.transcript) : Promise.resolve([]),
-  ]);
+  // Callers pre-store archive blobs outside FOR UPDATE via prepareContextArchive
+  // so no S3 PUTs occur while holding the ticket_conversation row lock.
+  const archivedSession = coding?.archive?.session;
+  const transcript = coding?.archive?.transcript !== undefined ? coding.archive.transcript : [];
   // Omitting `archivedSession` preserves unarchived (SQL NULL) semantics, while explicit `null`
   // serializes as JSON null so retained null archives remain distinct from active contexts.
   const record: ConversationContextRecord = {
@@ -634,21 +630,15 @@ export async function archiveContextIn(
     .for("update");
   const index = row?.contexts.findIndex((item) => item.id === contextID) ?? -1;
   if (!row || index < 0) throw new CommandError("conflict", "Conversation context changed.");
-  const [storedSession, storedTranscript] = await Promise.all([
-    archive.session !== undefined
-      ? prepareContextSession(archive.session)
-      : Promise.resolve(undefined),
-    archive.transcript !== undefined
-      ? prepareContextTranscript(archive.transcript)
-      : Promise.resolve(undefined),
-  ]);
+  // Callers pre-store archive blobs outside FOR UPDATE via prepareContextArchive
+  // so no S3 PUTs occur while holding the ticket_conversation row lock.
   const updated = row.contexts.map((item, i) =>
     i !== index
       ? item
       : {
           ...item,
-          ...(archive.session !== undefined ? { archivedSession: storedSession } : {}),
-          ...(archive.transcript !== undefined ? { transcript: storedTranscript } : {}),
+          ...(archive.session !== undefined ? { archivedSession: archive.session } : {}),
+          ...(archive.transcript !== undefined ? { transcript: archive.transcript } : {}),
         },
   );
   const retainedActiveId =

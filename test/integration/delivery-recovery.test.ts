@@ -356,7 +356,7 @@ test(
         unavailable,
       );
       const beforeReads = f.native.calls.length;
-      for (const state of ["failed", "cleanup-failed", "stopped"] as const) {
+      for (const state of ["failed", "stopped"] as const) {
         await sql`UPDATE kabiro.runtime_attempt SET state=${state} WHERE id=${attemptID}`;
         expect(await delivery.get(owned.changeID)).toMatchObject({
           verificationState: "failed",
@@ -416,7 +416,6 @@ test(
         "commit_sha",
         "action_run_id",
         "action_run_url",
-        "workflow_id",
         "pull_request_number",
         "created_by",
         "created_at",
@@ -513,7 +512,7 @@ test(
       }
       await sql`UPDATE kabiro.verification SET state='runner-starting',completed_at=NULL WHERE id=${verificationID}`;
       await expectWait(true);
-      for (const state of ["failed", "cleanup-failed", "stopped"] as const) {
+      for (const state of ["failed", "stopped"] as const) {
         await sql`UPDATE kabiro.runtime_attempt SET state=${state},failure='Check environment could not start' WHERE id=${replacementID}`;
         expect(await deliveryRead()).toMatchObject({
           verificationState: "failed",
@@ -537,7 +536,7 @@ test(
         verificationComputeWait: false,
       });
       await sql`UPDATE kabiro.verification SET state='succeeded',summary='Exact checks passed',completed_at=now() WHERE id=${verificationID}`;
-      await sql`UPDATE kabiro.runtime_attempt SET state='cleanup-failed',failure='cleanup failed' WHERE id=${replacementID}`;
+      await sql`UPDATE kabiro.runtime_attempt SET state='failed',failure='cleanup failed' WHERE id=${replacementID}`;
       expect(await delivery.get(owned.changeID)).toMatchObject({
         verificationState: "succeeded",
         verificationSummary: "Exact checks passed",
@@ -680,9 +679,9 @@ test.each(["failure", "success"] as const)(
           }),
         },
       );
-      for (const state of ["ready", "stop-intended", "stopping", "cleanup-failed"] as const) {
+      for (const state of ["ready", "stopping"] as const) {
         await sql`UPDATE kabiro.runtime_attempt
-          SET state=${state}, failure=${state === "cleanup-failed" ? "Owned cleanup unconfirmed" : null}
+          SET state=${state}, failure=${null}
           WHERE id=${attemptID}`;
         await controller.reconcile(owned.changeID);
         expect(repairs).toEqual([]);
@@ -958,14 +957,7 @@ test(
         },
       );
       expect(typeof controller.retryPromotion).toBe("function");
-      for (const state of [
-        "starting",
-        "ready",
-        "pausing",
-        "stopping",
-        "cleanup-failed",
-        "failed",
-      ]) {
+      for (const state of ["starting", "ready", "pausing", "stopping", "failed"]) {
         await sql`UPDATE kabiro.runtime_attempt SET state=${state} WHERE id=${failed}`;
         await expect(
           controller.retryPromotion(owned.changeID, owned.userID, command, promotion),

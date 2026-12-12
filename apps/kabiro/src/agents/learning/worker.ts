@@ -170,10 +170,8 @@ async function admitInTransaction(
     rubric: learningRubric,
     modelId,
     modelConnection: reference,
-    judgeKey: modelId,
     state: "running",
     input: preparedInput.stored,
-    inputDigest,
     ownerToken: token,
     ownerExpiresAt: typedSQL`now()+interval '2 minutes'`,
   });

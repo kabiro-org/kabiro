@@ -137,7 +137,7 @@ export const runtimeAttempt = kabiroSchema.table(
         table.state.asc().nullsLast(),
       )
       .where(
-        sql`((${table.isolatedKind} IS NOT NULL) AND (${table.state} = ANY (ARRAY['create-intended'::text, 'starting'::text, 'ready'::text, 'stop-intended'::text, 'stopping'::text, 'cleanup-failed'::text])))`,
+        sql`((${table.isolatedKind} IS NOT NULL) AND (${table.state} = ANY (ARRAY['create-intended'::text, 'starting'::text, 'ready'::text, 'stopping'::text])))`,
       ),
     uniqueIndex("runtime_attempt_change_generation_uidx")
       .using("btree", table.changeId.asc().nullsLast(), table.generation.asc().nullsLast())
@@ -201,7 +201,7 @@ export const runtimeAttempt = kabiroSchema.table(
     unique("runtime_attempt_actor_uid_key").on(table.actorUid),
     check(
       "runtime_attempt_state_check",
-      sql`${table.state} IN ('provisioning', 'create-intended', 'starting', 'ready', 'stop-intended', 'stopping', 'stopped', 'cleanup-failed', 'failed', 'pausing', 'paused', 'resuming')`,
+      sql`${table.state} IN ('provisioning', 'create-intended', 'starting', 'ready', 'stopping', 'stopped', 'failed', 'pausing', 'paused', 'resuming')`,
     ),
     check(
       "runtime_attempt_isolated_kind_check",

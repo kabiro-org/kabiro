@@ -450,7 +450,6 @@ const CHANGE_PREFIX_LABELS: Record<string, string> = {
 };
 
 const RUNTIME_LABELS: Record<string, string> = {
-  "stop-intended": "Workspace stopping",
   stopping: "Workspace stopping",
   stopped: "Workspace stopped",
   pausing: "Workspace pausing",

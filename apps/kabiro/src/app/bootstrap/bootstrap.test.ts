@@ -103,7 +103,15 @@ test("Bootstrap projects public session fields and isolates planning cache scope
     uiPreference: { desktopBackgroundKey: "seaport-at-sunrise" },
     planningCacheScope: "a".repeat(64),
     modelRelayConfigured: false,
+    attachmentLimits: {
+      fileBytes: 10 * 1024 * 1024,
+      messageBytes: 20 * 1024 * 1024,
+      configured: false,
+    },
   };
+  expect(authed.attachmentLimits.fileBytes).toBeGreaterThan(0);
+  expect(authed.attachmentLimits.messageBytes).toBeGreaterThan(0);
+  expect(typeof authed.attachmentLimits.configured).toBe("boolean");
   expect(browserBootstrap(input, false, "https://kabiro.test")).toBe(input);
   expect(browserBootstrap(input, true, "http://127.0.0.1:5173")).toBe(input);
 });

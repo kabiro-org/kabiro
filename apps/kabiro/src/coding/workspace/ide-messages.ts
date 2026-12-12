@@ -116,7 +116,7 @@ export type EditorPhase =
       selectionStalled?: boolean | undefined;
     };
 
-const TERMINAL_STATES = new Set(["failed", "stopped", "stop-intended"]);
+const TERMINAL_STATES = new Set(["failed", "stopped"]);
 
 export function initialEditorPhase(): EditorPhase {
   return { kind: "idle" };

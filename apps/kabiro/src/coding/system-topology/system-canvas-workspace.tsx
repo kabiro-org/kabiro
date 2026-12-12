@@ -35,14 +35,13 @@ export type SystemCanvasWorkspaceProps = {
   projectSlug?: string | undefined;
   headerNav?: JSX.Element | undefined;
   active?: boolean | undefined;
-  refreshTrigger?: number | undefined;
-  sharedTopology?: SystemTopologySnapshot | null | undefined;
+  sharedTopology: SystemTopologySnapshot | null;
   sharedLoading?: boolean | undefined;
   orchestratorOpen?: boolean | undefined;
   personalWorkspaceID?: string | undefined;
   onFocusForOrchestrator?: ((focus: StudioFocus | undefined) => void) | undefined;
   onOpenStudioOrchestrator?: ((input: StudioOrchestratorHandoff) => void) | undefined;
-  onRefresh?: (() => Promise<void> | void) | undefined;
+  onRefresh: () => Promise<void> | void;
   onNavigateTab?: ((tab: SystemStudioTab) => void) | undefined;
   onOpenSettings?: ((category?: "monitoring" | "releases" | "environment") => void) | undefined;
   onOpenAgents?: ((target?: { kind: "agent" | "workflow"; id: string }) => void) | undefined;

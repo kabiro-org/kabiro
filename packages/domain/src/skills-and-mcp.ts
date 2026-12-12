@@ -1,3 +1,4 @@
+import { z } from "zod";
 import {
   fnv1a32,
   gitCommitSha,
@@ -10,7 +11,6 @@ import {
   trimmed,
   trimmedOpt,
 } from "./schema-primitives";
-import { z } from "zod";
 
 const COVER_KEYS = [
   "folded-planes",
@@ -437,7 +437,7 @@ const mcpChoice = mcpChoiceInput.omit({ expectedVersion: true, projectId: true }
 const mcpConnectionView = z.object({
   id: z.uuid(),
   revisionId: z.uuid(),
-  state: z.enum(["disconnected", "authorizing", "review", "ready", "reconnect", "revoked"]),
+  state: z.enum(["authorizing", "ready", "reconnect", "revoked"]),
   version: nonNegInt,
   tools: z.array(mcpTool).max(256),
   allowedTools: z.array(z.string()).max(256),

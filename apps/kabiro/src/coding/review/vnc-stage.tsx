@@ -17,7 +17,6 @@ type VncStageState =
  */
 export function VncStage(props: {
   url: string;
-  mode?: "preview" | undefined;
   active?: boolean | undefined;
   connectAttempt?: number | undefined;
   onStatusChange?: ((status: VncConnectionState) => void) | undefined;
@@ -154,7 +153,6 @@ export function VncStage(props: {
   return (
     <div
       class="vnc-stage relative flex flex-col w-full min-w-0 overflow-hidden bg-surface h-full min-h-[22rem]"
-      data-vnc-mode="preview"
       data-vnc-status={stage().status}
     >
       <section

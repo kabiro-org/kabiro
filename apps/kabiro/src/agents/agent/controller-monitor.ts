@@ -323,7 +323,7 @@ export function createAgentMonitor(deps: AgentMonitorDeps): {
     const latestSession = await readAgentRow(database, changeID);
     if (latestSession?.state !== "working" || latestSession.activeTurnID !== turnID)
       return { status: "stop" };
-    if (["failed", "stopped", "cleanup-failed"].includes(session.runtimeState)) {
+    if (["failed", "stopped"].includes(session.runtimeState)) {
       throw new Error("The Ticket Workspace stopped during implementation");
     }
     // Ownership renewal is not evidence that the admitted execution is

@@ -1,6 +1,6 @@
 import { and, eq, sql as expression } from "drizzle-orm";
 import { bindAttachmentReferencesIn } from "#db/attachment-binding";
-import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
+import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { notifyInvalidation } from "#db/invalidation";
 import { type KnowledgeRevisionRecord, knowledgePage } from "#db/schema";
 import { knowledgeEditInput } from "#domain/knowledge";
@@ -14,6 +14,12 @@ import {
 import { CommandError } from "../../shared/command-error";
 
 export const MAX_KNOWLEDGE_REVISIONS = 10;
+
+export type PreStoredKnowledgeRevisions = {
+  expectedVersion: number;
+  expectedRevisionId: string | null;
+  stored: KnowledgeRevisionRecord[];
+};
 
 export async function storeKnowledgeRevisions(
   revisions: KnowledgeRevisionRecord[],
@@ -65,6 +71,61 @@ export function appendKnowledgeRevision(
   return { record, revisions: bounded };
 }
 
+// Pre-read and pre-store knowledge revisions outside any FOR UPDATE lock so S3
+// I/O never executes while holding a PostgreSQL row lock.
+async function prepareKnowledgeEditRevisions(
+  database: ReturnType<typeof createDatabase>,
+  pageID: string,
+  input: typeof knowledgeEditInput._output,
+  userID: string,
+  restoring = false,
+  revisionID: string = crypto.randomUUID(),
+): Promise<PreStoredKnowledgeRevisions | undefined> {
+  const preview = await database.client.begin(async (sql) => {
+    const db = drizzleTransaction(sql);
+    const [page] = await db
+      .select({
+        projectId: knowledgePage.projectId,
+        title: knowledgePage.title,
+        body: knowledgePage.currentBody,
+        revisionId: knowledgePage.currentRevisionId,
+        version: knowledgePage.version,
+        commitSha: knowledgePage.sourceCommitSha,
+        citations: knowledgePage.citations,
+        revisions: knowledgePage.revisions,
+      })
+      .from(knowledgePage)
+      .where(and(eq(knowledgePage.id, pageID), eq(knowledgePage.state, "active")));
+    if (!page) return undefined;
+    await projectAuthorityIn(sql, userID, page.projectId);
+    return page;
+  });
+  if (
+    !preview ||
+    preview.version !== input.expectedVersion ||
+    (!restoring && preview.title === input.title && preview.body === input.body)
+  )
+    return undefined;
+  const existingRevisions = await readKnowledgeRevisions(preview.revisions);
+  const { revisions: nextRevisions } = appendKnowledgeRevision(existingRevisions, {
+    id: revisionID,
+    kind: "human",
+    title: input.title,
+    body: input.body,
+    sourceCommitSha: preview.commitSha,
+    citations: preview.citations,
+    generationId: null,
+    createdBy: userID,
+  });
+  return {
+    expectedVersion: preview.version,
+    expectedRevisionId: preview.revisionId,
+    stored: await storeKnowledgeRevisions(nextRevisions),
+  };
+}
+
+class StalePreStoredKnowledgeRevisions extends Error {}
+
 // One versioned write boundary for the editor, restoration and an explicitly
 // accepted learning edit. The surrounding command owns its atomic receipt.
 export async function editKnowledgeIn(
@@ -74,11 +135,7 @@ export async function editKnowledgeIn(
   userID: string,
   restoring = false,
   revisionID: string = crypto.randomUUID(),
-  preStoredRevisions?: {
-    expectedVersion: number;
-    expectedRevisionId: string | null;
-    stored: KnowledgeRevisionRecord[];
-  },
+  preStoredRevisions?: PreStoredKnowledgeRevisions,
 ) {
   knowledgeEditInput.parse(input);
   // Public commands already normalize authored input. A targeted learning edit
@@ -122,9 +179,8 @@ export async function editKnowledgeIn(
     preStoredRevisions.expectedRevisionId === page.revisionId
   ) {
     storedRevisions = preStoredRevisions.stored;
-  } else {
-    const existingRevisions = await readKnowledgeRevisions(page.revisions);
-    const { revisions: nextRevisions } = appendKnowledgeRevision(existingRevisions, {
+  } else if (!preStoredRevisions && Array.isArray(page.revisions)) {
+    const { revisions: nextRevisions } = appendKnowledgeRevision(page.revisions, {
       id: revisionID,
       kind: "human",
       title: value.title,
@@ -134,7 +190,9 @@ export async function editKnowledgeIn(
       generationId: null,
       createdBy: userID,
     });
-    storedRevisions = await storeKnowledgeRevisions(nextRevisions);
+    storedRevisions = nextRevisions;
+  } else {
+    throw new StalePreStoredKnowledgeRevisions();
   }
   await bindAttachmentReferencesIn(db, {
     projectId: scope.projectId,
@@ -163,4 +221,36 @@ export async function editKnowledgeIn(
     body: value.body,
     revisionId: revisionID,
   };
+}
+
+export async function editKnowledge(
+  database: ReturnType<typeof createDatabase>,
+  pageID: string,
+  input: typeof knowledgeEditInput._output,
+  userID: string,
+  restoring = false,
+) {
+  knowledgeEditInput.parse(input);
+  const revisionID = crypto.randomUUID();
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const preStored = await prepareKnowledgeEditRevisions(
+      database,
+      pageID,
+      input,
+      userID,
+      restoring,
+      revisionID,
+    );
+    try {
+      return await database.client.begin((sql) =>
+        editKnowledgeIn(sql, pageID, input, userID, restoring, revisionID, preStored),
+      );
+    } catch (cause) {
+      if (cause instanceof StalePreStoredKnowledgeRevisions && attempt === 0) continue;
+      if (cause instanceof StalePreStoredKnowledgeRevisions)
+        throw new CommandError("conflict", "Wiki Page changed. Reload it before saving.");
+      throw cause;
+    }
+  }
+  throw new CommandError("conflict", "Wiki Page changed. Reload it before saving.");
 }

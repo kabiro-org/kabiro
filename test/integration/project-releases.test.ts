@@ -193,8 +193,8 @@ test(
           KABIRO_FORGEJO_PUBLIC_URL: "https://forge.example",
           KABIRO_FORGEJO_OWNER: "kabiro",
         });
-        await database.client`INSERT INTO kabiro.project_release(id,project_id,command_id,version,commit_sha,workflow,contract,notes,state,created_by)
-        VALUES(${publicationID},${projectID},${publicationID},'1.2.4',${sha},'.forgejo/workflows/kabiro-release.yml',${JSON.stringify(contract)}::text::jsonb,'fixture','running',${userID})`;
+        await database.client`INSERT INTO kabiro.project_release(id,project_id,command_id,version,commit_sha,contract,notes,state,created_by)
+        VALUES(${publicationID},${projectID},${publicationID},'1.2.4',${sha},${JSON.stringify(contract)}::text::jsonb,'fixture','running',${userID})`;
         await insertAttempt(publicationID, "running", {
           dispatchIntendedAt: new Date().toISOString(),
           runId: 71,

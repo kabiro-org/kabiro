@@ -561,8 +561,6 @@ describe("runtime-origin routing, API grants, and VNC upgrades", () => {
         ),
       ).toEqual({
         kind: "desktop-vnc",
-        mode: "preview",
-        readOnly: false,
         userID: "user-1",
         sessionID: "sess-1",
         attemptID,

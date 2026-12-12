@@ -238,7 +238,7 @@ async function factoryHarness(
       const next = await admitTurn(true);
       return { turn: next.turn, ownerToken: next.ownerToken };
     };
-    const vncFrames: Array<{ readOnly: boolean; sent: Uint8Array[] }> = [];
+    const vncFrames: Array<{ sent: Uint8Array[] }> = [];
     const makeBrowsers = () =>
       createSubstrateBrowsers(f.database, f.hub, "factory-e2e-secret", installation, {
         call: rpc,
@@ -265,7 +265,7 @@ async function factoryHarness(
               };
             },
             async openVncStream(opts) {
-              const bucket = { readOnly: opts.readOnly, sent: [] as Uint8Array[] };
+              const bucket = { sent: [] as Uint8Array[] };
               vncFrames.push(bucket);
               queueMicrotask(() => opts.onData(new TextEncoder().encode("RFB 003.008\n")));
               return {
@@ -484,68 +484,63 @@ run(
   },
 );
 
-run(
-  "Factory Review Loop E2E: live read-only QA VNC, interactive Preview VNC, .cast replay, and restart orphan sweep",
-  async (h) => {
-    const baseline = await h.allocation();
-    const vnc = createDesktopVncHandler(h.native, {
-      idleTimeoutMs: 25,
-      ensurePreviewSession: (attemptID, userID) => h.native.ensurePreviewDesktop(attemptID, userID),
-      onPreviewIdle: (attemptID) => {
-        void h.native.closePreviewDesktop(attemptID);
+run("Factory Review Loop E2E: interactive Preview VNC and restart orphan sweep", async (h) => {
+  const baseline = await h.allocation();
+  const vnc = createDesktopVncHandler(h.native, {
+    idleTimeoutMs: 25,
+    ensurePreviewSession: (attemptID, userID) => h.native.ensurePreviewDesktop(attemptID, userID),
+    onPreviewIdle: (attemptID) => {
+      void h.native.closePreviewDesktop(attemptID);
+    },
+  });
+  const makeWs = (data: DesktopVncSocketData) => {
+    const received: Uint8Array[] = [];
+    let state = 1;
+    const socket = {
+      data,
+      get readyState() {
+        return state;
       },
-    });
-    const makeWs = (data: DesktopVncSocketData) => {
-      const received: Uint8Array[] = [];
-      let state = 1;
-      const socket = {
-        data,
-        get readyState() {
-          return state;
-        },
-        sendBinary(chunk: Uint8Array) {
-          received.push(new Uint8Array(chunk));
-          return chunk.byteLength;
-        },
-        close() {
-          state = 3;
-        },
-      } as unknown as ServerWebSocket<DesktopVncSocketData>;
-      return { socket, received };
-    };
-    const previewViewer = makeWs({
-      kind: "desktop-vnc",
-      mode: "preview",
-      readOnly: false,
-      userID: h.userID,
-      attemptID: h.attemptID,
-    });
-    vnc.open(previewViewer.socket);
-    await Bun.sleep(40);
-    expect(h.vncFrames[0]?.readOnly).toBe(false);
-    expect(new TextDecoder().decode(previewViewer.received[0])).toBe("RFB 003.008\n");
-    vnc.message(previewViewer.socket, Buffer.from([5, 1, 0, 50, 0, 50]));
-    expect(h.vncFrames[0]?.sent).toHaveLength(1);
+      sendBinary(chunk: Uint8Array) {
+        received.push(new Uint8Array(chunk));
+        return chunk.byteLength;
+      },
+      close() {
+        state = 3;
+      },
+    } as unknown as ServerWebSocket<DesktopVncSocketData>;
+    return { socket, received };
+  };
+  const previewViewer = makeWs({
+    kind: "desktop-vnc",
+    userID: h.userID,
+    attemptID: h.attemptID,
+  });
+  vnc.open(previewViewer.socket);
+  await Bun.sleep(40);
+  expect(h.vncFrames).toHaveLength(1);
+  expect(new TextDecoder().decode(previewViewer.received[0])).toBe("RFB 003.008\n");
+  vnc.message(previewViewer.socket, Buffer.from([5, 1, 0, 50, 0, 50]));
+  expect(h.vncFrames[0]?.sent).toHaveLength(1);
 
-    vnc.cleanupAttempt(h.attemptID);
-    expect(previewViewer.socket.readyState).toBe(3);
-    expect(vnc.activePreviewViewers(h.attemptID)).toBe(0);
+  vnc.cleanupAttempt(h.attemptID);
+  expect(previewViewer.socket.readyState).toBe(3);
+  expect(vnc.activePreviewViewers(h.attemptID)).toBe(0);
 
-    const idleSweep = createIdleCompute(
-      h.database,
-      h.hub,
-      { pause: async () => {} },
-      60_000,
-      60_000,
-      60_000,
-      () => h.makeBrowsers().reconcilePreviewDesktops(),
-    );
-    await idleSweep.sweep();
-    await idleSweep.close();
-    expect(h.actors.size).toBe(1);
-    expect(await h.allocation()).toEqual(baseline);
-  },
-);
+  const idleSweep = createIdleCompute(
+    h.database,
+    h.hub,
+    { pause: async () => {} },
+    60_000,
+    60_000,
+    60_000,
+    () => h.makeBrowsers().reconcilePreviewDesktops(),
+  );
+  await idleSweep.sweep();
+  await idleSweep.close();
+  expect(h.actors.size).toBe(1);
+  expect(await h.allocation()).toEqual(baseline);
+});
 
 run(
   "Crash recovery E2E: crashed ResumeActor (ACTOR_STATE_CRASHED) transitions attempt out of starting into failed via start(), get(), and recover()",

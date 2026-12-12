@@ -72,6 +72,76 @@ export async function computeAllocationIn(sql: SQL, projectID: string | null) {
   return allocation;
 }
 
+export async function computeScopedAllocationsIn(
+  sql: SQL,
+  projectID: string | null,
+): Promise<{ kabiro: ComputeAllocation; project: ComputeAllocation }> {
+  const [row] = await sql<
+    Array<{
+      kabiroSandboxes: number;
+      kabiroCpuMilli: number;
+      kabiroMemoryMiB: number;
+      projectSandboxes: number;
+      projectCpuMilli: number;
+      projectMemoryMiB: number;
+    }>
+  >`
+    WITH allocations AS (
+      SELECT attempt.project_id,
+        coalesce((attempt.meta#>>'{bindingIntent,resources,cpuMilli}')::int,1500) AS cpu,
+        coalesce((attempt.meta#>>'{bindingIntent,resources,memoryMiB}')::int,1024) AS memory
+      FROM kabiro.runtime_attempt attempt
+      WHERE attempt.atespace IS NOT NULL AND attempt.deleted_at IS NULL
+        AND attempt.state <> 'paused'
+        AND NOT COALESCE((attempt.meta->>'createRejected')::boolean, false)
+        AND NOT COALESCE((attempt.state='failed' AND attempt.observation->>'state'='ACTOR_STATE_CRASHED'
+          AND NOT COALESCE((attempt.observation->>'hasWorkerAssignment')::boolean, false)),false)
+      UNION ALL
+      SELECT session.project_id,
+        coalesce((session.native->>'reservedCpuMilli')::int,(session.native->>'cpuMilli')::int) AS cpu,
+        coalesce((session.native->>'reservedMemoryMiB')::int,(session.native->>'memoryMiB')::int) AS memory
+      FROM kabiro.browser_session session
+      WHERE session.native IS NOT NULL
+        AND (session.native->>'actorDeletedAt') IS NULL
+      UNION ALL
+      SELECT attempt.project_id,
+        coalesce((attempt.preview_desktop->>'reservedCpuMilli')::int,(attempt.preview_desktop->>'cpuMilli')::int) AS cpu,
+        coalesce((attempt.preview_desktop->>'reservedMemoryMiB')::int,(attempt.preview_desktop->>'memoryMiB')::int) AS memory
+      FROM kabiro.runtime_attempt attempt
+      WHERE attempt.preview_desktop IS NOT NULL
+        AND (attempt.preview_desktop->>'actorDeletedAt') IS NULL
+      UNION ALL
+      SELECT attempt.project_id,
+        coalesce((orphan->>'reservedCpuMilli')::int,(orphan->>'cpuMilli')::int) AS cpu,
+        coalesce((orphan->>'reservedMemoryMiB')::int,(orphan->>'memoryMiB')::int) AS memory
+      FROM kabiro.runtime_attempt attempt
+        CROSS JOIN LATERAL jsonb_array_elements(COALESCE(attempt.preview_desktop->'orphans', '[]'::jsonb)) AS orphan
+      WHERE attempt.preview_desktop IS NOT NULL
+        AND (orphan->>'actorDeletedAt') IS NULL
+    )
+    SELECT
+      count(*)::int AS "kabiroSandboxes",
+      coalesce(sum(cpu),0)::int AS "kabiroCpuMilli",
+      coalesce(sum(memory),0)::int AS "kabiroMemoryMiB",
+      count(*) FILTER (WHERE project_id=${projectID}::uuid)::int AS "projectSandboxes",
+      coalesce(sum(cpu) FILTER (WHERE project_id=${projectID}::uuid),0)::int AS "projectCpuMilli",
+      coalesce(sum(memory) FILTER (WHERE project_id=${projectID}::uuid),0)::int AS "projectMemoryMiB"
+    FROM allocations`;
+  if (!row) throw new Error("Compute allocation is unavailable");
+  return {
+    kabiro: {
+      sandboxes: row.kabiroSandboxes,
+      cpuMilli: row.kabiroCpuMilli,
+      memoryMiB: row.kabiroMemoryMiB,
+    },
+    project: {
+      sandboxes: row.projectSandboxes,
+      cpuMilli: row.projectCpuMilli,
+      memoryMiB: row.projectMemoryMiB,
+    },
+  };
+}
+
 export async function policyIn(sql: SQL, projectID: string | null) {
   const db = drizzleTransaction(sql);
   const [kabiroRow] = await db

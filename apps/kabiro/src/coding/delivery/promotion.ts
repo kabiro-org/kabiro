@@ -390,7 +390,7 @@ export function createDeliveryPromotion(
       await runtime.startStagingReplacement(promotion.id, promotion.createdBy ?? change.userID);
       return;
     }
-    if (["failed", "stopped", "cleanup-failed"].includes(promotion.replacementState ?? "")) {
+    if (["failed", "stopped"].includes(promotion.replacementState ?? "")) {
       await patchChangePromotion(
         change.id,
         promotion.id,

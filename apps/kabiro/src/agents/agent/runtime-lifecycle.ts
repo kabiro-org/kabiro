@@ -29,7 +29,7 @@ export async function waitForBuildSandbox(
       );
     if (current.runtimeState === "ready")
       return { runtimeAttemptID: attemptID, runtimeState: "ready" as const };
-    if (["failed", "stopped", "cleanup-failed"].includes(current.runtimeState ?? ""))
+    if (["failed", "stopped"].includes(current.runtimeState ?? ""))
       throw new Error("Ticket Sandbox failed before OpenCode became ready");
     await wait();
   }

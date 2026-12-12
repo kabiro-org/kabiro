@@ -68,7 +68,7 @@ describe("agent-view-state", () => {
     expect(buildAgentActivityStopped(stopped)).toBe(true);
     for (const v of [
       { ...stopped, stopPending: true },
-      { ...stopped, runtimeState: "cleanup-failed" },
+      { ...stopped, runtimeState: "starting" },
       { ...stopped, state: "working" as const },
       { ...loaded, runtimeConnected: false },
     ])

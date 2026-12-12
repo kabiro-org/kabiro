@@ -257,7 +257,6 @@ CREATE TABLE "kabiro"."candidate_review" (
 	"created_by" uuid NOT NULL,
 	"turn_id" uuid,
 	"state" text DEFAULT 'pending' NOT NULL,
-	"ui_required" boolean DEFAULT false NOT NULL,
 	"result" jsonb,
 	"evidence" jsonb DEFAULT '[]'::jsonb NOT NULL,
 	"scenarios" jsonb DEFAULT '[]'::jsonb NOT NULL,
@@ -459,10 +458,8 @@ CREATE TABLE "kabiro"."learning_review" (
 	"rubric" text NOT NULL,
 	"model_id" text NOT NULL,
 	"model_connection" jsonb,
-	"judge_key" text NOT NULL,
 	"state" text NOT NULL,
 	"input" jsonb NOT NULL,
-	"input_digest" text NOT NULL,
 	"result" jsonb,
 	"reason" text,
 	"owner_token" uuid NOT NULL,
@@ -475,7 +472,6 @@ CREATE TABLE "kabiro"."learning_review" (
 CREATE TABLE "kabiro"."library_item" (
 	"id" uuid PRIMARY KEY NOT NULL,
 	"kind" text NOT NULL,
-	"storage_key" text,
 	"scope" text NOT NULL,
 	"owner_id" uuid,
 	"project_id" uuid,
@@ -495,11 +491,10 @@ CREATE TABLE "kabiro"."library_item" (
 	"project_grants" jsonb DEFAULT '{}'::jsonb NOT NULL,
 	"authorized_by" uuid,
 	"connection_updated_at" timestamp with time zone,
-	CONSTRAINT "library_item_storage_key_key" UNIQUE("storage_key"),
 	CONSTRAINT "library_item_kind_check" CHECK ("kabiro"."library_item"."kind" = ANY (ARRAY['skill'::text, 'mcp'::text])),
 	CONSTRAINT "library_item_check" CHECK ((("kabiro"."library_item"."scope" = 'personal'::text) AND ("kabiro"."library_item"."owner_id" IS NOT NULL) AND ("kabiro"."library_item"."project_id" IS NULL)) OR (("kabiro"."library_item"."scope" = 'project'::text) AND ("kabiro"."library_item"."owner_id" IS NULL) AND ("kabiro"."library_item"."project_id" IS NOT NULL)) OR (("kabiro"."library_item"."scope" = 'system'::text) AND ("kabiro"."library_item"."owner_id" IS NULL) AND ("kabiro"."library_item"."project_id" IS NULL))),
 	CONSTRAINT "library_item_scope_check" CHECK ("kabiro"."library_item"."scope" = ANY (ARRAY['system'::text, 'project'::text, 'personal'::text])),
-	CONSTRAINT "library_item_connection_state_check" CHECK ("kabiro"."library_item"."connection_state" IS NULL OR "kabiro"."library_item"."connection_state" = ANY (ARRAY['disconnected'::text, 'authorizing'::text, 'review'::text, 'ready'::text, 'reconnect'::text, 'revoked'::text]))
+	CONSTRAINT "library_item_connection_state_check" CHECK ("kabiro"."library_item"."connection_state" IS NULL OR "kabiro"."library_item"."connection_state" = ANY (ARRAY['authorizing'::text, 'ready'::text, 'reconnect'::text, 'revoked'::text]))
 );
 
 CREATE TABLE "kabiro"."model_settings" (
@@ -800,7 +795,6 @@ CREATE TABLE "kabiro"."project_release" (
 	"command_id" uuid NOT NULL,
 	"version" text NOT NULL,
 	"commit_sha" text NOT NULL,
-	"workflow" text,
 	"contract" jsonb,
 	"notes" text NOT NULL,
 	"state" text DEFAULT 'pending' NOT NULL,
@@ -888,7 +882,7 @@ CREATE TABLE "kabiro"."runtime_attempt" (
 	CONSTRAINT "runtime_attempt_id_change_id_key" UNIQUE("id","change_id"),
 	CONSTRAINT "runtime_attempt_verification_identity_unique" UNIQUE("id","verification_id"),
 	CONSTRAINT "runtime_attempt_actor_uid_key" UNIQUE("actor_uid"),
-	CONSTRAINT "runtime_attempt_state_check" CHECK ("kabiro"."runtime_attempt"."state" IN ('provisioning', 'create-intended', 'starting', 'ready', 'stop-intended', 'stopping', 'stopped', 'cleanup-failed', 'failed', 'pausing', 'paused', 'resuming')),
+	CONSTRAINT "runtime_attempt_state_check" CHECK ("kabiro"."runtime_attempt"."state" IN ('provisioning', 'create-intended', 'starting', 'ready', 'stopping', 'stopped', 'failed', 'pausing', 'paused', 'resuming')),
 	CONSTRAINT "runtime_attempt_isolated_kind_check" CHECK (("kabiro"."runtime_attempt"."isolated_kind" IS NULL) OR ("kabiro"."runtime_attempt"."isolated_kind" IN ('staging', 'verification', 'publication'))),
 	CONSTRAINT "runtime_attempt_native_owner" CHECK ((
         ("kabiro"."runtime_attempt"."workspace_id" IS NOT NULL AND "kabiro"."runtime_attempt"."isolated_kind" IS NULL AND "kabiro"."runtime_attempt"."verification_id" IS NULL AND "kabiro"."runtime_attempt"."isolated_owner_id" IS NULL)
@@ -1156,7 +1150,6 @@ CREATE TABLE "kabiro"."verification" (
 	"change_id" uuid NOT NULL,
 	"commit_sha" text NOT NULL,
 	"pull_request_number" bigint NOT NULL,
-	"workflow_id" text DEFAULT 'kabiro-verification.yml' NOT NULL,
 	"action_run_id" bigint,
 	"action_run_url" text,
 	"runtime_attempt_id" uuid,
@@ -1347,6 +1340,7 @@ ALTER TABLE "kabiro"."verification" ADD CONSTRAINT "verification_runtime_fk" FOR
 ALTER TABLE "kabiro"."workspace_coding_session" ADD CONSTRAINT "workspace_coding_session_workspace_id_fkey" FOREIGN KEY ("workspace_id") REFERENCES "kabiro"."development_workspace"("id") ON DELETE cascade ON UPDATE no action;
 ALTER TABLE "kabiro"."workspace_coding_session" ADD CONSTRAINT "workspace_coding_session_runtime_attempt_id_fkey" FOREIGN KEY ("runtime_attempt_id") REFERENCES "kabiro"."runtime_attempt"("id") ON DELETE set null ON UPDATE no action;
 CREATE INDEX "account_access_revocation_idx" ON "kabiro"."account_access" USING btree ("user_id") WHERE ("kabiro"."account_access"."revocation"->>'state') = 'pending'::text;
+CREATE INDEX "account_access_external_identities_gin_idx" ON "kabiro"."account_access" USING gin ("external_identities" jsonb_path_ops) WHERE "kabiro"."account_access"."external_identities" <> '[]'::jsonb;
 CREATE INDEX "agent_turn_change_id_idx" ON "kabiro"."agent_turn" USING btree ("change_id");
 CREATE INDEX "agent_turn_conversation_id_idx" ON "kabiro"."agent_turn" USING btree ("conversation_id");
 CREATE INDEX "agent_turn_ticket_id_idx" ON "kabiro"."agent_turn" USING btree ("ticket_id");
@@ -1386,7 +1380,6 @@ CREATE INDEX "knowledge_research_idx" ON "kabiro"."knowledge_page" USING gin (re
 CREATE INDEX "knowledge_title_trgm_idx" ON "kabiro"."knowledge_page" USING gin (lower(title) gin_trgm_ops);
 CREATE INDEX "learning_case_observed" ON "kabiro"."learning_case" USING btree ("project_id","owner_id","developer_only","settled_at") WHERE "kabiro"."learning_case"."selected";
 CREATE INDEX "learning_review_project_owner_created_idx" ON "kabiro"."learning_review" USING btree ("project_id","owner_id","created_at");
-CREATE INDEX "learning_review_judge" ON "kabiro"."learning_review" USING btree ("judge_key","state");
 CREATE INDEX "library_item_kind_project_idx" ON "kabiro"."library_item" USING btree ("kind","project_id");
 CREATE INDEX "library_item_kind_owner_idx" ON "kabiro"."library_item" USING btree ("kind","owner_id");
 CREATE UNIQUE INDEX "model_settings_connection_version_idx" ON "kabiro"."model_settings" USING btree ("connection_id","connection_version") WHERE "kabiro"."model_settings"."scope_type" = 'connection'::text;
@@ -1421,7 +1414,7 @@ CREATE INDEX "project_membership_user_idx" ON "kabiro"."project_membership" USIN
 CREATE UNIQUE INDEX "project_release_one_active" ON "kabiro"."project_release" USING btree ("project_id") WHERE (("kabiro"."project_release"."state" = ANY (ARRAY['pending'::text, 'dispatching'::text, 'running'::text, 'checking'::text, 'publishing'::text, 'uncertain'::text])) AND ("kabiro"."project_release"."ended_at" IS NULL));
 CREATE INDEX "review_feedback_change_idx" ON "kabiro"."review_feedback" USING btree ("change_id","created_at");
 CREATE INDEX "review_media_retention" ON "kabiro"."review_media" USING btree ("change_id","kind","state");
-CREATE INDEX "runtime_attempt_active_isolated_idx" ON "kabiro"."runtime_attempt" USING btree ("project_id","isolated_kind","state") WHERE (("kabiro"."runtime_attempt"."isolated_kind" IS NOT NULL) AND ("kabiro"."runtime_attempt"."state" = ANY (ARRAY['create-intended'::text, 'starting'::text, 'ready'::text, 'stop-intended'::text, 'stopping'::text, 'cleanup-failed'::text])));
+CREATE INDEX "runtime_attempt_active_isolated_idx" ON "kabiro"."runtime_attempt" USING btree ("project_id","isolated_kind","state") WHERE (("kabiro"."runtime_attempt"."isolated_kind" IS NOT NULL) AND ("kabiro"."runtime_attempt"."state" = ANY (ARRAY['create-intended'::text, 'starting'::text, 'ready'::text, 'stopping'::text])));
 CREATE UNIQUE INDEX "runtime_attempt_change_generation_uidx" ON "kabiro"."runtime_attempt" USING btree ("change_id","generation") WHERE ("kabiro"."runtime_attempt"."change_id" IS NOT NULL);
 CREATE UNIQUE INDEX "runtime_attempt_one_active_per_change" ON "kabiro"."runtime_attempt" USING btree ("change_id") WHERE (("kabiro"."runtime_attempt"."change_id" IS NOT NULL) AND ("kabiro"."runtime_attempt"."state" <> ALL (ARRAY['stopped'::text, 'failed'::text])));
 CREATE UNIQUE INDEX "runtime_attempt_one_active_per_workspace" ON "kabiro"."runtime_attempt" USING btree ("workspace_id") WHERE (("kabiro"."runtime_attempt"."workspace_id" IS NOT NULL) AND ("kabiro"."runtime_attempt"."state" <> ALL (ARRAY['stopped'::text, 'failed'::text])));
@@ -1489,5 +1482,5 @@ INSERT INTO kabiro.installation_setting(key,state,payload) VALUES
   ('attachment_storage','ready',jsonb_build_object('id',gen_random_uuid()));
 
 -- Baseline registration.
-INSERT INTO kabiro.schema_migration(version,source_digest) VALUES(1,'0c7906583bd890335d69043fdcd21e45a59845348be6d4077c3768032a26285d');
+INSERT INTO kabiro.schema_migration(version,source_digest) VALUES(1,'c34daf1422611bc37c16159af5e9d0df0c0e6733d2a2ac92ce616759ba963a17');
 COMMIT;

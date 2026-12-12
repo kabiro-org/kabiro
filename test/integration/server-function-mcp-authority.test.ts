@@ -139,7 +139,7 @@ test("compiled MCP and Input commands enforce current SQL authority, exact revis
       },
     ];
     await sql`UPDATE kabiro.library_item
-      SET connection_revision_id=${sharedRevision},connection_state='review',connection_version=1,
+      SET connection_revision_id=${sharedRevision},connection_state='ready',connection_version=1,
           credential_epoch=${epoch},tools=${JSON.stringify(tools)}::jsonb,authorized_by=${manager}
       WHERE kind='mcp' AND id=${sharedID}`;
     const review = {

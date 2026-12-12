@@ -1,15 +1,15 @@
+import { expect, test } from "bun:test";
 import * as B from "./interface";
 import {
   assistantContext,
   boardGroups,
   deliveryBlocker,
+  type TicketProgressInput,
   ticketBoardStage,
   ticketBoardStatus,
   ticketProgress,
-  type TicketProgressInput,
   workspacePresence,
 } from "./interface";
-import { expect, test } from "bun:test";
 
 type BoardIn = Parameters<typeof ticketBoardStage>[0];
 
@@ -159,7 +159,6 @@ test("ticket board, groups, workspace presence, backgrounds, and assistant conte
     ["starting", "Workspace starting"],
     ["ready", "Workspace ready"],
     ["failed", "Workspace failed"],
-    ["stop-intended", "Workspace stopping"],
     ["stopping", "Workspace stopping"],
     ["stopped", "Workspace stopped"],
     ["pausing", "Workspace pausing"],

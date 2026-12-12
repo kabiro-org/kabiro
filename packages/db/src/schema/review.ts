@@ -1,6 +1,5 @@
 import { sql } from "drizzle-orm";
 import {
-  boolean,
   check,
   foreignKey,
   index,
@@ -35,7 +34,6 @@ export const candidateReview = kabiroSchema.table(
       .$type<"pending" | "running" | "passed" | "changes-requested" | "incomplete">()
       .default("pending")
       .notNull(),
-    uiRequired: boolean("ui_required").default(false).notNull(),
     result: jsonb("result"),
     evidence: jsonb("evidence").default([]).notNull(),
     scenarios: jsonb("scenarios").$type<Array<Record<string, unknown>>>().default([]).notNull(),

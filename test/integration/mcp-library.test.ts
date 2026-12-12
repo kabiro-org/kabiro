@@ -4,7 +4,10 @@ import { z } from "zod";
 import type { MCPAssignment } from "#domain/skills-and-mcp";
 import { createAgentTurnStore } from "../../apps/kabiro/src/agents/agent/turn-store";
 import { createMCPConnections } from "../../apps/kabiro/src/integrations/mcp/connections";
-import { mcpDigest } from "../../apps/kabiro/src/integrations/mcp/controller-library";
+import {
+  decodeMCPTools,
+  mcpDigest,
+} from "../../apps/kabiro/src/integrations/mcp/controller-library";
 import { createMCPLibrary } from "../../apps/kabiro/src/integrations/mcp/library-service";
 import type { MCPSecret } from "../../apps/kabiro/src/integrations/mcp/secrets";
 import { kabiroProcess } from "../fixtures/kabiro-process";
@@ -172,7 +175,7 @@ test("MCP connections enforce tool review, project grants, schema-drift blocking
       const full = await conn(libId);
       expect(full.state).toBe("ready");
       expect(full.allowedTools.map((t) => t.name).sort()).toEqual(["delete_issue", "read_issue"]);
-      const read = must(full.tools.find((t) => t.name === "read_issue"));
+      const read = must((await decodeMCPTools(full.tools)).find((t) => t.name === "read_issue"));
       await expect(
         lib.review(libId, mgr, full.version, [{ name: "read_issue", digest: "wrong" }]),
       ).rejects.toThrow();

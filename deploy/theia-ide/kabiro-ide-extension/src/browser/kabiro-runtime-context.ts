@@ -19,7 +19,6 @@ const preparingStates = new Set([
   "reconnecting",
   "pausing",
   "resuming",
-  "stop-intended",
   "stopping",
 ]);
 
@@ -90,10 +89,7 @@ export function runtimePreparationCopy(value: KabiroRuntimeState | undefined) {
   if (value.state === "pausing") return "Pausing environment for everyone… Your files are saved.";
   if (value.state === "paused")
     return "Environment paused. Resume to use terminals or previews — opening files resumes it automatically.";
-  if (value.state === "cleanup-failed")
-    return "Previous environment shutdown is unconfirmed. Start is paused until cleanup completes; your files are safe.";
-  if (["stop-intended", "stopping"].includes(value.state))
-    return "Stopping environment… Your open files stay intact.";
+  if (value.state === "stopping") return "Stopping environment… Your open files stay intact.";
   return "Environment stopped. Start it when you need a terminal or preview.";
 }
 
@@ -194,7 +190,7 @@ export class KabiroRuntimeContext {
     if (
       !current ||
       preparingStates.has(current.state) ||
-      ["ready", "unavailable", "cleanup-failed", "pause-uncertain"].includes(current.state)
+      ["ready", "unavailable", "pause-uncertain"].includes(current.state)
     )
       return;
     const selection = this.#selection;

@@ -26,6 +26,7 @@ import {
   inputAssignmentsIn,
   manageMonitoringIn,
   monitoringAuthorityIn,
+  preloadConnectionTools,
   retainedInputAssignments,
 } from "./authority";
 import {
@@ -254,7 +255,6 @@ async function ingestIncidentSignals(
       meta: {
         policySnapshot: {
           delegatedBy: hook.delegatedBy,
-          delegation: "prepare-ticket" as const,
           instructions: hook.instructions,
           captureOtelPayloads: hook.captureOtelPayloads,
           sourceIds: hook.sourceAssignments.map((source) => source.connectionId),
@@ -557,7 +557,6 @@ async function viewMonitoring(deps: MonitoringControllerDeps, projectId: string,
       const sourceIds = assignments.map((source) => source.connectionId);
       return {
         ...hook,
-        delegation: "prepare-ticket" as const,
         lastReceivedAt: deps.rateLimiter.lastReceivedAt(hook.id),
         sourceIds,
         connectionIds: sourceIds,
@@ -590,7 +589,6 @@ async function viewMonitoring(deps: MonitoringControllerDeps, projectId: string,
 
     return monitoringView.parse({
       canManage: manager,
-      canDelegate: false,
       canDisable: manager,
       prodTraceCount: traceStat?.count ?? 0,
       hooks: checked,
@@ -606,6 +604,11 @@ async function saveMonitoringHook(
   value: z.input<typeof monitoringSave>,
 ) {
   const input = monitoringSave.parse(value);
+  const preloadedTools = await preloadConnectionTools(
+    deps.database,
+    projectId,
+    input.connectionIds,
+  );
   return deps.database.client.begin(async (sql) => {
     const db = drizzleTransaction(sql);
     await manageMonitoringIn(sql, userId, projectId);
@@ -624,6 +627,7 @@ async function saveMonitoringHook(
       input.connectionIds,
       projectId,
       userId,
+      preloadedTools,
     );
     const hookFields = {
       name: input.name,

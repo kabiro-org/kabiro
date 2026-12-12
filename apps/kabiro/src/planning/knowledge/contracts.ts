@@ -71,7 +71,7 @@ export type KnowledgeGeneration = z.infer<typeof knowledgeGenerationSchema>;
 const knowledgeRevisionSchema = z.object({
   id: z.string(),
   ordinal: z.coerce.number(),
-  kind: z.enum(["generated", "human", "proposed"]),
+  kind: z.enum(["generated", "human"]),
   title: z.string(),
   body: z.string(),
   sourceCommitSha: z.string().optional(),

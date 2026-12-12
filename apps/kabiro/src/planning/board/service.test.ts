@@ -20,7 +20,6 @@ import type {
   movePlanningTicket,
   removePlanningTicketDependency,
   updatePlanningEpic,
-  updatePlanningTicket,
 } from "../../platform/server-functions/tickets";
 import { createPlanningService, moveKnowledgePage, setKnowledgePageIcon } from "./api";
 import {
@@ -52,7 +51,6 @@ import {
   projectBackgroundInput,
   ticketDependencyInput,
   updateEpicInput,
-  updateTicketInput,
 } from "./contracts";
 import { mapKnowledgeRevision } from "./projections";
 
@@ -150,17 +148,6 @@ test.each<readonly [string, () => unknown, Record<string, unknown>]>([
     { id: TICKET_ID, projectId: PROJECT_ID, title: "Ship board", description: "" },
   ],
   [
-    "updateTicketInput trims title",
-    () =>
-      updateTicketInput.parse({
-        projectId: PROJECT_ID,
-        ticketId: TICKET_ID,
-        expectedVersion: 1,
-        title: "  Updated  ",
-      }),
-    { projectId: PROJECT_ID, ticketId: TICKET_ID, expectedVersion: 1, title: "Updated" },
-  ],
-  [
     "moveTicketInput accepts planning stages",
     () =>
       moveTicketInput.parse({
@@ -256,16 +243,6 @@ test.each([
         desktopBackgroundKey: "https://example.invalid/art.jpg",
       }),
     "Choose a background from the Project artwork collection",
-  ],
-  [
-    "updateTicketInput rejects empty update",
-    () =>
-      updateTicketInput.parse({
-        projectId: PROJECT_ID,
-        ticketId: TICKET_ID,
-        expectedVersion: 1,
-      }),
-    "Ticket update is empty",
   ],
   [
     "moveTicketInput rejects non-planning state",
@@ -465,7 +442,6 @@ test("planning board api and server functions expose all expected entrypoints", 
     getPlanningKnowledgePage: typeof getPlanningKnowledgePage;
     setProjectBackground: typeof setProjectBackground;
     createPlanningTicket: typeof createPlanningTicket;
-    updatePlanningTicket: typeof updatePlanningTicket;
     movePlanningTicket: typeof movePlanningTicket;
     assignPlanningTicketEpic: typeof assignPlanningTicketEpic;
     createPlanningEpic: typeof createPlanningEpic;

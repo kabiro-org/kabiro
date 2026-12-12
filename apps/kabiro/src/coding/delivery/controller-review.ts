@@ -83,7 +83,6 @@ function pendingReviewColumns() {
     supersedesId: query<null>`NULL::uuid`.as("supersedes_id"),
     turnId: query<null>`NULL::uuid`.as("turn_id"),
     state: query<string>`'pending'::text`.as("state"),
-    uiRequired: query<boolean>`false`.as("ui_required"),
     result: query<null>`NULL::jsonb`.as("result"),
     evidence: query<unknown[]>`'[]'::jsonb`.as("evidence"),
     repairCommandId: query<string>`gen_random_uuid()`.as("repair_command_id"),

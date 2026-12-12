@@ -299,10 +299,6 @@ test("every compute state is described honestly in the Run, Git and Terminal pan
   expect(copy("starting")).toBe("Starting environment… Your open files stay intact.");
   expect(copy("resuming")).toBe("Starting environment… Your open files stay intact.");
   expect(copy("stopping")).toBe("Stopping environment… Your open files stay intact.");
-  expect(copy("cleanup-failed")).toBe(
-    "Previous environment shutdown is unconfirmed. Start is paused until cleanup completes; your files are safe.",
-  );
-  expect(copy("cleanup-failed")).not.toContain("Stopping");
   expect(copy("failed", "Dev Container build failed")).toBe("Dev Container build failed");
   expect(copy("resuming", `restore failed ${"criu log line ".repeat(60)}`)).toBe(
     "Could not confirm environment resume. Your files are safe — check status before retrying.",

@@ -4,12 +4,6 @@ import { attachmentInput } from "#domain/conversation";
 import { kabiroRead, kabiroWrite } from "./context";
 import { registerSharedReads } from "./shared-reads";
 
-export const getAttachmentUsage = createServerFn({ method: "POST" })
-  .validator((args: [projectID: string]) => args)
-  .handler(async ({ data: [projectID] }) =>
-    kabiroRead((context) => context.attachments.usage(z.uuid().parse(projectID), context.actorID)),
-  );
-
 export const getAttachmentMetadata = createServerFn({ method: "POST" })
   .validator((args: [attachmentID: string]) => args)
   .handler(async ({ data: [attachmentID] }) =>
@@ -26,4 +20,4 @@ export const beginAttachment = createServerFn({ method: "POST" })
     ),
   );
 
-registerSharedReads(getAttachmentUsage, getAttachmentMetadata);
+registerSharedReads(getAttachmentMetadata);

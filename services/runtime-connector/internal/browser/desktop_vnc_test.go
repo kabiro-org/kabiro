@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
-	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"net"
@@ -85,27 +84,6 @@ func TestDesktopX11CaptureArgsDrawMouseAndFeedImage2Pipe(t *testing.T) {
 	}
 }
 
-func TestTerminalCastRecorderEmitsValidAsciicastV2(t *testing.T) {
-	rec := newTerminalCastRecorder(100, 30, "CLI QA")
-	t0 := rec.started
-	mustOK(t, rec.WriteOutput(t0.Add(250*time.Millisecond), "$ curl /api/ping\r\n"))
-	mustOK(t, rec.WriteOutput(t0.Add(750*time.Millisecond), "200 OK\r\n"))
-	lines := strings.Split(strings.TrimSpace(string(rec.Bytes())), "\n")
-	if len(lines) != 3 {
-		t.Fatalf("expected header + 2 events, got %d lines", len(lines))
-	}
-	var header map[string]any
-	mustOK(t, json.Unmarshal([]byte(lines[0]), &header))
-	if header["version"] != float64(2) || header["width"] != float64(100) || header["title"] != "CLI QA" {
-		t.Fatalf("unexpected header: %v", header)
-	}
-	var event []any
-	mustOK(t, json.Unmarshal([]byte(lines[2]), &event))
-	if event[0] != 0.75 || event[1] != "o" || event[2] != "200 OK\r\n" {
-		t.Fatalf("unexpected second event: %v", event)
-	}
-}
-
 func TestExtractBrowserActionCoordinates(t *testing.T) {
 	for _, tc := range []struct {
 		raw  string
@@ -151,15 +129,6 @@ func TestDesktopSessionStateRejectsMalformedFieldsAndSymlinks(t *testing.T) {
 	mustOK(t, os.Symlink(realFile, linkPath))
 	if _, ok := readDesktopSessionState(linkPath); ok {
 		t.Fatal("readDesktopSessionState followed a symlink")
-	}
-	castTarget, castLink := filepath.Join(dir, "cast-target"), filepath.Join(dir, "cast-link")
-	mustOK(t, os.WriteFile(castTarget, []byte("original"), 0600))
-	mustOK(t, os.Symlink(castTarget, castLink))
-	if writeFileNoFollow(castLink, []byte("overwrite"), 0600) == nil {
-		t.Fatal("writeFileNoFollow wrote through a symlink")
-	}
-	if got, _ := os.ReadFile(castTarget); string(got) != "original" {
-		t.Fatal("symlink target was modified")
 	}
 	for _, tc := range []struct{ name, body string }{
 		{"invalid display host", `{"display":"evil:99","rfbAddress":"127.0.0.1:5900"}`},
@@ -218,7 +187,7 @@ func TestDesktopSubprocessesApplyPrepareHookAndCapOutput(t *testing.T) {
 	t.Cleanup(func() { prepareDesktopProcess = origPrepare })
 	prepareCalled := 0
 	prepareDesktopProcess = func(*exec.Cmd) error { prepareCalled++; return errors.New("drop privilege failed") }
-	if _, err := runDisposableShell(context.Background(), nil, json.RawMessage(`{"command":"echo should-not-run"}`)); err == nil || prepareCalled != 1 {
+	if _, err := runDisposableShell(context.Background(), json.RawMessage(`{"command":"echo should-not-run"}`)); err == nil || prepareCalled != 1 {
 		t.Fatalf("runDisposableShell must fail closed on prepare error: calls=%d", prepareCalled)
 	}
 	fakeBin := filepath.Join(t.TempDir(), "fake-agent-desktop")
@@ -229,7 +198,7 @@ func TestDesktopSubprocessesApplyPrepareHookAndCapOutput(t *testing.T) {
 		t.Fatalf("agentDesktopDriver.Execute must fail closed on prepare error: calls=%d", prepareCalled)
 	}
 	prepareDesktopProcess = func(*exec.Cmd) error { prepareCalled++; return nil }
-	res, err := runDisposableShell(context.Background(), nil, json.RawMessage(`{"command":"dd if=/dev/zero bs=4096 count=128 2>/dev/null | tr '\\0' 'A'"}`))
+	res, err := runDisposableShell(context.Background(), json.RawMessage(`{"command":"dd if=/dev/zero bs=4096 count=128 2>/dev/null | tr '\\0' 'A'"}`))
 	mustOK(t, err)
 	var parsed struct {
 		ExitCode int    `json:"exitCode"`
@@ -243,7 +212,7 @@ func TestDesktopSubprocessesApplyPrepareHookAndCapOutput(t *testing.T) {
 	realDir, symDir := filepath.Join(tmp, "real"), filepath.Join(tmp, "sym")
 	mustOK(t, os.Mkdir(realDir, 0700))
 	mustOK(t, os.Symlink(realDir, symDir))
-	if _, err := runDisposableShellInDir(context.Background(), nil, symDir, json.RawMessage(`{"command":"pwd"}`)); err == nil {
+	if _, err := runDisposableShellInDir(context.Background(), symDir, json.RawMessage(`{"command":"pwd"}`)); err == nil {
 		t.Fatal("runDisposableShellInDir followed a symlink sandbox directory")
 	}
 	if out, err := driver.Execute(context.Background(), "desktop_snapshot", nil); err != nil || strings.TrimSpace(string(out)) != "ok" {
@@ -251,63 +220,7 @@ func TestDesktopSubprocessesApplyPrepareHookAndCapOutput(t *testing.T) {
 	}
 }
 
-func rfbCutText(payload []byte) []byte {
-	cut := make([]byte, 8+len(payload))
-	cut[0] = 6
-	binary.BigEndian.PutUint32(cut[4:8], uint32(len(payload)))
-	copy(cut[8:], payload)
-	return cut
-}
-
-func TestRFBReadOnlyFilterDropsInputButKeepsFramebufferNegotiation(t *testing.T) {
-	var filter rfbReadOnlyFilter
-	var stream bytes.Buffer
-	fbu := []byte{3, 0, 0, 0, 0, 0, 0x05, 0x00, 0x02, 0xd0}
-	enc := []byte{2, 0, 0, 1, 0, 0, 0, 7}
-	stream.Write(append([]byte("RFB 003.008\n"), 1, 1))
-	stream.Write(fbu)
-	stream.Write([]byte{4, 1, 0, 0, 0, 0, 0, 'a'})
-	stream.Write([]byte{5, 1, 0, 100, 0, 200})
-	stream.Write(rfbCutText([]byte("clip")))
-	stream.Write(enc)
-	var filtered bytes.Buffer
-	for _, b := range stream.Bytes() {
-		out, err := filter.Filter([]byte{b})
-		mustOK(t, err)
-		filtered.Write(out)
-	}
-	want := append(append(append([]byte("RFB 003.008\n"), 1, 1), fbu...), enc...)
-	if !bytes.Equal(filtered.Bytes(), want) {
-		t.Fatalf("filtered bytes mismatch:\ngot:  %x\nwant: %x", filtered.Bytes(), want)
-	}
-}
-
-func TestRFBReadOnlyFilterFailsClosedOnUnknownMessage(t *testing.T) {
-	var filter rfbReadOnlyFilter
-	if _, err := filter.Filter(append([]byte("RFB 003.008\n"), 1, 1, 250)); err == nil {
-		t.Fatal("expected unknown RFB extension message to fail closed in read-only mode")
-	}
-}
-
-func TestRFBReadOnlyFilterCompactsAndCapsPendingBuffer(t *testing.T) {
-	var filter rfbReadOnlyFilter
-	payload := append(append(append([]byte("RFB 003.008\n"), 1, 1), rfbCutText(make([]byte, 4096))...), 3)
-	_, err := filter.Filter(payload)
-	mustOK(t, err)
-	if len(filter.pending) != 1 || cap(filter.pending) > 64 {
-		t.Fatalf("expected compacted pending tail, got len=%d cap=%d", len(filter.pending), cap(filter.pending))
-	}
-	_, err = filter.Filter(make([]byte, 9))
-	mustOK(t, err)
-	if filter.pending != nil {
-		t.Fatalf("expected nil pending slice when drained, got len=%d cap=%d", len(filter.pending), cap(filter.pending))
-	}
-	if _, err := filter.Filter(make([]byte, vncMaxFilterPendingBytes+1)); err == nil {
-		t.Fatal("expected oversized filter chunk to be rejected")
-	}
-}
-
-func TestVNCRelayBridgesInteractiveAndEnforcesReadOnly(t *testing.T) {
+func TestVNCRelayBridgesInteractiveStream(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	serverSide, clientSide := net.Pipe()
@@ -327,7 +240,7 @@ func TestVNCRelayBridgesInteractiveAndEnforcesReadOnly(t *testing.T) {
 	})
 	relay.dial = func(context.Context) (net.Conn, error) { return clientSide, nil }
 	defer relay.closeAll()
-	mustOK(t, relay.handle(nativeBrowserFrame{Type: "vnc-open", ID: "stream-ro", ReadOnly: true}))
+	mustOK(t, relay.handle(nativeBrowserFrame{Type: "vnc-open", ID: "stream-preview"}))
 	select {
 	case <-ready:
 	case <-time.After(time.Second):
@@ -345,16 +258,15 @@ func TestVNCRelayBridgesInteractiveAndEnforcesReadOnly(t *testing.T) {
 	fbu := []byte{3, 0, 0, 0, 0, 0, 0x05, 0x00, 0x02, 0xd0}
 	clientPayload := append(append(append([]byte("RFB 003.008\n"), 1, 1), []byte{5, 1, 0, 50, 0, 50}...), fbu...)
 	received := make(chan []byte, 1)
-	go func() { buf := make([]byte, 24); _, _ = serverSide.Read(buf); received <- buf }()
-	mustOK(t, relay.handle(nativeBrowserFrame{Type: "vnc-data", ID: "stream-ro", Data: base64.StdEncoding.EncodeToString(clientPayload)}))
+	go func() { buf := make([]byte, len(clientPayload)); _, _ = serverSide.Read(buf); received <- buf }()
+	mustOK(t, relay.handle(nativeBrowserFrame{Type: "vnc-data", ID: "stream-preview", Data: base64.StdEncoding.EncodeToString(clientPayload)}))
 	select {
 	case got := <-received:
-		want := append(append([]byte("RFB 003.008\n"), 1, 1), fbu...)
-		if !bytes.Equal(got, want) {
-			t.Fatalf("read-only relay leaked pointer event:\ngot:  %x\nwant: %x", got, want)
+		if !bytes.Equal(got, clientPayload) {
+			t.Fatalf("interactive relay altered client bytes:\ngot:  %x\nwant: %x", got, clientPayload)
 		}
 	case <-time.After(time.Second):
-		t.Fatal("timed out waiting for filtered client bytes")
+		t.Fatal("timed out waiting for interactive client bytes")
 	}
 }
 
@@ -389,7 +301,7 @@ func TestVNCRelayEnforcesMaxSessionsAndRapidCloseWithoutRace(t *testing.T) {
 	for i := range vncMaxSessions {
 		mustOK(t, relay.handle(nativeBrowserFrame{Type: "vnc-open", ID: "s-" + string(rune('a'+i))}))
 	}
-	mustOK(t, relay.handle(nativeBrowserFrame{Type: "vnc-open", ID: "overflow", ReadOnly: true}))
+	mustOK(t, relay.handle(nativeBrowserFrame{Type: "vnc-open", ID: "overflow"}))
 	mu.Lock()
 	gotErrors, gotBefore := append([]string(nil), errorsSeen...), beforeCalls
 	mu.Unlock()
@@ -471,7 +383,7 @@ func TestVNCRelayDispatchIsNonBlockingOrderedAndBoundsConcurrentOpens(t *testing
 	for i := range vncMaxSessions + 4 {
 		wg.Add(1)
 		id := "race-" + string(rune('a'+i))
-		go func() { defer wg.Done(); _ = raceRelay.open(id, false) }()
+		go func() { defer wg.Done(); _ = raceRelay.open(id) }()
 	}
 	time.Sleep(20 * time.Millisecond)
 	close(gate)

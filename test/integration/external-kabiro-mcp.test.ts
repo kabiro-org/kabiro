@@ -849,10 +849,10 @@ test(
     )`;
       await sql`INSERT INTO kabiro.candidate_review(
       id, verification_id, ordinal, change_id, commit_sha, base_sha, created_by,
-      state, ui_required, result, evidence, completed_at
+      state, result, evidence, completed_at
     ) VALUES (
       ${reviewID}, ${verificationID}, 1, ${f.changeID}, ${commitSHA}, ${sha("a")}, ${f.userID},
-      'passed', false,
+      'passed',
       ${JSON.stringify({ summary: "Verified cleanly", ui: "not-applicable", criteria: [], findings: [] })}::jsonb,
       '[]'::jsonb, now()
     )`;

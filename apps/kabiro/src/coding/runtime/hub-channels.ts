@@ -186,7 +186,7 @@ export class RuntimeChannelState {
     const record = this.#attempts.get(attemptID);
     if (!record) return;
     const authority = record.authority;
-    const terminal = ["stopped", "failed", "cleanup-failed"].includes(phase);
+    const terminal = ["stopped", "failed"].includes(phase);
     const previous = record.statusObservations[role];
     if (previous && previous.authority === authority && previous.terminal && !terminal) return;
     if (previous?.timer) clearTimeout(previous.timer);
@@ -338,11 +338,7 @@ export class RuntimeChannelState {
     checkBrowserApps: (attemptID: string) => void,
   ) {
     if (socket.data.kind !== "connector") return;
-    if (
-      message.type !== "status" ||
-      !["stopped", "failed", "cleanup-failed"].includes(message.phase ?? "")
-    )
-      return;
+    if (message.type !== "status" || !["stopped", "failed"].includes(message.phase ?? "")) return;
     const record = this.#attempts.get(socket.data.attemptID);
     this.terminalSockets.add(socket);
     checkBrowserApps(socket.data.attemptID);

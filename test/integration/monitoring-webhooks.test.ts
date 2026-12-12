@@ -97,14 +97,11 @@ test("monitoring binds a shared source and Project, deduplicates occurrences and
       name: "Owned alerts",
       connectionIds: [connection],
       enabled: true,
-      delegation: "application-fix-and-delivery" as const,
     };
     await expect(controller.save(foreign, manager, input)).rejects.toThrow("another Project");
     const created = await controller.save(project, manager, input);
     const url = fixtureValue(created.url, "created.url");
     expect(url).toMatch(/^https:\/\/kabiro.example\/hooks\/inputs\//);
-    expect((await controller.view(project, manager)).hooks[0]?.delegation).toBe("prepare-ticket");
-    expect((await controller.view(project, manager)).canDelegate).toBe(false);
     expect(
       (
         await post(url.replace("/hooks/inputs/", "/hooks/monitoring/"), {
@@ -189,7 +186,6 @@ test("monitoring binds a shared source and Project, deduplicates occurrences and
     await expect(controller.authorize(newest.id)).rejects.toThrow("Reconnect");
     expect(await controller.view(project, contributor)).toMatchObject({
       canManage: true,
-      canDelegate: false,
       canDisable: true,
     });
     await controller.change(project, hook, contributor, "disable", {

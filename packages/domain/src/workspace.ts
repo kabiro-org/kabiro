@@ -9,7 +9,6 @@ export type WorkspaceSourceState =
   | "ready"
   | "paused"
   | "failed"
-  | "stop-intended"
   | "stopped";
 
 export const workspaceCommandInput = z.strictObject({
@@ -102,13 +101,7 @@ export const personalGitStatus = z.strictObject({
     .optional(),
 });
 
-export type DeveloperIDEState =
-  | "create-intended"
-  | "preparing"
-  | "ready"
-  | "failed"
-  | "stop-intended"
-  | "stopped";
+export type DeveloperIDEState = "create-intended" | "preparing" | "ready" | "failed" | "stopped";
 
 const WORKSPACE_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 

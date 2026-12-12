@@ -21,7 +21,6 @@ import { ticket } from "./tickets";
 
 export type MonitoringPolicySnapshot = {
   delegatedBy: string;
-  delegation: "prepare-ticket";
   instructions: string | null;
   captureOtelPayloads: boolean;
   sourceIds: string[];

@@ -110,7 +110,7 @@ async function addReview(
   db: Db,
   projectId: string,
   reviewerId: string,
-  judgeKey: string,
+  _judgeKey: string,
   opts: {
     ownerId?: string | null;
     kind?: string;
@@ -121,9 +121,9 @@ async function addReview(
   } = {},
 ) {
   const id = uid();
-  await db.client`INSERT INTO kabiro.learning_review(id,project_id,owner_id,developer_only,reviewer_id,rubric,model_id,judge_key,state,input,input_digest,result,owner_token,owner_expires_at,completed_at)
-    VALUES(${id},${projectId},${opts.ownerId ?? null},false,${reviewerId},'work-review/v1','owned',${judgeKey},${opts.state ?? "completed"},
-      ${JSON.stringify(opts.input ?? [])}::jsonb,${opts.digest ?? "a".repeat(64)},${opts.result === undefined ? null : JSON.stringify(opts.result)}::jsonb,${uid()},now(),now())`;
+  await db.client`INSERT INTO kabiro.learning_review(id,project_id,owner_id,developer_only,reviewer_id,rubric,model_id,state,input,result,owner_token,owner_expires_at,completed_at)
+    VALUES(${id},${projectId},${opts.ownerId ?? null},false,${reviewerId},'work-review/v1','owned',${opts.state ?? "completed"},
+      ${JSON.stringify(opts.input ?? [])}::jsonb,${opts.result === undefined ? null : JSON.stringify(opts.result)}::jsonb,${uid()},now(),now())`;
   return id;
 }
 
@@ -131,7 +131,7 @@ async function addSkill(
   db: Db,
   o: Owned,
   id: string,
-  key: string,
+  _key: string,
   scope: "personal" | "project",
   content: Record<string, unknown>,
 ) {
@@ -145,8 +145,8 @@ async function addSkill(
     createdBy: o.userID,
     createdAt: new Date().toISOString(),
   };
-  await db.client`INSERT INTO kabiro.library_item(id,kind,storage_key,scope,owner_id,project_id,latest_revision,revisions)
-    VALUES(${libId},'skill',${key},${scope},${scope === "personal" ? o.userID : null},${scope === "project" ? o.projectID : null},1,${JSON.stringify([rev])}::jsonb)`;
+  await db.client`INSERT INTO kabiro.library_item(id,kind,scope,owner_id,project_id,latest_revision,revisions)
+    VALUES(${libId},'skill',${scope},${scope === "personal" ? o.userID : null},${scope === "project" ? o.projectID : null},1,${JSON.stringify([rev])}::jsonb)`;
 }
 
 async function withDb<T>(
@@ -926,8 +926,8 @@ test("pending Review now requests preserve exact visibility, strict timestamps a
         await pendingReviewRequests(sql, { projectId: o.projectID, ownerId: o.userID }),
       ).toEqual([personal]);
       const addRev = (scope: typeof shared, eq = false) =>
-        sql`INSERT INTO kabiro.learning_review(id,project_id,owner_id,developer_only,reviewer_id,rubric,model_id,judge_key,state,input,input_digest,owner_token,owner_expires_at,created_at)
-          VALUES(${uid()},${scope.projectId},${scope.ownerId},${scope.developerOnly},${o.userID},'work-review/v1','owned','owned-request-selector','uncertain','[]'::jsonb,${"a".repeat(64)},${uid()},now(),
+        sql`INSERT INTO kabiro.learning_review(id,project_id,owner_id,developer_only,reviewer_id,rubric,model_id,state,input,owner_token,owner_expires_at,created_at)
+          VALUES(${uid()},${scope.projectId},${scope.ownerId},${scope.developerOnly},${o.userID},'work-review/v1','owned','uncertain','[]'::jsonb,${uid()},now(),
             CASE WHEN ${eq} THEN (
               SELECT (elem->>'requestedAt')::timestamptz
               FROM kabiro.project p, jsonb_array_elements(p.learning_review_requests) AS elem

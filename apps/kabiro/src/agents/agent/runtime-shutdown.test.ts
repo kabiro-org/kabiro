@@ -139,7 +139,6 @@ test("waitForBuildSandbox follows lifecycle past poll counts and stops on termin
   const cases = [
     ["owned-attempt", true, "failed", "failed before OpenCode", true],
     ["owned-attempt", true, "stopped", "failed before OpenCode", true],
-    ["owned-attempt", true, "cleanup-failed", "failed before OpenCode", true],
     ["different-attempt", true, "ready", "generation changed", false],
     ["owned-attempt", false, "starting", "startup was stopped", false],
   ] as const;

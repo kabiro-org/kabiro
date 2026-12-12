@@ -524,7 +524,7 @@ test("explicit incomplete-review retry gets a fresh identity and does not rewrit
 
 test.each(
   (["starting", "failed"] as const).flatMap((changeState) =>
-    (["stopped", "failed", "cleanup-failed", "starting", "ready"] as const).map(
+    (["stopped", "failed", "starting", "ready"] as const).map(
       (runtimeState) => [changeState, runtimeState] as const,
     ),
   ),

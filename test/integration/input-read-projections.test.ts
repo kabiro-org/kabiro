@@ -98,7 +98,6 @@ test("SSE read invalidations cover agents, system, releases, inputs, sources and
       name: "Owned Autofix Renamed",
       connectionIds: [source.id],
       enabled: true,
-      delegation: "application-fix-and-delivery",
     });
     for (const scope of ["inbox", "agents", "system", "inputs"] as const) {
       expect(await waitForScope(memberEvents, projectId, scope)).toBeDefined();

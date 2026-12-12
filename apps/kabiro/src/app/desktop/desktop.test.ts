@@ -1373,7 +1373,6 @@ describe("first-conversation and promotion-retry command fixtures", () => {
   test.each([
     "failed",
     "stopped",
-    "cleanup-failed",
     "cleanup-retry",
     "switch-ticket",
     "ready",

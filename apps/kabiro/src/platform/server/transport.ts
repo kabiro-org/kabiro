@@ -365,8 +365,6 @@ function createWebSocketUpgradeDispatcher(
       connectionRequest,
       {
         kind: "desktop-vnc",
-        mode: "preview",
-        readOnly: false,
         userID: auth.userID,
         sessionID: auth.sessionID,
         attemptID,

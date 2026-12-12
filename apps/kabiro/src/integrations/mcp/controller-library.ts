@@ -74,15 +74,19 @@ type MCPCapabilities = {
 export type MCPConnection = {
   id: string;
   revisionId: string;
-  state: "disconnected" | "authorizing" | "review" | "ready" | "reconnect" | "revoked";
+  state: "authorizing" | "ready" | "reconnect" | "revoked";
   version: number;
   secretKey: string | null;
   credentialEpoch: string;
-  tools: MCPTool[];
+  tools: BlobRef | MCPTool[];
   allowedTools: Array<{ name: string; digest: string }>;
   authorizedBy: string;
   projectGrants: Record<string, MCPProjectGrantRecord>;
 };
+
+export function decodeMCPTools(raw: BlobRef | MCPTool[]): Promise<MCPTool[]> {
+  return readJsonBlob<MCPTool[]>(raw);
+}
 
 const mcpRevisionFields = {
   id: expression<string>`rev.value->>'id'`,
@@ -193,7 +197,7 @@ export async function connectionIn(sql: DatabaseTransaction, id: string): Promis
     version: connection.version,
     secretKey: connection.secretKey,
     credentialEpoch: connection.credentialEpoch,
-    tools: await readJsonBlob<MCPTool[]>(connection.tools as BlobRef | MCPTool[]),
+    tools: connection.tools as BlobRef | MCPTool[],
     allowedTools: connection.allowedTools as MCPConnection["allowedTools"],
     authorizedBy: connection.authorizedBy,
     projectGrants: (connection.projectGrants ?? {}) as Record<string, MCPProjectGrantRecord>,

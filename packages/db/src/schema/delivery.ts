@@ -38,7 +38,7 @@ export type StagingPromotionRecord = {
   replacementRuntimeAttemptId: string | null;
   supersedesId: string | null;
   retryCommandId: string | null;
-  state: "pending" | "starting" | "switching" | "succeeded" | "failed";
+  state: "pending" | "starting" | "succeeded" | "failed";
   lastError: string | null;
   activeKey: string | null;
   idempotencyKey: string | null;
@@ -193,7 +193,6 @@ export const verification = kabiroSchema.table(
     changeId: uuid("change_id").notNull(),
     commitSha: text("commit_sha").notNull(),
     pullRequestNumber: bigint("pull_request_number", { mode: "number" }).notNull(),
-    workflowId: text("workflow_id").default("kabiro-verification.yml").notNull(),
     actionRunId: bigint("action_run_id", { mode: "number" }),
     actionRunUrl: text("action_run_url"),
     runtimeAttemptId: uuid("runtime_attempt_id"),

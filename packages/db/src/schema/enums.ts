@@ -58,7 +58,7 @@ export type IsolatedRuntimeKind = (typeof isolatedRuntimeKinds)[number];
 export const knowledgePageStates = ["active", "archived"] as const;
 export type KnowledgePageState = (typeof knowledgePageStates)[number];
 
-export const knowledgeRevisionKinds = ["generated", "human", "proposed"] as const;
+export const knowledgeRevisionKinds = ["generated", "human"] as const;
 export type KnowledgeRevisionKind = (typeof knowledgeRevisionKinds)[number];
 
 export const runtimeAttemptStates = [
@@ -66,10 +66,8 @@ export const runtimeAttemptStates = [
   "create-intended",
   "starting",
   "ready",
-  "stop-intended",
   "stopping",
   "stopped",
-  "cleanup-failed",
   "failed",
   "pausing",
   "paused",

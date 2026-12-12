@@ -189,7 +189,7 @@ function createExternalTurnRecovery(deps: ExternalTurnRecoveryDeps) {
       current.runtimeAttemptID !== intent.attemptID
     )
       throw new Error("Recorded OpenCode work no longer owns this session and runtime generation");
-    if (["failed", "stopped", "cleanup-failed"].includes(current.runtimeState ?? ""))
+    if (["failed", "stopped"].includes(current.runtimeState ?? ""))
       throw new Error("Recorded OpenCode runtime is no longer running");
     if (performance.now() - lastObservedAt >= nativeLifecycleWindowMS)
       throw new Error(
@@ -645,7 +645,7 @@ export function createAgentRecovery(deps: AgentRecoveryDeps) {
     const stopped = await database.client<{ changeID: string }[]>`
       SELECT session.id AS "changeID" FROM kabiro.change session
       JOIN kabiro.runtime_attempt attempt ON attempt.id=session.session_runtime_attempt_id
-      WHERE session.session_stop_pending AND attempt.state IN ('failed','cleanup-failed','stopped','paused')`;
+      WHERE session.session_stop_pending AND attempt.state IN ('failed','stopped','paused')`;
     for (const session of stopped) activity.run(reconcileStop(session.changeID));
     return stopped.length > 0;
   }

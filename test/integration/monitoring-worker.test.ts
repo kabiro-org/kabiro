@@ -125,27 +125,13 @@ test("Inputs prepare one unapproved Ticket without dev authority, deduplicate we
     await worker.project(f.projectId);
     expect(calls).toBe(1);
     const view = await f.controller.view(f.projectId, f.userId);
-    expect(view).toMatchObject({ canManage: true, canDelegate: false });
+    expect(view).toMatchObject({ canManage: true });
     expect(view.incidents[0]).toMatchObject({ state: "prepared", occurrences: 2 });
     const tid = must(must(view.incidents[0]).ticketId);
     expect(
       await f.database
         .client`SELECT id FROM kabiro.ticket WHERE id=${tid} AND approved_requirement_revision_id IS NOT NULL`,
     ).toHaveLength(0);
-
-    // Even if a caller passes legacy application-fix-and-delivery, Kabiro normalizes to prepare-ticket.
-    const hookId = uid();
-    await f.controller.save(f.projectId, f.userId, {
-      id: hookId,
-      commandId: uid(),
-      expectedVersion: 0,
-      name: "Normalized hook",
-      enabled: true,
-      delegation: "application-fix-and-delivery",
-      connectionIds: [f.source.id],
-    });
-    const updatedView = await f.controller.view(f.projectId, f.userId);
-    expect(updatedView.hooks.find((h) => h.id === hookId)?.delegation).toBe("prepare-ticket");
   });
 });
 

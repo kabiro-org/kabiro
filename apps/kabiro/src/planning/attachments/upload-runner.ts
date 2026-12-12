@@ -4,10 +4,10 @@ import {
   attachmentSummary,
   attachmentURL,
 } from "#domain/conversation";
+import type { BootstrapAttachmentLimits } from "../../app/bootstrap/contracts";
 import {
   beginAttachment,
   getAttachmentMetadata,
-  getAttachmentUsage,
 } from "../../platform/server-functions/attachments";
 import { serverCall } from "../../platform/server-functions/result";
 import { apiUpload } from "../../shared/api-client";
@@ -146,14 +146,14 @@ export async function executeAttachmentUpload(input: {
   key: string;
   isMessage: boolean;
   content: string;
+  limits: BootstrapAttachmentLimits;
   drafts: UploadDraftRegistry;
   beginScopeUpload?: (() => () => void) | undefined;
   prepare(): (markdown: string) => void;
   isActive(): boolean;
-  onLimits(limits: AttachmentLimits): void;
   onFinished(): void;
 }): Promise<void> {
-  const { files, retry, projectId, draftId, key, isMessage, drafts } = input;
+  const { files, retry, projectId, draftId, key, isMessage, limits, drafts } = input;
   const referenceIDs = attachmentIDs(input.content);
   const insert = input.prepare();
   const finish = input.beginScopeUpload?.();
@@ -182,9 +182,7 @@ export async function executeAttachmentUpload(input: {
     transfers,
   });
   try {
-    const usage = await serverCall(getAttachmentUsage({ data: [projectId] }));
-    if (input.isActive()) input.onLimits(usage.limits);
-    if (!usage.configured)
+    if (!limits.configured)
       throw new Error(
         "Kabiro file storage is unavailable. Ask your administrator to check the installation's storage service.",
       );
@@ -192,7 +190,7 @@ export async function executeAttachmentUpload(input: {
     for (const [index, file] of files.entries()) {
       currentFile = index;
       setTransfer(index, { kind: "preparing" });
-      const validated = validateUploadCandidate(file, usage.limits, isMessage, messageBytes);
+      const validated = validateUploadCandidate(file, limits, isMessage, messageBytes);
       if ("error" in validated) {
         setTransfer(index, { kind: "failed" });
         rejected.push(`${file.name} was not attached. ${validated.error}`);

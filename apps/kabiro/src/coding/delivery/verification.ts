@@ -96,7 +96,7 @@ export async function retryVerificationBootstrap(
 export const verificationWorkflowPath = ".forgejo/workflows/kabiro-verification.yml";
 const workflowID = "kabiro-verification.yml";
 const TERMINAL_RUN_STATUSES = new Set(["success", "failure", "cancelled", "skipped"]);
-const TERMINAL_RUNTIME_STATES = new Set(["failed", "stopped", "cleanup-failed"]);
+const TERMINAL_RUNTIME_STATES = new Set(["failed", "stopped"]);
 
 type VerificationCandidate = {
   id: string;
@@ -160,10 +160,7 @@ export function createDeliveryVerification(
         .where(eq(runtimeAttempt.id, verification.runtimeAttemptID));
       // Stop is durable intent, not completed cleanup. Its runtime owner keeps
       // reconciling; another Delivery sweep must not reset its retry policy.
-      if (
-        attempt &&
-        !["stop-intended", "stopping", "cleanup-failed", "stopped"].includes(attempt.state)
-      )
+      if (attempt && !["stopping", "stopped"].includes(attempt.state))
         await runtime
           .stop(verification.runtimeAttemptID)
           .catch(reportFailure("Verification runtime stop"));

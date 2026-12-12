@@ -321,6 +321,8 @@ async function resolveFeedbackAnnotation(params: {
 
 type CurrentChange = Awaited<ReturnType<typeof reviewChangeIn>>;
 
+const MAX_REVIEW_FEEDBACK_MESSAGES = 100;
+
 async function updateFeedbackInTx(params: {
   sql: DatabaseTransaction;
   changeID: string;
@@ -335,6 +337,7 @@ async function updateFeedbackInTx(params: {
       kind: reviewFeedback.kind,
       version: reviewFeedback.version,
       authorID: reviewFeedback.authorId,
+      messages: reviewFeedback.messages,
     })
     .from(reviewFeedback)
     .where(and(eq(reviewFeedback.id, input.feedbackId), eq(reviewFeedback.changeId, changeID)))
@@ -360,15 +363,19 @@ async function updateFeedbackInTx(params: {
   await assertMessageAttachmentsIn(sql, current.projectID, userID, input.body);
   const messageId = crypto.randomUUID();
   const createdAt = new Date().toISOString();
+  const existingMessages = Array.isArray(feedback.messages) ? feedback.messages : [];
+  const combined = [
+    ...existingMessages,
+    { id: messageId, authorId: userID, body: input.body, createdAt },
+  ];
+  const boundedMessages =
+    combined.length > MAX_REVIEW_FEEDBACK_MESSAGES
+      ? combined.slice(-MAX_REVIEW_FEEDBACK_MESSAGES)
+      : combined;
   await db
     .update(reviewFeedback)
     .set({
-      messages: query`${reviewFeedback.messages} || jsonb_build_array(jsonb_build_object(
-        'id', ${messageId}::text,
-        'authorId', ${userID}::text,
-        'body', ${input.body}::text,
-        'createdAt', ${createdAt}::text
-      ))`,
+      messages: boundedMessages,
       version: query`${reviewFeedback.version}+1`,
     })
     .where(eq(reviewFeedback.id, input.feedbackId));

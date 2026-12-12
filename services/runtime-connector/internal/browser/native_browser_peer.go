@@ -37,7 +37,6 @@ type nativeBrowserFrame struct {
 	Data        string                    `json:"data,omitempty"`
 	MessageType int                       `json:"messageType,omitempty"`
 	Protocol    string                    `json:"protocol,omitempty"`
-	ReadOnly    bool                      `json:"readOnly,omitempty"`
 	Error       string                    `json:"error,omitempty"`
 	Context     *browserInspectionContext `json:"context,omitempty"`
 }

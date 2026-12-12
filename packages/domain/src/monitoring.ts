@@ -1,7 +1,7 @@
+import { z } from "zod";
 import { requirementContentInput } from "./requirement";
 import { nonNegInt, posInt, trimmed } from "./schema-primitives";
 import type { MCPLibraryView } from "./skills-and-mcp";
-import { z } from "zod";
 
 export const monitoringDiagnosis = z.strictObject({
   outcome: z.enum(["fix", "insufficient-context", "not-application-defect"]),
@@ -16,12 +16,6 @@ export const defaultInputInstructions =
 
 export const inputInstructions = trimmed(6000);
 
-export const inputDelegation = z.literal("prepare-ticket");
-
-const legacyInputDelegation = z
-  .enum(["prepare-ticket", "application-fix-and-delivery"])
-  .transform((): z.infer<typeof inputDelegation> => "prepare-ticket");
-
 export const monitoringSave = z.strictObject({
   commandId: z.uuid(),
   id: z.uuid(),
@@ -35,7 +29,6 @@ export const monitoringSave = z.strictObject({
     .refine((ids) => new Set(ids).size === ids.length),
   enabled: z.boolean(),
   captureOtelPayloads: z.boolean().default(false),
-  delegation: legacyInputDelegation.default("prepare-ticket"),
 });
 
 export const monitoringChange = z.strictObject({ commandId: z.uuid(), expectedVersion: posInt });
@@ -52,7 +45,6 @@ const monitoringIncidentState = z.enum([
 
 export const monitoringView = z.object({
   canManage: z.boolean(),
-  canDelegate: z.boolean(),
   canDisable: z.boolean(),
   prodTraceCount: nonNegInt.default(0),
   hooks: z.array(
@@ -66,7 +58,6 @@ export const monitoringView = z.object({
       instructions: inputInstructions,
       connectionIds: z.array(z.uuid()),
       sourceIds: z.array(z.uuid()),
-      delegation: inputDelegation,
       delegatedBy: z.uuid(),
       policyId: z.uuid(),
     }),

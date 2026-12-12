@@ -78,7 +78,6 @@ export interface RuntimeAgentConfiguration {
   readonly modelIDs: readonly string[];
   readonly provider?: ModelProvider;
   readonly reasoningEffort?: CodingReasoning;
-  readonly browserToolsImage: string;
   readonly browserURL: string;
   readonly browserToken: string;
 }

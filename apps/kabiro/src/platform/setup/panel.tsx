@@ -36,6 +36,16 @@ export function createProjectSetupInteraction(userID: string, openPanel: () => v
   let initialVisibilityApplied = false;
   let commandID: string | undefined;
 
+  function hasStoredVisibility() {
+    try {
+      return (
+        typeof sessionStorage !== "undefined" && sessionStorage.getItem(visibilityKey) === "true"
+      );
+    } catch {
+      return false;
+    }
+  }
+
   function show(value: boolean) {
     setVisible(value);
     try {
@@ -47,7 +57,7 @@ export function createProjectSetupInteraction(userID: string, openPanel: () => v
   }
 
   const draftQuery = createLiveQuery<ProjectSetupView | null, string>({
-    scope: () => userID,
+    scope: () => (visible() || hasStoredVisibility() ? userID : undefined),
     readSource: () => null,
     staleCacheKey: (id) => `setup:draft:${id}`,
     fetch: (_id, signal) => serverCall(getSetupDraft({ data: [], ...(signal ? { signal } : {}) })),
@@ -55,11 +65,7 @@ export function createProjectSetupInteraction(userID: string, openPanel: () => v
     onSuccess: (value) => {
       if (initialVisibilityApplied || navigation !== 0) return;
       initialVisibilityApplied = true;
-      try {
-        if (value && sessionStorage.getItem(visibilityKey) === "true") show(true);
-      } catch {
-        /* Navigation remains usable. */
-      }
+      if (value && hasStoredVisibility()) show(true);
     },
   });
   const draft = () => draftQuery.data() ?? undefined;

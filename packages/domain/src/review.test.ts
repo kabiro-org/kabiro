@@ -222,9 +222,6 @@ test("visual review, browser/desktop tools, and verification scope", () => {
       .split(" ")
       .map((s) => `desktop_${s}`),
   );
-  const dIns = D.desktopQaInstructions("t1");
-  for (const s of ["agent-desktop", "visible X11 cursor", "desktop_shell"])
-    expect(dIns).toContain(s);
 
   const sha = "b".repeat(40);
   expect(VE.verificationReviewReasons(verificationReceipt(sha), sha)).toEqual([]);

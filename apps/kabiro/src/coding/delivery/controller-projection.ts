@@ -374,7 +374,7 @@ export async function getDeliveryView(database: Database, changeID: string) {
     LEFT JOIN kabiro.runtime_attempt verification_runtime ON verification_runtime.id=verification.runtime_attempt_id
     LEFT JOIN kabiro.runtime_attempt failed_verification ON failed_verification.id=verification.runtime_attempt_id
       AND verification.state IN ('pending','runner-starting','running')
-      AND (failed_verification.state IN ('failed','cleanup-failed')
+      AND (failed_verification.state = 'failed'
         OR (failed_verification.state='stopped' AND failed_verification.failure IS NOT NULL))
     LEFT JOIN LATERAL (
       SELECT * FROM kabiro.candidate_review WHERE verification_id=verification.id ORDER BY ordinal DESC LIMIT 1

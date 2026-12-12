@@ -18,11 +18,10 @@ import (
 const AssignmentVersion = 1
 
 var (
-	IdentityPattern     = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
-	ChannelPattern      = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
-	EnvNamePattern      = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,127}$`)
-	BrowserImagePattern = regexp.MustCompile(`^(?:[a-zA-Z0-9.:/-]+@)?sha256:[a-f0-9]{64}$`)
-	UUIDPattern         = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
+	IdentityPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
+	ChannelPattern  = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
+	EnvNamePattern  = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,127}$`)
+	UUIDPattern     = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
 )
 
 type Assignment struct {
@@ -43,7 +42,6 @@ type Assignment struct {
 	Channels           []Channel         `json:"channels"`
 	Processes          []Process         `json:"processes"`
 	ConnectorStateDir  string            `json:"connectorStateDir,omitempty"`
-	BrowserToolsImage  string            `json:"browserToolsImage,omitempty"`
 	EnvironmentVersion *uint64           `json:"environmentVersion,omitempty"`
 	RuntimeEnvironment map[string]string `json:"-"`
 	// Set only by the verified native bootstrap, never decoded from Project JSON.
@@ -101,9 +99,6 @@ func ReadAssignment(path string) (Assignment, error) {
 }
 
 func (assignment Assignment) Validate() error {
-	if assignment.BrowserToolsImage != "" && !BrowserImagePattern.MatchString(assignment.BrowserToolsImage) {
-		return errors.New("browser tools image must be pinned by exact digest")
-	}
 	if assignment.Version != AssignmentVersion {
 		return fmt.Errorf("assignment version must be %d", AssignmentVersion)
 	}

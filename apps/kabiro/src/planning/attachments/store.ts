@@ -17,11 +17,7 @@ import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { attachment, attachmentReference, installationSetting } from "#db/schema";
 import { attachmentIDs, attachmentInput } from "#domain/conversation";
 import { projectAuthorityIn } from "../../platform/access/authority";
-import {
-  objectStorageConfigured,
-  readTextBlob,
-  storeTextBlob,
-} from "../../platform/storage/objects";
+import { readTextBlob, storeTextBlob } from "../../platform/storage/objects";
 import { CommandError } from "../../shared/command-error";
 import type { ConvertedAttachment } from "./conversion";
 import {
@@ -242,34 +238,46 @@ async function uploadAttachmentData(
     const reserved =
       manifest.reduce((sum, item) => sum + item.bytes, 0) + Buffer.byteLength(converted.text);
     const storedText = await storeTextBlob("attachment-text", converted.text);
-    await database.client.begin(async (sql) => {
-      await projectAuthorityIn(sql, userID, row.projectId);
-      const db = drizzleTransaction(sql);
-      const [current] = await db
-        .select({ objects: attachmentFields.objects, text: attachment.textContent })
-        .from(attachment)
-        .where(activeUploadWhere(id, token))
-        .for("update");
-      if (!current) throw new CommandError("conflict", "This upload no longer owns publication.");
-      const currentText =
-        current.objects.length > 0 ? await readTextBlob(current.text) : current.text;
-      if (
-        recordedManifestDiffers(
-          { objects: current.objects, text: currentText },
-          manifest,
-          converted.text,
+    // Pre-read any previously recorded text blob outside the PostgreSQL row lock
+    // so S3 GET I/O never runs while holding FOR UPDATE on kabiro.attachment.
+    let preReadRaw = row.text;
+    let preReadText = row.objects.length > 0 ? await readTextBlob(row.text) : row.text;
+    for (;;) {
+      const retryRaw = await database.client.begin(async (sql) => {
+        await projectAuthorityIn(sql, userID, row.projectId);
+        const db = drizzleTransaction(sql);
+        const [current] = await db
+          .select({ objects: attachmentFields.objects, text: attachment.textContent })
+          .from(attachment)
+          .where(activeUploadWhere(id, token))
+          .for("update");
+        if (!current) throw new CommandError("conflict", "This upload no longer owns publication.");
+        if (current.objects.length > 0 && current.text !== preReadRaw) {
+          return current.text;
+        }
+        const currentText = current.objects.length > 0 ? preReadText : current.text;
+        if (
+          recordedManifestDiffers(
+            { objects: current.objects, text: currentText },
+            manifest,
+            converted.text,
+          )
         )
-      )
-        throw new CommandError(
-          "conflict",
-          "This upload already has a different recorded processing result. Choose the file again to start a new upload; the original intent is retained.",
-        );
-      // Persist every key before the first external write, including previews.
-      await db
-        .update(attachment)
-        .set({ reservedBytes: reserved, objects: manifest, textContent: storedText })
-        .where(eq(attachment.id, id));
-    });
+          throw new CommandError(
+            "conflict",
+            "This upload already has a different recorded processing result. Choose the file again to start a new upload; the original intent is retained.",
+          );
+        // Persist every key before the first external write, including previews.
+        await db
+          .update(attachment)
+          .set({ reservedBytes: reserved, objects: manifest, textContent: storedText })
+          .where(eq(attachment.id, id));
+        return null;
+      });
+      if (retryRaw === null) break;
+      preReadRaw = retryRaw;
+      preReadText = await readTextBlob(retryRaw);
+    }
     for (const [index, part] of parts.entries()) {
       await database.client.begin(async (sql) => {
         await projectAuthorityIn(sql, userID, row.projectId);
@@ -342,28 +350,6 @@ export async function assertMessageAttachmentsIn(
       "conflict",
       "The attachments in this message exceed the configured message size limit.",
     );
-}
-
-async function readAttachmentUsage(
-  database: AttachmentDatabase,
-  limits: AttachmentLimits,
-  projectID: string,
-  userID: string,
-) {
-  return database.client.begin(async (sql) => {
-    await projectAuthorityIn(sql, userID, projectID);
-    const [usage] = await drizzleTransaction(sql)
-      .select({
-        projectBytes: expression<number>`COALESCE(sum(${attachment.reservedBytes}),0)::float8`,
-      })
-      .from(attachment)
-      .where(and(eq(attachment.projectId, projectID), ne(attachment.state, "deleted")));
-    return {
-      limits,
-      usedBytes: usage?.projectBytes ?? 0,
-      configured: objectStorageConfigured(),
-    };
-  });
 }
 
 async function readAttachmentResponse(
@@ -501,9 +487,6 @@ export function createAttachmentStore(
   const limits = configuredAttachmentLimits();
   return {
     limits,
-    usage(projectID: string, userID: string) {
-      return readAttachmentUsage(database, limits, projectID, userID);
-    },
     begin(userID: string, raw: unknown) {
       return beginAttachmentUpload(database, limits, userID, raw);
     },

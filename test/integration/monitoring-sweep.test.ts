@@ -72,7 +72,6 @@ test("Monitoring sweeps reach the tail and wrap to new arrivals while the first 
       expectedVersion: 0,
       name: "Owned sweep Input",
       enabled: true,
-      delegation: "prepare-ticket",
     });
     for (const event of [1, 2])
       await database.client`INSERT INTO kabiro.monitoring_incident(id,hook_id,project_id,policy_id,hook_version,fingerprint,title,state,meta)

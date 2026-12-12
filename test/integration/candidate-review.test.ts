@@ -199,13 +199,7 @@ test("direct review admission also waits for exact Verification cleanup and runn
       projectTemplate: nativeProjectTemplate,
     });
     await sql`UPDATE kabiro.verification SET state='succeeded',completed_at=now(),summary='Owned exact CI' WHERE id=${f.verificationID}`;
-    for (const state of [
-      "ready",
-      "stop-intended",
-      "stopping",
-      "cleanup-failed",
-      "stopped",
-    ] as const) {
+    for (const state of ["ready", "stopping", "stopped"] as const) {
       await sql`UPDATE kabiro.runtime_attempt SET state=${state} WHERE id=${attemptID}`;
       await expect(admit(f.changeID, f.reviewID, f.userID)).rejects.toMatchObject({
         code: "conflict",

@@ -8,10 +8,7 @@ import type {
   SystemTopologySnapshot,
 } from "#domain/system-topology-discovery";
 import { t } from "../../app/i18n/client";
-import { createChangeEffect, createLiveQuery } from "../../app/realtime/reads";
-import { serverCall } from "../../platform/server-functions/result";
-import { getProjectSystemTopology } from "../../platform/server-functions/system-topology";
-import { plainErrorMessage } from "../../shared/command-error";
+import { createChangeEffect } from "../../app/realtime/reads";
 import type { CardConnectionChip } from "./system-architecture-stack";
 import type { SystemCanvasWorkspaceProps, SystemStudioTab } from "./system-canvas-workspace";
 import type { StudioOrchestratorHandoff } from "./system-studio-workspace";
@@ -255,63 +252,6 @@ function createTopologyViewMemos(input: {
   };
 }
 
-function createCanvasDataLoader(props: SystemCanvasWorkspaceProps, setError: (v: string) => void) {
-  const isControlled = () => props.onRefresh !== undefined;
-  const localQuery = createLiveQuery<SystemTopologySnapshot | null>({
-    scope: () =>
-      !isControlled() && props.projectID && props.active !== false ? props.projectID : undefined,
-    readSource: (projectId) => ({ projectId, scope: "system", resourceId: projectId }),
-    staleCacheKey: (projectId) => `system-topology:${projectId}`,
-    fetch: async (projectID, signal): Promise<SystemTopologySnapshot | null> => {
-      const request = signal ? { signal } : {};
-      return serverCall(getProjectSystemTopology({ data: [projectID], ...request }));
-    },
-    fallbackError: "",
-    formatError: (cause) =>
-      plainErrorMessage(cause instanceof Error ? cause.message : String(cause)),
-    onSuccess: () => setError(""),
-    onError: (cause) =>
-      setError(plainErrorMessage(cause instanceof Error ? cause.message : String(cause))),
-  });
-
-  const snapshot = createMemo(() =>
-    isControlled()
-      ? (props.sharedTopology ?? localQuery.data() ?? null)
-      : (localQuery.data() ?? null),
-  );
-  const loading = createMemo(() =>
-    isControlled()
-      ? Boolean(props.sharedLoading)
-      : localQuery.loading() ||
-        (!localQuery.data() &&
-          !localQuery.error() &&
-          Boolean(props.projectID && props.active !== false)),
-  );
-
-  async function refreshData() {
-    setError("");
-    if (props.onRefresh) {
-      await props.onRefresh();
-      return;
-    }
-    await localQuery.reload();
-  }
-
-  createChangeEffect(
-    () => props.refreshTrigger,
-    () => {
-      if (props.projectID && props.active !== false && !isControlled()) void localQuery.reload();
-    },
-    { defer: true },
-  );
-
-  return {
-    snapshot,
-    loading,
-    refreshData,
-  };
-}
-
 export function createSystemCanvasState(props: SystemCanvasWorkspaceProps) {
   const [addMenuOpen, setAddMenuOpen] = createSignal(false);
   const [error, setError] = createSignal("");
@@ -320,7 +260,13 @@ export function createSystemCanvasState(props: SystemCanvasWorkspaceProps) {
   const [hoveredNodeId, setHoveredNodeId] = createSignal<string | null>(null);
   const [pendingComponents, setPendingComponents] = createSignal<SystemComponentCatalogItem[]>([]);
 
-  const data = createCanvasDataLoader(props, setError);
+  const snapshot = createMemo(() => props.sharedTopology);
+  const loading = createMemo(() => Boolean(props.sharedLoading));
+  async function refreshData() {
+    setError("");
+    await props.onRefresh();
+  }
+  const data = { snapshot, loading, refreshData };
   let lastTopologyNodeCount = 0;
   createChangeEffect(
     () => data.snapshot()?.nodes.length ?? 0,

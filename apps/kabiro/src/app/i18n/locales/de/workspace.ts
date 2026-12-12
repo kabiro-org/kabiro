@@ -53,8 +53,6 @@ export const workspaceDe: MatchingTranslations<typeof workspaceEn> = {
   runtimeOpeningPreview: "Vorschau wird geöffnet…",
   runtimeNoPreview: "Für dieses Projekt ist noch keine Vorschau geöffnet.",
   runtimeReconnecting: "Verbindung unterbrochen. Verbindung zum Workspace wird wiederhergestellt…",
-  runtimeCleanupFailed:
-    "Die vorherige Vorschau wird noch beendet. Warte kurz, bevor du eine neue startest.",
   runtimeMainPreviewFailed: "Die Live-App-Vorschau konnte nicht gestartet werden.",
   runtimeWaitingForWorkspace:
     "Wartet auf einen freien Workspace. Die Vorschau startet automatisch, sobald Platz frei ist.",

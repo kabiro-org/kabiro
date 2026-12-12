@@ -154,9 +154,6 @@ try {
       )
     `;
     await transaction`
-      UPDATE kabiro.runtime_attempt SET state = 'cleanup-failed' WHERE id = ${firstAttempt}
-    `;
-    await transaction`
       UPDATE kabiro.runtime_attempt SET
         state = 'stopping'
       WHERE id = ${firstAttempt}

@@ -46,10 +46,9 @@ export function localizedMCPScope(scope: MCPScope) {
 }
 
 export function localizedMCPState(state: string | undefined) {
-  switch (state ?? "disconnected") {
+  switch (state) {
     case "authorizing":
       return t("settingsOps.mcpStateAuthorizing");
-    case "review":
     case "ready":
       return t("settingsOps.mcpStateReady");
     case "reconnect":

@@ -11,6 +11,7 @@ import {
 import { createDesktopVncHandler, type DesktopVncSocketData } from "./desktop-vnc";
 import { substrateResourceReservation } from "./substrate-resources";
 import {
+  clearSubstrateBootstrapCACache,
   renderSubstrateBrowserTemplate,
   renderSubstrateTemplate,
   substrateBootstrapCA,
@@ -484,6 +485,7 @@ describe("native Actor template rendering and resources", () => {
     const prev = process.env["KABIRO_REGISTRY_CA_FILE"];
     const ca = substrateBootstrapCA;
     try {
+      clearSubstrateBootstrapCACache();
       const kabiroCA = "\n-----BEGIN CERTIFICATE-----\nkabiro-ca\n-----END CERTIFICATE-----\n\n";
       const regCA = "-----BEGIN CERTIFICATE-----\nregistry-ca\n-----END CERTIFICATE-----\n";
       const kFile = join(dir, "kabiro.pem");
@@ -497,6 +499,9 @@ describe("native Actor template rendering and resources", () => {
       }
       process.env["KABIRO_REGISTRY_CA_FILE"] = rFile;
       writeFileSync(rFile, regCA);
+      // Cached by (kabiroCAFile, registryCAFile) without hitting disk again until cleared.
+      expect(ca(kFile)).toBe(kabiroCA);
+      clearSubstrateBootstrapCACache();
       expect(ca(kFile)).toBe(`${kabiroCA.trimEnd()}\n${regCA}`);
       for (const kind of [
         "PRIVATE KEY",
@@ -505,22 +510,27 @@ describe("native Actor template rendering and resources", () => {
         "ENCRYPTED PRIVATE KEY",
         "OPENSSH PRIVATE KEY",
       ]) {
+        clearSubstrateBootstrapCACache();
         writeFileSync(rFile, `${regCA}-----BEGIN ${kind}-----\nnot-public`);
         expect(() => ca(kFile)).toThrow("public certificates only");
       }
+      clearSubstrateBootstrapCACache();
       writeFileSync(rFile, "not a certificate");
       expect(() => ca(kFile)).toThrow("public certificates only");
       process.env["KABIRO_REGISTRY_CA_FILE"] = join(dir, "missing.pem");
       expect(() => ca(kFile)).toThrow();
       delete process.env["KABIRO_REGISTRY_CA_FILE"];
       expect(ca(undefined)).toBe("");
+      clearSubstrateBootstrapCACache();
       process.env["KABIRO_REGISTRY_CA_FILE"] = rFile;
       writeFileSync(rFile, regCA);
       expect(ca(undefined)).toBe(regCA);
+      clearSubstrateBootstrapCACache();
       delete process.env["KABIRO_REGISTRY_CA_FILE"];
       writeFileSync(kFile, `${kabiroCA}-----BEGIN PRIVATE KEY-----\nnot-public`);
       expect(() => ca(kFile)).toThrow("public certificates only");
     } finally {
+      clearSubstrateBootstrapCACache();
       if (prev === undefined) delete process.env["KABIRO_REGISTRY_CA_FILE"];
       else process.env["KABIRO_REGISTRY_CA_FILE"] = prev;
       rmSync(dir, { recursive: true, force: true });
@@ -600,14 +610,14 @@ describe("native Browser template and desktop VNC handler", () => {
   });
 
   test("desktop VNC handler streams interactive preview sessions and schedules preview/cold-start idle cleanup", async () => {
-    const opened: Array<{ sessionId: string; readOnly: boolean }> = [];
+    const opened: string[] = [];
     const sent: Uint8Array[] = [];
     const closed: string[] = [];
     const cleaned: string[] = [];
     const handler = createDesktopVncHandler(
       {
         async openVnc(sessionId, opts) {
-          opened.push({ sessionId, readOnly: opts.readOnly });
+          opened.push(sessionId);
           opts.onData(new Uint8Array([82, 70, 66]));
           return { send: (c) => sent.push(c), close: () => closed.push(sessionId) };
         },
@@ -641,15 +651,13 @@ describe("native Browser template and desktop VNC handler", () => {
 
     const prev = makeSock({
       kind: "desktop-vnc",
-      mode: "preview",
-      readOnly: false,
       userID: "u1",
       attemptID: "attempt-1",
     });
     handler.open(prev.socket);
     await Bun.sleep(10);
     expect([opened[0], prev.rx[0], handler.activePreviewViewers("attempt-1")]).toEqual([
-      { sessionId: "session-preview", readOnly: false },
+      "session-preview",
       new Uint8Array([82, 70, 66]),
       1,
     ]);
@@ -680,8 +688,6 @@ describe("native Browser template and desktop VNC handler", () => {
     );
     const early = makeSock({
       kind: "desktop-vnc",
-      mode: "preview",
-      readOnly: false,
       userID: "u1",
       attemptID: "attempt-cold",
     });
@@ -764,16 +770,12 @@ describe("native Browser template and desktop VNC handler", () => {
 
     const target = makeSock({
       kind: "desktop-vnc",
-      mode: "preview",
-      readOnly: false,
       userID: "u-revoked",
       sessionID: "sess-revoked",
       attemptID: "attempt-target",
     });
     const bystander = makeSock({
       kind: "desktop-vnc",
-      mode: "preview",
-      readOnly: false,
       userID: "u-keep",
       sessionID: "sess-keep",
       attemptID: "attempt-target",

@@ -203,7 +203,7 @@ export async function readCurrentChange(database: Database, changeID: string) {
   if (!["active", "starting"].includes(change.changeState)) {
     if (
       change.changeState === "failed" &&
-      ["failed", "stopped", "cleanup-failed"].includes(change.runtimeState ?? "")
+      ["failed", "stopped"].includes(change.runtimeState ?? "")
     )
       throw new CommandError(
         "unavailable",

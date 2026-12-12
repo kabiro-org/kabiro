@@ -69,7 +69,6 @@ type Frame = {
   data?: string;
   context?: unknown;
   messageType?: number;
-  readOnly?: boolean;
 };
 type Sock = { send(data: string): void };
 type Relay = Parameters<typeof connectSubstrateBrowser>[1];
@@ -765,15 +764,14 @@ test.each("cancel connection changed-scope denied-send input-bound output-bound"
   },
 );
 
-test("multiplexes VNC streams with readOnly enforcement over mTLS WSS", async () => {
+test("multiplexes VNC streams over mTLS WSS", async () => {
   const rx: Uint8Array[] = [];
   const serverSaw = Promise.withResolvers<Uint8Array>();
   await withSession(
     () => ({
       message(f, s) {
         if (f.type === "vnc-open") {
-          expect(f.readOnly).toBe(true);
-          send(s, { type: "vnc-ready", id: f.id, readOnly: true });
+          send(s, { type: "vnc-ready", id: f.id });
           send(s, { type: "vnc-data", id: f.id, data: b64("RFB 003.008\n") });
         } else if (f.type === "vnc-data")
           serverSaw.resolve(Buffer.from(String(f.data ?? ""), "base64"));
@@ -783,7 +781,6 @@ test("multiplexes VNC streams with readOnly enforcement over mTLS WSS", async ()
     () => ({}),
     async ({ conn }) => {
       const vnc = await conn.openVncStream({
-        readOnly: true,
         onData: (ch) => rx.push(ch),
         onClose: () => {},
       });

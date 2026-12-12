@@ -701,7 +701,6 @@ export function AttachedRuntimeFrame(props: {
               <PaneBoundary>
                 <VncStage
                   url={buildPreviewVncURL(attemptID())}
-                  mode="preview"
                   active={props.active !== false}
                   connectAttempt={vncAttempt()}
                   onStatusChange={setVncStatus}

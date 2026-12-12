@@ -122,7 +122,6 @@ export const knowledgeDe: MatchingTranslations<typeof knowledgeEn> = {
   wikiHistoryPanel: "Wiki-Verlauf",
   wikiCurrentVersion: "Aktuelle Version",
   wikiAiAuthor: "KI",
-  wikiRevisionProposed: "Vorgeschlagen",
 
   // Inbox mentions
   inboxMembersLoadFailed:

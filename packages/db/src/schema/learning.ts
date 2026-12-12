@@ -142,10 +142,8 @@ export const learningReview = kabiroSchema.table(
     rubric: text("rubric").notNull(),
     modelId: text("model_id").notNull(),
     modelConnection: jsonb("model_connection"),
-    judgeKey: text("judge_key").notNull(),
     state: text("state").$type<"running" | "completed" | "failed" | "uncertain">().notNull(),
     input: jsonb("input").notNull(),
-    inputDigest: text("input_digest").notNull(),
     result: jsonb("result"),
     reason: text("reason"),
     ownerToken: uuid("owner_token").notNull(),
@@ -158,11 +156,6 @@ export const learningReview = kabiroSchema.table(
       table.projectId,
       table.ownerId,
       table.createdAt,
-    ),
-    index("learning_review_judge").using(
-      "btree",
-      table.judgeKey.asc().nullsLast(),
-      table.state.asc().nullsLast(),
     ),
     foreignKey({
       columns: [table.ownerId],

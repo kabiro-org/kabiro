@@ -4,8 +4,6 @@ const DEFAULT_PREVIEW_DESKTOP_IDLE_MS = 10 * 60 * 1_000;
 
 export type DesktopVncSocketData = {
   kind: "desktop-vnc";
-  mode: "preview";
-  readOnly: boolean;
   userID: string;
   sessionId?: string;
   sessionID?: string;
@@ -16,7 +14,6 @@ export interface DesktopVncBackend {
   openVnc(
     sessionId: string,
     options: {
-      readOnly: boolean;
       onData: (chunk: Uint8Array) => void;
       onClose: (reason?: string) => void;
     },
@@ -29,7 +26,6 @@ type AttachedVnc = {
   stream: { send(chunk: Uint8Array): void; close(): void };
   sessionId: string;
   attemptID?: string | undefined;
-  readOnly: boolean;
 };
 
 export function createDesktopVncHandler(
@@ -116,9 +112,8 @@ export function createDesktopVncHandler(
     return Promise.resolve(undefined);
   }
 
-  const openVncStream = (socket: VncSocket, sessionId: string, readOnly: boolean) =>
+  const openVncStream = (socket: VncSocket, sessionId: string) =>
     backend.openVnc(sessionId, {
-      readOnly,
       onData: (chunk) => {
         if (socket.readyState === 1) socket.sendBinary(chunk);
       },
@@ -136,7 +131,7 @@ export function createDesktopVncHandler(
   };
 
   async function attachSocketToSession(socket: VncSocket) {
-    const { readOnly, attemptID } = socket.data;
+    const { attemptID } = socket.data;
     const resolvedSessionId = await resolveSessionId(socket.data);
     if (!resolvedSessionId) {
       activeSockets.delete(socket);
@@ -155,7 +150,7 @@ export function createDesktopVncHandler(
       previewViewerCounts.set(attemptID, (previewViewerCounts.get(attemptID) ?? 0) + 1);
       countedPreviewViewers.add(socket);
     }
-    const stream = await openVncStream(socket, resolvedSessionId, readOnly);
+    const stream = await openVncStream(socket, resolvedSessionId);
     if (!activeSockets.has(socket) || socket.readyState !== 1) {
       activeSockets.delete(socket);
       stream.close();
@@ -166,7 +161,6 @@ export function createDesktopVncHandler(
       stream,
       sessionId: resolvedSessionId,
       attemptID,
-      readOnly,
     });
     trackAttemptSocket(attemptID, socket);
   }

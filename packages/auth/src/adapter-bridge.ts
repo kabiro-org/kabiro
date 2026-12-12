@@ -62,11 +62,7 @@ async function findExternalIdentity(
       })
       .from(accountAccess)
       .where(
-        expression`EXISTS (
-          SELECT 1
-          FROM jsonb_array_elements(${accountAccess.externalIdentities}) AS item
-          WHERE item->>'issuer' = ${issuer} AND item->>'subject' = ${subject}
-        )`,
+        expression`${accountAccess.externalIdentities} @> jsonb_build_array(jsonb_build_object('issuer', ${issuer}::text, 'subject', ${subject}::text)) AND ${accountAccess.externalIdentities} <> '[]'::jsonb`,
       )
       .limit(1);
     const match = row?.externalIdentities.find(
@@ -84,11 +80,7 @@ async function findExternalIdentity(
       })
       .from(accountAccess)
       .where(
-        expression`EXISTS (
-          SELECT 1
-          FROM jsonb_array_elements(${accountAccess.externalIdentities}) AS item
-          WHERE item->>'issuer' = ${issuer} AND item->>'directorySubject' = ${directorySubject}
-        )`,
+        expression`${accountAccess.externalIdentities} @> jsonb_build_array(jsonb_build_object('issuer', ${issuer}::text, 'directorySubject', ${directorySubject}::text)) AND ${accountAccess.externalIdentities} <> '[]'::jsonb`,
       )
       .limit(1);
     const match = row?.externalIdentities.find(
@@ -116,11 +108,7 @@ async function createExternalIdentityIn(
     .select({ userId: accountAccess.userId })
     .from(accountAccess)
     .where(
-      expression`EXISTS (
-        SELECT 1
-        FROM jsonb_array_elements(${accountAccess.externalIdentities}) AS item
-        WHERE item->>'issuer' = ${issuer} AND item->>'subject' = ${subject}
-      )`,
+      expression`${accountAccess.externalIdentities} @> jsonb_build_array(jsonb_build_object('issuer', ${issuer}::text, 'subject', ${subject}::text)) AND ${accountAccess.externalIdentities} <> '[]'::jsonb`,
     )
     .limit(1);
   if (duplicate) {

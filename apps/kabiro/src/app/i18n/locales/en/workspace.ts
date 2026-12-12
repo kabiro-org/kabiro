@@ -49,8 +49,6 @@ export const workspaceEn = {
   runtimeOpeningPreview: "Opening preview…",
   runtimeNoPreview: "No preview is open for this project yet.",
   runtimeReconnecting: "Connection interrupted. Reconnecting to the same Workspace…",
-  runtimeCleanupFailed:
-    "Previous preview is still shutting down. Wait a moment before starting a new one.",
   runtimeMainPreviewFailed: "Main Preview failed to start.",
   runtimeWaitingForWorkspace:
     "Waiting for an available workspace. The preview starts automatically when space is available.",

@@ -209,7 +209,7 @@ async function hasPublicationSandboxEnded(db: DrizzleTx, row: ReleaseRow) {
     .select({ state: runtimeAttempt.state })
     .from(runtimeAttempt)
     .where(eq(runtimeAttempt.id, row.runtimeAttemptID));
-  return Boolean(attempt && ["failed", "stopped", "cleanup-failed"].includes(attempt.state));
+  return Boolean(attempt && ["failed", "stopped"].includes(attempt.state));
 }
 
 async function ensurePublicationJob(

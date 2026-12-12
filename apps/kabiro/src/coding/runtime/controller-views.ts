@@ -190,7 +190,6 @@ function collectHealthyApps(hub: RuntimeHub, attemptID: string) {
 const OBSERVED_PHASE_KIND: Record<string, "ready" | "failed" | "reconnecting"> = {
   ready: "ready",
   failed: "failed",
-  "cleanup-failed": "failed",
   stopped: "failed",
   disconnected: "reconnecting",
   reconnecting: "reconnecting",

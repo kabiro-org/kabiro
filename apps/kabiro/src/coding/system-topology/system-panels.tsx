@@ -6,11 +6,8 @@ import type {
   SystemTopologySnapshot,
 } from "#domain/system-topology-discovery";
 import { formatTime, t } from "../../app/i18n/client";
-import { createLiveQuery } from "../../app/realtime/reads";
 import { PaneBoundary } from "../../app/ui/feedback";
 import { Icon } from "../../app/ui/icon";
-import { serverCall } from "../../platform/server-functions/result";
-import { getProjectSystemTopology } from "../../platform/server-functions/system-topology";
 import type { StudioOrchestratorHandoff } from "./system-studio-workspace";
 
 const MonitoringSettings = lazy(() =>
@@ -75,35 +72,16 @@ export function SystemReleasesPanel(props: {
   projectID: string;
   headerNav?: JSX.Element | undefined;
   active: boolean;
-  sharedTopology?: SystemTopologySnapshot | null | undefined;
-  onRefresh?: (() => Promise<void> | void) | undefined;
+  sharedTopology: SystemTopologySnapshot | null;
+  onRefresh: () => Promise<void> | void;
   onOpenSignals?: (() => void) | undefined;
   onCloseWindow?: (() => void) | undefined;
 }) {
-  const isControlled = () => props.onRefresh !== undefined;
-  const localQuery = createLiveQuery<SystemTopologySnapshot | null>({
-    scope: () => (!isControlled() && props.projectID && props.active ? props.projectID : undefined),
-    readSource: (projectId) => ({ projectId, scope: "system", resourceId: projectId }),
-    staleCacheKey: (projectId) => `system-releases:${projectId}`,
-    fetch: (projectID, signal) =>
-      serverCall(
-        getProjectSystemTopology({ data: [projectID], ...(signal ? { signal } : {}) }),
-      ).catch(() => null),
-    fallbackError: "",
-  });
-
-  const snapshot = createMemo(() =>
-    isControlled() ? (props.sharedTopology ?? null) : (localQuery.data() ?? null),
-  );
-  const envGroups = createMemo(() => groupObservedByEnvironment(snapshot()));
+  const envGroups = createMemo(() => groupObservedByEnvironment(props.sharedTopology));
 
   async function refresh() {
     if (!props.projectID) return;
-    if (props.onRefresh) {
-      await props.onRefresh();
-      return;
-    }
-    await localQuery.reload();
+    await props.onRefresh();
   }
 
   return (
@@ -230,34 +208,14 @@ export function SystemSignalsPanel(props: {
   projectName: string;
   headerNav?: JSX.Element | undefined;
   active: boolean;
-  sharedIncidents?: readonly SystemTopologyIncidentRef[] | null | undefined;
+  sharedIncidents: readonly SystemTopologyIncidentRef[] | null;
   onOpenStudioOrchestrator?: ((handoff: StudioOrchestratorHandoff) => void) | undefined;
   onOpenMCP: () => void;
   onOpenTicket?: ((ticketID: string, projectID: string) => void) | undefined;
   onBuildWithOrchestrator: (input: { title: string; prompt: string }) => void;
   onCloseWindow?: (() => void) | undefined;
 }) {
-  const isControlled = () => props.sharedIncidents !== undefined;
-  const localQuery = createLiveQuery<SystemTopologyIncidentRef[]>({
-    scope: () => (!isControlled() && props.projectID && props.active ? props.projectID : undefined),
-    readSource: (projectId) => ({ projectId, scope: "system", resourceId: projectId }),
-    staleCacheKey: (projectId) => `system-signals:${projectId}`,
-    fetch: async (projectID, signal) => {
-      try {
-        const snap = await serverCall(
-          getProjectSystemTopology({ data: [projectID], ...(signal ? { signal } : {}) }),
-        );
-        return snap.recentIncidents ?? [];
-      } catch {
-        return [];
-      }
-    },
-    fallbackError: "",
-  });
-
-  const incidents = createMemo(() =>
-    isControlled() ? (props.sharedIncidents ?? []) : (localQuery.data() ?? []),
-  );
+  const incidents = createMemo(() => props.sharedIncidents ?? []);
 
   return (
     <PaneBoundary>

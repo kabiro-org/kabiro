@@ -59,8 +59,6 @@ type browserRuntime struct {
 	desktopRecorder   *desktopX11Recorder
 	desktopDriver     desktopDriver
 	desktopSandboxDir string
-	terminalCast      *terminalCastRecorder
-	terminalBytes     int64
 	pagePath          string
 }
 

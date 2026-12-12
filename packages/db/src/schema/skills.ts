@@ -8,7 +8,6 @@ import {
   type PgTableExtraConfigValue,
   text,
   timestamp,
-  unique,
   uuid,
 } from "drizzle-orm/pg-core";
 import { authUser } from "./auth";
@@ -52,7 +51,6 @@ export const libraryItem = kabiroSchema.table(
   {
     id: uuid("id").primaryKey().notNull(),
     kind: text("kind").$type<"skill" | "mcp">().notNull(),
-    storageKey: text("storage_key"),
     scope: text("scope").$type<"system" | "project" | "personal">().notNull(),
     ownerId: uuid("owner_id"),
     projectId: uuid("project_id"),
@@ -64,7 +62,7 @@ export const libraryItem = kabiroSchema.table(
     choices: jsonb("choices").$type<Record<string, LibraryChoiceRecord>>().default({}).notNull(),
     connectionRevisionId: uuid("connection_revision_id"),
     connectionState: text("connection_state").$type<
-      "disconnected" | "authorizing" | "review" | "ready" | "reconnect" | "revoked"
+      "authorizing" | "ready" | "reconnect" | "revoked"
     >(),
     connectionVersion: bigint("connection_version", { mode: "number" }).default(0).notNull(),
     secretKey: text("secret_key"),
@@ -109,7 +107,6 @@ export const libraryItem = kabiroSchema.table(
       foreignColumns: [authUser.id],
       name: "library_item_authorized_by_fkey",
     }),
-    unique("library_item_storage_key_key").on(table.storageKey),
     check("library_item_kind_check", sql`${table.kind} = ANY (ARRAY['skill'::text, 'mcp'::text])`),
     check(
       "library_item_check",
@@ -121,7 +118,7 @@ export const libraryItem = kabiroSchema.table(
     ),
     check(
       "library_item_connection_state_check",
-      sql`${table.connectionState} IS NULL OR ${table.connectionState} = ANY (ARRAY['disconnected'::text, 'authorizing'::text, 'review'::text, 'ready'::text, 'reconnect'::text, 'revoked'::text])`,
+      sql`${table.connectionState} IS NULL OR ${table.connectionState} = ANY (ARRAY['authorizing'::text, 'ready'::text, 'reconnect'::text, 'revoked'::text])`,
     ),
   ],
 );

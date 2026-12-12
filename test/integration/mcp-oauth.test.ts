@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { createMcpHandler, McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import { createMCPConnections } from "../../apps/kabiro/src/integrations/mcp/connections";
+import { decodeMCPTools } from "../../apps/kabiro/src/integrations/mcp/controller-library";
 import type { MCPSecret } from "../../apps/kabiro/src/integrations/mcp/secrets";
 import { kabiroProcess } from "../fixtures/kabiro-process";
 import { fixtureValue } from "../fixtures/value";
@@ -169,7 +170,7 @@ test("MCP OAuth enforces PKCE, session-bound single-use callbacks, token refresh
     await database.client`INSERT INTO kabiro.project(id,slug,name,repository_url,default_branch,actor_template_path,created_by)
       VALUES(${project},${`oauth-${project}`},'OAuth Project','https://example.invalid/owned.git','main','.kabiro/actor-template.json',${manager})`;
     const connection = await conn();
-    const tool = fixtureValue(connection.tools[0], "tool");
+    const tool = fixtureValue((await decodeMCPTools(connection.tools))[0], "tool");
     await connections.library.review(id, manager, connection.version, [
       { name: tool.name, digest: tool.digest },
     ]);

@@ -59,7 +59,6 @@ export const frameInput = z.object({
   data: z.string().optional(),
   messageType: z.union([z.literal(1), z.literal(2)]).optional(),
   protocol: z.string().max(128).optional(),
-  readOnly: z.boolean().optional(),
   error: z.string().max(1024).optional(),
 });
 

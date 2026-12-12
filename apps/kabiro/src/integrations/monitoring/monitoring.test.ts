@@ -673,7 +673,7 @@ describe("monitoring sources, routes, candidate diff, and settings notice", () =
     expect(monitoringSourceAvailable(base, "another-project")).toBe(false);
     expect(monitoringSourceAvailable({ ...base, scope: "personal" }, "project")).toBe(false);
     expect(monitoringSourceAvailable({ ...base, connection: null }, "project")).toBe(false);
-    for (const state of ["disconnected", "authorizing", "review", "reconnect", "revoked"] as const)
+    for (const state of ["authorizing", "reconnect", "revoked"] as const)
       expect(
         monitoringSourceAvailable(
           { ...base, connection: { ...base.connection, state } },
@@ -811,7 +811,6 @@ describe("monitoring sources, routes, candidate diff, and settings notice", () =
     expect(monitoringSaveNotice(2, true)).toBe("Input enabled for new requests.");
     const draft = createMonitoringDraft({ id: "proj-1", name: "Demo" }, undefined, "conn-1");
     expect(draft.input.connectionIds).toEqual(["conn-1"]);
-    expect(draft.input.delegation).toBe("prepare-ticket");
     expect(draft.input.enabled).toBe(true);
   });
 

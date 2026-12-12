@@ -12,7 +12,11 @@ import {
 import { type LibraryChoice, skillContentInput } from "#domain/skills-and-mcp";
 import { manageMonitoringIn } from "../../integrations/monitoring/authority";
 import { editInputInstructionsIn } from "../../integrations/monitoring/instructions";
-import { editKnowledgeIn, readKnowledgeRevisions } from "../../planning/knowledge/edit";
+import {
+  editKnowledgeIn,
+  type PreStoredKnowledgeRevisions,
+  readKnowledgeRevisions,
+} from "../../planning/knowledge/edit";
 import { projectAuthorityIn, requireActiveAccountIn } from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";
 import { createSkillController, decodeSkillContentFromStorage } from "../skills/api";
@@ -196,6 +200,7 @@ export function createLearningTargets(database: Database) {
       revisionId: string;
       text: string;
       loaded: Awaited<ReturnType<typeof current>>;
+      preStoredKnowledgeRevisions?: PreStoredKnowledgeRevisions | undefined;
     },
   ) {
     const { target, loaded } = input;
@@ -254,6 +259,7 @@ export function createLearningTargets(database: Database) {
         input.userId,
         false,
         input.revisionId,
+        input.preStoredKnowledgeRevisions,
       );
       if (saved.revisionId !== input.revisionId)
         throw new CommandError("conflict", "The improvement did not create its exact revision.");
@@ -311,7 +317,13 @@ export function createLearningTargets(database: Database) {
     current,
     async apply(
       sql: DatabaseTransaction,
-      input: { edit: LearningEdit; userId: string; projectId: string; revisionId: string },
+      input: {
+        edit: LearningEdit;
+        userId: string;
+        projectId: string;
+        revisionId: string;
+        preStoredKnowledgeRevisions?: PreStoredKnowledgeRevisions | undefined;
+      },
     ) {
       const loaded = await current(sql, input.edit.target, input.userId, input.projectId);
       return write(sql, {
@@ -333,6 +345,8 @@ export function createLearningTargets(database: Database) {
         userId: string;
         projectId: string;
         revisionId: string;
+        preStoredKnowledgeRevisions?: PreStoredKnowledgeRevisions | undefined;
+        preloadedOriginalText?: string | undefined;
       },
     ) {
       const target = {
@@ -359,10 +373,12 @@ export function createLearningTargets(database: Database) {
           "conflict",
           "Skill choices changed after this improvement. Keep the newer choices.",
         );
-      const text = await originalText(drizzleTransaction(sql), input.target, {
-        policyId: input.previousPolicyId,
-        instructions: input.previousInstructions,
-      });
+      const text =
+        input.preloadedOriginalText ??
+        (await originalText(drizzleTransaction(sql), input.target, {
+          policyId: input.previousPolicyId,
+          instructions: input.previousInstructions,
+        }));
       return write(sql, { ...input, target, loaded, text });
     },
   };

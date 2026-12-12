@@ -103,11 +103,11 @@ test("read invalidations are atomic, content-free, scoped to current membership 
     expect(userEvents).toEqual([]);
 
     // Committed planning ticket update notifies authorized project members.
-    await planning.updateTicket(user, {
+    await planning.moveTicket(user, {
       projectId: project,
       ticketId: ticket,
       expectedVersion: 1,
-      title: "Committed",
+      state: "backlog",
     });
     expect(
       await waitForEvent(
@@ -253,11 +253,11 @@ test("read invalidations are atomic, content-free, scoped to current membership 
     });
     await Bun.sleep(150);
     clear();
-    await planning.updateTicket(colleague, {
+    await planning.moveTicket(colleague, {
       projectId: project,
       ticketId: ticket,
       expectedVersion: 2,
-      title: "After removal",
+      state: "ready",
     });
     await Bun.sleep(150);
     expect(userEvents).toEqual([]);

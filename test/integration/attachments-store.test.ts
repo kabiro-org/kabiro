@@ -13,12 +13,19 @@ import {
   freezeFeedbackAttachmentsIn,
 } from "../../apps/kabiro/src/planning/attachments/store";
 import { attachmentDigest } from "../../apps/kabiro/src/planning/attachments/store-context";
+import { type BlobRef, readJsonBlob } from "../../apps/kabiro/src/platform/storage/objects";
 import { attachmentReferenceCases } from "../fixtures/attachment-files";
 import { ownedPostgresServer, ownedTestDatabase } from "../fixtures/postgres-server";
 import { memoryPrivateObjects } from "../fixtures/private-objects";
 
 const uid = () => crypto.randomUUID();
 const enc = (s: string) => new TextEncoder().encode(s);
+async function reservedBytes(sql: postgres.Sql, projectID: string) {
+  const [row] = await sql<
+    { used: number }[]
+  >`SELECT COALESCE(sum(reserved_bytes),0)::float8 AS used FROM kabiro.attachment WHERE project_id=${projectID} AND state<>'deleted'`;
+  return row?.used ?? 0;
+}
 
 let server: Awaited<ReturnType<typeof ownedPostgresServer>>;
 beforeAll(async () => {
@@ -206,7 +213,7 @@ test("store intent retains exact identity and Project binding", async () => {
         assertMessageAttachmentsIn(tx, f.otherProjectID, f.userID, attachmentMarkdown(item.file)),
       ),
     ).rejects.toMatchObject({ status: 409 });
-    expect((await f.store.usage(f.projectID, f.userID)).usedBytes).toBe(item.bytes.length * 2);
+    expect(await reservedBytes(f.sql, f.projectID)).toBe(item.bytes.length * 2);
   });
 });
 
@@ -366,17 +373,15 @@ test("sweep retains native references, recent uploads and active leases and acco
         await f.objects.remove(key);
       },
     });
-    const before = (await store.usage(f.projectID, f.userID)).usedBytes;
+    const before = await reservedBytes(sql, f.projectID);
     await expect(store.sweep()).rejects.toThrow("Owned uncertain deletion");
-    expect((await store.usage(f.projectID, f.userID)).usedBytes).toBe(before);
+    expect(await reservedBytes(sql, f.projectID)).toBe(before);
     expect(
       await sql`SELECT id FROM kabiro.attachment WHERE id=${deleted.file.id} AND state='deleting'`,
     ).toHaveLength(1);
     rejectDelete = false;
     await store.sweep();
-    expect((await store.usage(f.projectID, f.userID)).usedBytes).toBe(
-      before - deleted.bytes.length * 2,
-    );
+    expect(await reservedBytes(sql, f.projectID)).toBe(before - deleted.bytes.length * 2);
     expect(await store.metadata(f.userID, recent.file.id)).toMatchObject({ state: "ready" });
     expect(await store.metadata(f.userID, published.file.id)).toMatchObject({ state: "ready" });
     expect(await store.metadata(f.userID, leased.file.id)).toMatchObject({ state: "uploading" });
@@ -478,11 +483,14 @@ test("attachment context pins authored sources to the exact turn and feedback so
         { body: attachmentMarkdown(first.file) },
       ]);
     });
-    const [feedback] = await sql<
-      { content: string | null }[]
-    >`SELECT meta->'attachmentContexts'->>'feedback' AS content FROM kabiro.agent_turn WHERE id=${record.id}`;
-    expect(feedback?.content).toContain(later.file.id);
-    expect(feedback?.content).not.toContain(first.file.id);
+    const [feedbackRow] = await sql<
+      { attachmentContexts: Record<string, string> | BlobRef }[]
+    >`SELECT meta->'attachmentContexts' AS "attachmentContexts" FROM kabiro.agent_turn WHERE id=${record.id}`;
+    const contexts = feedbackRow
+      ? await readJsonBlob<Record<string, string>>(feedbackRow.attachmentContexts)
+      : {};
+    expect(contexts["feedback"]).toContain(later.file.id);
+    expect(contexts["feedback"]).not.toContain(first.file.id);
   });
 });
 
