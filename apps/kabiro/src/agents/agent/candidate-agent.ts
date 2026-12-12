@@ -146,7 +146,7 @@ export function createAgentCandidates(
           .update(change)
           .set({
             headSha: commitSHA,
-            commitError: null,
+            failure: null,
             ...(mergeParentSha ? { integrationBaseSha: mergeParentSha } : {}),
             sessionState: "committed",
             meta: query`${change.meta} || jsonb_build_object(
@@ -201,7 +201,7 @@ export function createAgentCandidates(
         await db
           .update(change)
           .set({
-            commitError: detail,
+            failure: detail,
             sessionState: "failed",
             meta: query`${change.meta} || jsonb_build_object('sessionLastError', ${detail}::text)`,
             sessionUpdatedAt: query`now()`,

@@ -76,12 +76,6 @@ export const candidateReview = kabiroSchema.table(
       foreignColumns: [verification.id, verification.changeId, verification.commitSha],
       name: "candidate_review_verification_id_change_id_commit_sha_fkey",
     }),
-    unique("candidate_review_id_change_id_verification_id_commit_sha_key").on(
-      table.id,
-      table.changeId,
-      table.verificationId,
-      table.commitSha,
-    ),
     unique("candidate_review_verification_id_ordinal_key").on(table.verificationId, table.ordinal),
     unique("candidate_review_supersedes_id_key").on(table.supersedesId),
     unique("candidate_review_turn_id_key").on(table.turnId),
@@ -118,9 +112,6 @@ export const reviewFeedback = kabiroSchema.table(
   },
   (table): PgTableExtraConfigValue[] => [
     index("review_feedback_change_idx").on(table.changeId, table.createdAt),
-    index("review_feedback_delivery")
-      .using("btree", table.changeId.asc().nullsLast())
-      .where(sql`((${table.kind} = 'thread'::text) AND (${table.state} <> 'resolved'::text))`),
     foreignKey({
       columns: [table.authorId],
       foreignColumns: [authUser.id],

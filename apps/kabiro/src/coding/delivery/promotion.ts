@@ -18,6 +18,35 @@ import { CommandError } from "../../shared/command-error";
 import type { RuntimeAttemptView } from "../runtime/types";
 import { bounded, currentPromotionSubquery } from "./controller-projection";
 
+export const MAX_STAGING_PROMOTIONS = 5;
+
+export function appendStagingPromotion(
+  existing: readonly StagingPromotionRecord[],
+  record: StagingPromotionRecord,
+): StagingPromotionRecord[] {
+  const combined = [...existing, record];
+  if (combined.length <= MAX_STAGING_PROMOTIONS) return combined;
+  const protectedIds = new Set(
+    combined
+      .filter((item) => item.state !== "failed" || item.activeKey !== null)
+      .map((item) => item.id),
+  );
+  protectedIds.add(record.id);
+  const retained: StagingPromotionRecord[] = [];
+  let remainingFailed = Math.max(0, MAX_STAGING_PROMOTIONS - protectedIds.size);
+  for (let index = combined.length - 1; index >= 0; index--) {
+    const item = combined[index];
+    if (!item) continue;
+    if (protectedIds.has(item.id)) {
+      retained.push(item);
+    } else if (remainingFailed > 0) {
+      retained.push(item);
+      remainingFailed--;
+    }
+  }
+  return retained.reverse();
+}
+
 const patchPromotion = (promotionID: string, patch: SQL): SQL =>
   query`(
     SELECT COALESCE(jsonb_agg(
@@ -170,7 +199,7 @@ export async function retryPromotion(
     await db
       .update(changeModel)
       .set({
-        stagingPromotions: query`${changeModel.stagingPromotions} || ${JSON.stringify([record])}::jsonb`,
+        stagingPromotions: appendStagingPromotion(change.stagingPromotions, record),
       })
       .where(eq(changeModel.id, changeID));
     return true;

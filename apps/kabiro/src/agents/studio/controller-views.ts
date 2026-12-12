@@ -56,6 +56,16 @@ async function readJsonColumn<T>(stored: T | null | undefined, fallback: T): Pro
   return readJsonBlob<T>(stored as BlobRef | T);
 }
 
+export function storeAgentSkills(skills: AgentRow["skills"]): Promise<AgentRow["skills"]> {
+  return storeJsonColumn("agent-skills", skills);
+}
+
+export function readAgentSkills(
+  stored: AgentRow["skills"] | null | undefined,
+): Promise<AgentRow["skills"]> {
+  return readJsonColumn(stored, []);
+}
+
 export function storeAgentKnowledgeDocs(
   docs: AgentRow["knowledgeDocs"],
 ): Promise<AgentRow["knowledgeDocs"]> {
@@ -97,11 +107,12 @@ function readAgentRunOutput(stored: string): Promise<string> {
 }
 
 export async function hydrateAgentRow(row: AgentRow): Promise<AgentRow> {
-  const [knowledgeDocs, revisions] = await Promise.all([
+  const [skills, knowledgeDocs, revisions] = await Promise.all([
+    readAgentSkills(row.skills),
     readAgentKnowledgeDocs(row.knowledgeDocs),
     readAgentRevisions(row.revisions),
   ]);
-  return { ...row, knowledgeDocs, revisions };
+  return { ...row, skills, knowledgeDocs, revisions };
 }
 
 export async function hydrateRunRow(row: RunRow): Promise<RunRow> {

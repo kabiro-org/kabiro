@@ -1,11 +1,22 @@
 import { and, asc, desc, eq, sql as expression, inArray } from "drizzle-orm";
 import { drizzleTransaction } from "#db/client";
-import { authUser, knowledgePage, project as projectTable } from "#db/schema";
-import type { knowledgeEditInput } from "#domain/knowledge";
+import {
+  authUser,
+  type KnowledgeRevisionRecord,
+  knowledgePage,
+  project as projectTable,
+} from "#db/schema";
+import { knowledgeEditInput } from "#domain/knowledge";
 import { createAccessController } from "../../platform/access/api";
 import { projectAuthorityIn } from "../../platform/access/authority";
+import { objectStorageConfigured } from "../../platform/storage/objects";
 import { CommandError } from "../../shared/command-error";
-import { editKnowledgeIn } from "./edit";
+import {
+  appendKnowledgeRevision,
+  editKnowledgeIn,
+  readKnowledgeRevisions,
+  storeKnowledgeRevisions,
+} from "./edit";
 import {
   isMarkdownDocument,
   type KnowledgeDatabase,
@@ -102,7 +113,61 @@ export function createKnowledgePages(
   const documentSearchCache = createDocumentSearchCache();
 
   async function edit(pageID: string, input: KnowledgeEdit, userID: string, restoring = false) {
-    return database.client.begin((sql) => editKnowledgeIn(sql, pageID, input, userID, restoring));
+    knowledgeEditInput.parse(input);
+    const revisionID = crypto.randomUUID();
+    let preStored:
+      | {
+          expectedVersion: number;
+          expectedRevisionId: string | null;
+          stored: KnowledgeRevisionRecord[];
+        }
+      | undefined;
+    if (objectStorageConfigured()) {
+      const preview = await database.client.begin(async (sql) => {
+        const db = drizzleTransaction(sql);
+        const [page] = await db
+          .select({
+            projectId: knowledgePage.projectId,
+            title: knowledgePage.title,
+            body: knowledgePage.currentBody,
+            revisionId: knowledgePage.currentRevisionId,
+            version: knowledgePage.version,
+            commitSha: knowledgePage.sourceCommitSha,
+            citations: knowledgePage.citations,
+            revisions: knowledgePage.revisions,
+          })
+          .from(knowledgePage)
+          .where(and(eq(knowledgePage.id, pageID), eq(knowledgePage.state, "active")));
+        if (!page) return undefined;
+        await projectAuthorityIn(sql, userID, page.projectId);
+        return page;
+      });
+      if (
+        preview &&
+        preview.version === input.expectedVersion &&
+        (restoring || preview.title !== input.title || preview.body !== input.body)
+      ) {
+        const existingRevisions = await readKnowledgeRevisions(preview.revisions);
+        const { revisions: nextRevisions } = appendKnowledgeRevision(existingRevisions, {
+          id: revisionID,
+          kind: "human",
+          title: input.title,
+          body: input.body,
+          sourceCommitSha: preview.commitSha,
+          citations: preview.citations,
+          generationId: null,
+          createdBy: userID,
+        });
+        preStored = {
+          expectedVersion: preview.version,
+          expectedRevisionId: preview.revisionId,
+          stored: await storeKnowledgeRevisions(nextRevisions),
+        };
+      }
+    }
+    return database.client.begin((sql) =>
+      editKnowledgeIn(sql, pageID, input, userID, restoring, revisionID, preStored),
+    );
   }
 
   async function searchDocuments(projectID: string, terms: string[]) {
@@ -223,7 +288,8 @@ export function createKnowledgePages(
         .select({ revisions: knowledgePage.revisions })
         .from(knowledgePage)
         .where(eq(knowledgePage.id, pageID));
-      const revision = (Array.isArray(page?.revisions) ? page.revisions : []).find(
+      const revisions = await readKnowledgeRevisions(page?.revisions);
+      const revision = revisions.find(
         (entry) => entry.id === revisionID && entry.kind !== "proposed",
       );
       if (!revision) throw new CommandError("not-found", "Revision not found");
@@ -246,7 +312,7 @@ export function createKnowledgePages(
         .where(eq(knowledgePage.id, pageID));
       if (!page) throw new CommandError("not-found", "Wiki page not found");
       const develop = await access.canDevelop(userID, page.projectId);
-      const revisions = Array.isArray(page.revisions) ? page.revisions : [];
+      const revisions = await readKnowledgeRevisions(page.revisions);
       const authorIds = [
         ...new Set(revisions.map((revision) => revision.createdBy).filter(Boolean)),
       ];

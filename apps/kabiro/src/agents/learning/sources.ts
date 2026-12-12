@@ -20,6 +20,7 @@ import {
   usageOperation,
 } from "#db/schema";
 import { type LearningCase, sampleLearningCase } from "#domain/learning";
+import { readKnowledgeRevisions } from "../../planning/knowledge/edit";
 import { objectStorageConfigured, type PrivateObjects } from "../../platform/storage/objects";
 import { CommandError } from "../../shared/command-error";
 import {
@@ -305,9 +306,15 @@ async function collectWikiEvidence(
     })
     .from(knowledgePage)
     .where(eq(knowledgePage.projectId, operation.projectId));
-  const revisions = pages
-    .flatMap((page) =>
-      (Array.isArray(page.revisions) ? page.revisions : [])
+  const pageRevisions = await Promise.all(
+    pages.map(async (page) => ({
+      page,
+      revisions: await readKnowledgeRevisions(page.revisions),
+    })),
+  );
+  const revisions = pageRevisions
+    .flatMap(({ page, revisions: decoded }) =>
+      decoded
         .filter((rev) => rev.generationId === generationId || revIdSet.has(rev.id))
         .map((rev) => {
           const isCurrentActive = page.state === "active" && page.currentRevisionId === rev.id;

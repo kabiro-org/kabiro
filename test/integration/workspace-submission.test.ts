@@ -141,7 +141,7 @@ test.each([
             submissionState: string | null;
             submissionCommit: string | null;
           }[]
-        >`SELECT head_sha AS head, commit_error AS "commitError",
+        >`SELECT head_sha AS head, failure AS "commitError",
             meta->'submission'->>'id' AS "submissionID",
             meta->'submission'->>'state' AS "submissionState",
             meta->'submission'->>'commitSha' AS "submissionCommit"

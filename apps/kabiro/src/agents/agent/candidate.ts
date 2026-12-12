@@ -21,7 +21,7 @@ export async function publishWorkspaceCandidate(
       WHERE session.id=${changeID} AND NOT session.session_stop_pending
         AND session.session_state IN ('stopped','failed','waiting')
         AND session.head_sha IS NOT NULL
-        AND session.commit_error IS NULL
+        AND session.failure IS NULL
         AND session.meta->>'commitSource' = 'workspace'
         AND session.meta->'submission'->>'state' = 'succeeded'
         AND session.meta->'submission'->>'commitSha' = session.head_sha
@@ -43,7 +43,7 @@ export function submittedCandidate(
 ) {
   return sql`(
     change.head_sha IS NOT NULL
-    AND change.commit_error IS NULL
+    AND change.failure IS NULL
     AND NOT EXISTS(SELECT 1 FROM kabiro.agent_turn WHERE change_id=change.id
       AND state IN ('pending','dispatching','running','uncertain'))
     AND (

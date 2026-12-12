@@ -114,7 +114,6 @@ async function lockAuthenticatedHookIn(
       delegatedBy: monitoringHook.delegatedBy,
       instructions: monitoringHook.instructions,
       captureOtelPayloads: monitoringHook.captureOtelPayloads,
-      sourceIds: monitoringHook.sourceIds,
       sourceAssignments: monitoringHook.sourceAssignments,
     })
     .from(monitoringHook)
@@ -180,7 +179,6 @@ async function ingestIncidentSignals(
     delegatedBy: string;
     instructions: string | null;
     captureOtelPayloads: boolean;
-    sourceIds: string[];
     sourceAssignments: (typeof monitoringHook.$inferSelect)["sourceAssignments"];
   },
   hookId: string,
@@ -251,7 +249,7 @@ async function ingestIncidentSignals(
           delegation: "prepare-ticket" as const,
           instructions: hook.instructions,
           captureOtelPayloads: hook.captureOtelPayloads,
-          sourceIds: hook.sourceIds,
+          sourceIds: hook.sourceAssignments.map((source) => source.connectionId),
           sourceAssignments: hook.sourceAssignments,
         },
         payloadDigest,
@@ -526,7 +524,6 @@ async function viewMonitoring(deps: MonitoringControllerDeps, projectId: string,
         delegatedBy: monitoringHook.delegatedBy,
         policyId: monitoringHook.policyId,
         sourceAssignments: monitoringHook.sourceAssignments,
-        connectionIds: monitoringHook.sourceIds,
         instructions: query<string>`coalesce(${monitoringHook.instructions},${defaultInputInstructions})`,
       })
       .from(monitoringHook)
@@ -537,12 +534,13 @@ async function viewMonitoring(deps: MonitoringControllerDeps, projectId: string,
       const assignments = retainedInputAssignments({
         sourceAssignments: hook.sourceAssignments,
       });
+      const sourceIds = assignments.map((source) => source.connectionId);
       return {
         ...hook,
         delegation: "prepare-ticket" as const,
         lastReceivedAt: hook.receivedCount > 0 ? hook.receivedWindow : null,
-        sourceIds: assignments.map((source) => source.connectionId),
-        connectionIds: hook.connectionIds,
+        sourceIds,
+        connectionIds: sourceIds,
       };
     });
 
@@ -612,10 +610,8 @@ async function saveMonitoringHook(
       enabled: input.enabled,
       policyId: crypto.randomUUID(),
       delegatedBy: userId,
-      delegation: "prepare-ticket" as const,
       instructions: input.instructions,
       captureOtelPayloads: input.captureOtelPayloads,
-      sourceIds: input.connectionIds,
       sourceAssignments: assignments,
     };
     if (old) {
@@ -706,10 +702,8 @@ async function ensureDefaultOtelHook(
       secretDigest: monitoringDigest(hookKey(deps.signingKey, hookId, commandId)),
       policyId,
       delegatedBy: userId,
-      delegation: "prepare-ticket",
       instructions: defaultInputInstructions,
       captureOtelPayloads: false,
-      sourceIds: [],
       sourceAssignments: [],
     });
     return { id: hookId, version: 1 };

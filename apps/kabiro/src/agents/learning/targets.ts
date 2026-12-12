@@ -12,7 +12,7 @@ import {
 import { type LibraryChoice, skillContentInput } from "#domain/skills-and-mcp";
 import { manageMonitoringIn } from "../../integrations/monitoring/authority";
 import { editInputInstructionsIn } from "../../integrations/monitoring/instructions";
-import { editKnowledgeIn } from "../../planning/knowledge/edit";
+import { editKnowledgeIn, readKnowledgeRevisions } from "../../planning/knowledge/edit";
 import { projectAuthorityIn, requireActiveAccountIn } from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";
 import { createSkillController, decodeSkillContentFromStorage } from "../skills/api";
@@ -296,9 +296,8 @@ export function createLearningTargets(database: Database) {
         .select({ revisions: knowledgePage.revisions })
         .from(knowledgePage)
         .where(eq(knowledgePage.id, target.id));
-      const before = (Array.isArray(page?.revisions) ? page.revisions : []).find(
-        (entry) => entry.id === target.revisionId,
-      );
+      const revisions = await readKnowledgeRevisions(page?.revisions);
+      const before = revisions.find((entry) => entry.id === target.revisionId);
       if (!before) throw new CommandError("not-found", "The original Wiki revision is unavailable");
       return before.body;
     }

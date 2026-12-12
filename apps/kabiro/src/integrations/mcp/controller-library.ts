@@ -44,6 +44,25 @@ export const mcpDigest = (value: unknown) =>
   createHash("sha256").update(canonicalMCPJSON(value)).digest("hex");
 
 const NIL_UUID = "00000000-0000-0000-0000-000000000000";
+const MAX_MCP_LIBRARY_REVISIONS = 10;
+
+function appendMCPLibraryRevision(
+  existing: readonly LibraryRevisionRecord[],
+  nextRevision: LibraryRevisionRecord,
+  choices: Readonly<Record<string, LibraryChoiceRecord>>,
+  connectionRevisionId?: string | null,
+): LibraryRevisionRecord[] {
+  const combined = [...existing, nextRevision];
+  if (combined.length <= MAX_MCP_LIBRARY_REVISIONS) return combined;
+  const pinnedIds = new Set<string>();
+  for (const choice of Object.values(choices)) {
+    if (choice.revisionId && choice.state !== "inherit") pinnedIds.add(choice.revisionId);
+  }
+  if (connectionRevisionId) pinnedIds.add(connectionRevisionId);
+  const sorted = [...combined].sort((a, b) => a.revision - b.revision);
+  const latestIds = new Set(sorted.slice(-MAX_MCP_LIBRARY_REVISIONS).map((rev) => rev.id));
+  return sorted.filter((rev) => latestIds.has(rev.id) || pinnedIds.has(rev.id));
+}
 
 export type MCPDatabase = ReturnType<typeof createDatabase>;
 type MCPEntry = typeof libraryItem.$inferSelect;
@@ -490,11 +509,17 @@ export async function saveMCPLibraryEntry(database: MCPDatabase, value: unknown,
       createdBy: userId,
       createdAt: new Date().toISOString(),
     };
+    const nextRevisions = appendMCPLibraryRevision(
+      existingRevisions,
+      nextRevision,
+      (entry.choices ?? {}) as Record<string, LibraryChoiceRecord>,
+      entry.connectionRevisionId,
+    );
     const [updated] = await db
       .update(libraryItem)
       .set({
         latestRevision: input.expectedRevision + 1,
-        revisions: expression`${libraryItem.revisions} || ${JSON.stringify([nextRevision])}::jsonb`,
+        revisions: nextRevisions,
       })
       .where(
         and(
@@ -577,6 +602,9 @@ export async function chooseMCPDefault(database: MCPDatabase, value: unknown, us
     const current = choicesMap[key];
     if ((current?.version ?? 0) !== input.expectedVersion)
       throw new CommandError("conflict", "The MCP choice changed. Reload before saving");
+    // Omit redundant default "inherit" entries when no prior versioned choice exists;
+    // keep existing versioned choices so optimistic expectedVersion checks stay monotonic.
+    if (!current && input.state === "inherit") return { saved: true };
     const now = new Date().toISOString();
     const nextChoice: LibraryChoiceRecord = {
       scope: input.scope,

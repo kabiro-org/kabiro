@@ -44,7 +44,6 @@ type ViewDrizzle = ReturnType<typeof drizzleTransaction>;
 
 const reviewFields = {
   id: learningReview.id,
-  kind: learningReview.kind,
   state: learningReview.state,
   modelId: learningReview.modelId,
   rubric: learningReview.rubric,
@@ -97,7 +96,6 @@ async function loadQueueStatus(
           eq(learningReview.projectId, projectId),
           ownerPredicate(learningReview.ownerId, ownerId),
           eq(learningReview.state, "running"),
-          eq(learningReview.kind, "work"),
           permitted.developer ? undefined : eq(learningReview.developerOnly, false),
         ),
       )
@@ -199,11 +197,7 @@ async function loadDailyMetrics(
       .from(caseRecord)
       .leftJoin(
         learningReview,
-        and(
-          eq(learningReview.id, caseRecord.batchId),
-          eq(learningReview.state, "completed"),
-          eq(learningReview.kind, "work"),
-        ),
+        and(eq(learningReview.id, caseRecord.batchId), eq(learningReview.state, "completed")),
       )
       .leftJoin(
         typedSQL`LATERAL jsonb_array_elements(${learningReview.result}->'cases') verdict(value)`,
@@ -262,10 +256,7 @@ async function loadApplications(
         ),
     })
     .from(caseRecord)
-    .leftJoin(
-      later,
-      and(eq(later.id, caseRecord.batchId), eq(later.state, "completed"), eq(later.kind, "work")),
-    )
+    .leftJoin(later, and(eq(later.id, caseRecord.batchId), eq(later.state, "completed")))
     .leftJoin(
       typedSQL`LATERAL jsonb_array_elements(${later.result}->'cases') verdict(value)`,
       typedSQL`verdict.value->>'caseId'=${caseRecord.id}`,
@@ -438,6 +429,7 @@ export async function loadLearningView(
     Promise.all(
       [...initialReviews, ...extraReviews].map(async (row) => ({
         ...row,
+        kind: "work" as const,
         cases: await readLearningReviewInput(row.cases),
         createdAt: new Date(row.createdAt).toISOString(),
         completedAt: row.completedAt ? new Date(row.completedAt).toISOString() : null,

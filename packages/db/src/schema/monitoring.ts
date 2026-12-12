@@ -40,10 +40,8 @@ export const monitoringHook = kabiroSchema.table(
     secretDigest: text("secret_digest").notNull(),
     policyId: uuid("policy_id").notNull(),
     delegatedBy: uuid("delegated_by").notNull(),
-    delegation: text("delegation").$type<"prepare-ticket">().notNull(),
     instructions: text("instructions"),
     captureOtelPayloads: boolean("capture_otel_payloads").default(false).notNull(),
-    sourceIds: uuid("source_ids").array().default([]).notNull(),
     sourceAssignments: jsonb("source_assignments").$type<MCPAssignment[]>().default([]).notNull(),
     receivedWindow: timestamp("received_window", { withTimezone: true }).defaultNow().notNull(),
     receivedCount: integer("received_count").default(0).notNull(),
@@ -60,7 +58,6 @@ export const monitoringHook = kabiroSchema.table(
       foreignColumns: [project.id],
       name: "monitoring_hook_project_id_fkey",
     }),
-    check("monitoring_hook_delegation_check", sql`${table.delegation} = 'prepare-ticket'::text`),
   ],
 );
 

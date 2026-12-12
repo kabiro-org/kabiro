@@ -554,7 +554,7 @@ test.each([false, true])(
         },
       );
       const sql = f.database.client;
-      await sql`UPDATE kabiro.change SET head_sha=${newer}, commit_error=NULL, meta=meta || jsonb_build_object('committedAt', now()::text) WHERE id=${f.changeID}`;
+      await sql`UPDATE kabiro.change SET head_sha=${newer}, failure=NULL, meta=meta || jsonb_build_object('committedAt', now()::text) WHERE id=${f.changeID}`;
       const [verificationID, reviewID] = [uid(), uid()];
       await sql`INSERT INTO kabiro.verification(
         id,change_id,commit_sha,pull_request_number,action_run_id,created_by,state,completed_at)

@@ -75,9 +75,9 @@ export async function seedMonitoringDelegation(
     sourceIds: [connectionID],
     sourceAssignments: [assignment],
   };
-  await sql`INSERT INTO kabiro.monitoring_hook(id,project_id,name,version,enabled,secret_digest,policy_id,delegated_by,delegation,source_ids,source_assignments)
-    VALUES(${hookID},${context.projectID},'Owned delegated Autofix',1,true,${monitoringDigest("owned-key")},${policyID},${context.userID},${delegation},
-      ARRAY[${connectionID}]::uuid[],${JSON.stringify([assignment])}::jsonb)`;
+  await sql`INSERT INTO kabiro.monitoring_hook(id,project_id,name,version,enabled,secret_digest,policy_id,delegated_by,source_assignments)
+    VALUES(${hookID},${context.projectID},'Owned delegated Autofix',1,true,${monitoringDigest("owned-key")},${policyID},${context.userID},
+      ${JSON.stringify([assignment])}::jsonb)`;
   await sql`INSERT INTO kabiro.monitoring_incident(id,hook_id,project_id,policy_id,hook_version,fingerprint,title,state,ticket_id,meta)
     VALUES(${incidentID},${hookID},${context.projectID},${policyID},1,${monitoringDigest("owned-defect")},
       'Owned delegated defect','prepared',${context.ticketID},

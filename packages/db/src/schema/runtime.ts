@@ -147,13 +147,12 @@ export const runtimeAttempt = kabiroSchema.table(
       .where(sql`${table.atespace} LIKE 'fa-%'`),
     index("runtime_attempt_state_updated_at_idx").on(table.state, table.updatedAt),
     index("runtime_attempt_project_created_at_idx").on(table.projectId, table.createdAt),
-    index("runtime_attempt_browser_sessions_gin_idx").using("gin", table.browserSessions),
+    index("runtime_attempt_browser_sessions_gin_idx")
+      .using("gin", sql`${table.browserSessions} jsonb_path_ops`)
+      .where(sql`${table.browserSessions} <> '[]'::jsonb`),
     index("runtime_attempt_active_browser_idx")
       .on(table.id)
       .where(sql`${table.browserSessions} <> '[]'::jsonb`),
-    index("runtime_attempt_preview_desktop_idx")
-      .on(table.id)
-      .where(sql`${table.previewDesktop} IS NOT NULL`),
     foreignKey({
       columns: [table.changeId, table.projectId],
       foreignColumns: [change.id, change.projectId],

@@ -43,6 +43,25 @@ import { repositorySkillImportInput, skillImportInput } from "./commands";
 import { starterSkills } from "./starters";
 
 const NIL_UUID = "00000000-0000-0000-0000-000000000000";
+const MAX_LIBRARY_REVISIONS = 10;
+
+function appendLibraryRevision(
+  existing: readonly LibraryRevisionRecord[],
+  nextRevision: LibraryRevisionRecord,
+  choices: Readonly<Record<string, LibraryChoiceRecord>>,
+  connectionRevisionId?: string | null,
+): LibraryRevisionRecord[] {
+  const combined = [...existing, nextRevision];
+  if (combined.length <= MAX_LIBRARY_REVISIONS) return combined;
+  const pinnedIds = new Set<string>();
+  for (const choice of Object.values(choices)) {
+    if (choice.revisionId && choice.state !== "inherit") pinnedIds.add(choice.revisionId);
+  }
+  if (connectionRevisionId) pinnedIds.add(connectionRevisionId);
+  const sorted = [...combined].sort((a, b) => a.revision - b.revision);
+  const latestIds = new Set(sorted.slice(-MAX_LIBRARY_REVISIONS).map((rev) => rev.id));
+  return sorted.filter((rev) => latestIds.has(rev.id) || pinnedIds.has(rev.id));
+}
 
 type SkillLibraryRecord = {
   id: string;
@@ -254,11 +273,12 @@ async function writeSkillRevisionIn(
     createdBy: userId,
     createdAt: now,
   };
+  const nextRevisions = appendLibraryRevision(library.revisions, nextRevision, library.choices);
   const [updated] = await db
     .update(libraryItem)
     .set({
       latestRevision: expected + 1,
-      revisions: expression`${libraryItem.revisions} || ${JSON.stringify([nextRevision])}::jsonb`,
+      revisions: nextRevisions,
     })
     .where(
       and(
@@ -645,6 +665,9 @@ async function chooseSkillIn(sql: DatabaseTransaction, value: unknown, userId: s
   const current = choicesMap[key];
   if ((current?.version ?? 0) !== input.expectedVersion)
     throw new CommandError("conflict", "Skill choices changed elsewhere. Reload before saving.");
+  // Omit redundant default "inherit" entries when no prior versioned choice exists;
+  // keep existing versioned choices so optimistic expectedVersion checks stay monotonic.
+  if (!current && input.state === "inherit") return { saved: true };
   const now = new Date().toISOString();
   const nextChoice: LibraryChoiceRecord = {
     scope: input.scope,

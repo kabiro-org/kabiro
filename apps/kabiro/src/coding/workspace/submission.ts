@@ -308,7 +308,7 @@ export function createWorkspaceSubmission(
         .update(change)
         .set({
           headSha: commitSHA,
-          commitError: null,
+          failure: null,
           meta: query`${change.meta} || jsonb_build_object(
             'committedAt', now()::text,
             'commitSource', 'workspace',
@@ -368,7 +368,7 @@ export function createWorkspaceSubmission(
       const rows = await db
         .update(change)
         .set({
-          commitError: message,
+          failure: message,
           meta: query`${change.meta} || jsonb_build_object(
             'submission', ${JSON.stringify({
               id: input.requestID,

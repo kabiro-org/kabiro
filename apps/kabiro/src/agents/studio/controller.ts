@@ -49,6 +49,7 @@ import {
   SUPPORTED_KNOWLEDGE_MEDIA_TYPES,
   storeAgentKnowledgeDocs,
   storeAgentRevisions,
+  storeAgentSkills,
   toAgentView,
   toEvalView,
   toRunView,
@@ -379,7 +380,12 @@ export function createProjectAgentsController(dependencies: ProjectAgentsControl
           .where(eq(projectAgent.id, locked.id))
           .returning();
         if (!updated) throw new CommandError("conflict", failMessage);
-        return toAgentView({ ...updated, knowledgeDocs: nextDocs, revisions: snapshot.revisions });
+        return toAgentView({
+          ...updated,
+          skills: snapshot.skills,
+          knowledgeDocs: nextDocs,
+          revisions: snapshot.revisions,
+        });
       });
       if (saved) return saved;
     }
@@ -400,7 +406,10 @@ export function createProjectAgentsController(dependencies: ProjectAgentsControl
       const initialRevisions = appendAgentRevision([], input.instructions, input.modelId ?? null, {
         now,
       });
-      const storedRevisions = await storeAgentRevisions(initialRevisions);
+      const [storedSkills, storedRevisions] = await Promise.all([
+        storeAgentSkills(input.skills),
+        storeAgentRevisions(initialRevisions),
+      ]);
       return database.client.begin(async (sql) => {
         await sql`SELECT pg_advisory_xact_lock(hashtextextended(${`project-agent-create:${projectID}`}, 0))`;
         const db = drizzleTransaction(sql);
@@ -425,7 +434,7 @@ export function createProjectAgentsController(dependencies: ProjectAgentsControl
             reasoningEffort: input.reasoningEffort ?? null,
             memoryEnabled: input.memoryEnabled,
             subAgentIds: input.subAgentIds,
-            skills: input.skills,
+            skills: storedSkills,
             knowledgeDocs: [],
             capabilities: normalizeProjectAgentCapabilities(input.capabilities),
             revisions: storedRevisions,
@@ -435,7 +444,12 @@ export function createProjectAgentsController(dependencies: ProjectAgentsControl
           })
           .returning();
         if (!created) throw new CommandError("conflict", "Failed to create agent.");
-        return toAgentView({ ...created, knowledgeDocs: [], revisions: initialRevisions });
+        return toAgentView({
+          ...created,
+          skills: input.skills,
+          knowledgeDocs: [],
+          revisions: initialRevisions,
+        });
       });
     },
     async updateAgent(
@@ -446,14 +460,18 @@ export function createProjectAgentsController(dependencies: ProjectAgentsControl
     ): Promise<ProjectAgentView> {
       await requireDeveloperOrManager(userID, projectID);
       const input = projectAgentUpdateInput.parse(raw);
-      const { recordRevision: _, capabilities, ...patch } = input;
+      const { recordRevision: _, capabilities, skills: inputSkills, ...patch } = input;
       const defined = Object.fromEntries(
         Object.entries(patch).filter(([, value]) => value !== undefined),
       );
       for (let attempt = 0; attempt < 2; attempt++) {
         const snapshot = await requireProjectAgent(database.db, projectID, agentID);
+        const nextSkills = inputSkills !== undefined ? inputSkills : snapshot.skills;
         const nextRevisions = computeNextRevisions(snapshot, input);
-        const storedRevisions = await storeAgentRevisions(nextRevisions);
+        const [storedSkills, storedRevisions] = await Promise.all([
+          inputSkills !== undefined ? storeAgentSkills(inputSkills) : Promise.resolve(undefined),
+          storeAgentRevisions(nextRevisions),
+        ]);
         const saved = await database.client.begin(async (sql) => {
           const db = drizzleTransaction(sql);
           const [locked] = await db
@@ -467,6 +485,7 @@ export function createProjectAgentsController(dependencies: ProjectAgentsControl
             .update(projectAgent)
             .set({
               ...defined,
+              ...(storedSkills !== undefined ? { skills: storedSkills } : {}),
               ...(capabilities !== undefined
                 ? { capabilities: normalizeProjectAgentCapabilities(capabilities) }
                 : {}),
@@ -478,6 +497,7 @@ export function createProjectAgentsController(dependencies: ProjectAgentsControl
           if (!updated) throw new CommandError("conflict", "Failed to update agent.");
           return toAgentView({
             ...updated,
+            skills: nextSkills,
             knowledgeDocs: snapshot.knowledgeDocs,
             revisions: nextRevisions,
           });

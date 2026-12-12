@@ -16,6 +16,7 @@ import {
   agentTurn,
   candidateReview,
   change as changeTable,
+  type DeliveryApprovalRecord,
   project,
   runtimeAttempt,
   ticket,
@@ -43,6 +44,21 @@ import {
 } from "./controller-projection";
 
 type ApprovalTx = ReturnType<typeof drizzleTransaction>;
+
+export const MAX_DELIVERY_APPROVALS = 10;
+
+export function appendDeliveryApproval(
+  existing: readonly DeliveryApprovalRecord[],
+  record: DeliveryApprovalRecord,
+  pinnedApprovalId?: string | null,
+): DeliveryApprovalRecord[] {
+  const combined = [...existing, record];
+  if (combined.length <= MAX_DELIVERY_APPROVALS) return combined;
+  const tail = combined.slice(-MAX_DELIVERY_APPROVALS);
+  if (!pinnedApprovalId || tail.some((item) => item.id === pinnedApprovalId)) return tail;
+  const pinned = combined.find((item) => item.id === pinnedApprovalId);
+  return pinned ? [pinned, ...combined.slice(-(MAX_DELIVERY_APPROVALS - 1))] : tail;
+}
 
 function eligibleReviewPredicate(sql: Database["client"] | DatabaseTransaction) {
   return sql`(
@@ -527,10 +543,11 @@ export async function approveDelivery(
         a.approvedBy === userID,
     );
     const effectiveApprovalID = existingApproval?.id ?? approvalID;
+    const currentMerge = lockedRow?.merge ?? null;
     const nextApprovals = existingApproval
       ? currentApprovals
-      : [
-          ...currentApprovals,
+      : appendDeliveryApproval(
+          currentApprovals,
           {
             id: approvalID,
             verificationId: verification.id,
@@ -539,8 +556,8 @@ export async function approveDelivery(
             approvedAt: new Date().toISOString(),
             candidateReviewId: verification.reviewID,
           },
-        ];
-    const currentMerge = lockedRow?.merge ?? null;
+          currentMerge?.approvalId,
+        );
     const shouldCreateMerge =
       !currentMerge ||
       (currentMerge.state === "failed" && currentMerge.approvalId !== effectiveApprovalID);

@@ -39,6 +39,8 @@ const REFERENCED_BLOB_KEYS_QUERY = sql`
     UNION ALL
     SELECT generated_body AS raw FROM kabiro.knowledge_page WHERE generated_body LIKE '%kabiro-blobs/v1/%'
     UNION ALL
+    SELECT revisions::text AS raw FROM kabiro.knowledge_page WHERE revisions::text LIKE '%kabiro-blobs/v1/%'
+    UNION ALL
     SELECT snapshot::text AS raw FROM kabiro.learning_case WHERE snapshot::text LIKE '%kabiro-blobs/v1/%'
     UNION ALL
     SELECT input::text AS raw FROM kabiro.learning_review WHERE input::text LIKE '%kabiro-blobs/v1/%'
@@ -52,6 +54,8 @@ const REFERENCED_BLOB_KEYS_QUERY = sql`
     SELECT knowledge_docs::text AS raw FROM kabiro.project_agent WHERE knowledge_docs::text LIKE '%kabiro-blobs/v1/%'
     UNION ALL
     SELECT revisions::text AS raw FROM kabiro.project_agent WHERE revisions::text LIKE '%kabiro-blobs/v1/%'
+    UNION ALL
+    SELECT skills::text AS raw FROM kabiro.project_agent WHERE skills::text LIKE '%kabiro-blobs/v1/%'
     UNION ALL
     SELECT output_text AS raw FROM kabiro.project_agent_run WHERE output_text LIKE '%kabiro-blobs/v1/%'
     UNION ALL

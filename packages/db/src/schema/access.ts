@@ -68,13 +68,9 @@ export const accountAccess = kabiroSchema.table(
       "account_access_desktop_background_key_check",
       sql`(${table.desktopBackgroundKey} IS NULL) OR (${table.desktopBackgroundKey} = ANY (ARRAY['seaport-at-sunrise'::text, 'the-harvesters'::text, 'vesuvius-from-portici'::text, 'gulf-of-marseille'::text, 'grand-canal-venice'::text, 'keelmen-by-moonlight'::text]))`,
     ),
-    index("account_access_administrator_idx")
-      .using("btree", table.userId.asc().nullsLast())
-      .where(sql`${table.administratorSince} IS NOT NULL`),
     index("account_access_revocation_idx")
       .on(table.userId)
-      .where(sql`${table.revocation} IS NOT NULL`),
-    index("account_access_external_identities_gin_idx").using("gin", table.externalIdentities),
+      .where(sql`(${table.revocation}->>'state') = 'pending'::text`),
     foreignKey({
       columns: [table.disabledBy],
       foreignColumns: [authUser.id],

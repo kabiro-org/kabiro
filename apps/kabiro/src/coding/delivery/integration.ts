@@ -279,7 +279,7 @@ export function createChangeIntegration(
         branch: change.branchName,
         headSHA: change.headSha,
         integrationBaseSHA: change.integrationBaseSha,
-        commitError: change.commitError,
+        failure: change.failure,
         conflictBaseSHA: query<string | null>`${change.meta}->>'integrationConflictBaseSha'`,
         repository: project.repositoryUrl,
       })
@@ -327,7 +327,7 @@ export function createChangeIntegration(
           if (!locked.available || (await hasActiveCodingTurnIn(sql, changeID))) return;
           await drizzleTransaction(sql)
             .update(change)
-            .set({ failure, commitError: failure })
+            .set({ failure })
             .where(
               and(eq(change.id, changeID), eq(change.state, "active"), eq(change.headSha, headSHA)),
             );
@@ -371,7 +371,6 @@ export function createChangeIntegration(
       const rows = await drizzleTransaction(sql)
         .update(change)
         .set({
-          commitError: message,
           failure: message,
           ...(conflict
             ? {
@@ -419,8 +418,7 @@ export function createChangeIntegration(
       if (!row?.headSHA) return false;
       const headSHA = row.headSHA;
       if (row.integrationBaseSHA === base) return true;
-      if (row.conflictBaseSHA === base && row.commitError === "integration has conflicts")
-        return false;
+      if (row.conflictBaseSHA === base && row.failure === "integration has conflicts") return false;
 
       const ready = await ensureReadyRuntime(changeID, row.userID, headSHA);
       if (!ready) return false;
@@ -465,7 +463,6 @@ export function createChangeIntegration(
             .set({
               headSha: prepared.commitSHA,
               integrationBaseSha: base,
-              commitError: null,
               failure: null,
               meta: query`${change.meta} || jsonb_build_object(
                 'committedAt', now()::text,

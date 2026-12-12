@@ -28,6 +28,7 @@ import {
   prepareAgentExecution,
   type RuntimeToolBinding,
   readAgentKnowledgeDocs,
+  readAgentSkills,
   recordAgentRun,
   requireProjectAgent,
   storeAgentRevisions,
@@ -121,12 +122,15 @@ async function buildSubAgentToolBindings(
             : typeof args["message"] === "string"
               ? args["message"]
               : JSON.stringify(args);
-        const knowledgeDocs = await readAgentKnowledgeDocs(sub.knowledgeDocs);
+        const [skills, knowledgeDocs] = await Promise.all([
+          readAgentSkills(sub.skills),
+          readAgentKnowledgeDocs(sub.knowledgeDocs),
+        ]);
         const subResult = await executeProjectAgentChat({
           agentId: sub.id,
           name: sub.name,
           instructions: sub.instructions,
-          skills: sub.skills ?? [],
+          skills,
           knowledgeDocs,
           modelId: resolveSubAgentModelId(
             sub.modelId,

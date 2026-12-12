@@ -167,7 +167,6 @@ async function admitInTransaction(
     ownerId: scope.ownerId,
     developerOnly: scope.developerOnly,
     reviewerId: actorId,
-    kind: "work",
     rubric: learningRubric,
     modelId,
     modelConnection: reference,

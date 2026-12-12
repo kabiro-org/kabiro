@@ -4,9 +4,38 @@ import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { type KnowledgeRevisionRecord, knowledgePage } from "#db/schema";
 import { knowledgeEditInput } from "#domain/knowledge";
 import { projectAuthorityIn } from "../../platform/access/authority";
+import {
+  type BlobRef,
+  type PrivateObjects,
+  readJsonBlob,
+  storeJsonBlob,
+} from "../../platform/storage/objects";
 import { CommandError } from "../../shared/command-error";
 
-export const MAX_KNOWLEDGE_REVISIONS = 50;
+export const MAX_KNOWLEDGE_REVISIONS = 10;
+
+export async function storeKnowledgeRevisions(
+  revisions: KnowledgeRevisionRecord[],
+  options?: { minBytes?: number; objects?: PrivateObjects },
+): Promise<KnowledgeRevisionRecord[]> {
+  // Drizzle types jsonb columns as their domain shape while runtime storage may
+  // persist an S3 BlobRef envelope that readKnowledgeRevisions transparently decodes.
+  const stored: BlobRef | KnowledgeRevisionRecord[] = await storeJsonBlob(
+    "wiki-revisions",
+    revisions,
+    options,
+  );
+  return stored as unknown as KnowledgeRevisionRecord[];
+}
+
+export async function readKnowledgeRevisions(
+  stored: KnowledgeRevisionRecord[] | BlobRef | null | undefined,
+  options?: { objects?: PrivateObjects },
+): Promise<KnowledgeRevisionRecord[]> {
+  if (stored === null || stored === undefined) return [];
+  const decoded = await readJsonBlob<KnowledgeRevisionRecord[]>(stored, options);
+  return Array.isArray(decoded) ? decoded : [];
+}
 
 function nextKnowledgeRevisionOrdinal(revisions: readonly KnowledgeRevisionRecord[]): number {
   let max = 0;
@@ -44,6 +73,11 @@ export async function editKnowledgeIn(
   userID: string,
   restoring = false,
   revisionID: string = crypto.randomUUID(),
+  preStoredRevisions?: {
+    expectedVersion: number;
+    expectedRevisionId: string | null;
+    stored: KnowledgeRevisionRecord[];
+  },
 ) {
   knowledgeEditInput.parse(input);
   // Public commands already normalize authored input. A targeted learning edit
@@ -80,16 +114,27 @@ export async function editKnowledgeIn(
     };
   if (page.version !== value.expectedVersion)
     throw new CommandError("conflict", "Wiki Page changed. Reload it before saving.");
-  const { revisions: nextRevisions } = appendKnowledgeRevision(page.revisions, {
-    id: revisionID,
-    kind: "human",
-    title: value.title,
-    body: value.body,
-    sourceCommitSha: page.commitSha,
-    citations: page.citations,
-    generationId: null,
-    createdBy: userID,
-  });
+  let storedRevisions: KnowledgeRevisionRecord[];
+  if (
+    preStoredRevisions &&
+    preStoredRevisions.expectedVersion === page.version &&
+    preStoredRevisions.expectedRevisionId === page.revisionId
+  ) {
+    storedRevisions = preStoredRevisions.stored;
+  } else {
+    const existingRevisions = await readKnowledgeRevisions(page.revisions);
+    const { revisions: nextRevisions } = appendKnowledgeRevision(existingRevisions, {
+      id: revisionID,
+      kind: "human",
+      title: value.title,
+      body: value.body,
+      sourceCommitSha: page.commitSha,
+      citations: page.citations,
+      generationId: null,
+      createdBy: userID,
+    });
+    storedRevisions = await storeKnowledgeRevisions(nextRevisions);
+  }
   await bindAttachmentReferencesIn(db, {
     projectId: scope.projectId,
     actorId: userID,
@@ -104,7 +149,7 @@ export async function editKnowledgeIn(
       title: value.title,
       currentBody: value.body,
       currentRevisionId: revisionID,
-      revisions: nextRevisions,
+      revisions: storedRevisions,
       version: expression`${knowledgePage.version}+1`,
       updatedAt: expression`now()`,
     })

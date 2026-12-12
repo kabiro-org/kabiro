@@ -75,7 +75,6 @@ export const change = kabiroSchema.table(
     baseSha: text("base_sha").notNull(),
     headSha: text("head_sha"),
     integrationBaseSha: text("integration_base_sha"),
-    commitError: text("commit_error"),
     state: text("state").$type<ChangeState>().notNull(),
     version: bigint("version", { mode: "number" }).default(1).notNull(),
     createdBy: uuid("created_by").notNull(),

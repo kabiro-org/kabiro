@@ -12,6 +12,7 @@ import {
   type ForgeClient,
   failureMessage,
 } from "./controller-projection";
+import { appendStagingPromotion } from "./promotion";
 import { verificationWorkflowPath } from "./verification";
 
 const DELIVERY_PROMOTION_KIND = "delivery.promotion";
@@ -319,10 +320,16 @@ export async function reconcileMerge(
       updatedAt: now,
       completedAt: null,
     };
+    const [lockedChange] = await tx
+      .select({ stagingPromotions: changeTable.stagingPromotions })
+      .from(changeTable)
+      .where(eq(changeTable.id, change.id))
+      .for("update");
+    if (!lockedChange) return;
     await tx
       .update(changeTable)
       .set({
-        stagingPromotions: query`${changeTable.stagingPromotions} || ${JSON.stringify([record])}::jsonb`,
+        stagingPromotions: appendStagingPromotion(lockedChange.stagingPromotions, record),
       })
       .where(eq(changeTable.id, change.id));
   };

@@ -183,7 +183,7 @@ export function createIdleCompute(
                         and(
                           eq(change.id, runtimeAttempt.changeId),
                           isNotNull(change.headSha),
-                          isNull(change.commitError),
+                          isNull(change.failure),
                           gt(
                             expression`coalesce((${change.meta}->>'committedAt')::timestamptz, ${change.sessionUpdatedAt}, ${change.createdAt})`,
                             expression`now() - make_interval(secs => ${reviewMS / 1000})`,

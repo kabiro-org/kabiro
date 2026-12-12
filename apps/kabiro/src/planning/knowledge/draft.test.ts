@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import type { KnowledgeRevisionRecord } from "#db/schema";
+import { isBlobRef, type PrivateObjects } from "../../platform/storage/objects";
 import {
   acknowledgeDraft,
   defaultExpandedKeys,
@@ -9,7 +10,12 @@ import {
   readDraft,
   reconcileDraft,
 } from "./draft";
-import { appendKnowledgeRevision, MAX_KNOWLEDGE_REVISIONS } from "./edit";
+import {
+  appendKnowledgeRevision,
+  MAX_KNOWLEDGE_REVISIONS,
+  readKnowledgeRevisions,
+  storeKnowledgeRevisions,
+} from "./edit";
 
 test("revisioned drafts adopt clean updates, merge disjoint edits, preserve conflicts, and ignore stale acks", () => {
   const base = { id: "page", version: 1, title: "Guide", body: "First.\nLast." };
@@ -87,7 +93,7 @@ test.each([
     2,
   ],
   [
-    "bounded history retains latest 50 revisions",
+    "bounded history retains latest 10 revisions",
     Array.from({ length: MAX_KNOWLEDGE_REVISIONS }, (_, i) => revisionEntry(`r${i + 1}`, i + 1)),
     MAX_KNOWLEDGE_REVISIONS + 1,
     MAX_KNOWLEDGE_REVISIONS,
@@ -96,6 +102,7 @@ test.each([
 ])(
   "appendKnowledgeRevision: %s",
   (_label, existing, expectedOrdinal, expectedLength, expectedFirstOrdinal) => {
+    expect(MAX_KNOWLEDGE_REVISIONS).toBe(10);
     const result = appendKnowledgeRevision(existing, {
       id: "new-rev",
       kind: "generated",
@@ -112,3 +119,44 @@ test.each([
     expect(result.revisions.at(-1)?.id).toBe("new-rev");
   },
 );
+
+test.each([
+  ["empty array stays inline", [], false],
+  [
+    "large revision history offloads to S3 blob and round-trips",
+    Array.from({ length: 4 }, (_, i) => ({
+      ...revisionEntry(`rev-${i + 1}`, i + 1),
+      body: `Long wiki body section ${i + 1}. `.repeat(30),
+    })),
+    true,
+  ],
+])("storeKnowledgeRevisions / readKnowledgeRevisions: %s", async (_label, revisions, offloaded) => {
+  const blobs = new Map<string, Uint8Array>();
+  const objects: PrivateObjects = {
+    async put(key, data) {
+      blobs.set(key, data.slice());
+    },
+    async putNew(key, data) {
+      blobs.set(key, data.slice());
+    },
+    async read(key) {
+      const hit = blobs.get(key);
+      if (!hit) throw new Error(`Missing blob ${key}`);
+      return hit.slice();
+    },
+    async remove(key) {
+      blobs.delete(key);
+    },
+    async open() {
+      return new Response(null, { status: 404 });
+    },
+    async list() {
+      return [];
+    },
+  };
+  const stored = await storeKnowledgeRevisions(revisions, { objects });
+  expect(isBlobRef(stored)).toBe(offloaded);
+  expect(await readKnowledgeRevisions(stored, { objects })).toEqual(revisions);
+  expect(await readKnowledgeRevisions(null, { objects })).toEqual([]);
+  expect(await readKnowledgeRevisions(undefined, { objects })).toEqual([]);
+});

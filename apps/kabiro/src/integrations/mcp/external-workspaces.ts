@@ -299,7 +299,7 @@ export function registerWorkspaceControlTools(
         baseSha: change.baseSha,
         headSha: change.headSha,
         integrationBaseSha: change.integrationBaseSha,
-        commitError: change.commitError,
+        commitError: change.failure,
         commitSource: query<string | null>`${change.meta}->>'commitSource'`,
         createdAt: change.createdAt,
         deliveryApprovals: change.deliveryApprovals,

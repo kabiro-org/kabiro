@@ -60,15 +60,6 @@ export const learningCase = kabiroSchema.table(
         table.settledAt.asc().nullsLast(),
       )
       .where(sql`${table.selected}`),
-    index("learning_case_pending")
-      .using(
-        "btree",
-        table.projectId.asc().nullsLast(),
-        table.ownerId.asc().nullsLast(),
-        table.developerOnly.asc().nullsLast(),
-        table.settledAt.asc().nullsLast(),
-      )
-      .where(sql`(${table.selected} AND (${table.batchId} IS NULL))`),
     foreignKey({
       columns: [table.batchId],
       foreignColumns: [learningReview.id],
@@ -146,7 +137,6 @@ export const learningReview = kabiroSchema.table(
     ownerId: uuid("owner_id"),
     developerOnly: boolean("developer_only").notNull(),
     reviewerId: uuid("reviewer_id").notNull(),
-    kind: text("kind").$type<"work">().notNull(),
     rubric: text("rubric").notNull(),
     modelId: text("model_id").notNull(),
     modelConnection: jsonb("model_connection"),
@@ -170,7 +160,6 @@ export const learningReview = kabiroSchema.table(
     index("learning_review_judge").using(
       "btree",
       table.judgeKey.asc().nullsLast(),
-      table.kind.asc().nullsLast(),
       table.state.asc().nullsLast(),
     ),
     foreignKey({
@@ -188,7 +177,6 @@ export const learningReview = kabiroSchema.table(
       foreignColumns: [authUser.id],
       name: "learning_review_reviewer_id_fkey",
     }),
-    check("learning_review_kind_check", sql`${table.kind} = 'work'::text`),
     check(
       "learning_review_state_check",
       sql`${table.state} = ANY (ARRAY['running'::text, 'completed'::text, 'failed'::text, 'uncertain'::text])`,

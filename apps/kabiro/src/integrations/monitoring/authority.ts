@@ -201,7 +201,6 @@ export async function monitoringAuthorityIn(
       id: monitoringHook.id,
       userId: monitoringHook.delegatedBy,
       sourceAssignments: monitoringHook.sourceAssignments,
-      sourceIds: monitoringHook.sourceIds,
       instructions: query<string>`coalesce(${monitoringHook.instructions},${defaultInputInstructions})`,
     })
     .from(monitoringHook)
@@ -239,7 +238,7 @@ export async function monitoringAuthorityIn(
     projectId: incident.projectId,
     policyId: incident.policyId,
     userId: hook.userId,
-    sourceIds: hook.sourceIds,
+    sourceIds: assignments.filter((source) => source.required).map((source) => source.connectionId),
     instructions: hook.instructions,
     delegation: "prepare-ticket",
     assignments,

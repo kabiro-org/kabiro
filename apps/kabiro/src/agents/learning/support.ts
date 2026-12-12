@@ -131,7 +131,6 @@ export const reviewVisibility = (
   permitted: LearningRights,
 ) =>
   and(
-    eq(learningReview.kind, "work"),
     projectId ? eq(learningReview.projectId, projectId) : undefined,
     ownerPredicate(learningReview.ownerId, ownerId),
     permitted.developer ? undefined : eq(learningReview.developerOnly, false),
@@ -397,7 +396,6 @@ export function pendingReviewRequests(
             .from(learningReview)
             .where(
               and(
-                eq(learningReview.kind, "work"),
                 eq(learningReview.projectId, projectId),
                 typedSQL`${learningReview.ownerId} is not distinct from ${ownerId}`,
                 eq(learningReview.developerOnly, developerOnly),

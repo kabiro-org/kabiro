@@ -21,6 +21,7 @@ import type { createDatabase } from "#db/client";
 import {
   accountAccess,
   epic,
+  type KnowledgeRevisionRecord,
   knowledgePage,
   project,
   projectMembership,
@@ -30,6 +31,7 @@ import {
 import { createPlanningTicketIn } from "#db/ticket-authoring";
 import { canPlanTicket } from "#domain/ticket";
 import type { createAccessController } from "../../platform/access/api";
+import { type BlobRef, readJsonBlob } from "../../platform/storage/objects";
 import { CommandError } from "../../shared/command-error";
 import {
   assignTicketEpicInput,
@@ -352,7 +354,10 @@ export function createPlanningService(
         const { revisions, ...outlineRow } = pageRow;
         const outline = mapKnowledgeOutline(outlineRow);
         if (!pageRow.currentRevisionId) return outline;
-        const revisionRow = (Array.isArray(revisions) ? revisions : []).find(
+        const decodedRevisions = await readJsonBlob<KnowledgeRevisionRecord[]>(
+          revisions as BlobRef | KnowledgeRevisionRecord[],
+        );
+        const revisionRow = (Array.isArray(decodedRevisions) ? decodedRevisions : []).find(
           (entry) => entry.id === pageRow.currentRevisionId,
         );
         return revisionRow

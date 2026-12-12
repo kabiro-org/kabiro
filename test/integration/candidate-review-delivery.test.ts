@@ -401,7 +401,7 @@ test("a changed candidate needs new Verification and review, not the previous pa
     await f.complete(passed);
     const newer = sha("e");
     f.setHead(newer);
-    await f.sql`UPDATE kabiro.change SET head_sha=${newer}, commit_error=NULL, meta=meta || jsonb_build_object('committedAt', now()::text) WHERE id=${f.changeID}`;
+    await f.sql`UPDATE kabiro.change SET head_sha=${newer}, failure=NULL, meta=meta || jsonb_build_object('committedAt', now()::text) WHERE id=${f.changeID}`;
     await f.sql`INSERT INTO kabiro.verification(
       id,change_id,commit_sha,pull_request_number,action_run_id,created_by,state,completed_at)
       VALUES(${uid()},${f.changeID},${newer},1,2,${f.userID},'succeeded',now())`;

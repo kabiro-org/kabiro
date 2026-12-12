@@ -24,6 +24,7 @@ import {
   requireProjectAgent,
   storeAgentKnowledgeDocs,
   storeAgentRevisions,
+  storeAgentSkills,
   stripModelProvider,
   uniqueAgentSlug,
 } from "./controller-views";
@@ -210,7 +211,8 @@ export function createProjectAgentRepoSync(dependencies: {
     const instructions = target.instructions || target.instructionsPreview;
     const assets = mapRepoAssets(target, now);
     const initialRevisions = appendAgentRevision([], instructions, modelId, { now });
-    const [storedKnowledgeDocs, storedRevisions] = await Promise.all([
+    const [storedSkills, storedKnowledgeDocs, storedRevisions] = await Promise.all([
+      storeAgentSkills(assets.skills),
       storeAgentKnowledgeDocs(assets.knowledgeDocs),
       storeAgentRevisions(initialRevisions),
     ]);
@@ -231,6 +233,7 @@ export function createProjectAgentRepoSync(dependencies: {
           memoryEnabled: true,
           subAgentIds: [],
           ...assets,
+          skills: storedSkills,
           knowledgeDocs: storedKnowledgeDocs,
           revisions: storedRevisions,
           createdBy: userID,
@@ -261,6 +264,7 @@ export function createProjectAgentRepoSync(dependencies: {
 
     return toAgentView({
       ...created,
+      skills: assets.skills,
       knowledgeDocs: assets.knowledgeDocs,
       revisions: initialRevisions,
     });
@@ -287,7 +291,8 @@ export function createProjectAgentRepoSync(dependencies: {
       nextModelId,
       { force: true, now },
     );
-    const [storedKnowledgeDocs, storedRevisions] = await Promise.all([
+    const [storedSkills, storedKnowledgeDocs, storedRevisions] = await Promise.all([
+      storeAgentSkills(assets.skills),
       storeAgentKnowledgeDocs(assets.knowledgeDocs),
       storeAgentRevisions(nextRevisions),
     ]);
@@ -300,6 +305,7 @@ export function createProjectAgentRepoSync(dependencies: {
         modelId: nextModelId,
         reasoningEffort: match.reasoningEffort ?? existing.reasoningEffort,
         ...assets,
+        skills: storedSkills,
         knowledgeDocs: storedKnowledgeDocs,
         revisions: storedRevisions,
         updatedAt: now,
@@ -309,6 +315,7 @@ export function createProjectAgentRepoSync(dependencies: {
     if (!updated) throw new CommandError("conflict", "Failed to sync agent from repository.");
     return toAgentView({
       ...updated,
+      skills: assets.skills,
       knowledgeDocs: assets.knowledgeDocs,
       revisions: nextRevisions,
     });
@@ -443,6 +450,7 @@ export function createProjectAgentRepoSync(dependencies: {
     return {
       agent: toAgentView({
         ...updated,
+        skills: agentRow.skills,
         knowledgeDocs: agentRow.knowledgeDocs,
         revisions: nextRevisions,
       }),

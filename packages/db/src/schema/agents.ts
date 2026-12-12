@@ -205,7 +205,6 @@ export const projectAgentRun = kabiroSchema.table(
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
   },
   (table): PgTableExtraConfigValue[] => [
-    index("project_agent_run_project_created_idx").on(table.projectId, table.createdAt),
     index("project_agent_run_agent_created_idx").on(table.agentId, table.createdAt),
     index("project_agent_run_project_source_created_idx").on(
       table.projectId,
@@ -213,7 +212,9 @@ export const projectAgentRun = kabiroSchema.table(
       table.createdAt,
     ),
     index("project_agent_run_trace_idx").on(table.projectId, table.traceId),
-    index("project_agent_run_source_created_idx").on(table.source, table.createdAt),
+    index("project_agent_run_source_created_idx")
+      .using("btree", table.createdAt.asc().nullsLast())
+      .where(sql`${table.source} = 'production'::text`),
     foreignKey({
       columns: [table.projectId],
       foreignColumns: [project.id],

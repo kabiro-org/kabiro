@@ -55,7 +55,7 @@ test.each([
       await sql`UPDATE kabiro.runtime_attempt SET state='ready' WHERE id IN (${coding.id},${personal.id},${staging.id})`;
       await sql`UPDATE kabiro.change SET state='active',session_runtime_attempt_id=${coding.id},opencode_session_id='ses_owned_cancellation',session_state='committed',session_created_by=${owned.userID},session_updated_at=now(),meta=meta || jsonb_build_object('sessionNativeSessionConfirmedAt', now()::text, 'sessionCreatedAt', now()::text) WHERE id=${owned.changeID}`;
       const commitSHA = "d".repeat(40);
-      await sql`UPDATE kabiro.change SET head_sha=${commitSHA}, commit_error=NULL, meta=meta || jsonb_build_object('committedAt', now()::text, 'commitSource', 'agent') WHERE id=${owned.changeID}`;
+      await sql`UPDATE kabiro.change SET head_sha=${commitSHA}, failure=NULL, meta=meta || jsonb_build_object('committedAt', now()::text, 'commitSource', 'agent') WHERE id=${owned.changeID}`;
       await sql`UPDATE kabiro.change
         SET meta = meta || jsonb_build_object(
           'pullRequest',

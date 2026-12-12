@@ -512,7 +512,7 @@ run(
     expect(
       (
         await sql<{ base: string; head: string; integrationBase: string; error: string | null }[]>`
-          SELECT base_sha AS base, head_sha AS head, integration_base_sha AS "integrationBase", commit_error AS error
+          SELECT base_sha AS base, head_sha AS head, integration_base_sha AS "integrationBase", failure AS error
           FROM kabiro.change WHERE id=${f.changeID}`
       )[0],
     ).toEqual({ base: baseSHA, head: integrated, integrationBase: main, error: null });
@@ -797,7 +797,7 @@ run(
       (
         await sql<
           { error: string | null }[]
-        >`SELECT commit_error AS error FROM kabiro.change WHERE id=${f.changeID}`
+        >`SELECT failure AS error FROM kabiro.change WHERE id=${f.changeID}`
       )[0]?.error,
     ).toBeNull();
     await sql`UPDATE kabiro.runtime_attempt SET state='ready' WHERE id=${f.attemptID}`;

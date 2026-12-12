@@ -256,8 +256,8 @@ test("Delivery, review supersession and blocked Inputs use the actual decision c
     const hookID = uid(),
       policyID = uid(),
       incID = uid();
-    await db.client`INSERT INTO kabiro.monitoring_hook(id,project_id,name,version,enabled,secret_digest,policy_id,delegated_by,delegation,instructions)
-      VALUES(${hookID},${o.projectID},'Owned Input',1,false,${"c".repeat(64)},${policyID},${mgrID},'prepare-ticket','Clarify the received product request.')`;
+    await db.client`INSERT INTO kabiro.monitoring_hook(id,project_id,name,version,enabled,secret_digest,policy_id,delegated_by,instructions)
+      VALUES(${hookID},${o.projectID},'Owned Input',1,false,${"c".repeat(64)},${policyID},${mgrID},'Clarify the received product request.')`;
     await db.client`INSERT INTO kabiro.monitoring_incident(id,hook_id,project_id,policy_id,hook_version,fingerprint,title,state,reason,meta)
       VALUES(${incID},${hookID},${o.projectID},${policyID},1,${"d".repeat(64)},'Owned request','blocked','Connected source needs authorization.',${JSON.stringify({ payloadDigest: "e".repeat(64), context: "Retained request" })}::jsonb)`;
     expect(await h.find(mgrID, `input:${incID}`)).toMatchObject({
