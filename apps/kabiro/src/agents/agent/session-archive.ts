@@ -1,25 +1,11 @@
 import { gunzipSync, gzipSync } from "node:zlib";
 import type { SessionTransferData } from "@opencode/client";
-import {
-  and,
-  asc,
-  desc,
-  eq,
-  inArray,
-  isNotNull,
-  isNull,
-  lte,
-  ne,
-  or,
-  type SQL,
-  sql,
-} from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNotNull, lte, ne, type SQL, sql } from "drizzle-orm";
 import { z } from "zod";
 import type { createDatabase } from "#db/client";
 import {
   agentTurn,
   change,
-  conversationContext,
   runtimeAttempt,
   substrateProvision,
   ticket,
@@ -413,7 +399,53 @@ export function createSessionArchives(
   async function findSavedCheckpoint(target: string | CurrentTranscript) {
     const attemptUUID = sql<string>`(${archiveRoot}->>'runtimeAttemptID')::uuid`;
     const sessionID = archiveField("sessionID");
-    const query = database.db
+
+    if (typeof target === "string") {
+      const [conv] = await database.db
+        .select({ contexts: ticketConversation.contexts })
+        .from(ticketConversation)
+        .where(
+          sql<boolean>`${ticketConversation.contexts} @> ${JSON.stringify([{ id: target }])}::jsonb`,
+        )
+        .limit(1);
+      const context = conv?.contexts.find(
+        (item) =>
+          item.id === target && item.kind === "coding" && item.archivedSession !== undefined,
+      );
+      if (!context?.changeId || !context.nativeSessionId) return undefined;
+      const archived = asRecord(context.archivedSession);
+      const activeTurnID =
+        typeof archived?.["active_turn_id"] === "string" ? archived["active_turn_id"] : null;
+      const archivedAttemptID =
+        typeof archived?.["runtime_attempt_id"] === "string"
+          ? archived["runtime_attempt_id"]
+          : null;
+      if (!activeTurnID || !archivedAttemptID) return undefined;
+      const [row] = await database.db
+        .select({
+          turnID: agentTurn.id,
+          sessionID,
+          key: archiveField("storageKey"),
+          sha256: archiveField("digest"),
+          changeID: agentTurn.changeId,
+          contextID: sql<string | null>`${agentTurn.input}->>'contextId'`,
+        })
+        .from(agentTurn)
+        .where(
+          and(
+            eq(agentTurn.id, activeTurnID),
+            eq(agentTurn.changeId, context.changeId),
+            eq(agentTurn.state, "completed"),
+            hasArchive,
+            eq(archiveField<ArchiveState>("state"), "saved"),
+            eq(sessionID, context.nativeSessionId),
+            eq(attemptUUID, sql<string>`${archivedAttemptID}::uuid`),
+          ),
+        );
+      return row;
+    }
+
+    const [row] = await database.db
       .select({
         turnID: agentTurn.id,
         sessionID,
@@ -421,41 +453,12 @@ export function createSessionArchives(
         sha256: archiveField("digest"),
         changeID: agentTurn.changeId,
         contextID: sql<string | null>`${agentTurn.input}->>'contextId'`,
+        activeCodingContextId: ticketConversation.activeCodingContextId,
+        contexts: ticketConversation.contexts,
       })
-      .from(agentTurn);
-
-    if (typeof target === "string") {
-      const archived = conversationContext.archivedSession;
-      const [row] = await query
-        .innerJoin(
-          conversationContext,
-          and(
-            eq(agentTurn.changeId, conversationContext.changeId),
-            eq(agentTurn.id, sql<string>`(${archived}->>'active_turn_id')::uuid`),
-            eq(sessionID, conversationContext.nativeSessionId),
-            eq(attemptUUID, sql<string>`(${archived}->>'runtime_attempt_id')::uuid`),
-          ),
-        )
-        .where(
-          and(
-            eq(agentTurn.state, "completed"),
-            hasArchive,
-            eq(archiveField<ArchiveState>("state"), "saved"),
-            eq(conversationContext.id, target),
-            eq(conversationContext.kind, "coding"),
-            isNotNull(archived),
-          ),
-        );
-      return row;
-    }
-
-    const [row] = await query
+      .from(agentTurn)
       .innerJoin(change, eq(change.id, agentTurn.changeId))
       .innerJoin(ticketConversation, eq(ticketConversation.ticketId, change.ticketId))
-      .leftJoin(
-        conversationContext,
-        eq(conversationContext.id, ticketConversation.activeCodingContextId),
-      )
       .where(
         and(
           eq(agentTurn.state, "completed"),
@@ -471,17 +474,27 @@ export function createSessionArchives(
           eq(sessionID, target.sessionID),
           eq(sessionID, change.opencodeSessionId),
           sql<boolean>`(${agentTurn.input}->>'contextId') IS NOT DISTINCT FROM ${ticketConversation.activeCodingContextId}::text`,
-          or(
-            isNull(ticketConversation.activeCodingContextId),
-            and(
-              eq(conversationContext.kind, "coding"),
-              eq(conversationContext.nativeSessionId, sessionID),
-              isNull(conversationContext.archivedSession),
-            ),
-          ),
         ),
       );
-    return row;
+    if (!row) return undefined;
+    if (row.activeCodingContextId !== null) {
+      const active = row.contexts.find((item) => item.id === row.activeCodingContextId);
+      if (
+        active?.kind !== "coding" ||
+        active.nativeSessionId !== row.sessionID ||
+        active.archivedSession !== undefined
+      ) {
+        return undefined;
+      }
+    }
+    return {
+      turnID: row.turnID,
+      sessionID: row.sessionID,
+      key: row.key,
+      sha256: row.sha256,
+      changeID: row.changeID,
+      contextID: row.contextID,
+    };
   }
 
   return {

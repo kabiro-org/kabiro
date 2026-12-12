@@ -10,7 +10,6 @@ import {
   conversationEntry,
   projectMembership,
   reviewFeedback,
-  reviewMessage,
   ticket,
   ticketConversation,
 } from "#db/schema";
@@ -97,11 +96,18 @@ export function ticketFollowingExpression(db: InboxTransactionDB, userID: string
     ),
     exists(
       db
-        .select({ id: reviewMessage.id })
-        .from(reviewMessage)
-        .innerJoin(reviewFeedback, eq(reviewFeedback.id, reviewMessage.feedbackId))
+        .select({ id: reviewFeedback.id })
+        .from(reviewFeedback)
         .innerJoin(change, eq(change.id, reviewFeedback.changeId))
-        .where(and(eq(change.ticketId, ticket.id), eq(reviewMessage.authorId, userID))),
+        .where(
+          and(
+            eq(change.ticketId, ticket.id),
+            sql`EXISTS (
+              SELECT 1 FROM jsonb_array_elements(${reviewFeedback.messages}) AS message
+              WHERE (message->>'authorId')::uuid = ${userID}::uuid
+            )`,
+          ),
+        ),
     ),
   );
   return sql<boolean>`coalesce((${ticket.followerOverrides}->>${userID}::text)::boolean, ${participated}, false)`;

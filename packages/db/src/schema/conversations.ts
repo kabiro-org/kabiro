@@ -1,10 +1,8 @@
 import { sql } from "drizzle-orm";
 import {
   bigint,
-  boolean,
   check,
   foreignKey,
-  integer,
   jsonb,
   type PgTableExtraConfigValue,
   text,
@@ -15,7 +13,6 @@ import {
 } from "drizzle-orm/pg-core";
 import type { SourceCitation } from "#domain/conversation";
 import { authUser } from "./auth";
-import { change } from "./delivery";
 import type {
   ConversationActor,
   ConversationEntryKind,
@@ -25,6 +22,23 @@ import type {
 import { kabiroSchema } from "./namespaces";
 import { project } from "./projects";
 import { requirementRevision, ticket } from "./tickets";
+
+export type ConversationContextRecord = {
+  id: string;
+  commandId: string;
+  kind: "research" | "coding";
+  mode: ConversationMode;
+  ordinal: number;
+  title: string;
+  createdBy: string;
+  createdAt: string;
+  changeId: string | null;
+  nativeSessionId: string | null;
+  previousContextId: string | null;
+  original: boolean;
+  archivedSession: unknown;
+  transcript: unknown;
+};
 
 export const conversationEntry = kabiroSchema.table(
   "conversation_entry",
@@ -91,62 +105,6 @@ export const conversationEntry = kabiroSchema.table(
   ],
 );
 
-export const conversationContext = kabiroSchema.table(
-  "conversation_context",
-  {
-    id: uuid("id").primaryKey().notNull(),
-    conversationId: uuid("conversation_id").notNull(),
-    commandId: uuid("command_id").notNull(),
-    kind: text("kind").$type<"research" | "coding">().notNull(),
-    mode: text("mode").$type<ConversationMode>().default("plan").notNull(),
-    ordinal: integer("ordinal").notNull(),
-    title: text("title").notNull(),
-    createdBy: uuid("created_by").notNull(),
-    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
-    changeId: uuid("change_id"),
-    nativeSessionId: text("native_session_id"),
-    previousContextId: uuid("previous_context_id"),
-    original: boolean("original").default(false).notNull(),
-    archivedSession: jsonb("archived_session"),
-    transcript: jsonb("transcript").default([]).notNull(),
-  },
-  (table): PgTableExtraConfigValue[] => [
-    uniqueIndex("conversation_context_original")
-      .using("btree", table.conversationId.asc().nullsLast())
-      .where(sql`${table.original}`),
-    foreignKey({
-      columns: [table.changeId],
-      foreignColumns: [change.id],
-      name: "conversation_context_change_id_fkey",
-    }),
-    foreignKey({
-      columns: [table.conversationId],
-      foreignColumns: [ticketConversation.id],
-      name: "conversation_context_conversation_id_fkey",
-    }).onDelete("cascade"),
-    foreignKey({
-      columns: [table.createdBy],
-      foreignColumns: [authUser.id],
-      name: "conversation_context_created_by_fkey",
-    }),
-    foreignKey({
-      columns: [table.previousContextId],
-      foreignColumns: [conversationContext.id],
-      name: "conversation_context_previous_context_id_fkey",
-    }),
-    unique("conversation_context_conversation_id_ordinal_key").on(
-      table.conversationId,
-      table.ordinal,
-    ),
-    unique("conversation_context_command_id_key").on(table.commandId),
-    check("conversation_context_mode_check", sql`${table.mode} IN ('plan', 'build')`),
-    check(
-      "conversation_context_kind_check",
-      sql`${table.kind} = ANY (ARRAY['research'::text, 'coding'::text])`,
-    ),
-  ],
-);
-
 export const ticketConversation = kabiroSchema.table(
   "ticket_conversation",
   {
@@ -160,6 +118,7 @@ export const ticketConversation = kabiroSchema.table(
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
     activeCodingContextId: uuid("active_coding_context_id"),
+    contexts: jsonb("contexts").$type<ConversationContextRecord[]>().default([]).notNull(),
   },
   (table): PgTableExtraConfigValue[] => [
     uniqueIndex("ticket_conversation_project_draft_uidx")
@@ -173,11 +132,6 @@ export const ticketConversation = kabiroSchema.table(
     uniqueIndex("ticket_conversation_ticket_uidx")
       .using("btree", table.ticketId.asc().nullsLast())
       .where(sql`(${table.ticketId} IS NOT NULL)`),
-    foreignKey({
-      columns: [table.activeCodingContextId],
-      foreignColumns: [conversationContext.id],
-      name: "ticket_conversation_active_coding_context_id_fkey",
-    }),
     foreignKey({
       columns: [table.createdBy],
       foreignColumns: [authUser.id],

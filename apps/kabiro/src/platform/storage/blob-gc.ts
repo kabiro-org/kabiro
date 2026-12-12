@@ -35,7 +35,7 @@ const REFERENCED_BLOB_KEYS_QUERY = sql`
     UNION ALL
     SELECT text_content AS raw FROM kabiro.attachment WHERE state <> 'deleted' AND text_content LIKE '%kabiro-blobs/v1/%'
     UNION ALL
-    SELECT transcript::text AS raw FROM kabiro.conversation_context WHERE transcript::text LIKE '%kabiro-blobs/v1/%'
+    SELECT contexts::text AS raw FROM kabiro.ticket_conversation WHERE contexts::text LIKE '%kabiro-blobs/v1/%'
     UNION ALL
     SELECT generated_body AS raw FROM kabiro.knowledge_page WHERE generated_body LIKE '%kabiro-blobs/v1/%'
     UNION ALL

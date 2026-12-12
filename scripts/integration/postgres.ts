@@ -447,28 +447,30 @@ try {
     const pageID = crypto.randomUUID();
     const knowledgeRevisionID = crypto.randomUUID();
     const sourceCommitSHA = "a".repeat(40);
-    const citations = JSON.stringify([{ path: "README.md", commitSha: sourceCommitSHA }]);
+    const citationsList = [{ path: "README.md", commitSha: sourceCommitSHA }];
+    const citations = JSON.stringify(citationsList);
+    const revisions = JSON.stringify([
+      {
+        id: knowledgeRevisionID,
+        ordinal: 1,
+        kind: "generated",
+        title: "Overview",
+        body: "# Overview",
+        sourceCommitSha: sourceCommitSHA,
+        citations: citationsList,
+        generationId: generationID,
+        createdBy: userID,
+        createdAt: new Date().toISOString(),
+      },
+    ]);
     await transaction`
       INSERT INTO kabiro.knowledge_page(
-        id, project_id, slug, title, current_body, generated_body,
-        source_commit_sha, citations, created_by
+        id, project_id, slug, title, current_revision_id, current_body, generated_body,
+        source_commit_sha, citations, revisions, created_by
       ) VALUES (
-        ${pageID}, ${projectID}, 'overview', 'Overview', '# Overview', '# Overview',
-        ${sourceCommitSHA}, ${citations}::jsonb, ${userID}
+        ${pageID}, ${projectID}, 'overview', 'Overview', ${knowledgeRevisionID}, '# Overview', '# Overview',
+        ${sourceCommitSHA}, ${citations}::jsonb, ${revisions}::jsonb, ${userID}
       )
-    `;
-    await transaction`
-      INSERT INTO kabiro.knowledge_revision(
-        id, page_id, ordinal, kind, title, body,
-        source_commit_sha, citations, generation_id, created_by
-      ) VALUES (
-        ${knowledgeRevisionID}, ${pageID}, 1, 'generated', 'Overview', '# Overview',
-        ${sourceCommitSHA}, ${citations}::jsonb, ${generationID}, ${userID}
-      )
-    `;
-    await transaction`
-      UPDATE kabiro.knowledge_page SET current_revision_id = ${knowledgeRevisionID}
-      WHERE id = ${pageID}
     `;
     const conversationProjectID = crypto.randomUUID();
     const conversationID = crypto.randomUUID();

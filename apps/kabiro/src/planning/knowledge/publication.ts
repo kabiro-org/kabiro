@@ -1,8 +1,8 @@
-import { and, asc, eq, exists, sql as expression } from "drizzle-orm";
+import { and, asc, eq, sql as expression } from "drizzle-orm";
 import { kabiroSigningSecret } from "#auth/signing-secret";
 import { bindAttachmentReferencesIn } from "#db/attachment-binding";
 import { type createDatabase, drizzleTransaction } from "#db/client";
-import { knowledgePage, knowledgeRevision, project } from "#db/schema";
+import { type KnowledgeRevisionRecord, knowledgePage, project } from "#db/schema";
 import {
   mergeGeneratedDocument,
   type WikiGenerationOutput,
@@ -16,6 +16,7 @@ import {
 import { installationPlanningConnection } from "../../agents/models/resolver";
 import { projectAuthorityIn } from "../../platform/access/authority";
 import { readTextBlob, storeTextBlob } from "../../platform/storage/objects";
+import { appendKnowledgeRevision } from "./edit";
 import { WikiHumanEditConflict } from "./generation-failure";
 import {
   type KnowledgeDatabase,
@@ -76,18 +77,7 @@ export async function completedPublications(
         eq(knowledgePage.projectId, projectID),
         eq(knowledgePage.state, "active"),
         eq(knowledgePage.sourceCommitSha, commitSha),
-        exists(
-          db
-            .select({ id: knowledgeRevision.id })
-            .from(knowledgeRevision)
-            .where(
-              and(
-                eq(knowledgeRevision.pageId, knowledgePage.id),
-                eq(knowledgeRevision.kind, "generated"),
-                eq(knowledgeRevision.sourceCommitSha, commitSha),
-              ),
-            ),
-        ),
+        expression`EXISTS (SELECT 1 FROM jsonb_array_elements(${knowledgePage.revisions}) AS rev WHERE rev->>'kind' = 'generated' AND rev->>'sourceCommitSha' = ${commitSha})`,
       ),
     )
     .orderBy(asc(knowledgePage.id));
@@ -273,6 +263,7 @@ type LockedWikiPage = {
   state: string;
   body: string;
   generatedBody: string;
+  revisions: KnowledgeRevisionRecord[];
 };
 
 function hasLockedSnapshotMismatch(
@@ -364,24 +355,16 @@ async function publishGeneratedPage(params: {
   const revisionID = crypto.randomUUID();
   const citations = generated.sources.map((path) => ({ path, commitSha: input.commitSha }));
   const storedGeneratedBody = await cache.store(merged.generatedBody);
-  await db.insert(knowledgeRevision).select(
-    db
-      .select({
-        id: expression<string>`${revisionID}::uuid`.as("id"),
-        pageId: expression<string>`${pageID}::uuid`.as("page_id"),
-        ordinal: expression<number>`coalesce(max(${knowledgeRevision.ordinal}),0)+1`.as("ordinal"),
-        kind: expression<"generated">`'generated'::text`.as("kind"),
-        title: expression<string>`${generated.title}`.as("title"),
-        body: expression<string>`${merged.body}`.as("body"),
-        sourceCommitSha: expression<string>`${input.commitSha}`.as("source_commit_sha"),
-        citations: expression<unknown>`${JSON.stringify(citations)}::jsonb`.as("citations"),
-        generationId: expression<null>`NULL::uuid`.as("generation_id"),
-        createdBy: expression<string>`${input.userID}::uuid`.as("created_by"),
-        createdAt: expression<Date>`now()`.as("created_at"),
-      })
-      .from(knowledgeRevision)
-      .where(eq(knowledgeRevision.pageId, pageID)),
-  );
+  const { revisions: nextRevisions } = appendKnowledgeRevision(previous?.revisions, {
+    id: revisionID,
+    kind: "generated",
+    title: generated.title,
+    body: merged.body,
+    sourceCommitSha: input.commitSha,
+    citations,
+    generationId: input.generationID,
+    createdBy: input.userID,
+  });
   await bindAttachmentReferencesIn(db, {
     projectId: input.projectID,
     actorId: input.userID,
@@ -400,6 +383,7 @@ async function publishGeneratedPage(params: {
       generatedBody: storedGeneratedBody,
       sourceCommitSha: input.commitSha,
       citations,
+      revisions: nextRevisions,
       ...(!page ? { parentId: generated.parentSlug ? identity(generated.parentSlug) : null } : {}),
       updatedAt: expression`now()`,
     })
@@ -437,6 +421,7 @@ export async function publishWikiPackage(
         state: knowledgePage.state,
         body: knowledgePage.currentBody,
         generatedBody: knowledgePage.generatedBody,
+        revisions: knowledgePage.revisions,
       })
       .from(knowledgePage)
       .where(eq(knowledgePage.projectId, input.projectID))

@@ -25,7 +25,6 @@ BEGIN
       WHEN 'account_access' THEN IF (OLD.disabled_at,OLD.directory_disabled_at,OLD.disabled_by,OLD.administrator_since) IS NOT DISTINCT FROM (NEW.disabled_at,NEW.directory_disabled_at,NEW.disabled_by,NEW.administrator_since) THEN RETURN NULL; END IF;
       WHEN 'agent_turn' THEN IF (OLD.state,OLD.outcome_summary) IS NOT DISTINCT FROM (NEW.state,NEW.outcome_summary) THEN RETURN NULL; END IF;
       WHEN 'project_membership' THEN IF (OLD.role,OLD.manage_project) IS NOT DISTINCT FROM (NEW.role,NEW.manage_project) THEN RETURN NULL; END IF;
-      WHEN 'conversation_context' THEN IF (OLD.conversation_id,OLD.kind,OLD.mode,OLD.ordinal,OLD.title,OLD.change_id,OLD.native_session_id,OLD.previous_context_id,OLD.original) IS NOT DISTINCT FROM (NEW.conversation_id,NEW.kind,NEW.mode,NEW.ordinal,NEW.title,NEW.change_id,NEW.native_session_id,NEW.previous_context_id,NEW.original) THEN RETURN NULL; END IF;
       WHEN 'candidate_review' THEN IF (OLD.state,OLD.turn_id,OLD.ui_required,OLD.supersedes_id,OLD.repair_prompted_at,OLD.completed_at,OLD.result IS NOT NULL) IS NOT DISTINCT FROM (NEW.state,NEW.turn_id,NEW.ui_required,NEW.supersedes_id,NEW.repair_prompted_at,NEW.completed_at,NEW.result IS NOT NULL) THEN RETURN NULL; END IF;
       WHEN 'inbox_receipt' THEN IF (OLD.user_id,OLD.item_id,OLD.seen_event_id,OLD.archived) IS NOT DISTINCT FROM (NEW.user_id,NEW.item_id,NEW.seen_event_id,NEW.archived) THEN RETURN NULL; END IF;
       WHEN 'runtime_attempt' THEN IF (OLD.state,OLD.failure,OLD.ready_at,OLD.app_ready_at,OLD.declared_apps,OLD.stop_intended_at,OLD.deleted_at,OLD.revision,OLD.meta->>'computeWaitReason',OLD.browser_sessions,OLD.preview_desktop) IS NOT DISTINCT FROM (NEW.state,NEW.failure,NEW.ready_at,NEW.app_ready_at,NEW.declared_apps,NEW.stop_intended_at,NEW.deleted_at,NEW.revision,NEW.meta->>'computeWaitReason',NEW.browser_sessions,NEW.preview_desktop) THEN RETURN NULL; END IF;
@@ -41,10 +40,6 @@ BEGIN
         record := to_jsonb(NEW);
         IF (to_jsonb(OLD)-ARRAY['updated_at','session_updated_at','owner_expires_at','owner_token','lease_owner','lease_expires_at']) = (record-ARRAY['updated_at','session_updated_at','owner_expires_at','owner_token','lease_owner','lease_expires_at']) THEN RETURN NULL; END IF;
     END CASE;
-  END IF;
-  IF TG_TABLE_NAME = 'knowledge_revision' THEN
-    IF TG_OP = 'DELETE' THEN SELECT project_id INTO project FROM kabiro.knowledge_page WHERE id = OLD.page_id; ELSE SELECT project_id INTO project FROM kabiro.knowledge_page WHERE id = NEW.page_id; END IF;
-    IF project IS NOT NULL THEN PERFORM kabiro.notify_read_invalidation(project,'knowledge',project,'shared'); END IF; RETURN NULL;
   END IF;
   IF TG_TABLE_NAME IN ('account_access','inbox_receipt') THEN
     IF TG_OP = 'DELETE' THEN person := OLD.user_id; ELSE person := NEW.user_id; END IF;
@@ -63,7 +58,6 @@ BEGIN
     IF project IS NOT NULL THEN PERFORM kabiro.notify_read_invalidation(project,'knowledge',project,'shared'); END IF; RETURN NULL;
   END IF;
   IF TG_TABLE_NAME IN ('candidate_review','verification') THEN IF TG_OP = 'DELETE' THEN change := OLD.change_id; ELSE change := NEW.change_id; END IF;
-  ELSIF TG_TABLE_NAME = 'conversation_context' THEN IF TG_OP = 'DELETE' THEN conversation := OLD.conversation_id; change := OLD.change_id; dev_only := OLD.kind = 'coding'; ELSE conversation := NEW.conversation_id; change := NEW.change_id; dev_only := NEW.kind = 'coding'; END IF;
   ELSIF TG_TABLE_NAME = 'ticket_revision' THEN IF TG_OP = 'DELETE' THEN ticket := OLD.ticket_id; dev_only := OLD.kind = 'technical_design'; ELSE ticket := NEW.ticket_id; dev_only := NEW.kind = 'technical_design'; END IF;
   ELSIF TG_TABLE_NAME = 'ticket' THEN IF TG_OP = 'DELETE' THEN project := OLD.project_id; ticket := OLD.id; ELSE project := NEW.project_id; ticket := NEW.id; END IF;
   ELSIF TG_TABLE_NAME = 'change' THEN IF TG_OP = 'DELETE' THEN project := OLD.project_id; ticket := OLD.ticket_id; change := OLD.id; ELSE project := NEW.project_id; ticket := NEW.ticket_id; change := NEW.id; END IF;
@@ -77,8 +71,7 @@ BEGIN
     IF record IS NULL THEN record := CASE WHEN TG_OP = 'DELETE' THEN to_jsonb(OLD) ELSE to_jsonb(NEW) END; END IF;
     project := (CASE WHEN record->>'scope_type' = 'project' THEN record->>'scope_id' ELSE record->>'project_id' END)::uuid;
     ticket := (CASE WHEN record->>'scope_type' = 'ticket' THEN record->>'scope_id' ELSE record->>'ticket_id' END)::uuid;
-    change := CASE WHEN TG_TABLE_NAME = 'review_message' THEN (SELECT change_id FROM kabiro.review_feedback WHERE id = (record->>'feedback_id')::uuid)
-      WHEN record->>'scope_type' = 'change' THEN (record->>'scope_id')::uuid ELSE (record->>'change_id')::uuid END;
+    change := (CASE WHEN record->>'scope_type' = 'change' THEN record->>'scope_id' ELSE record->>'change_id' END)::uuid;
     conversation := (CASE WHEN TG_TABLE_NAME = 'ticket_conversation' THEN record->>'id' ELSE record->>'conversation_id' END)::uuid;
   END IF;
   IF change IS NOT NULL AND TG_TABLE_NAME <> 'change' THEN SELECT project_id,ticket_id INTO project,ticket FROM kabiro.change WHERE id = projection.change;

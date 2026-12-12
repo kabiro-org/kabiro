@@ -1,13 +1,7 @@
 import { and, desc, eq, sql as expression, gt, inArray, isNotNull } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { drizzleTransaction } from "#db/client";
-import {
-  agentTurn,
-  change as changeTable,
-  conversationContext,
-  runtimeAttempt,
-  ticketConversation,
-} from "#db/schema";
+import { agentTurn, change as changeTable, runtimeAttempt, ticketConversation } from "#db/schema";
 import type { RuntimeHub } from "../../coding/runtime/api";
 import { projectDevelopmentAuthorityIn } from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";
@@ -172,26 +166,43 @@ export function createAgentViews(deps: AgentViewsDeps) {
   const { database, hub, archives, activity } = deps;
 
   async function retainedMessages(conversationID: string, contextID?: string) {
+    const [conversation] = await database.db
+      .select({ contexts: ticketConversation.contexts })
+      .from(ticketConversation)
+      .where(eq(ticketConversation.id, conversationID))
+      .limit(1);
+    const match = conversation?.contexts.find(
+      (item) =>
+        item.archivedSession !== undefined &&
+        (contextID === undefined ? item.original : item.id === contextID),
+    );
+    if (!match?.changeId) return;
+    const archived =
+      match.archivedSession &&
+      typeof match.archivedSession === "object" &&
+      !Array.isArray(match.archivedSession)
+        ? (match.archivedSession as Record<string, unknown>)
+        : null;
+    const currentID =
+      typeof archived?.["opencode_session_id"] === "string"
+        ? archived["opencode_session_id"]
+        : null;
+    const confirmed =
+      archived?.["native_session_confirmed_at"] != null ||
+      archived?.["implementation_session_confirmed_at"] != null;
+    const originalAttemptID =
+      typeof archived?.["runtime_attempt_id"] === "string" ? archived["runtime_attempt_id"] : null;
     const original = alias(runtimeAttempt, "original");
     const current = alias(runtimeAttempt, "current");
-    const [context] = await database.db
+    const [resolved] = await database.db
       .select({
         changeID: changeTable.id,
-        id: conversationContext.id,
-        original: conversationContext.original,
-        nativeID: conversationContext.nativeSessionId,
-        currentID: expression<
-          string | null
-        >`${conversationContext.archivedSession}->>'opencode_session_id'`,
-        confirmed: expression<boolean>`${conversationContext.archivedSession}->>'native_session_confirmed_at' IS NOT NULL OR
-          ${conversationContext.archivedSession}->>'implementation_session_confirmed_at' IS NOT NULL`,
         attemptID: current.id,
       })
-      .from(conversationContext)
-      .innerJoin(changeTable, eq(changeTable.id, conversationContext.changeId))
+      .from(changeTable)
       .leftJoin(
         original,
-        expression`${original.id}=(${conversationContext.archivedSession}->>'runtime_attempt_id')::uuid`,
+        originalAttemptID ? eq(original.id, originalAttemptID) : expression<boolean>`false`,
       )
       .leftJoin(
         current,
@@ -202,17 +213,18 @@ export function createAgentViews(deps: AgentViewsDeps) {
           isNotNull(current.workspaceId),
         ),
       )
-      .where(
-        and(
-          eq(conversationContext.conversationId, conversationID),
-          isNotNull(conversationContext.archivedSession),
-          contextID === undefined
-            ? eq(conversationContext.original, true)
-            : eq(conversationContext.id, contextID),
-        ),
-      )
+      .where(eq(changeTable.id, match.changeId))
       .limit(1);
-    if (!context) return;
+    if (!resolved) return;
+    const context = {
+      changeID: resolved.changeID,
+      id: match.id,
+      original: match.original,
+      nativeID: match.nativeSessionId,
+      currentID,
+      confirmed,
+      attemptID: resolved.attemptID,
+    };
     if (!context.confirmed) return { messages: [], messagesAvailable: true };
     if (!context.attemptID || !hub.connected(context.attemptID))
       return archives.retainedMessages(context.id).catch(() => undefined);

@@ -35,12 +35,22 @@ test("Build freezes only authorized active Project Knowledge in its exact dispat
         VALUES (${id}, ${projectID}, ${`page-${id}`}, 'Starter preview', ${body}, ${body}, ${"a".repeat(40)},
           ${state}, ${owned.userID})`;
     }
-    await owned.database.client`INSERT INTO kabiro.knowledge_revision(id, page_id, ordinal, kind,
-      title, body, source_commit_sha, created_by) VALUES(${revisionID}, ${pageID}, 1,
-      'human', 'Starter preview', 'The starter preview uses the declared web App.',
-      ${"a".repeat(40)}, ${owned.userID})`;
+    const revisions = JSON.stringify([
+      {
+        id: revisionID,
+        ordinal: 1,
+        kind: "human",
+        title: "Starter preview",
+        body: "The starter preview uses the declared web App.",
+        sourceCommitSha: "a".repeat(40),
+        citations: [],
+        generationId: null,
+        createdBy: owned.userID,
+        createdAt: new Date().toISOString(),
+      },
+    ]);
     await owned.database
-      .client`UPDATE kabiro.knowledge_page SET current_revision_id = ${revisionID} WHERE id = ${pageID}`;
+      .client`UPDATE kabiro.knowledge_page SET current_revision_id = ${revisionID}, revisions = ${revisions}::jsonb WHERE id = ${pageID}`;
     const admission = createChangeAdmission(owned.database, buildModelID);
     const request = {
       kind: "change-prompt" as const,
@@ -68,7 +78,6 @@ test("Build freezes only authorized active Project Knowledge in its exact dispat
   } finally {
     await owned.database.client.begin(async (sql) => {
       await sql`SET LOCAL session_replication_role = 'replica'`;
-      await sql`DELETE FROM kabiro.knowledge_revision WHERE page_id IN (${pageID}, ${archivedID}, ${otherPageID})`;
       await sql`DELETE FROM kabiro.knowledge_page WHERE id IN (${pageID}, ${archivedID}, ${otherPageID})`;
       await sql`DELETE FROM kabiro.project WHERE id = ${otherProjectID}`;
       await sql`DELETE FROM auth."user" WHERE id = ${outsiderID}`;

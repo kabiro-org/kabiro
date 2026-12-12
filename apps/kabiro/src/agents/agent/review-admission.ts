@@ -1,12 +1,6 @@
 import { and, eq, isNull, sql as query } from "drizzle-orm";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
-import {
-  agentTurn,
-  candidateReview,
-  change as changes,
-  reviewFeedback,
-  reviewMessage,
-} from "#db/schema";
+import { agentTurn, candidateReview, change as changes, reviewFeedback } from "#db/schema";
 import { agentTurnAuthorityInput, buildBrowserInstructions } from "#domain/agent-execution";
 import type { ModelConnectionReference } from "#domain/models";
 import {
@@ -114,24 +108,27 @@ async function persistAdmittedReviewIntentIn(
     .select({
       id: reviewFeedback.id,
       commitSha: reviewFeedback.commitSha,
-      authorId: reviewMessage.authorId,
-      body: reviewMessage.body,
+      authorId: query<string>`message.value->>'authorId'`,
+      body: query<string>`message.value->>'body'`,
     })
     .from(reviewFeedback)
-    .innerJoin(reviewMessage, eq(reviewMessage.feedbackId, reviewFeedback.id))
+    .innerJoin(
+      query`LATERAL jsonb_array_elements(${reviewFeedback.messages}) message(value)`,
+      query`true`,
+    )
     .where(
       and(
         eq(reviewFeedback.changeId, changeID),
         eq(reviewFeedback.commitSha, change.commitSHA),
         eq(reviewFeedback.kind, "comment"),
-        query`${reviewMessage.body} LIKE '%/api/attachments/%'`,
+        query`(message.value->>'body') LIKE '%/api/attachments/%'`,
       ),
     )
     .orderBy(
       reviewFeedback.createdAt,
       reviewFeedback.id,
-      reviewMessage.createdAt,
-      reviewMessage.id,
+      query`(message.value->>'createdAt')::timestamptz`,
+      query`(message.value->>'id')::uuid`,
     );
   await freezeFeedbackAttachmentsIn(transaction, recordID, change.projectID, userID, {
     label:

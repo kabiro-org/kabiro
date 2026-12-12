@@ -274,13 +274,23 @@ test("bounded planning reads retain history search and subscribe to only the sel
       (await planning.findTickets(user, project, "TCK-000001")).tickets.map((row) => row.id),
     ).toEqual([leadingZero]);
     expect((await planning.findTickets(user, project, "")).tickets).toHaveLength(51);
+    const revisions = JSON.stringify([
+      {
+        id: revision,
+        ordinal: 1,
+        kind: "generated",
+        title: "Invoice",
+        body: "Selected page body",
+        sourceCommitSha: "a".repeat(40),
+        citations: [],
+        generationId: null,
+        createdBy: user,
+        createdAt: new Date().toISOString(),
+      },
+    ]);
     await database.client`INSERT INTO kabiro.knowledge_page
-      (id,project_id,slug,title,current_body,generated_body,source_commit_sha,created_by)
-      VALUES(${page},${project},'invoice','Invoice','Selected page body','Selected page body',${"a".repeat(40)},${user})`;
-    await database.client`INSERT INTO kabiro.knowledge_revision
-      (id,page_id,ordinal,kind,title,body,source_commit_sha,created_by)
-      VALUES(${revision},${page},1,'generated','Invoice','Selected page body',${"a".repeat(40)},${user})`;
-    await database.client`UPDATE kabiro.knowledge_page SET current_revision_id=${revision} WHERE id=${page}`;
+      (id,project_id,slug,title,current_revision_id,current_body,generated_body,source_commit_sha,revisions,created_by)
+      VALUES(${page},${project},'invoice','Invoice',${revision},'Selected page body','Selected page body',${"a".repeat(40)},${revisions}::jsonb,${user})`;
     const { pages: outline } = await planning.listKnowledgeOutline(user, project);
     expect(outline).toHaveLength(1);
     expect(outline[0]).not.toHaveProperty("currentBody");

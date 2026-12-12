@@ -1,7 +1,7 @@
 import type {
   epic,
+  KnowledgeRevisionRecord,
   knowledgePage,
-  knowledgeRevision,
   project,
   projectMembership,
   ticket,
@@ -10,7 +10,6 @@ import type {
 import {
   epic as epicTable,
   knowledgePage as knowledgePageTable,
-  knowledgeRevision as knowledgeRevisionTable,
   projectMembership as projectMembershipTable,
   project as projectTable,
   ticketDependency as ticketDependencyTable,
@@ -104,15 +103,6 @@ export const knowledgeOutlineFields = {
   metadataVersion: knowledgePageTable.metadataVersion,
 };
 
-export const knowledgeRevisionFields = {
-  id: knowledgeRevisionTable.id,
-  pageId: knowledgeRevisionTable.pageId,
-  ordinal: knowledgeRevisionTable.ordinal,
-  title: knowledgeRevisionTable.title,
-  body: knowledgeRevisionTable.body,
-  createdAt: knowledgeRevisionTable.createdAt,
-};
-
 const mapTimestamps = <T extends { createdAt: Date; updatedAt: Date }>(row: T) => ({
   ...row,
   createdAt: row.createdAt.getTime(),
@@ -148,5 +138,16 @@ export const mapKnowledgeOutline = (
 ): PlanningKnowledgePageOutline => mapTimestamps(row);
 
 export const mapKnowledgeRevision = (
-  row: Pick<typeof knowledgeRevision.$inferSelect, keyof typeof knowledgeRevisionFields>,
-): PlanningKnowledgeRevision => ({ ...row, createdAt: row.createdAt.getTime() });
+  pageId: string,
+  row: KnowledgeRevisionRecord,
+): PlanningKnowledgeRevision => {
+  const parsed = Date.parse(row.createdAt);
+  return {
+    id: row.id,
+    pageId,
+    ordinal: row.ordinal,
+    title: row.title,
+    body: row.body,
+    createdAt: Number.isNaN(parsed) ? 0 : parsed,
+  };
+};

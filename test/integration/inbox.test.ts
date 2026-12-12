@@ -442,9 +442,21 @@ test("Inbox groups exact conversation, Coding and review targets without exposin
     const fbID = uid(),
       msgA = uid(),
       msgB = uid();
-    await db.client`INSERT INTO kabiro.review_feedback(id,change_id,author_id,kind,state,commit_sha) VALUES(${fbID},${o.changeID},${contrib},'thread','implemented',${"a".repeat(40)})`;
-    await db.client`INSERT INTO kabiro.review_message(id,feedback_id,author_id,body,created_at)
-      VALUES(${msgA},${fbID},${o.userID},${`First feedback ${token}`},${new Date(1000).toISOString()}),(${msgB},${fbID},${o.userID},${`Latest feedback ${token}`},${new Date(2000).toISOString()})`;
+    const fbMessages = [
+      {
+        id: msgA,
+        authorId: o.userID,
+        body: `First feedback ${token}`,
+        createdAt: new Date(1000).toISOString(),
+      },
+      {
+        id: msgB,
+        authorId: o.userID,
+        body: `Latest feedback ${token}`,
+        createdAt: new Date(2000).toISOString(),
+      },
+    ];
+    await db.client`INSERT INTO kabiro.review_feedback(id,change_id,author_id,kind,state,commit_sha,messages) VALUES(${fbID},${o.changeID},${contrib},'thread','implemented',${"a".repeat(40)},${JSON.stringify(fbMessages)}::jsonb)`;
     expect(await h.find(contrib, `feedback:${fbID}`)).toMatchObject({
       eventId: msgB,
       target: "review",

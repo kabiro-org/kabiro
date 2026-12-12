@@ -6,9 +6,9 @@ import {
   agentTurn,
   candidateReview,
   change,
+  type ReviewMessageRecord,
   reviewFeedback,
   reviewMedia,
-  reviewMessage,
   runtimeAttempt,
 } from "#db/schema";
 import type { BuildBrowserResult } from "#domain/agent-execution";
@@ -47,10 +47,10 @@ async function feedbackIn(sql: DatabaseTransaction, changeID: string) {
         ELSE 'sent'
       END AS "correctionState",
       COALESCE((SELECT jsonb_agg(jsonb_build_object(
-        'id',message.id,'author',person.name,'body',message.body,'createdAt',message.created_at::text)
-        ORDER BY message.created_at,message.id)
-        FROM kabiro.review_message message JOIN auth."user" person ON person.id=message.author_id
-        WHERE message.feedback_id=feedback.id),'[]'::jsonb) AS messages
+        'id',message->>'id','author',person.name,'body',message->>'body','createdAt',message->>'createdAt')
+        ORDER BY (message->>'createdAt')::timestamptz,(message->>'id')::uuid)
+        FROM jsonb_array_elements(feedback.messages) message
+        JOIN auth."user" person ON person.id=(message->>'authorId')::uuid),'[]'::jsonb) AS messages
     FROM kabiro.review_feedback feedback JOIN auth."user" author ON author.id=feedback.author_id
     LEFT JOIN LATERAL (
       SELECT (entry->>'version')::int AS version,turn.state
@@ -96,26 +96,46 @@ type FeedbackAnnotation = NonNullable<FeedbackCreatePayload["annotation"]>;
 type FeedbackToolCall = z.output<typeof feedbackToolCallInput>;
 type FeedbackUpdatePayload = z.output<typeof feedbackUpdateInput>;
 
+function compareReviewMessages(
+  left: Pick<ReviewMessageRecord, "id" | "createdAt">,
+  right: Pick<ReviewMessageRecord, "id" | "createdAt">,
+) {
+  const leftMs = Date.parse(left.createdAt);
+  const rightMs = Date.parse(right.createdAt);
+  if (!Number.isNaN(leftMs) && !Number.isNaN(rightMs) && leftMs !== rightMs) {
+    return leftMs - rightMs;
+  }
+  if (left.createdAt !== right.createdAt) return left.createdAt < right.createdAt ? -1 : 1;
+  return left.id < right.id ? -1 : left.id > right.id ? 1 : 0;
+}
+
 async function loadFeedbackForTool(db: ReviewDrizzle, selectedID: string, changeID: string) {
   const [feedback] = await db
     .select({
+      id: reviewFeedback.id,
       kind: reviewFeedback.kind,
       version: reviewFeedback.version,
       state: reviewFeedback.state,
       mediaID: reviewFeedback.mediaId,
-      context: query<unknown>`jsonb_build_object('id',${reviewFeedback.id},
-      'commit',${reviewFeedback.commitSha},'annotation',${reviewFeedback.annotation},
-      'messages',(${db
-        .select({
-          messages: query`jsonb_agg(${reviewMessage.body}
-        ORDER BY ${reviewMessage.createdAt},${reviewMessage.id})`,
-        })
-        .from(reviewMessage)
-        .where(eq(reviewMessage.feedbackId, reviewFeedback.id))}))`,
+      commitSha: reviewFeedback.commitSha,
+      annotation: reviewFeedback.annotation,
+      messages: reviewFeedback.messages,
     })
     .from(reviewFeedback)
     .where(and(eq(reviewFeedback.id, selectedID), eq(reviewFeedback.changeId, changeID)));
-  return feedback;
+  if (!feedback) return undefined;
+  return {
+    kind: feedback.kind,
+    version: feedback.version,
+    state: feedback.state,
+    mediaID: feedback.mediaID,
+    context: {
+      id: feedback.id,
+      commit: feedback.commitSha,
+      annotation: feedback.annotation,
+      messages: [...feedback.messages].sort(compareReviewMessages).map((message) => message.body),
+    },
+  };
 }
 
 async function handleFeedbackReadResult(
@@ -336,12 +356,19 @@ async function updateFeedbackInTx(params: {
   if (!input.body) throw new CommandError("conflict", "Reply cannot be empty");
   await assertMessageAttachmentsIn(sql, current.projectID, userID, input.body);
   const messageId = crypto.randomUUID();
-  await db.insert(reviewMessage).values({
-    id: messageId,
-    feedbackId: input.feedbackId,
-    authorId: userID,
-    body: input.body,
-  });
+  const createdAt = new Date().toISOString();
+  await db
+    .update(reviewFeedback)
+    .set({
+      messages: query`${reviewFeedback.messages} || jsonb_build_array(jsonb_build_object(
+        'id', ${messageId}::text,
+        'authorId', ${userID}::text,
+        'body', ${input.body}::text,
+        'createdAt', ${createdAt}::text
+      ))`,
+      version: query`${reviewFeedback.version}+1`,
+    })
+    .where(eq(reviewFeedback.id, input.feedbackId));
   await bindAttachmentReferencesIn(db, {
     projectId: current.projectID,
     actorId: userID,
@@ -350,10 +377,6 @@ async function updateFeedbackInTx(params: {
     content: input.body,
     shared: true,
   });
-  await db
-    .update(reviewFeedback)
-    .set({ version: query`${reviewFeedback.version}+1` })
-    .where(eq(reviewFeedback.id, input.feedbackId));
   return { feedbackId: input.feedbackId };
 }
 
@@ -530,6 +553,7 @@ export function createVisualReviewController(
           annotation: input.annotation,
         });
         const id = crypto.randomUUID();
+        const messageId = crypto.randomUUID();
         const annotationMediaId = input.annotation?.mediaId ?? null;
         await db.insert(reviewFeedback).values({
           id,
@@ -539,13 +563,14 @@ export function createVisualReviewController(
           commitSha: commitSHA,
           annotation: annotation ?? null,
           mediaId: annotationMediaId,
-        });
-        const messageId = crypto.randomUUID();
-        await db.insert(reviewMessage).values({
-          id: messageId,
-          feedbackId: id,
-          authorId: userID,
-          body: input.body,
+          messages: [
+            {
+              id: messageId,
+              authorId: userID,
+              body: input.body,
+              createdAt: new Date().toISOString(),
+            },
+          ],
         });
         await bindAttachmentReferencesIn(db, {
           projectId: current.projectID,

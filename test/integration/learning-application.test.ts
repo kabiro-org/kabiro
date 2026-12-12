@@ -567,11 +567,22 @@ test("private Knowledge edits require release of the exact edit, preserve human 
     const page = uid(),
       base = uid(),
       body = `${before}\n\nHuman note: preserve this paragraph.`;
-    await db.client`INSERT INTO kabiro.knowledge_page(id,project_id,slug,title,current_body,generated_body,source_commit_sha,created_by)
-      VALUES(${page},${o.projectID},'owned-guide','  Owned guide  ',${body},${before},${"a".repeat(40)},${o.userID})`;
-    await db.client`INSERT INTO kabiro.knowledge_revision(id,page_id,ordinal,kind,title,body,source_commit_sha,created_by)
-      VALUES(${base},${page},1,'human','  Owned guide  ',${body},${"a".repeat(40)},${o.userID})`;
-    await db.client`UPDATE kabiro.knowledge_page SET current_revision_id=${base} WHERE id=${page}`;
+    const initialRevisions = JSON.stringify([
+      {
+        id: base,
+        ordinal: 1,
+        kind: "human",
+        title: "  Owned guide  ",
+        body,
+        sourceCommitSha: "a".repeat(40),
+        citations: [],
+        generationId: null,
+        createdBy: o.userID,
+        createdAt: new Date().toISOString(),
+      },
+    ]);
+    await db.client`INSERT INTO kabiro.knowledge_page(id,project_id,slug,title,current_revision_id,current_body,generated_body,source_commit_sha,revisions,created_by)
+      VALUES(${page},${o.projectID},'owned-guide','  Owned guide  ',${base},${body},${before},${"a".repeat(40)},${initialRevisions}::jsonb,${o.userID})`;
     const edit: LearningEdit = {
       target: { kind: "knowledge", id: page, revisionId: base, version: 1, field: "body" },
       before,
@@ -602,7 +613,7 @@ test("private Knowledge edits require release of the exact edit, preserve human 
     });
     expect(
       (
-        await db.client`SELECT count(*)::int AS count FROM kabiro.knowledge_revision WHERE page_id=${page}`
+        await db.client`SELECT jsonb_array_length(revisions)::int AS count FROM kabiro.knowledge_page WHERE id=${page}`
       )[0]?.["count"],
     ).toBe(2);
     const rollback = (await undo(svc, o.userID, applied)) as { revisionId: string };

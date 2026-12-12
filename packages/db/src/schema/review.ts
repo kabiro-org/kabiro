@@ -93,6 +93,13 @@ export const candidateReview = kabiroSchema.table(
   ],
 );
 
+export type ReviewMessageRecord = {
+  id: string;
+  authorId: string;
+  body: string;
+  createdAt: string;
+};
+
 export const reviewFeedback = kabiroSchema.table(
   "review_feedback",
   {
@@ -104,6 +111,7 @@ export const reviewFeedback = kabiroSchema.table(
     version: integer("version").default(1).notNull(),
     commitSha: text("commit_sha").notNull(),
     annotation: jsonb("annotation"),
+    messages: jsonb("messages").$type<ReviewMessageRecord[]>().default([]).notNull(),
     mediaId: uuid("media_id"),
     resolvedBy: uuid("resolved_by"),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
@@ -205,34 +213,5 @@ export const reviewMedia = kabiroSchema.table(
       "review_media_state_check",
       sql`${table.state} = ANY (ARRAY['intended'::text, 'recording'::text, 'complete'::text, 'unavailable'::text, 'deleted'::text])`,
     ),
-  ],
-);
-
-export const reviewMessage = kabiroSchema.table(
-  "review_message",
-  {
-    id: uuid("id").primaryKey().notNull(),
-    feedbackId: uuid("feedback_id").notNull(),
-    authorId: uuid("author_id").notNull(),
-    body: text("body").notNull(),
-    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
-  },
-  (table): PgTableExtraConfigValue[] => [
-    index("review_message_feedback_created_idx").using(
-      "btree",
-      table.feedbackId.asc().nullsLast(),
-      table.createdAt.asc().nullsLast(),
-      table.id.asc().nullsLast(),
-    ),
-    foreignKey({
-      columns: [table.feedbackId],
-      foreignColumns: [reviewFeedback.id],
-      name: "review_message_feedback_id_fkey",
-    }).onDelete("cascade"),
-    foreignKey({
-      columns: [table.authorId],
-      foreignColumns: [authUser.id],
-      name: "review_message_author_id_fkey",
-    }),
   ],
 );

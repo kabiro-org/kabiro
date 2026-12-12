@@ -297,7 +297,9 @@ test("native transcript checkpoint retains pinned recovery references without co
       { turn: { id: turn.id }, messages: [], messagesAvailable: false },
     );
     const [context] = await f.database.client<{ id: string }[]>`
-      SELECT id FROM kabiro.conversation_context WHERE conversation_id=${conversationID} AND original`;
+      SELECT el->>'id' AS id
+      FROM kabiro.ticket_conversation, jsonb_array_elements(contexts) AS el
+      WHERE id=${conversationID} AND (el->>'original')::boolean`;
     if (!context) throw new Error("Owned archived context missing");
     const history = await archives.retainedMessages(context.id);
     expect(history?.messagesAvailable).toBe(true);

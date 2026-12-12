@@ -22,7 +22,6 @@ import {
   accountAccess,
   epic,
   knowledgePage,
-  knowledgeRevision,
   project,
   projectMembership,
   ticket,
@@ -68,7 +67,6 @@ import {
   dependencyFields,
   epicFields,
   knowledgeOutlineFields,
-  knowledgeRevisionFields,
   mapDependency,
   mapEpic,
   mapKnowledgeOutline,
@@ -337,7 +335,10 @@ export function createPlanningService(
       });
       return withProjectTx(userID, parsed.projectId, async (tx) => {
         const [pageRow] = await tx
-          .select(knowledgeOutlineFields)
+          .select({
+            ...knowledgeOutlineFields,
+            revisions: knowledgePage.revisions,
+          })
           .from(knowledgePage)
           .where(
             and(
@@ -348,20 +349,14 @@ export function createPlanningService(
           )
           .limit(1);
         if (!pageRow) return null;
-        const outline = mapKnowledgeOutline(pageRow);
+        const { revisions, ...outlineRow } = pageRow;
+        const outline = mapKnowledgeOutline(outlineRow);
         if (!pageRow.currentRevisionId) return outline;
-        const [revisionRow] = await tx
-          .select(knowledgeRevisionFields)
-          .from(knowledgeRevision)
-          .where(
-            and(
-              eq(knowledgeRevision.id, pageRow.currentRevisionId),
-              eq(knowledgeRevision.pageId, pageRow.id),
-            ),
-          )
-          .limit(1);
+        const revisionRow = (Array.isArray(revisions) ? revisions : []).find(
+          (entry) => entry.id === pageRow.currentRevisionId,
+        );
         return revisionRow
-          ? { ...outline, currentRevision: mapKnowledgeRevision(revisionRow) }
+          ? { ...outline, currentRevision: mapKnowledgeRevision(pageRow.id, revisionRow) }
           : outline;
       });
     },

@@ -564,8 +564,6 @@ export async function fixture(
           await sql`DELETE FROM kabiro.audit_event
             WHERE kind='access.change_editing_decision' AND scope_type='change' AND scope_id=${changeID}`;
           await sql`UPDATE kabiro.ticket_conversation SET active_coding_context_id=NULL WHERE project_id=${projectID}`;
-          await sql`DELETE FROM kabiro.conversation_context WHERE conversation_id IN
-            (SELECT id FROM kabiro.ticket_conversation WHERE project_id=${projectID})`;
           await sql`DELETE FROM kabiro.audit_event
             WHERE (kind='monitoring.evidence' AND scope_type='incident' AND scope_id IN
               (SELECT id::text FROM kabiro.monitoring_incident WHERE project_id=${projectID}))
@@ -574,8 +572,6 @@ export async function fixture(
           await sql`DELETE FROM kabiro.monitoring_hook WHERE project_id=${projectID}`;
           await sql`DELETE FROM kabiro.audit_event
             WHERE kind='review.feedback_command' AND payload->>'changeId'=${changeID}`;
-          await sql`DELETE FROM kabiro.review_message
-            WHERE feedback_id IN (SELECT id FROM kabiro.review_feedback WHERE change_id=${changeID})`;
           await sql`DELETE FROM kabiro.review_feedback WHERE change_id=${changeID}`;
           await sql`DELETE FROM kabiro.review_media WHERE change_id=${changeID}`;
           await sql`UPDATE kabiro.change SET session_active_turn_id = NULL WHERE id = ${changeID}`;

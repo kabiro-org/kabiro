@@ -167,7 +167,7 @@ test.each(["version", "revision", "state"] as const)(
               Object.assign(row, fixtureValue(saved, "published page"));
               expect(row.generatedBody).toBe("Current generated overview.");
               const [rev] = await db.client<{ body: string }[]>`
-              SELECT body FROM kabiro.knowledge_revision WHERE id=${row.revisionId}`;
+              SELECT rev->>'body' AS body FROM kabiro.knowledge_page, jsonb_array_elements(revisions) AS rev WHERE id=${row.id} AND rev->>'id'=${row.revisionId}`;
               expect(rev).toEqual({
                 body: checked.pages[0]?.body ?? "",
               });
@@ -181,14 +181,27 @@ test.each(["version", "revision", "state"] as const)(
                 if (drift === "version") row.version++;
                 else {
                   row.revisionId = uid();
-                  await db.client`INSERT INTO kabiro.knowledge_revision(id,page_id,ordinal,kind,title,body,source_commit_sha,created_by)
-                  VALUES(${row.revisionId},${row.id},5,'human',${row.title},${row.body},${commit},${userID})`;
+                  const concurrentRevision = JSON.stringify([
+                    {
+                      id: row.revisionId,
+                      ordinal: 5,
+                      kind: "human",
+                      title: row.title,
+                      body: row.body,
+                      sourceCommitSha: commit,
+                      citations: [],
+                      generationId: null,
+                      createdBy: userID,
+                      createdAt: new Date().toISOString(),
+                    },
+                  ]);
+                  await db.client`UPDATE kabiro.knowledge_page SET revisions = revisions || ${concurrentRevision}::jsonb WHERE id=${row.id}`;
                 }
                 await db.client`UPDATE kabiro.knowledge_page SET current_body=${row.body},version=${row.version},current_revision_id=${row.revisionId} WHERE id=${row.id}`;
               }
               await expect(publish(next)).rejects.toThrow(WikiPublicationConflict);
               expect(
-                await db.client`SELECT id FROM kabiro.knowledge_revision WHERE kind='generated'`,
+                await db.client`SELECT rev->>'id' AS id FROM kabiro.knowledge_page, jsonb_array_elements(revisions) AS rev WHERE rev->>'kind'='generated'`,
               ).toHaveLength(1);
               throw new WikiPublicationConflict("Retry the changed snapshot");
             }
@@ -205,11 +218,22 @@ test.each(["version", "revision", "state"] as const)(
         );
         onCleanup(() => wiki.close());
         for (const page of [row, inline]) {
-          await db.client`INSERT INTO kabiro.knowledge_page(id,project_id,slug,title,current_body,generated_body,version,source_commit_sha,created_by)
-          VALUES(${page.id},${projectID},${page.slug},${page.title},${page.body},${page.generatedBody},${page.version},${"a".repeat(40)},${userID})`;
-          await db.client`INSERT INTO kabiro.knowledge_revision(id,page_id,ordinal,kind,title,body,source_commit_sha,created_by)
-          VALUES(${page.revisionId},${page.id},3,'human',${page.title},${page.body},${"a".repeat(40)},${userID})`;
-          await db.client`UPDATE kabiro.knowledge_page SET current_revision_id=${page.revisionId} WHERE id=${page.id}`;
+          const initialRevisions = JSON.stringify([
+            {
+              id: page.revisionId,
+              ordinal: 3,
+              kind: "human",
+              title: page.title,
+              body: page.body,
+              sourceCommitSha: "a".repeat(40),
+              citations: [],
+              generationId: null,
+              createdBy: userID,
+              createdAt: new Date().toISOString(),
+            },
+          ]);
+          await db.client`INSERT INTO kabiro.knowledge_page(id,project_id,slug,title,current_revision_id,current_body,generated_body,version,source_commit_sha,revisions,created_by)
+          VALUES(${page.id},${projectID},${page.slug},${page.title},${page.revisionId},${page.body},${page.generatedBody},${page.version},${"a".repeat(40)},${initialRevisions}::jsonb,${userID})`;
         }
         const now = new Date().toISOString();
         await db.client`UPDATE kabiro.project
@@ -243,7 +267,7 @@ test.each(["version", "revision", "state"] as const)(
         expect(calls).toBe(2);
         expect((await wiki.generation(projectID))?.state).toBe("succeeded");
         expect(
-          await db.client`SELECT id FROM kabiro.knowledge_revision WHERE kind='generated'`,
+          await db.client`SELECT rev->>'id' AS id FROM kabiro.knowledge_page, jsonb_array_elements(revisions) AS rev WHERE rev->>'kind'='generated'`,
         ).toHaveLength(1);
         expect(row.generatedBody).toBe("Current generated overview.");
         expect(row.body).toBe(

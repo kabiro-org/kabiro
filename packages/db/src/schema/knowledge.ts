@@ -17,40 +17,18 @@ import type { KnowledgePageState, KnowledgeRevisionKind } from "./enums";
 import { kabiroSchema } from "./namespaces";
 import { project } from "./projects";
 
-export const knowledgeRevision = kabiroSchema.table(
-  "knowledge_revision",
-  {
-    id: uuid("id").primaryKey().notNull(),
-    pageId: uuid("page_id").notNull(),
-    ordinal: integer("ordinal").notNull(),
-    kind: text("kind").$type<KnowledgeRevisionKind>().notNull(),
-    title: text("title").notNull(),
-    body: text("body").notNull(),
-    sourceCommitSha: text("source_commit_sha").notNull(),
-    citations: jsonb("citations").default([]).notNull(),
-    generationId: uuid("generation_id"),
-    createdBy: uuid("created_by").notNull(),
-    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
-  },
-  (table): PgTableExtraConfigValue[] => [
-    foreignKey({
-      columns: [table.createdBy],
-      foreignColumns: [authUser.id],
-      name: "knowledge_revision_created_by_fkey",
-    }),
-    foreignKey({
-      columns: [table.pageId],
-      foreignColumns: [knowledgePage.id],
-      name: "knowledge_revision_page_id_fkey",
-    }),
-    unique("knowledge_revision_id_page_id_key").on(table.id, table.pageId),
-    unique("knowledge_revision_page_id_ordinal_key").on(table.pageId, table.ordinal),
-    check(
-      "knowledge_revision_kind_check",
-      sql`${table.kind} IN ('generated', 'human', 'proposed')`,
-    ),
-  ],
-);
+export type KnowledgeRevisionRecord = {
+  id: string;
+  ordinal: number;
+  kind: KnowledgeRevisionKind;
+  title: string;
+  body: string;
+  sourceCommitSha: string;
+  citations: Array<{ path: string; commitSha: string }>;
+  generationId: string | null;
+  createdBy: string;
+  createdAt: string;
+};
 
 export const knowledgePage = kabiroSchema.table(
   "knowledge_page",
@@ -69,6 +47,7 @@ export const knowledgePage = kabiroSchema.table(
       .$type<Array<{ path: string; commitSha: string }>>()
       .default([])
       .notNull(),
+    revisions: jsonb("revisions").$type<KnowledgeRevisionRecord[]>().default([]).notNull(),
     createdBy: uuid("created_by").notNull(),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
@@ -97,11 +76,6 @@ export const knowledgePage = kabiroSchema.table(
       columns: [table.createdBy],
       foreignColumns: [authUser.id],
       name: "knowledge_page_created_by_fkey",
-    }),
-    foreignKey({
-      columns: [table.currentRevisionId, table.id],
-      foreignColumns: [knowledgeRevision.id, knowledgeRevision.pageId],
-      name: "knowledge_page_current_revision_fk",
     }),
     foreignKey({
       columns: [table.projectId, table.parentId],

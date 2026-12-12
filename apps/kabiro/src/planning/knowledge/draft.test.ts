@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import type { KnowledgeRevisionRecord } from "#db/schema";
 import {
   acknowledgeDraft,
   defaultExpandedKeys,
@@ -8,6 +9,7 @@ import {
   readDraft,
   reconcileDraft,
 } from "./draft";
+import { appendKnowledgeRevision, MAX_KNOWLEDGE_REVISIONS } from "./edit";
 
 test("revisioned drafts adopt clean updates, merge disjoint edits, preserve conflicts, and ignore stale acks", () => {
   const base = { id: "page", version: 1, title: "Guide", body: "First.\nLast." };
@@ -61,3 +63,52 @@ test("defaultExpandedKeys expands only root Wiki pages with children", () => {
     ]),
   ).toEqual(["wiki"]);
 });
+
+const revisionEntry = (id: string, ordinal: number): KnowledgeRevisionRecord => ({
+  id,
+  ordinal,
+  kind: "human",
+  title: `Title ${ordinal}`,
+  body: `Body ${ordinal}`,
+  sourceCommitSha: "a".repeat(40),
+  citations: [],
+  generationId: null,
+  createdBy: "00000000-0000-4000-8000-000000000001",
+  createdAt: "2026-01-01T00:00:00.000Z",
+});
+
+test.each([
+  ["empty history starts at ordinal 1", [], 1, 1, 1],
+  [
+    "non-contiguous ordinals advance from max",
+    [revisionEntry("r1", 2), revisionEntry("r2", 7)],
+    8,
+    3,
+    2,
+  ],
+  [
+    "bounded history retains latest 50 revisions",
+    Array.from({ length: MAX_KNOWLEDGE_REVISIONS }, (_, i) => revisionEntry(`r${i + 1}`, i + 1)),
+    MAX_KNOWLEDGE_REVISIONS + 1,
+    MAX_KNOWLEDGE_REVISIONS,
+    2,
+  ],
+])(
+  "appendKnowledgeRevision: %s",
+  (_label, existing, expectedOrdinal, expectedLength, expectedFirstOrdinal) => {
+    const result = appendKnowledgeRevision(existing, {
+      id: "new-rev",
+      kind: "generated",
+      title: "Latest",
+      body: "Latest body",
+      sourceCommitSha: "b".repeat(40),
+      citations: [],
+      generationId: "gen-1",
+      createdBy: "00000000-0000-4000-8000-000000000001",
+    });
+    expect(result.record.ordinal).toBe(expectedOrdinal);
+    expect(result.revisions).toHaveLength(expectedLength);
+    expect(result.revisions[0]?.ordinal).toBe(expectedFirstOrdinal);
+    expect(result.revisions.at(-1)?.id).toBe("new-rev");
+  },
+);

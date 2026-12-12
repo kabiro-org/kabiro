@@ -2,7 +2,6 @@ import {
   and,
   asc,
   eq,
-  inArray,
   isNotNull,
   like,
   notExists,
@@ -14,7 +13,6 @@ import {
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import {
   knowledgePage,
-  knowledgeRevision,
   monitoringHook,
   monitoringIncident,
   project,
@@ -296,34 +294,35 @@ async function collectWikiEvidence(
   const revIds = Array.isArray(found["revisionIds"])
     ? found["revisionIds"].filter((v): v is string => typeof v === "string")
     : [];
-  const revisions = await db
+  const revIdSet = new Set(revIds);
+  const pages = await db
     .select({
-      id: knowledgeRevision.id,
-      title: knowledgeRevision.title,
-      body: knowledgeRevision.body,
-      commit: knowledgeRevision.sourceCommitSha,
-      pageId: knowledgePage.id,
+      id: knowledgePage.id,
+      state: knowledgePage.state,
       version: knowledgePage.version,
+      currentRevisionId: knowledgePage.currentRevisionId,
+      revisions: knowledgePage.revisions,
     })
-    .from(knowledgeRevision)
-    .leftJoin(
-      knowledgePage,
-      and(
-        eq(knowledgePage.id, knowledgeRevision.pageId),
-        eq(knowledgePage.currentRevisionId, knowledgeRevision.id),
-        eq(knowledgePage.state, "active"),
-      ),
+    .from(knowledgePage)
+    .where(eq(knowledgePage.projectId, operation.projectId));
+  const revisions = pages
+    .flatMap((page) =>
+      (Array.isArray(page.revisions) ? page.revisions : [])
+        .filter((rev) => rev.generationId === generationId || revIdSet.has(rev.id))
+        .map((rev) => {
+          const isCurrentActive = page.state === "active" && page.currentRevisionId === rev.id;
+          return {
+            id: rev.id,
+            title: rev.title,
+            body: rev.body,
+            commit: rev.sourceCommitSha,
+            pageId: isCurrentActive ? page.id : null,
+            version: isCurrentActive ? page.version : null,
+          };
+        }),
     )
-    .where(
-      revIds.length
-        ? or(
-            eq(knowledgeRevision.generationId, generationId),
-            inArray(knowledgeRevision.id, revIds),
-          )
-        : eq(knowledgeRevision.generationId, generationId),
-    )
-    .orderBy(asc(knowledgeRevision.id))
-    .limit(3);
+    .sort((left, right) => left.id.localeCompare(right.id))
+    .slice(0, 3);
   for (const r of revisions) {
     collector.add(`knowledge:${r.id}`, "artifact", r, 5_000);
     if (r.pageId && r.version)

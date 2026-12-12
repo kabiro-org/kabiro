@@ -120,16 +120,23 @@ export async function seedLinearCraftProject(database: Database, userID: string)
       VALUES (${ticketID}, ${projectID}, 'Instant optimistic ticket paint', 'Rendered straight from local planning cache.', 'ready', ${userID})
     `;
     const wikiRevisionID = crypto.randomUUID();
+    const wikiRevisions = JSON.stringify([
+      {
+        id: wikiRevisionID,
+        ordinal: 1,
+        kind: "human",
+        title: "Architecture Notes",
+        body: "Improve retry jitter for webhook delivery.",
+        sourceCommitSha: commit,
+        citations: [],
+        generationId: null,
+        createdBy: userID,
+        createdAt: new Date().toISOString(),
+      },
+    ]);
     await sql`
-      INSERT INTO kabiro.knowledge_page(id, project_id, slug, title, current_body, generated_body, source_commit_sha, created_by)
-      VALUES (${wikiPageID}, ${projectID}, 'architecture-notes', 'Architecture Notes', 'Improve retry jitter for webhook delivery.', 'Improve retry jitter for webhook delivery.', ${commit}, ${userID})
-    `;
-    await sql`
-      INSERT INTO kabiro.knowledge_revision(id, page_id, ordinal, kind, title, body, source_commit_sha, created_by)
-      VALUES (${wikiRevisionID}, ${wikiPageID}, 1, 'human', 'Architecture Notes', 'Improve retry jitter for webhook delivery.', ${commit}, ${userID})
-    `;
-    await sql`
-      UPDATE kabiro.knowledge_page SET current_revision_id = ${wikiRevisionID} WHERE id = ${wikiPageID}
+      INSERT INTO kabiro.knowledge_page(id, project_id, slug, title, current_revision_id, current_body, generated_body, source_commit_sha, revisions, created_by)
+      VALUES (${wikiPageID}, ${projectID}, 'architecture-notes', 'Architecture Notes', ${wikiRevisionID}, 'Improve retry jitter for webhook delivery.', 'Improve retry jitter for webhook delivery.', ${commit}, ${wikiRevisions}::jsonb, ${userID})
     `;
   });
 

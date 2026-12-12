@@ -342,12 +342,22 @@ describe("Wiki revisions and human edits", () => {
           VALUES(${projectID},${`human-wiki-${projectID}`},'Human Wiki fixture','https://forge.invalid/owned/wiki.git','main','.kabiro/actor-template.json',${userID})`;
         await database.client`INSERT INTO kabiro.project_membership(project_id,user_id,role,updated_by)
           VALUES(${projectID},${userID},'developer',${userID})`;
-        await database.client`INSERT INTO kabiro.knowledge_page(id,project_id,slug,title,current_body,generated_body,source_commit_sha,created_by)
-          VALUES(${pageID},${projectID},'overview','Overview',${base},${base},${"a".repeat(40)},${userID})`;
-        await database.client`INSERT INTO kabiro.knowledge_revision(id,page_id,ordinal,kind,title,body,source_commit_sha,created_by)
-          VALUES(${humanRevision},${pageID},1,'human','Overview',${human},${"a".repeat(40)},${userID})`;
-        await database.client`UPDATE kabiro.knowledge_page SET current_revision_id=${humanRevision},
-          current_body=${human},version=2 WHERE id=${pageID}`;
+        const initialRevisions = JSON.stringify([
+          {
+            id: humanRevision,
+            ordinal: 1,
+            kind: "human",
+            title: "Overview",
+            body: human,
+            sourceCommitSha: "a".repeat(40),
+            citations: [],
+            generationId: null,
+            createdBy: userID,
+            createdAt: new Date().toISOString(),
+          },
+        ]);
+        await database.client`INSERT INTO kabiro.knowledge_page(id,project_id,slug,title,current_revision_id,current_body,generated_body,version,source_commit_sha,revisions,created_by)
+          VALUES(${pageID},${projectID},'overview','Overview',${humanRevision},${human},${base},2,${"a".repeat(40)},${initialRevisions}::jsonb,${userID})`;
         const drafts = conflict
           ? ["The color is red."]
           : [
@@ -448,7 +458,9 @@ describe("Wiki revisions and human edits", () => {
           }
         }
         const [original] = await database.client<Array<{ body: string; kind: string }>>`
-          SELECT body,kind FROM kabiro.knowledge_revision WHERE id=${humanRevision}`;
+          SELECT rev->>'body' AS body, rev->>'kind' AS kind
+          FROM kabiro.knowledge_page, jsonb_array_elements(revisions) AS rev
+          WHERE id=${pageID} AND rev->>'id'=${humanRevision}`;
         expect(original).toEqual({ body: human, kind: "human" });
       } finally {
         await database.client.end();
@@ -575,7 +587,9 @@ describe("Wiki revisions and human edits", () => {
       expect(await publication).toBe(false);
       expect(await database.client`SELECT id FROM kabiro.knowledge_page`).toHaveLength(1);
       const [revision] = await database.client<{ kind: string; body: string }[]>`
-        SELECT kind,body FROM kabiro.knowledge_revision WHERE page_id=${pageID}`;
+        SELECT rev->>'kind' AS kind, rev->>'body' AS body
+        FROM kabiro.knowledge_page, jsonb_array_elements(revisions) AS rev
+        WHERE id=${pageID}`;
       expect(revision).toEqual({ kind: "human", body: "Manual product framing." });
       const [generation] = await database.client<{ state: string; count: number | null }[]>`
         SELECT gen->>'state' AS state,(gen->>'pageCount')::int AS count
@@ -593,7 +607,9 @@ describe("Wiki revisions and human edits", () => {
       if (!first) throw new Error("Manual revision is missing");
       expect(first.sourceCommitSha).toBe("a".repeat(40));
       const [timestamp] = await database.client<{ at: string }[]>`
-        SELECT created_at AS at FROM kabiro.knowledge_revision WHERE id=${first.id}`;
+        SELECT rev->>'createdAt' AS at
+        FROM kabiro.knowledge_page, jsonb_array_elements(revisions) AS rev
+        WHERE id=${pageID} AND rev->>'id'=${first.id}`;
       if (!timestamp) throw new Error("Manual revision timestamp is missing");
       expect(first.createdAt).toBe(timestamp.at);
       expect(await knowledge.sources(pageID, userID)).toEqual({ citations: [] });

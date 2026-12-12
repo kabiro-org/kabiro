@@ -309,10 +309,25 @@ ownedTest(
       { id: skills[1], loaded: false },
       { id: skills[0], loaded: true },
     ]);
-    await sql`INSERT INTO kabiro.conversation_context
-      (id,conversation_id,command_id,kind,mode,ordinal,title,created_by,change_id)
-      VALUES(${contextID},${conversationID},${uid()},'coding','build',1,'Current',${owned.userID},${owned.changeID})`;
-    await sql`UPDATE kabiro.ticket_conversation SET active_coding_context_id=${contextID} WHERE id=${conversationID}`;
+    const contextRecord = {
+      id: contextID,
+      commandId: uid(),
+      kind: "coding",
+      mode: "build",
+      ordinal: 1,
+      title: "Current",
+      createdBy: owned.userID,
+      createdAt: new Date().toISOString(),
+      changeId: owned.changeID,
+      nativeSessionId: null,
+      previousContextId: null,
+      original: false,
+      transcript: [],
+    };
+    await sql`UPDATE kabiro.ticket_conversation
+      SET contexts = contexts || ${JSON.stringify([contextRecord])}::jsonb,
+          active_coding_context_id = ${contextID}
+      WHERE id = ${conversationID}`;
     const current = await readObs({ changeID: owned.changeID });
     expect(current).toMatchObject({ id: currentID, skills: [] });
     expect(current).not.toHaveProperty("codingReasoning");

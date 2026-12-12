@@ -20,7 +20,6 @@ import {
   libraryRevision,
   requirementRevision,
   reviewFeedback,
-  reviewMessage,
   ticketRevision,
   verification,
 } from "#db/schema";
@@ -249,8 +248,8 @@ async function collectTurnBuildEvidence(
 
   const feedback = await db
     .select({
-      id: reviewMessage.id,
-      body: reviewMessage.body,
+      id: typedSQL<string>`message.value->>'id'`,
+      body: typedSQL<string>`message.value->>'body'`,
       commit: reviewFeedback.commitSha,
     })
     .from(agentTurn)
@@ -261,9 +260,12 @@ async function collectTurnBuildEvidence(
         FROM jsonb_array_elements(COALESCE(${agentTurn.meta}->'reviewFeedbackBatch', '[]'::jsonb)) AS entry
       )`,
     )
-    .innerJoin(reviewMessage, eq(reviewMessage.feedbackId, reviewFeedback.id))
+    .innerJoin(
+      typedSQL`LATERAL jsonb_array_elements(${reviewFeedback.messages}) message(value)`,
+      typedSQL`true`,
+    )
     .where(and(eq(agentTurn.id, turnId), typedSQL`${agentTurn.meta} ? 'reviewFeedbackBatch'`))
-    .orderBy(asc(reviewMessage.createdAt))
+    .orderBy(asc(typedSQL`(message.value->>'createdAt')::timestamptz`))
     .limit(3);
   for (const item of feedback) collector.add(`feedback:${item.id}`, "feedback", item, 2_000);
   return true;

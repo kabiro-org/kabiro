@@ -1,10 +1,39 @@
-import { and, desc, eq, sql as expression } from "drizzle-orm";
+import { and, eq, sql as expression } from "drizzle-orm";
 import { bindAttachmentReferencesIn } from "#db/attachment-binding";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
-import { knowledgePage, knowledgeRevision } from "#db/schema";
+import { type KnowledgeRevisionRecord, knowledgePage } from "#db/schema";
 import { knowledgeEditInput } from "#domain/knowledge";
 import { projectAuthorityIn } from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";
+
+export const MAX_KNOWLEDGE_REVISIONS = 50;
+
+function nextKnowledgeRevisionOrdinal(revisions: readonly KnowledgeRevisionRecord[]): number {
+  let max = 0;
+  for (const revision of revisions) {
+    if (revision.ordinal > max) max = revision.ordinal;
+  }
+  return max + 1;
+}
+
+export function appendKnowledgeRevision(
+  revisions: readonly KnowledgeRevisionRecord[] | null | undefined,
+  entry: Omit<KnowledgeRevisionRecord, "ordinal" | "createdAt"> & {
+    ordinal?: number;
+    createdAt?: string;
+  },
+): { record: KnowledgeRevisionRecord; revisions: KnowledgeRevisionRecord[] } {
+  const existing = Array.isArray(revisions) ? revisions : [];
+  const record: KnowledgeRevisionRecord = {
+    ...entry,
+    ordinal: entry.ordinal ?? nextKnowledgeRevisionOrdinal(existing),
+    createdAt: entry.createdAt ?? new Date().toISOString(),
+  };
+  const combined = [...existing, record];
+  const bounded =
+    combined.length > MAX_KNOWLEDGE_REVISIONS ? combined.slice(-MAX_KNOWLEDGE_REVISIONS) : combined;
+  return { record, revisions: bounded };
+}
 
 // One versioned write boundary for the editor, restoration and an explicitly
 // accepted learning edit. The surrounding command owns its atomic receipt.
@@ -35,6 +64,7 @@ export async function editKnowledgeIn(
       version: knowledgePage.version,
       commitSha: knowledgePage.sourceCommitSha,
       citations: knowledgePage.citations,
+      revisions: knowledgePage.revisions,
     })
     .from(knowledgePage)
     .where(and(eq(knowledgePage.id, pageID), eq(knowledgePage.state, "active")))
@@ -50,21 +80,14 @@ export async function editKnowledgeIn(
     };
   if (page.version !== value.expectedVersion)
     throw new CommandError("conflict", "Wiki Page changed. Reload it before saving.");
-  const [previous] = await db
-    .select({ ordinal: knowledgeRevision.ordinal })
-    .from(knowledgeRevision)
-    .where(eq(knowledgeRevision.pageId, pageID))
-    .orderBy(desc(knowledgeRevision.ordinal))
-    .limit(1);
-  await db.insert(knowledgeRevision).values({
+  const { revisions: nextRevisions } = appendKnowledgeRevision(page.revisions, {
     id: revisionID,
-    pageId: pageID,
-    ordinal: (previous?.ordinal ?? 0) + 1,
     kind: "human",
     title: value.title,
     body: value.body,
     sourceCommitSha: page.commitSha,
     citations: page.citations,
+    generationId: null,
     createdBy: userID,
   });
   await bindAttachmentReferencesIn(db, {
@@ -81,6 +104,7 @@ export async function editKnowledgeIn(
       title: value.title,
       currentBody: value.body,
       currentRevisionId: revisionID,
+      revisions: nextRevisions,
       version: expression`${knowledgePage.version}+1`,
       updatedAt: expression`now()`,
     })

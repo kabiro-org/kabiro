@@ -223,11 +223,22 @@ describe("Wiki retry and shutdown lifecycle", () => {
               ])}::jsonb
             )
             WHERE id=${projectID}`;
-          await database.client`INSERT INTO kabiro.knowledge_page(id,project_id,slug,title,current_body,generated_body,source_commit_sha,created_by)
-            VALUES(${pageID},${projectID},'guide','Guide','Previous accepted guide.','Previous accepted guide.',${commit},${userID})`;
-          await database.client`INSERT INTO kabiro.knowledge_revision(id,page_id,ordinal,kind,title,body,source_commit_sha,created_by)
-            VALUES(${initialRevisionID},${pageID},1,'generated','Guide','Previous accepted guide.',${commit},${userID})`;
-          await database.client`UPDATE kabiro.knowledge_page SET current_revision_id=${initialRevisionID} WHERE id=${pageID}`;
+          const initialRevisions = JSON.stringify([
+            {
+              id: initialRevisionID,
+              ordinal: 1,
+              kind: "generated",
+              title: "Guide",
+              body: "Previous accepted guide.",
+              sourceCommitSha: commit,
+              citations: [],
+              generationId: null,
+              createdBy: userID,
+              createdAt: new Date().toISOString(),
+            },
+          ]);
+          await database.client`INSERT INTO kabiro.knowledge_page(id,project_id,slug,title,current_revision_id,current_body,generated_body,source_commit_sha,revisions,created_by)
+            VALUES(${pageID},${projectID},'guide','Guide',${initialRevisionID},'Previous accepted guide.','Previous accepted guide.',${commit},${initialRevisions}::jsonb,${userID})`;
 
           await wiki.generate(projectID, userID);
           await wiki.settle();
@@ -272,11 +283,22 @@ describe("Wiki retry and shutdown lifecycle", () => {
       },
       async ({ database, wiki, userID, projectID, pageID }) => {
         const revisionID = uid();
-        await database.client`INSERT INTO kabiro.knowledge_page(id,project_id,slug,title,current_body,generated_body,source_commit_sha,created_by)
-          VALUES(${pageID},${projectID},'guide','Guide','Manual product framing.','Previous base.',${commit},${userID})`;
-        await database.client`INSERT INTO kabiro.knowledge_revision(id,page_id,ordinal,kind,title,body,source_commit_sha,created_by)
-          VALUES(${revisionID},${pageID},1,'human','Guide','Manual product framing.',${commit},${userID})`;
-        await database.client`UPDATE kabiro.knowledge_page SET current_revision_id=${revisionID} WHERE id=${pageID}`;
+        const revisions = JSON.stringify([
+          {
+            id: revisionID,
+            ordinal: 1,
+            kind: "human",
+            title: "Guide",
+            body: "Manual product framing.",
+            sourceCommitSha: commit,
+            citations: [],
+            generationId: null,
+            createdBy: userID,
+            createdAt: new Date().toISOString(),
+          },
+        ]);
+        await database.client`INSERT INTO kabiro.knowledge_page(id,project_id,slug,title,current_revision_id,current_body,generated_body,source_commit_sha,revisions,created_by)
+          VALUES(${pageID},${projectID},'guide','Guide',${revisionID},'Manual product framing.','Previous base.',${commit},${revisions}::jsonb,${userID})`;
         const admitted = await wiki.generate(projectID, userID);
         await entered.promise;
         await wiki.close();

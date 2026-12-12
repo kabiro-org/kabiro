@@ -102,16 +102,23 @@ for (const touch of [false, true]) {
             const id = crypto.randomUUID();
             const revisionId = crypto.randomUUID();
             const body = `Saved ${title} content.`;
+            const revisions = JSON.stringify([
+              {
+                id: revisionId,
+                ordinal: 1,
+                kind: "human",
+                title,
+                body,
+                sourceCommitSha: commit,
+                citations: [],
+                generationId: null,
+                createdBy: admin.id,
+                createdAt: new Date().toISOString(),
+              },
+            ]);
             await sql`
-              INSERT INTO kabiro.knowledge_page(id,project_id,slug,title,current_body,generated_body,source_commit_sha,created_by)
-              VALUES(${id},${projectId},${`guide-${index}`},${title},${body},${body},${commit},${admin.id})
-            `;
-            await sql`
-              INSERT INTO kabiro.knowledge_revision(id,page_id,ordinal,kind,title,body,source_commit_sha,created_by)
-              VALUES(${revisionId},${id},1,'human',${title},${body},${commit},${admin.id})
-            `;
-            await sql`
-              UPDATE kabiro.knowledge_page SET current_revision_id=${revisionId} WHERE id=${id}
+              INSERT INTO kabiro.knowledge_page(id,project_id,slug,title,current_revision_id,current_body,generated_body,source_commit_sha,revisions,created_by)
+              VALUES(${id},${projectId},${`guide-${index}`},${title},${revisionId},${body},${body},${commit},${revisions}::jsonb,${admin.id})
             `;
           }
         });

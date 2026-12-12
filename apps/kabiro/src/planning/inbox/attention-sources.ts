@@ -26,7 +26,6 @@ import {
   monitoringIncident,
   requirementRevision,
   reviewFeedback,
-  reviewMessage,
   ticket,
   ticketConversation,
   ticketRevision,
@@ -289,30 +288,33 @@ export async function collectActivitySources(
   const discussions = await db
     .select({
       id: sql<string>`'feedback:'||${reviewFeedback.id}::text`,
-      eventId: reviewMessage.id,
+      eventId: sql<string>`message.value->>'id'`,
       projectId: change.projectId,
       ticketId: change.ticketId,
       title: sql<string>`'New review discussion'`,
-      preview: reviewMessage.body,
-      createdAt: reviewMessage.createdAt,
+      preview: sql<string>`message.value->>'body'`,
+      createdAt: sql<Date | string>`(message.value->>'createdAt')::timestamptz`,
       target: sql<AttentionSource["target"]>`'review'`,
       targetId: reviewFeedback.id,
       capability: sql<AttentionCapability>`'contribute'`,
     })
-    .from(reviewMessage)
-    .innerJoin(reviewFeedback, eq(reviewFeedback.id, reviewMessage.feedbackId))
+    .from(reviewFeedback)
     .innerJoin(change, eq(change.id, reviewFeedback.changeId))
+    .innerJoin(
+      sql`LATERAL jsonb_array_elements(${reviewFeedback.messages}) message(value)`,
+      sql`true`,
+    )
     .where(
       and(
         inArray(change.projectId, projectIDs),
-        ne(reviewMessage.authorId, userID),
+        sql<boolean>`(message.value->>'authorId')::uuid <> ${userID}::uuid`,
         or(
           inArray(change.ticketId, followedIDs),
-          sql<boolean>`position(${userID} IN ${reviewMessage.body})>0`,
+          sql<boolean>`position(${userID} IN (message.value->>'body'))>0`,
         ),
       ),
     )
-    .orderBy(reviewMessage.createdAt, reviewMessage.id);
+    .orderBy(sql`(message.value->>'createdAt')::timestamptz`, sql`(message.value->>'id')::uuid`);
   sources.push(...collectDiscussionSources(discussions, context, "You were mentioned in review"));
 
   const assignments = await db

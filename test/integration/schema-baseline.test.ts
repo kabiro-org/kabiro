@@ -558,7 +558,6 @@ test("fresh concurrent initialization and repeated startup preserve the native s
         AND c.relname IN (
           'epic',
           'knowledge_page',
-          'knowledge_revision',
           'project',
           'project_membership',
           'ticket',
@@ -568,7 +567,6 @@ test("fresh concurrent initialization and repeated startup preserve the native s
     expect(planningTriggers.map((row) => row.table)).toEqual([
       "kabiro.epic",
       "kabiro.knowledge_page",
-      "kabiro.knowledge_revision",
       "kabiro.project",
       "kabiro.project_membership",
       "kabiro.ticket",

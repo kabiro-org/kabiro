@@ -315,10 +315,16 @@ test("independent Review freezes human evidence comments for its exact candidate
     const current = await file("current-native-proof.txt");
     const stale = await file("previous-candidate-proof.txt");
     const staleFb = uid();
+    const staleMessages = [
+      {
+        id: uid(),
+        authorId: f.userID,
+        body: attachmentMarkdown(stale),
+        createdAt: new Date().toISOString(),
+      },
+    ];
     await f.database
-      .client`INSERT INTO kabiro.review_feedback(id,change_id,author_id,kind,commit_sha) VALUES(${staleFb},${f.changeID},${f.userID},'comment',${"a".repeat(40)})`;
-    await f.database
-      .client`INSERT INTO kabiro.review_message(id,feedback_id,author_id,body) VALUES(${uid()},${staleFb},${f.userID},${attachmentMarkdown(stale)})`;
+      .client`INSERT INTO kabiro.review_feedback(id,change_id,author_id,kind,commit_sha,messages) VALUES(${staleFb},${f.changeID},${f.userID},'comment',${"a".repeat(40)},${JSON.stringify(staleMessages)}::jsonb)`;
     await review.create(f.changeID, f.userID, {
       commandId: uid(),
       kind: "comment",

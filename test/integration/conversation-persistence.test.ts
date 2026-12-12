@@ -242,8 +242,10 @@ test("PostgreSQL retains exact contexts, replay receipts, original history and A
       ).rejects.toMatchObject({
         code: "conflict",
       });
-      const [archived] =
-        await database.client`SELECT archived_session,transcript FROM kabiro.conversation_context WHERE id=${original}`;
+      const [archived] = await database.client`
+        SELECT el->'archivedSession' AS archived_session, el->'transcript' AS transcript
+        FROM kabiro.ticket_conversation, jsonb_array_elements(contexts) AS el
+        WHERE id=${conversationID} AND el->>'id'=${original}`;
       expect(archived).toEqual({
         archived_session: archive.session,
         transcript: archive.transcript,
@@ -322,9 +324,10 @@ test("PostgreSQL JSON-null archives persist as JSON null rather than SQL NULL", 
         if (!insertNull)
           await archiveContextIn(tx, conversationID, id, { session: null, transcript: null });
       });
-      const [row] = await database.client`SELECT archived_session IS NULL AS sql_null,
-        jsonb_typeof(archived_session) AS session_type,jsonb_typeof(transcript) AS transcript_type
-        FROM kabiro.conversation_context WHERE id=${id}`;
+      const [row] = await database.client`SELECT (el->'archivedSession') IS NULL AS sql_null,
+        jsonb_typeof(el->'archivedSession') AS session_type,jsonb_typeof(el->'transcript') AS transcript_type
+        FROM kabiro.ticket_conversation, jsonb_array_elements(contexts) AS el
+        WHERE id=${conversationID} AND el->>'id'=${id}`;
       expect(row).toEqual({ sql_null: false, session_type: "null", transcript_type: "null" });
     }
   });

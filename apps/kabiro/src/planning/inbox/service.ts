@@ -14,7 +14,6 @@ import {
   project,
   projectMembership,
   reviewFeedback,
-  reviewMessage,
   ticket,
   ticketConversation,
   ticketRevision,
@@ -409,16 +408,28 @@ const validateFeedbackReceipt: ReceiptValidator = async (ctx) => {
   if (!scoped?.foundTicket) return false;
   const following = await isFollowingSingleTicket(ctx.db, ctx.userID, scoped.foundTicket.id);
   const rows = await ctx.db
-    .select({ id: reviewMessage.id, text: reviewMessage.body })
-    .from(reviewMessage)
+    .select({
+      id: sql<string>`message.value->>'id'`,
+      text: sql<string>`message.value->>'body'`,
+    })
+    .from(reviewFeedback)
+    .innerJoin(
+      sql`LATERAL jsonb_array_elements(${reviewFeedback.messages}) message(value)`,
+      sql`true`,
+    )
     .where(
       and(
-        eq(reviewMessage.feedbackId, ctx.targetId),
-        ne(reviewMessage.authorId, ctx.userID),
-        ...(following ? [] : [sql<boolean>`position(${ctx.userID} IN ${reviewMessage.body}) > 0`]),
+        eq(reviewFeedback.id, ctx.targetId),
+        sql<boolean>`(message.value->>'authorId')::uuid <> ${ctx.userID}::uuid`,
+        ...(following
+          ? []
+          : [sql<boolean>`position(${ctx.userID} IN (message.value->>'body')) > 0`]),
       ),
     )
-    .orderBy(desc(reviewMessage.createdAt), desc(reviewMessage.id))
+    .orderBy(
+      desc(sql`(message.value->>'createdAt')::timestamptz`),
+      desc(sql`(message.value->>'id')::uuid`),
+    )
     .limit(following ? 1 : 200);
   return latestVisibleEventMatches(rows, following, ctx.userID, ctx.eventId);
 };

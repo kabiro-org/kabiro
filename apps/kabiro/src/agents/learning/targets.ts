@@ -6,7 +6,6 @@ import {
   accountAccess,
   auditEvent,
   knowledgePage,
-  knowledgeRevision,
   libraryItem,
   libraryRevision,
   monitoringHook,
@@ -301,12 +300,13 @@ export function createLearningTargets(database: Database) {
       return (await decodeSkillContentFromStorage(before.content))[target.field];
     }
     if (target.kind === "knowledge") {
-      const [before] = await db
-        .select({ body: knowledgeRevision.body })
-        .from(knowledgeRevision)
-        .where(
-          and(eq(knowledgeRevision.id, target.revisionId), eq(knowledgeRevision.pageId, target.id)),
-        );
+      const [page] = await db
+        .select({ revisions: knowledgePage.revisions })
+        .from(knowledgePage)
+        .where(eq(knowledgePage.id, target.id));
+      const before = (Array.isArray(page?.revisions) ? page.revisions : []).find(
+        (entry) => entry.id === target.revisionId,
+      );
       if (!before) throw new CommandError("not-found", "The original Wiki revision is unavailable");
       return before.body;
     }

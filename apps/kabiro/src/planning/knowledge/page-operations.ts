@@ -1,6 +1,6 @@
-import { and, asc, desc, eq, sql as expression, ne } from "drizzle-orm";
+import { and, asc, desc, eq, sql as expression, inArray } from "drizzle-orm";
 import { drizzleTransaction } from "#db/client";
-import { authUser, knowledgePage, knowledgeRevision, project as projectTable } from "#db/schema";
+import { authUser, knowledgePage, project as projectTable } from "#db/schema";
 import type { knowledgeEditInput } from "#domain/knowledge";
 import { createAccessController } from "../../platform/access/api";
 import { projectAuthorityIn } from "../../platform/access/authority";
@@ -219,16 +219,13 @@ export function createKnowledgePages(
       });
     },
     async restore(pageID: string, revisionID: string, expectedVersion: number, userID: string) {
-      const [revision] = await database.db
-        .select({ title: knowledgeRevision.title, body: knowledgeRevision.body })
-        .from(knowledgeRevision)
-        .where(
-          and(
-            eq(knowledgeRevision.id, revisionID),
-            eq(knowledgeRevision.pageId, pageID),
-            ne(knowledgeRevision.kind, "proposed"),
-          ),
-        );
+      const [page] = await database.db
+        .select({ revisions: knowledgePage.revisions })
+        .from(knowledgePage)
+        .where(eq(knowledgePage.id, pageID));
+      const revision = (Array.isArray(page?.revisions) ? page.revisions : []).find(
+        (entry) => entry.id === revisionID && entry.kind !== "proposed",
+      );
       if (!revision) throw new CommandError("not-found", "Revision not found");
       return edit(
         pageID,
@@ -243,23 +240,38 @@ export function createKnowledgePages(
       return { citations: page.citations };
     },
     async history(pageID: string, userID: string) {
-      const page = await requirePage(pageID);
+      const [page] = await database.db
+        .select({ projectId: knowledgePage.projectId, revisions: knowledgePage.revisions })
+        .from(knowledgePage)
+        .where(eq(knowledgePage.id, pageID));
+      if (!page) throw new CommandError("not-found", "Wiki page not found");
       const develop = await access.canDevelop(userID, page.projectId);
-      return database.db
-        .select({
-          id: knowledgeRevision.id,
-          ordinal: knowledgeRevision.ordinal,
-          kind: knowledgeRevision.kind,
-          title: knowledgeRevision.title,
-          body: knowledgeRevision.body,
-          ...(develop ? { sourceCommitSha: knowledgeRevision.sourceCommitSha } : {}),
-          createdAt: expression<string>`${knowledgeRevision.createdAt}::text`,
-          author: authUser.name,
-        })
-        .from(knowledgeRevision)
-        .leftJoin(authUser, eq(authUser.id, knowledgeRevision.createdBy))
-        .where(eq(knowledgeRevision.pageId, pageID))
-        .orderBy(desc(knowledgeRevision.ordinal));
+      const revisions = Array.isArray(page.revisions) ? page.revisions : [];
+      const authorIds = [
+        ...new Set(revisions.map((revision) => revision.createdBy).filter(Boolean)),
+      ];
+      const authors = authorIds.length
+        ? new Map(
+            (
+              await database.db
+                .select({ id: authUser.id, name: authUser.name })
+                .from(authUser)
+                .where(inArray(authUser.id, authorIds))
+            ).map((user) => [user.id, user.name]),
+          )
+        : new Map<string, string | null>();
+      return [...revisions]
+        .sort((left, right) => right.ordinal - left.ordinal)
+        .map((revision) => ({
+          id: revision.id,
+          ordinal: revision.ordinal,
+          kind: revision.kind,
+          title: revision.title,
+          body: revision.body,
+          ...(develop ? { sourceCommitSha: revision.sourceCommitSha } : {}),
+          createdAt: revision.createdAt,
+          author: authors.get(revision.createdBy) ?? null,
+        }));
     },
     async search(projectID: string, query: string, userID: string) {
       const develop = await access.canDevelop(userID, projectID);

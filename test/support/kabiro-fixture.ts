@@ -83,8 +83,6 @@ export async function deleteKabiroProject(
            OR (scope_type='workspace' AND scope_id IN (SELECT id::text FROM kabiro.development_workspace WHERE project_id=${projectID}))`;
       await transaction`UPDATE kabiro.account_access SET setup_draft = NULL WHERE setup_draft->>'projectID'=${projectID}`;
       await transaction`UPDATE kabiro.ticket_conversation SET active_coding_context_id=NULL WHERE project_id=${projectID}`;
-      await transaction`DELETE FROM kabiro.conversation_context WHERE conversation_id IN
-        (SELECT id FROM kabiro.ticket_conversation WHERE project_id=${projectID})`;
       await transaction`DELETE FROM kabiro.candidate_review WHERE change_id IN (SELECT id FROM kabiro.change WHERE project_id=${projectID})`;
       await transaction`DELETE FROM kabiro.agent_turn WHERE project_id = ${projectID}`;
       await transaction`
@@ -94,10 +92,6 @@ export async function deleteKabiroProject(
         )
       `;
       await transaction`DELETE FROM kabiro.ticket_conversation WHERE project_id = ${projectID}`;
-      await transaction`
-        DELETE FROM kabiro.knowledge_revision
-        WHERE page_id IN (SELECT id FROM kabiro.knowledge_page WHERE project_id = ${projectID})
-      `;
       await transaction`DELETE FROM kabiro.knowledge_page WHERE project_id = ${projectID}`;
       await transaction`
         DELETE FROM kabiro.verification
@@ -106,7 +100,6 @@ export async function deleteKabiroProject(
       await transaction`DELETE FROM kabiro.runtime_attempt WHERE project_id = ${projectID}`;
       await transaction`DELETE FROM kabiro.substrate_provision WHERE kind='workspace' AND owner_id IN (SELECT id FROM kabiro.development_workspace WHERE project_id = ${projectID})`;
       await transaction`DELETE FROM kabiro.development_workspace WHERE project_id = ${projectID}`;
-      await transaction`DELETE FROM kabiro.review_message WHERE feedback_id IN (SELECT id FROM kabiro.review_feedback WHERE change_id IN (SELECT id FROM kabiro.change WHERE project_id = ${projectID}))`;
       await transaction`DELETE FROM kabiro.change WHERE project_id = ${projectID}`;
       await transaction`
         UPDATE kabiro.ticket

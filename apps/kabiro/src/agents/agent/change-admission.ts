@@ -5,7 +5,6 @@ import { type createDatabase, type DatabaseTransaction, drizzleTransaction } fro
 import {
   agentTurn,
   change,
-  conversationContext,
   knowledgePage,
   modelSettings,
   requirementRevision,
@@ -369,18 +368,16 @@ async function resolveAdmissionPolicyIn(
       "conflict",
       "The active Coding conversation changed. Keep your draft and return to the active conversation.",
     );
-  const [codingContext] = current.contextID
-    ? await db
-        .select({ nativeID: conversationContext.nativeSessionId })
-        .from(conversationContext)
-        .where(
-          and(
-            eq(conversationContext.id, current.contextID),
-            eq(conversationContext.changeId, changeID),
-          ),
-        )
-    : [];
-  if (codingContext) current.sessionID = codingContext.nativeID;
+  if (current.contextID && current.conversationID) {
+    const [conv] = await db
+      .select({ contexts: ticketConversation.contexts })
+      .from(ticketConversation)
+      .where(eq(ticketConversation.id, current.conversationID));
+    const codingContext = conv?.contexts.find(
+      (item) => item.id === current.contextID && item.changeId === changeID,
+    );
+    if (codingContext) current.sessionID = codingContext.nativeSessionId;
+  }
   if (input.kind === "change-start" && input.codingReasoning)
     await projectDevelopmentAuthorityIn(sql, userID, current.projectID);
   else await projectAuthorityIn(sql, userID, current.projectID);
