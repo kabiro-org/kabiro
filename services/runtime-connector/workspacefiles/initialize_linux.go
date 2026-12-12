@@ -163,9 +163,11 @@ func ensureRevisionPresent(ctx context.Context, checkout, branch, revision strin
 	// Ensure FETCH_HEAD never retains the clone-only capability URL.
 	defer os.Remove(filepath.Join(checkout, ".git", "FETCH_HEAD"))
 
-	// Fast path: fetch just the target commit when the server supports SHA-in-want.
+	// Fast path: fetch the target commit with full ancestry when the server
+	// supports SHA-in-want (never --depth=1, which grafts a rootless commit and
+	// breaks `git merge` against the base branch with unrelated histories).
 	_ = retryTransientSource(ctx, sourceConnectDelays, func() error {
-		_, err := initGit(ctx, checkout, "fetch", "--no-write-fetch-head", "--depth=1", "origin", revision)
+		_, err := initGit(ctx, checkout, "fetch", "--no-write-fetch-head", "origin", revision)
 		return err
 	})
 	if err := ctx.Err(); err != nil {

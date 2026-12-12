@@ -21,7 +21,7 @@ RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,id=kabiro-connector
 FROM docker.io/library/debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS runtime-base
 COPY --from=bun /usr/local/bin/bun /usr/local/bin/bun
 RUN apt-get update && apt-get install --yes --no-install-recommends ca-certificates git openssl \
-  && rm -rf /var/lib/apt/lists/*
+  && rm -rf /var/lib/apt/lists/* /var/cache/apt/* /usr/share/doc/* /usr/share/man/* /usr/share/info/* /usr/share/locale/*
 
 FROM docker.io/library/node:26.14.0-bookworm-slim@sha256:c54438ba7af5c051f986abcbd084d07111a0c442343f3c27941806a4dddcb57c AS build
 COPY --from=bun /usr/local/bin/bun /usr/local/bin/bun
@@ -42,7 +42,8 @@ FROM runtime-base AS dependencies
 WORKDIR /opt/kabiro
 COPY package.json bun.lock ./
 COPY patches ./patches
-# Prune CLI/build-only packages that transitive dependencies or optional peers pull into production node_modules.
+# Prune CLI/build-only packages, TypeScript source/types, docs, and tests from production node_modules.
+# Keep posthog-node/@posthog dist (statically imported by @mastra/core) while trimming their TypeScript src.
 RUN --mount=type=cache,target=/root/.bun/install/cache bun install --production --frozen-lockfile \
   && rm -rf \
     node_modules/drizzle-kit \
@@ -70,8 +71,23 @@ RUN --mount=type=cache,target=/root/.bun/install/cache bun install --production 
     node_modules/.bun/prettier* \
     node_modules/bun-types \
     node_modules/.bun/bun-types* \
+    node_modules/@tanstack/start-plugin-core \
+    node_modules/.bun/@tanstack+start-plugin-core* \
+    node_modules/caniuse-lite/data/regions \
+    node_modules/.bun/caniuse-lite*/node_modules/caniuse-lite/data/regions \
+    node_modules/effect/src \
+    node_modules/effect/ai-docs \
+    node_modules/zod/src \
+    node_modules/@ai-sdk/*/src \
+    node_modules/posthog-node/src \
+    node_modules/@posthog/*/src \
+    node_modules/@mastra/core/dist/test-utils \
     node_modules/.cache \
-  && find node_modules -type f \( -name '*.map' -o -name '*.d.ts' -o -name '*.d.mts' -o -name '*.d.cts' -o -name '*.tsbuildinfo' \) -delete
+  && find node_modules -type d \( -name test -o -name tests -o -name __tests__ -o -name docs -o -name ai-docs \) -prune -exec rm -rf {} + \
+  && find node_modules -type f \( \
+       -name '*.map' -o -name '*.d.ts' -o -name '*.d.mts' -o -name '*.d.cts' -o -name '*.tsbuildinfo' \
+       -o -name '*.md' -o -name 'README*' -o -name 'CHANGELOG*' -o -name 'LICENSE*' \
+     \) -delete
 
 FROM runtime-base AS kabiro
 COPY --from=kubectl /bin/kubectl /usr/local/bin/kubectl
@@ -91,12 +107,12 @@ COPY scripts/kubernetes/start.ts scripts/kubernetes/preflight.ts scripts/kuberne
 COPY templates ./templates
 # Runtime keeps the sealed baseline and models, not Kabiro's tests or build-time generators.
 # Starter tests remain part of the admitted project template.
-RUN find apps/kabiro/src packages scripts/kubernetes -type f \( -name '*.test.ts' -o -name '*.spec.ts' \) -delete \
-  && rm packages/db/src/generate.ts \
-  && rm -r packages/db/native
 # COPY retains checkout modes. Keep public code readable to the non-root
 # runtime even with umask 077, without making code writable or touching state.
-RUN chmod -R u=rwX,go=rX apps packages scripts templates deploy package.json upstream.json LICENSE
+RUN find apps/kabiro/src packages scripts/kubernetes -type f \( -name '*.test.ts' -o -name '*.spec.ts' \) -delete \
+  && rm packages/db/src/generate.ts \
+  && rm -r packages/db/native \
+  && chmod -R u=rwX,go=rX apps packages scripts templates deploy package.json upstream.json LICENSE
 # Every installed image embeds the exact runtime role references.
 ARG KABIRO_RUNTIME_ARTIFACTS=null
 RUN KABIRO_RUNTIME_ARTIFACTS="$KABIRO_RUNTIME_ARTIFACTS" bun -e 'await Bun.write("runtime-artifacts.json", process.env.KABIRO_RUNTIME_ARTIFACTS)' \

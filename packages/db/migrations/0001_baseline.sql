@@ -165,7 +165,7 @@ BEGIN
       WHEN 'ticket_follower' THEN IF (OLD.ticket_id,OLD.user_id,OLD.following) IS NOT DISTINCT FROM (NEW.ticket_id,NEW.user_id,NEW.following) THEN RETURN NULL; END IF;
       WHEN 'runtime_attempt' THEN IF (OLD.state,OLD.failure,OLD.ready_at,OLD.app_ready_at,OLD.declared_apps,OLD.stop_intended_at,OLD.deleted_at,OLD.revision,OLD.meta->>'computeWaitReason',OLD.browser_sessions,OLD.preview_desktop) IS NOT DISTINCT FROM (NEW.state,NEW.failure,NEW.ready_at,NEW.app_ready_at,NEW.declared_apps,NEW.stop_intended_at,NEW.deleted_at,NEW.revision,NEW.meta->>'computeWaitReason',NEW.browser_sessions,NEW.preview_desktop) THEN RETURN NULL; END IF;
       WHEN 'change' THEN IF (OLD.state,OLD.version,OLD.head_sha,OLD.integration_base_sha,OLD.commit_error,OLD.failure,OLD.cancel_requested_at,OLD.cancelled_at,OLD.runtime_attempt_id,OLD.session_runtime_attempt_id,OLD.opencode_session_id,OLD.session_state,OLD.session_active_turn_id,OLD.session_stop_pending,OLD.delivery_approvals,OLD.staging_promotions,OLD.meta) IS NOT DISTINCT FROM (NEW.state,NEW.version,NEW.head_sha,NEW.integration_base_sha,NEW.commit_error,NEW.failure,NEW.cancel_requested_at,NEW.cancelled_at,NEW.runtime_attempt_id,NEW.session_runtime_attempt_id,NEW.opencode_session_id,NEW.session_state,NEW.session_active_turn_id,NEW.session_stop_pending,NEW.delivery_approvals,NEW.staging_promotions,NEW.meta) THEN RETURN NULL; END IF;
-      WHEN 'verification' THEN IF (OLD.state,OLD.summary,OLD.action_run_id,OLD.action_run_url,OLD.runtime_attempt_id,OLD.completed_at,OLD.meta->>'repairPromptedAt',OLD.meta->'diagnosis'->>'kind') IS NOT DISTINCT FROM (NEW.state,NEW.summary,NEW.action_run_id,NEW.action_run_url,NEW.runtime_attempt_id,NEW.completed_at,NEW.meta->>'repairPromptedAt',NEW.meta->'diagnosis'->>'kind') THEN RETURN NULL; END IF;
+      WHEN 'verification' THEN IF (OLD.state,OLD.summary,OLD.action_run_id,OLD.action_run_url,OLD.runtime_attempt_id,OLD.completed_at,OLD.meta->>'repairPromptedAt',OLD.meta->'diagnosis'->>'kind',OLD.meta->>'runnerId' IS NULL) IS NOT DISTINCT FROM (NEW.state,NEW.summary,NEW.action_run_id,NEW.action_run_url,NEW.runtime_attempt_id,NEW.completed_at,NEW.meta->>'repairPromptedAt',NEW.meta->'diagnosis'->>'kind',NEW.meta->>'runnerId' IS NULL) THEN RETURN NULL; END IF;
       WHEN 'ticket' THEN IF (OLD.title,OLD.description,OLD.state,OLD.version,OLD.epic_id,OLD.source_ticket_id,OLD.trashed_at,OLD.trashed_by,OLD.trash_stop_pending,OLD.trash_error,OLD.converted_to_epic_id,OLD.responsible_user_id,OLD.responsibility_version,OLD.requirement_approval_id,OLD.approved_requirement_revision_id,OLD.approved_technical_design_revision_id,OLD.requirement_approved_by,OLD.requirement_approved_at) IS NOT DISTINCT FROM (NEW.title,NEW.description,NEW.state,NEW.version,NEW.epic_id,NEW.source_ticket_id,NEW.trashed_at,NEW.trashed_by,NEW.trash_stop_pending,NEW.trash_error,NEW.converted_to_epic_id,NEW.responsible_user_id,NEW.responsibility_version,NEW.requirement_approval_id,NEW.approved_requirement_revision_id,NEW.approved_technical_design_revision_id,NEW.requirement_approved_by,NEW.requirement_approved_at) THEN RETURN NULL; END IF;
       WHEN 'conversation_entry' THEN IF (OLD.kind,OLD.actor,OLD.mode,OLD.body,OLD.visibility,OLD.payload,OLD.citations,OLD.in_reply_to_entry_id,OLD.requirement_revision_id) IS NOT DISTINCT FROM (NEW.kind,NEW.actor,NEW.mode,NEW.body,NEW.visibility,NEW.payload,NEW.citations,NEW.in_reply_to_entry_id,NEW.requirement_revision_id) THEN RETURN NULL; END IF;
       ELSE
@@ -828,7 +828,7 @@ CREATE TABLE "kabiro"."monitoring_hook" (
 	"source_assignments" jsonb DEFAULT '[]'::jsonb NOT NULL,
 	"received_window" timestamp with time zone DEFAULT now() NOT NULL,
 	"received_count" integer DEFAULT 0 NOT NULL,
-	CONSTRAINT "monitoring_hook_delegation_check" CHECK ("kabiro"."monitoring_hook"."delegation" = ANY (ARRAY['prepare-ticket'::text, 'application-fix-and-delivery'::text]))
+	CONSTRAINT "monitoring_hook_delegation_check" CHECK ("kabiro"."monitoring_hook"."delegation" = 'prepare-ticket'::text)
 );
 
 CREATE TABLE "kabiro"."monitoring_incident" (
@@ -853,7 +853,7 @@ CREATE TABLE "kabiro"."monitoring_incident" (
 	"settled_at" timestamp with time zone,
 	"meta" jsonb DEFAULT '{}'::jsonb NOT NULL,
 	CONSTRAINT "monitoring_incident_hook_id_fingerprint_key" UNIQUE("hook_id","fingerprint"),
-	CONSTRAINT "monitoring_incident_state_check" CHECK ("kabiro"."monitoring_incident"."state" = ANY (ARRAY['queued'::text, 'diagnosing'::text, 'insufficient-context'::text, 'not-application-defect'::text, 'prepared'::text, 'implementing'::text, 'delivered'::text, 'blocked'::text, 'uncertain'::text])),
+	CONSTRAINT "monitoring_incident_state_check" CHECK ("kabiro"."monitoring_incident"."state" = ANY (ARRAY['queued'::text, 'diagnosing'::text, 'insufficient-context'::text, 'not-application-defect'::text, 'prepared'::text, 'blocked'::text, 'uncertain'::text])),
 	CONSTRAINT "monitoring_incident_meta_object_check" CHECK (jsonb_typeof("kabiro"."monitoring_incident"."meta") = 'object'::text)
 );
 
@@ -1796,7 +1796,7 @@ CREATE UNIQUE INDEX "library_revision_skill_key_revision_uidx" ON "kabiro"."libr
 CREATE UNIQUE INDEX "library_revision_mcp_library_revision_uidx" ON "kabiro"."library_revision" USING btree ("library_id","revision") WHERE ("kabiro"."library_revision"."kind" = 'mcp'::text);
 CREATE INDEX "monitoring_hook_project_idx" ON "kabiro"."monitoring_hook" USING btree ("project_id");
 CREATE INDEX "monitoring_incident_project_seen_idx" ON "kabiro"."monitoring_incident" USING btree ("project_id","last_seen_at");
-CREATE INDEX "monitoring_pending" ON "kabiro"."monitoring_incident" USING btree ("project_id","received_at","id") WHERE ("kabiro"."monitoring_incident"."state" = ANY (ARRAY['queued'::text, 'diagnosing'::text, 'implementing'::text]));
+CREATE INDEX "monitoring_pending" ON "kabiro"."monitoring_incident" USING btree ("project_id","received_at","id") WHERE ("kabiro"."monitoring_incident"."state" = ANY (ARRAY['queued'::text, 'diagnosing'::text]));
 CREATE UNIQUE INDEX "monitoring_ticket" ON "kabiro"."monitoring_incident" USING btree ("ticket_id") WHERE ("kabiro"."monitoring_incident"."ticket_id" IS NOT NULL);
 CREATE INDEX "oauthAccessToken_authorizationCodeId_idx" ON "auth"."oauthAccessToken" USING btree ("authorizationCodeId");
 CREATE INDEX "oauthAccessToken_clientId_idx" ON "auth"."oauthAccessToken" USING btree ("clientId");
@@ -1943,5 +1943,5 @@ INSERT INTO kabiro.installation_setting(key,state,payload) VALUES
   ('attachment_storage','ready',jsonb_build_object('id',gen_random_uuid()));
 
 -- Baseline registration.
-INSERT INTO kabiro.schema_migration(version,source_digest) VALUES(1,'39254c04d114427f37f23e39c4fa5bf9c3763e42fcd21634a95643dcadde91c4');
+INSERT INTO kabiro.schema_migration(version,source_digest) VALUES(1,'36f95b19994461eec3c3e39ad4f8487c189140509b9b1610b9328d1f79605af4');
 COMMIT;

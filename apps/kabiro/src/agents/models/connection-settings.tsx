@@ -1,3 +1,4 @@
+import type { JSX } from "@solidjs/web";
 import { createEffect, createMemo, createSignal, For, onCleanup, Show, untrack } from "solid-js";
 import {
   codingReasoningInput,
@@ -30,16 +31,21 @@ import {
   type Catalogue,
   type ConnectionFormState,
   connectionLabel,
+  describeRoleAccessStatus,
   initialRoleDraft,
   isConnectionFormLocked,
   isProbingRole,
   type ModelRole,
+  modelProbeExplanation,
+  nextPendingAdoption,
+  nextPendingCheck,
   type PendingAdoption,
   type PendingCheck,
   type ProbeActivity,
   type RoleDraftState,
   type RoleSelection,
   startEditingConnection,
+  upsertCatalogueConnection,
 } from "./connection-state";
 
 type ActiveFormState = Extract<ConnectionFormState, { kind: "editing" | "saving" }>;
@@ -67,45 +73,15 @@ function formatProbeError(cause: unknown, aborted: boolean): string {
     : t("settingsCore.modelsCheckFailed");
 }
 
-function nextPendingAdoption(
-  catalogue: Catalogue | undefined,
-  connectionID: string,
-  current: PendingAdoption | undefined,
-): PendingAdoption {
-  const deployment = catalogue?.deployment.find(
-    (entry) => entry.connectionID === connectionID && entry.configured,
+function ModelField(props: { for: string; label: string; children: JSX.Element }) {
+  return (
+    <div class="model-role grid gap-1.5 border-t-0 py-0">
+      <label for={props.for} class="grid gap-1 text-xs font-medium text-ink-muted">
+        {props.label}
+      </label>
+      {props.children}
+    </div>
   );
-  if (!deployment) throw new Error(t("settingsCore.modelsChooseSavedConnectionError"));
-  const version =
-    catalogue?.connections.find((entry) => entry.connectionID === deployment.connectionID)
-      ?.version ?? 0;
-  if (current && current.role === deployment.role && current.version === version) return current;
-  return { commandID: crypto.randomUUID(), role: deployment.role, version };
-}
-
-function nextPendingCheck(
-  current: PendingCheck | undefined,
-  request: Omit<PendingCheck, "commandID">,
-): PendingCheck {
-  if (current) {
-    const { commandID: _commandID, ...previous } = current;
-    if (JSON.stringify(previous) === JSON.stringify(request)) return current;
-  }
-  return { commandID: crypto.randomUUID(), ...request };
-}
-
-function upsertCatalogueConnection(
-  previous: Catalogue | undefined,
-  saved: ModelConnectionView,
-): Catalogue | undefined {
-  if (!previous) return previous;
-  return {
-    ...previous,
-    connections: [
-      ...previous.connections.filter((entry) => entry.connectionID !== saved.connectionID),
-      saved,
-    ],
-  };
 }
 
 function ModelConnectionCredentials(props: {
@@ -207,13 +183,7 @@ function ModelConnectionCredentials(props: {
               </Show>
             </div>
             <div class="grid grid-cols-[minmax(9rem,0.45fr)_minmax(0,1fr)] gap-3 max-[640px]:grid-cols-1">
-              <div class="model-role grid gap-1.5 border-t-0 py-0">
-                <label
-                  for="connection-provider"
-                  class="grid gap-1 text-xs font-medium text-ink-muted"
-                >
-                  {t("settingsCore.modelsProviderLabel")}
-                </label>
+              <ModelField for="connection-provider" label={t("settingsCore.modelsProviderLabel")}>
                 <ChoiceSelect
                   id="connection-provider"
                   class="w-full"
@@ -225,11 +195,8 @@ function ModelConnectionCredentials(props: {
                   }))}
                   onChange={(value) => props.onPatch({ provider: modelProvider.parse(value) })}
                 />
-              </div>
-              <div class="model-role grid gap-1.5 border-t-0 py-0">
-                <label for="connection-key" class="grid gap-1 text-xs font-medium text-ink-muted">
-                  {t("settingsCore.modelsApiKeyLabel")}
-                </label>
+              </ModelField>
+              <ModelField for="connection-key" label={t("settingsCore.modelsApiKeyLabel")}>
                 <Input
                   id="connection-key"
                   class="w-full"
@@ -245,15 +212,9 @@ function ModelConnectionCredentials(props: {
                   }
                   onValueChange={(apiKey) => props.onPatch({ apiKey })}
                 />
-              </div>
+              </ModelField>
             </div>
-            <div class="model-role grid gap-1.5 border-t-0 py-0">
-              <label
-                for="connection-endpoint"
-                class="grid gap-1 text-xs font-medium text-ink-muted"
-              >
-                {t("settingsCore.modelsEndpointLabel")}
-              </label>
+            <ModelField for="connection-endpoint" label={t("settingsCore.modelsEndpointLabel")}>
               <Input
                 id="connection-endpoint"
                 class="w-full"
@@ -264,7 +225,7 @@ function ModelConnectionCredentials(props: {
                 onValueChange={(endpoint) => props.onPatch({ endpoint })}
               />
               <small class="text-xs text-ink-muted">{t("settingsCore.modelsEndpointHint")}</small>
-            </div>
+            </ModelField>
             <Show when={props.saveError}>
               <p role="alert" class="model-settings-error m-0 text-sm text-danger">
                 {props.saveError}
@@ -388,14 +349,7 @@ export function ModelConnectionSettings(props: {
       apiKey: current.apiKey,
     };
     setActionError("");
-    updateForm({
-      kind: "saving",
-      target: current.target,
-      provider: current.provider,
-      apiKey: current.apiKey,
-      endpoint: current.endpoint,
-      pendingSave: write,
-    });
+    updateForm({ ...current, kind: "saving", pendingSave: write });
     try {
       await serverCall(saveModelConnection({ data: [write] }));
       if (disposed) return;
@@ -411,14 +365,7 @@ export function ModelConnectionSettings(props: {
           ? plainErrorMessage(cause.message)
           : t("settingsCore.modelsSaveConnectionFailed"),
       );
-      updateForm({
-        kind: "editing",
-        target: current.target,
-        provider: current.provider,
-        apiKey: current.apiKey,
-        endpoint: current.endpoint,
-        pendingSave: unlock ? undefined : write,
-      });
+      updateForm({ ...current, kind: "editing", pendingSave: unlock ? undefined : write });
     }
   }
 
@@ -440,11 +387,10 @@ export function ModelConnectionSettings(props: {
       if (!selected) {
         pendingAdoption = nextPendingAdoption(data(), selection.connectionID, pendingAdoption);
         selected = await serverCall(
-          adoptDeploymentModelConnection({ ...{ signal: abort.signal }, data: [pendingAdoption] }),
+          adoptDeploymentModelConnection({ signal: abort.signal, data: [pendingAdoption] }),
         );
         pendingAdoption = undefined;
-        const saved = selected;
-        if (!disposed) connectionsQuery.mutate(upsertCatalogueConnection(untrack(data), saved));
+        if (!disposed) connectionsQuery.mutate(upsertCatalogueConnection(untrack(data), selected));
       }
       pendingCheck = nextPendingCheck(pendingCheck, {
         settingsVersion: settings.version,
@@ -456,7 +402,7 @@ export function ModelConnectionSettings(props: {
         ...(selection.reasoningEffort ? { reasoningEffort: selection.reasoningEffort } : {}),
       });
       const result = await serverCall(
-        selectModelRole({ ...{ signal: abort.signal }, data: [pendingCheck] }),
+        selectModelRole({ signal: abort.signal, data: [pendingCheck] }),
       );
       pendingCheck = undefined;
       if (!disposed) {
@@ -566,42 +512,6 @@ export function ModelConnectionSettings(props: {
   );
 }
 
-function endpointOrigin(endpoint: string | null | undefined) {
-  if (!endpoint) return undefined;
-  try {
-    return new URL(endpoint).origin;
-  } catch {
-    return endpoint;
-  }
-}
-
-const probeExplanationKeys: Record<
-  Exclude<ModelProbeResult["status"], "unavailable">,
-  TranslationKey
-> = {
-  ready: "settingsCore.modelsProbeReady",
-  "invalid-credentials": "settingsCore.modelsProbeInvalidCredentials",
-  "model-denied": "settingsCore.modelsProbeModelDenied",
-  "rate-limited": "settingsCore.modelsProbeRateLimited",
-  unsupported: "settingsCore.modelsProbeUnsupported",
-  timeout: "settingsCore.modelsProbeTimeout",
-  stopped: "settingsCore.modelsProbeStopped",
-  superseded: "settingsCore.modelsProbeSuperseded",
-};
-
-function localizedProbeExplanation(
-  status: ModelProbeResult["status"],
-  endpoint?: string | null,
-): string {
-  if (status === "unavailable") {
-    const custom = endpointOrigin(endpoint);
-    return custom
-      ? t("settingsCore.modelsProbeUnavailableCustom", { origin: custom })
-      : t("settingsCore.modelsProbeUnavailableDefault");
-  }
-  return t(probeExplanationKeys[status]);
-}
-
 const reasoningLabelKeys: Record<PlanningReasoning, TranslationKey> = {
   low: "settingsCore.modelsReasoningLow",
   medium: "settingsCore.modelsReasoningMedium",
@@ -644,6 +554,24 @@ function ModelRoleSettingsCard(props: {
       model: draft().model,
       provider: connection()?.provider,
     });
+  const connectionOptions = () => [
+    { value: "", label: t("settingsCore.modelsChooseConnection") },
+    ...props.data.connections
+      .filter((entry) => entry.configured)
+      .map((entry) => ({ value: entry.connectionID, label: connectionLabel(entry) })),
+    ...props.data.deployment
+      .filter(
+        (entry) =>
+          entry.configured &&
+          !props.data.connections.some(
+            (saved) => saved.connectionID === entry.connectionID && saved.configured,
+          ),
+      )
+      .map((entry) => ({
+        value: entry.connectionID,
+        label: t("settingsCore.modelsDeploymentOption", { connection: connectionLabel(entry) }),
+      })),
+  ];
 
   createChangeEffect(
     () => ({
@@ -687,20 +615,13 @@ function ModelRoleSettingsCard(props: {
     }));
   }
 
-  const accessStatus = () => {
-    if (props.checking) return t("settingsCore.modelsStatusChecking");
-    const check = active()?.check;
-    if (check?.state === "probing") return t("settingsCore.modelsStatusProbing");
-    if (check?.state === "uncertain") return t("settingsCore.modelsStatusUncertain");
-    if (check?.result && check.result.status !== "ready")
-      return t("settingsCore.modelsStatusFailed", {
-        explanation: localizedProbeExplanation(check.result.status, connection()?.endpoint),
-      });
-    if (check?.result?.status === "ready") return t("settingsCore.modelsStatusChecked");
-    return active()?.active || deployment()
-      ? t("settingsCore.modelsStatusNotChecked")
-      : t("settingsCore.modelsStatusNotConfigured");
-  };
+  const accessStatus = () =>
+    describeRoleAccessStatus({
+      checking: props.checking,
+      active: active(),
+      deploymentConfigured: Boolean(deployment()),
+      endpoint: connection()?.endpoint,
+    });
 
   return (
     <section
@@ -724,57 +645,20 @@ function ModelRoleSettingsCard(props: {
               : "grid-cols-[repeat(2,minmax(0,1fr))]"
           } max-[720px]:grid-cols-[minmax(0,1fr)]`}
         >
-          <div class="model-role grid gap-1.5 border-t-0 py-0">
-            <label
-              for={`${props.role}-connection`}
-              class="grid gap-1 text-xs font-medium text-ink-muted"
-            >
-              {t("settingsCore.modelsConnectionLabel")}
-            </label>
+          <ModelField
+            for={`${props.role}-connection`}
+            label={t("settingsCore.modelsConnectionLabel")}
+          >
             <ChoiceSelect
               id={`${props.role}-connection`}
               class="w-full"
               value={draft().connectionID}
               disabled={props.disabled}
-              options={[
-                { value: "", label: t("settingsCore.modelsChooseConnection") },
-                ...props.data.connections
-                  .filter((entry) => entry.configured)
-                  .map((entry) => ({
-                    value: entry.connectionID,
-                    label: connectionLabel(entry),
-                  })),
-                ...props.data.deployment
-                  .filter(
-                    (entry) =>
-                      entry.configured &&
-                      !props.data.connections.some(
-                        (saved) => saved.connectionID === entry.connectionID && saved.configured,
-                      ),
-                  )
-                  .map((entry) => ({
-                    value: entry.connectionID,
-                    label: t("settingsCore.modelsDeploymentOption", {
-                      connection: connectionLabel(entry),
-                    }),
-                  })),
-              ]}
-              onChange={(value) =>
-                updateDraft({
-                  connectionID: value,
-                  model: "",
-                  custom: false,
-                })
-              }
+              options={connectionOptions()}
+              onChange={(value) => updateDraft({ connectionID: value, model: "", custom: false })}
             />
-          </div>
-          <div class="model-role grid gap-1.5 border-t-0 py-0">
-            <label
-              for={`${props.role}-model`}
-              class="grid gap-1 text-xs font-medium text-ink-muted"
-            >
-              {t("settingsCore.modelsModelLabel")}
-            </label>
+          </ModelField>
+          <ModelField for={`${props.role}-model`} label={t("settingsCore.modelsModelLabel")}>
             <ChoiceSelect
               id={`${props.role}-model`}
               class="w-full"
@@ -785,22 +669,19 @@ function ModelRoleSettingsCard(props: {
                 ...models().map((id) => ({ value: id, label: id })),
                 { value: "__custom", label: t("settingsCore.modelsOtherModelOption") },
               ]}
-              onChange={(value) => {
+              onChange={(value) =>
                 updateDraft({
                   custom: value === "__custom",
                   model: value === "__custom" ? "" : value,
-                });
-              }}
+                })
+              }
             />
-          </div>
+          </ModelField>
           <Show when={supportsReasoning()}>
-            <div class="model-role grid gap-1.5 border-t-0 py-0">
-              <label
-                for={`${props.role}-reasoning`}
-                class="grid gap-1 text-xs font-medium text-ink-muted"
-              >
-                {t("settingsCore.modelsReasoningLabel")}
-              </label>
+            <ModelField
+              for={`${props.role}-reasoning`}
+              label={t("settingsCore.modelsReasoningLabel")}
+            >
               <ChoiceSelect
                 id={`${props.role}-reasoning`}
                 class="w-full"
@@ -819,17 +700,14 @@ function ModelRoleSettingsCard(props: {
                   })
                 }
               />
-            </div>
+            </ModelField>
           </Show>
         </div>
         <Show when={draft().custom}>
-          <div class="model-role grid gap-1.5 border-t-0 py-0">
-            <label
-              for={`${props.role}-custom-model`}
-              class="grid gap-1 text-xs font-medium text-ink-muted"
-            >
-              {t("settingsCore.modelsCustomModelLabel")}
-            </label>
+          <ModelField
+            for={`${props.role}-custom-model`}
+            label={t("settingsCore.modelsCustomModelLabel")}
+          >
             <Input
               id={`${props.role}-custom-model`}
               class="w-full"
@@ -839,7 +717,7 @@ function ModelRoleSettingsCard(props: {
               placeholder={t("settingsCore.modelsCustomModelPlaceholder")}
               onValueChange={(model) => updateDraft({ model })}
             />
-          </div>
+          </ModelField>
         </Show>
         <footer class="model-role-footer flex items-center justify-end gap-3">
           <div class="model-role-actions flex shrink-0 items-center gap-2">
@@ -848,28 +726,17 @@ function ModelRoleSettingsCard(props: {
                 {t("settingsCore.modelsStopCheck")}
               </button>
             </Show>
-            <Show
-              when={needsPrimaryAction()}
-              fallback={
-                <button
-                  type="submit"
-                  class="quiet-button text-xs!"
-                  disabled={props.disabled || !connection() || !draft().model.trim()}
-                >
-                  {t("settingsCore.modelsReCheck")}
-                </button>
-              }
+            <button
+              type="submit"
+              class={needsPrimaryAction() ? "primary-button" : "quiet-button text-xs!"}
+              disabled={props.disabled || !connection() || !draft().model.trim()}
             >
-              <button
-                type="submit"
-                class="primary-button"
-                disabled={props.disabled || !connection() || !draft().model.trim()}
-              >
-                {props.checking
-                  ? t("settingsCore.modelsChecking")
-                  : t("settingsCore.modelsSaveAndCheck")}
-              </button>
-            </Show>
+              {props.checking
+                ? t("settingsCore.modelsChecking")
+                : needsPrimaryAction()
+                  ? t("settingsCore.modelsSaveAndCheck")
+                  : t("settingsCore.modelsReCheck")}
+            </button>
           </div>
         </footer>
         <Show when={draft().result}>
@@ -881,10 +748,7 @@ function ModelRoleSettingsCard(props: {
               {checked().status === "ready"
                 ? t("settingsCore.modelsSavedAccessChecked")
                 : t("settingsCore.modelsNotSavedProbe", {
-                    explanation: localizedProbeExplanation(
-                      checked().status,
-                      connection()?.endpoint,
-                    ),
+                    explanation: modelProbeExplanation(checked().status, connection()?.endpoint),
                   })}
             </p>
           )}

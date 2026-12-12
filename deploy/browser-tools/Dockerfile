@@ -14,6 +14,12 @@ RUN tarball="$(npm pack --silent --ignore-scripts chrome-devtools-mcp@1.13.0)" \
   && node -e "const fs=require('fs'),crypto=require('crypto');const expected=JSON.parse(fs.readFileSync('/tmp/upstream.json')).chromeDevToolsMcp.integrity;const actual='sha512-'+crypto.createHash('sha512').update(fs.readFileSync(process.argv[1])).digest('base64');if(actual!==expected)throw new Error('Browser MCP integrity mismatch')" "$tarball" \
   && tar -xzf "$tarball" --strip-components=1 \
   && rm "$tarball" \
+  && rm -rf skills README* LICENSE* CHANGELOG* \
+  && find . -type f \( -name '*.map' -o -name '*.d.ts' -o -name '*.d.mts' -o -name '*.d.cts' \) -delete \
+  && if [ -d node_modules ]; then \
+       find node_modules -type d \( -name test -o -name tests -o -name __tests__ -o -name docs \) -prune -exec rm -rf {} + \
+       && find node_modules -type f \( -name '*.md' -o -name 'README*' -o -name 'CHANGELOG*' -o -name 'LICENSE*' \) -delete; \
+     fi \
   && node -e "const fs=require('fs'),p=require('./package.json');fs.symlinkSync(p.bin['chrome-devtools-mcp'],'entrypoint.js')" \
   && test "$(node entrypoint.js --version)" = "1.13.0"
 
@@ -48,7 +54,7 @@ RUN apt-get update && apt-get install --yes --no-install-recommends \
     libasound2 libatk-bridge2.0-0 libatk1.0-0 libatspi2.0-0 libcairo2 libcups2 \
     libdbus-1-3 libdrm2 libgbm1 libglib2.0-0 libnspr4 libnss3 libpango-1.0-0 \
     libx11-6 libxcb1 libxcomposite1 libxdamage1 libxext6 libxfixes3 libxkbcommon0 libxrandr2 \
-  && rm -rf /var/lib/apt/lists/*
+  && rm -rf /var/lib/apt/lists/* /var/cache/apt/* /usr/share/doc/* /usr/share/man/* /usr/share/info/* /usr/share/locale/* /var/log/apt/* /var/log/dpkg.log
 COPY --from=agent-desktop /agent-desktop /usr/local/bin/agent-desktop
 COPY --from=agent-desktop /agent-desktop-linux-clipboard-owner /usr/local/bin/agent-desktop-linux-clipboard-owner
 COPY --from=browsers /chromium /opt/kabiro/chromium-bin

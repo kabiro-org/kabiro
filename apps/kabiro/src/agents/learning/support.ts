@@ -94,13 +94,11 @@ export function makeApplicationRecord(input: {
 }) {
   return {
     ...input,
-    comparisonId: null,
     createdAt: new Date().toISOString(),
     state: "applied" as const,
     revertedRevisionId: null,
     revertedVersion: null,
     revertedBy: null,
-    revertedComparisonId: null,
     revertedAt: null,
   };
 }

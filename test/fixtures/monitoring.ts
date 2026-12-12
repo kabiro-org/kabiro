@@ -18,7 +18,7 @@ export async function seedMonitoringDelegation(
     userID: string;
     projectID: string;
     ticketID: string;
-    delegation?: "prepare-ticket" | "application-fix-and-delivery";
+    delegation?: "prepare-ticket";
   },
 ) {
   const connectionID = crypto.randomUUID(),
@@ -74,7 +74,7 @@ export async function seedMonitoringDelegation(
       ARRAY[${connectionID}]::uuid[],${JSON.stringify([assignment])}::jsonb)`;
   await sql`INSERT INTO kabiro.monitoring_incident(id,hook_id,project_id,policy_id,hook_version,fingerprint,title,state,ticket_id,meta)
     VALUES(${incidentID},${hookID},${context.projectID},${policyID},1,${monitoringDigest("owned-defect")},
-      'Owned delegated defect','implementing',${context.ticketID},
+      'Owned delegated defect','prepared',${context.ticketID},
       ${JSON.stringify({ policySnapshot, payloadDigest: monitoringDigest("owned-payload"), context: "Owned diagnostic context" })}::jsonb)`;
   return { incidentID, policyID, hookID, connectionID };
 }

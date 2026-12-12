@@ -1,11 +1,15 @@
 import { expect, test } from "bun:test";
 import type { ModelConnectionView } from "#domain/models";
 import {
+  type Catalogue,
   connectionLabel,
   describeRoleAccessStatus,
   isConnectionFormLocked,
   isProbingRole,
+  nextPendingAdoption,
+  nextPendingCheck,
   startEditingConnection,
+  upsertCatalogueConnection,
 } from "./connection-state";
 
 const sample: ModelConnectionView = {
@@ -63,4 +67,40 @@ test("connectionLabel, lock state, probing role, and role access status", () => 
         endpoint: null,
       }),
     ).toBe(exp);
+
+  const catalogue: Catalogue = {
+    providers: [],
+    connections: [sample],
+    roles: [],
+    deployment: [
+      {
+        role: "planning",
+        provider: "openai",
+        modelId: "gpt-6",
+        endpoint: null,
+        configured: true,
+        connectionID: "dep-1",
+      },
+    ],
+  };
+  const adopted = nextPendingAdoption(catalogue, "dep-1", undefined);
+  expect(nextPendingAdoption(catalogue, "dep-1", adopted)).toBe(adopted);
+  expect(() => nextPendingAdoption(catalogue, "missing", undefined)).toThrow();
+
+  const checkReq = {
+    settingsVersion: 1,
+    connectionID: sample.connectionID,
+    version: 3,
+    role: "build" as const,
+    modelId: "gpt-6",
+    confirmInference: true as const,
+  };
+  const check = nextPendingCheck(undefined, checkReq);
+  expect(nextPendingCheck(check, checkReq)).toBe(check);
+  expect(nextPendingCheck(check, { ...checkReq, modelId: "gpt-6.1" }).commandID).not.toBe(
+    check.commandID,
+  );
+
+  const updated = upsertCatalogueConnection(catalogue, { ...sample, version: 4 });
+  expect(updated?.connections.map((c) => c.version)).toEqual([4]);
 });

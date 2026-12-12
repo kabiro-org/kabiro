@@ -26,13 +26,11 @@ export type LearningApplicationRecord = {
   appliedRevisionId: string;
   appliedVersion: number;
   appliedBy: string;
-  comparisonId: string | null;
   createdAt: string;
   state: "applied" | "reverted";
   revertedRevisionId: string | null;
   revertedVersion: number | null;
   revertedBy: string | null;
-  revertedComparisonId: string | null;
   revertedAt: string | null;
 };
 

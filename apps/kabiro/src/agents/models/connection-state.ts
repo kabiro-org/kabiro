@@ -6,9 +6,10 @@ import type {
   ModelSettingsView,
   PlanningReasoning,
 } from "#domain/models";
+import { type TranslationKey, t } from "../../app/i18n/client";
 import type { getModelConnections } from "../../platform/server-functions/models";
 
-function probeEndpointOrigin(endpoint: string | null | undefined) {
+function endpointOrigin(endpoint: string | null | undefined) {
   if (!endpoint) return undefined;
   try {
     return new URL(endpoint).origin;
@@ -17,35 +18,33 @@ function probeEndpointOrigin(endpoint: string | null | undefined) {
   }
 }
 
+const probeExplanationKeys: Record<
+  Exclude<ModelProbeResult["status"], "unavailable">,
+  TranslationKey
+> = {
+  ready: "settingsCore.modelsProbeReady",
+  "invalid-credentials": "settingsCore.modelsProbeInvalidCredentials",
+  "model-denied": "settingsCore.modelsProbeModelDenied",
+  "rate-limited": "settingsCore.modelsProbeRateLimited",
+  unsupported: "settingsCore.modelsProbeUnsupported",
+  timeout: "settingsCore.modelsProbeTimeout",
+  stopped: "settingsCore.modelsProbeStopped",
+  superseded: "settingsCore.modelsProbeSuperseded",
+};
+
 // The probe deliberately returns only a status, never provider errors or URLs.
 // Each status therefore names the most likely cause and what a person can do.
 export function modelProbeExplanation(
   status: ModelProbeResult["status"],
   endpoint?: string | null,
-) {
-  const custom = probeEndpointOrigin(endpoint);
-  switch (status) {
-    case "ready":
-      return "Access checked.";
-    case "invalid-credentials":
-      return "The provider rejected the API key. Save a valid key and check again.";
-    case "model-denied":
-      return "The provider does not allow this model for the key, or does not know it. Choose another model.";
-    case "rate-limited":
-      return "The provider is rate limiting this key. Wait and check again.";
-    case "unsupported":
-      return "The model answered, but it cannot call tools with structured output, which Kabiro requires.";
-    case "unavailable":
-      return custom
-        ? `Kabiro could not reach ${custom}. Check that the endpoint answers from the cluster. An operator must also list this origin in modelAllowedOrigins in the Helm values.`
-        : "Kabiro could not reach the provider. Check again. If it persists, check this installation's outbound network access.";
-    case "timeout":
-      return "The provider did not answer in time. Check again.";
-    case "stopped":
-      return "The check was stopped. Nothing was saved.";
-    case "superseded":
-      return "Another change replaced this connection or the model settings during the check. Review them and check again.";
+): string {
+  if (status === "unavailable") {
+    const custom = endpointOrigin(endpoint);
+    return custom
+      ? t("settingsCore.modelsProbeUnavailableCustom", { origin: custom })
+      : t("settingsCore.modelsProbeUnavailableDefault");
   }
+  return t(probeExplanationKeys[status]);
 }
 
 export type Catalogue = Extract<
@@ -78,38 +77,26 @@ export type PendingCheck = {
   confirmInference: true;
 };
 
+type ConnectionDraft = {
+  target: ModelConnectionView | undefined;
+  provider: ModelProvider;
+  apiKey: string;
+  endpoint: string;
+};
+
 export type ConnectionFormState =
   | { kind: "viewing"; saved: boolean }
-  | {
-      kind: "editing";
-      target: ModelConnectionView | undefined;
-      provider: ModelProvider;
-      apiKey: string;
-      endpoint: string;
-      pendingSave?: ModelConnectionWrite | undefined;
-    }
-  | {
-      kind: "saving";
-      target: ModelConnectionView | undefined;
-      provider: ModelProvider;
-      apiKey: string;
-      endpoint: string;
-      pendingSave: ModelConnectionWrite;
-    };
+  | (ConnectionDraft & { kind: "editing"; pendingSave?: ModelConnectionWrite | undefined })
+  | (ConnectionDraft & { kind: "saving"; pendingSave: ModelConnectionWrite });
+
+type PendingProbe = {
+  pendingAdoption?: PendingAdoption | undefined;
+  pendingCheck?: PendingCheck | undefined;
+};
 
 export type ProbeActivity =
-  | {
-      kind: "idle";
-      pendingAdoption?: PendingAdoption | undefined;
-      pendingCheck?: PendingCheck | undefined;
-    }
-  | {
-      kind: "probing";
-      role: ModelRole;
-      abort: AbortController;
-      pendingAdoption?: PendingAdoption | undefined;
-      pendingCheck?: PendingCheck | undefined;
-    };
+  | ({ kind: "idle" } & PendingProbe)
+  | ({ kind: "probing"; role: ModelRole; abort: AbortController } & PendingProbe);
 
 export type RoleDraftState = {
   connectionID: string;
@@ -145,6 +132,47 @@ export function startEditingConnection(target?: ModelConnectionView): Connection
 
 export function isConnectionFormLocked(form: ConnectionFormState): boolean {
   return form.kind === "saving" || (form.kind === "editing" && Boolean(form.pendingSave));
+}
+
+export function nextPendingAdoption(
+  catalogue: Catalogue | undefined,
+  connectionID: string,
+  current: PendingAdoption | undefined,
+): PendingAdoption {
+  const deployment = catalogue?.deployment.find(
+    (entry) => entry.connectionID === connectionID && entry.configured,
+  );
+  if (!deployment) throw new Error(t("settingsCore.modelsChooseSavedConnectionError"));
+  const version =
+    catalogue?.connections.find((entry) => entry.connectionID === deployment.connectionID)
+      ?.version ?? 0;
+  if (current && current.role === deployment.role && current.version === version) return current;
+  return { commandID: crypto.randomUUID(), role: deployment.role, version };
+}
+
+export function nextPendingCheck(
+  current: PendingCheck | undefined,
+  request: Omit<PendingCheck, "commandID">,
+): PendingCheck {
+  if (current) {
+    const { commandID: _commandID, ...previous } = current;
+    if (JSON.stringify(previous) === JSON.stringify(request)) return current;
+  }
+  return { commandID: crypto.randomUUID(), ...request };
+}
+
+export function upsertCatalogueConnection(
+  previous: Catalogue | undefined,
+  saved: ModelConnectionView,
+): Catalogue | undefined {
+  if (!previous) return previous;
+  return {
+    ...previous,
+    connections: [
+      ...previous.connections.filter((entry) => entry.connectionID !== saved.connectionID),
+      saved,
+    ],
+  };
 }
 
 export function initialRoleDraft(
@@ -202,14 +230,16 @@ export function describeRoleAccessStatus(input: {
   deploymentConfigured: boolean;
   endpoint: string | null | undefined;
 }): string {
-  if (input.checking) return "Checking access…";
+  if (input.checking) return t("settingsCore.modelsStatusChecking");
   const check = input.active?.check;
-  if (check?.state === "probing") return "Access check in progress";
-  if (check?.state === "uncertain") return "Last check interrupted. Nothing was resent.";
+  if (check?.state === "probing") return t("settingsCore.modelsStatusProbing");
+  if (check?.state === "uncertain") return t("settingsCore.modelsStatusUncertain");
   if (check?.result && check.result.status !== "ready")
-    return `Last check failed. ${modelProbeExplanation(check.result.status, input.endpoint)}`;
-  if (check?.result?.status === "ready") return "Access checked";
+    return t("settingsCore.modelsStatusFailed", {
+      explanation: modelProbeExplanation(check.result.status, input.endpoint),
+    });
+  if (check?.result?.status === "ready") return t("settingsCore.modelsStatusChecked");
   return input.active?.active || input.deploymentConfigured
-    ? "Access not checked"
-    : "Not configured";
+    ? t("settingsCore.modelsStatusNotChecked")
+    : t("settingsCore.modelsStatusNotConfigured");
 }

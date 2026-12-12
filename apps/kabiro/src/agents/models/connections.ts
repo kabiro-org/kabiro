@@ -126,6 +126,33 @@ async function readCurrentConnectionVersion(
   return row;
 }
 
+function toConnectionView(
+  connectionID: string,
+  row: { version: number; provider: ModelProvider; endpoint: string | null },
+): ModelConnectionView {
+  return {
+    connectionID,
+    version: row.version,
+    provider: row.provider,
+    endpoint: row.endpoint,
+    configured: true,
+    pendingCommandID: null,
+  };
+}
+
+async function assertConnectionWritable(
+  sql: DatabaseTransaction,
+  userID: string,
+  input: Pick<ModelConnectionWrite, "connectionID" | "version" | "provider">,
+  lock?: "update",
+) {
+  await requireSystemManagerIn(sql, userID);
+  const active = await readCurrentConnectionVersion(sql, input.connectionID, lock);
+  if ((active?.version ?? 0) !== input.version) throw connectionConflict();
+  if (active && active.provider !== input.provider)
+    throw new CommandError("conflict", "Create a separate connection for a different provider");
+}
+
 async function saveModelConnection(params: {
   database: ModelsDatabase;
   secrets: ModelSecrets;
@@ -142,13 +169,9 @@ async function saveModelConnection(params: {
   const secretKey = `models/${input.connectionID}/${input.commandID}`;
 
   await database.client.begin(async (sql) => {
-    await requireSystemManagerIn(sql, userID);
+    await assertConnectionWritable(sql, userID, input);
     if (!secrets.configured)
       throw new CommandError("unavailable", "Connect OpenBao before saving provider credentials");
-    const active = await readCurrentConnectionVersion(sql, input.connectionID);
-    if ((active?.version ?? 0) !== input.version) throw connectionConflict();
-    if (active && active.provider !== input.provider)
-      throw new CommandError("conflict", "Create a separate connection for a different provider");
   });
 
   try {
@@ -169,11 +192,7 @@ async function saveModelConnection(params: {
 
   await database.client.begin(async (sql) => {
     const db = drizzleTransaction(sql);
-    await requireSystemManagerIn(sql, userID);
-    const active = await readCurrentConnectionVersion(sql, input.connectionID, "update");
-    if ((active?.version ?? 0) !== input.version) throw connectionConflict();
-    if (active && active.provider !== input.provider)
-      throw new CommandError("conflict", "Create a separate connection for a different provider");
+    await assertConnectionWritable(sql, userID, input, "update");
     const [inserted] = await db
       .insert(modelConnectionVersion)
       .values({
@@ -383,14 +402,7 @@ export function createModelConnections(
       await requireSystemManagerIn(sql, userID);
       const row = await readCurrentConnectionVersion(sql, connectionID);
       if (!row) throw new CommandError("not-found", "Model connection not found");
-      return {
-        connectionID,
-        version: row.version,
-        provider: row.provider,
-        endpoint: row.endpoint,
-        configured: true,
-        pendingCommandID: null,
-      };
+      return toConnectionView(connectionID, row);
     });
   }
 
@@ -439,20 +451,19 @@ export function createModelConnections(
     resolve,
     async roles(userID: string) {
       return database.client.begin(async (sql) => {
-        const db = drizzleTransaction(sql);
         await requireSystemManagerIn(sql, userID);
-        const result = [];
-        for (const role of ["planning", "build"] as const) {
-          const [activeRow] = await db
-            .select({
-              connectionID: modelSettings.connectionId,
-              version: modelSettings.connectionVersion,
-              modelId: expression<string>`${modelSettings.settings}->>'modelId'`,
-            })
-            .from(modelSettings)
-            .where(
-              and(eq(modelSettings.scopeType, "role_connection"), eq(modelSettings.scopeKey, role)),
-            );
+        const rows = await drizzleTransaction(sql)
+          .select({
+            role: modelSettings.scopeKey,
+            connectionID: modelSettings.connectionId,
+            version: modelSettings.connectionVersion,
+            modelId: expression<string>`${modelSettings.settings}->>'modelId'`,
+          })
+          .from(modelSettings)
+          .where(eq(modelSettings.scopeType, "role_connection"));
+        const byRole = new Map(rows.map((row) => [row.role, row]));
+        return (["planning", "build"] as const).map((role) => {
+          const activeRow = byRole.get(role);
           const active =
             activeRow?.connectionID && activeRow.version !== null
               ? {
@@ -461,9 +472,8 @@ export function createModelConnections(
                   modelId: activeRow.modelId,
                 }
               : null;
-          result.push(modelRoleConnectionView.parse({ role, active, check: null }));
-        }
-        return result;
+          return modelRoleConnectionView.parse({ role, active, check: null });
+        });
       });
     },
     selectRole: (userID: string, value: RoleSelectionInput, signal: AbortSignal) =>
@@ -491,14 +501,7 @@ export function createModelConnections(
           .selectDistinctOn([modelConnectionVersion.connectionId])
           .from(modelConnectionVersion)
           .orderBy(asc(modelConnectionVersion.connectionId), desc(modelConnectionVersion.version));
-        return rows.map((row) => ({
-          connectionID: row.connectionId,
-          version: row.version,
-          provider: row.provider,
-          endpoint: row.endpoint,
-          configured: true,
-          pendingCommandID: null,
-        }));
+        return rows.map((row) => toConnectionView(row.connectionId, row));
       });
     },
     save: (userID: string, value: ModelConnectionWrite) =>
@@ -531,80 +534,77 @@ export function createModelService(dependencies: {
   signingKey: string;
 }) {
   const { settings, connections, access, signingKey } = dependencies;
+  const asManager = async <T>(userID: string, run: () => Promise<T>): Promise<T> => {
+    await access.requireSystemManager(userID);
+    return run();
+  };
+  const asProject = async <T>(
+    userID: string,
+    projectID: string,
+    run: () => Promise<T>,
+  ): Promise<T> => {
+    await access.requireProject(userID, projectID);
+    return run();
+  };
   return {
-    async get(userID: string) {
-      await access.requireSystemManager(userID);
-      return settings.get();
-    },
-    async set(userID: string, input: Parameters<typeof settings.set>[0]) {
-      await access.requireSystemManager(userID);
-      return settings.set(input, userID);
-    },
-    async inherited(userID: string, projectID: string) {
-      await access.requireProject(userID, projectID);
-      return settings.getInherited(projectID, userID);
-    },
-    async setProject(
+    get: (userID: string) => asManager(userID, () => settings.get()),
+    set: (userID: string, input: Parameters<typeof settings.set>[0]) =>
+      asManager(userID, () => settings.set(input, userID)),
+    inherited: (userID: string, projectID: string) =>
+      asProject(userID, projectID, () => settings.getInherited(projectID, userID)),
+    setProject: (
       userID: string,
       projectID: string,
       input: Parameters<typeof settings.setProject>[2],
-    ) {
-      await access.requireProject(userID, projectID);
-      return settings.setProject(projectID, userID, input);
-    },
-    async setPersonal(
+    ) => asProject(userID, projectID, () => settings.setProject(projectID, userID, input)),
+    setPersonal: (
       userID: string,
       projectID: string,
       input: Parameters<typeof settings.setPersonal>[2],
-    ) {
-      await access.requireProject(userID, projectID);
-      return settings.setPersonal(projectID, userID, input);
-    },
-    async catalogue(userID: string) {
-      await access.requireSystemManager(userID);
-      const [providers, connectionList, roles] = await Promise.all([
-        providerCatalogue(),
-        connections.list(userID),
-        connections.roles(userID),
-      ]);
-      const deployment = deploymentModelConnections(signingKey).map(
-        ({ apiKey: _s, ...meta }) => meta,
-      );
-      return { providers, connections: connectionList, roles, deployment };
-    },
-    async connection(userID: string, connectionID: string) {
-      await access.requireSystemManager(userID);
-      return connections.get(connectionID, userID);
-    },
-    async saveConnection(userID: string, input: Parameters<typeof connections.save>[1]) {
-      await access.requireSystemManager(userID);
-      return connections.save(userID, input);
-    },
-    async adoptDeployment(
+    ) => asProject(userID, projectID, () => settings.setPersonal(projectID, userID, input)),
+    catalogue: (userID: string) =>
+      asManager(userID, async () => {
+        const [providers, connectionList, roles] = await Promise.all([
+          providerCatalogue(),
+          connections.list(userID),
+          connections.roles(userID),
+        ]);
+        const deployment = deploymentModelConnections(signingKey).map(
+          ({ apiKey: _s, ...meta }) => meta,
+        );
+        return { providers, connections: connectionList, roles, deployment };
+      }),
+    connection: (userID: string, connectionID: string) =>
+      asManager(userID, () => connections.get(connectionID, userID)),
+    saveConnection: (userID: string, input: Parameters<typeof connections.save>[1]) =>
+      asManager(userID, () => connections.save(userID, input)),
+    adoptDeployment: (
       userID: string,
       input: { role: "planning" | "build"; commandID: string; version: number },
-    ) {
-      await access.requireSystemManager(userID);
-      const configured = deploymentModelConnections(signingKey).find((v) => v.role === input.role);
-      if (!configured?.configured || !configured.apiKey)
-        throw new CommandError("conflict", "No deployment connection is configured for this role");
-      const { connectionID, provider, endpoint, apiKey } = configured;
-      return connections.save(userID, {
-        commandID: input.commandID,
-        version: input.version,
-        connectionID,
-        provider,
-        endpoint,
-        apiKey,
-      });
-    },
-    async selectRole(
+    ) =>
+      asManager(userID, () => {
+        const configured = deploymentModelConnections(signingKey).find(
+          (v) => v.role === input.role,
+        );
+        if (!configured?.configured || !configured.apiKey)
+          throw new CommandError(
+            "conflict",
+            "No deployment connection is configured for this role",
+          );
+        const { connectionID, provider, endpoint, apiKey } = configured;
+        return connections.save(userID, {
+          commandID: input.commandID,
+          version: input.version,
+          connectionID,
+          provider,
+          endpoint,
+          apiKey,
+        });
+      }),
+    selectRole: (
       userID: string,
       input: Parameters<typeof connections.selectRole>[1],
       signal: AbortSignal,
-    ) {
-      await access.requireSystemManager(userID);
-      return connections.selectRole(userID, input, signal);
-    },
+    ) => asManager(userID, () => connections.selectRole(userID, input, signal)),
   };
 }

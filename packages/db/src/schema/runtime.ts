@@ -23,8 +23,7 @@ import { developmentWorkspace } from "./workspace";
 export type RuntimeComputeWaitReason =
   | "compute-capacity"
   | "accounting-incomplete"
-  | "coding-budget-used"
-  | "finish-reserve-used";
+  | "coding-budget-used";
 
 export type BuildBrowserSessionMeta = {
   createConfirmedAt?: string | null;

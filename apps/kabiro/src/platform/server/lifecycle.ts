@@ -165,9 +165,7 @@ export function startKabiroLifecycle(
       },
       {
         failure: "Worker watchdog check failed",
-        run: async () => {
-          await agentController?.sweepWatchdog?.();
-        },
+        run: () => Promise.resolve(agentController?.sweepWatchdog?.()),
         everyMs: 2 * 60_000,
       },
     ],
@@ -253,6 +251,7 @@ export type LaneTask = {
 };
 
 function isActiveSweepOutcome(outcome: unknown): boolean {
+  if (outcome === undefined) return true;
   if (outcome === true) return true;
   if (typeof outcome === "number") return Number.isFinite(outcome) && outcome > 0;
   if (Array.isArray(outcome)) return outcome.length > 0;

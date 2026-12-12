@@ -25,7 +25,6 @@ export type ProjectStagingPreview = {
 
 export type ProjectLearningPolicyEntry = {
   enabled: boolean;
-  automaticSkills: boolean;
   version: number;
   updatedBy: string;
   updatedAt: string;

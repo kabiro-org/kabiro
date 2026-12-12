@@ -138,12 +138,7 @@ export function registerFactoryTools({ services, tool }: ExternalToolContext) {
             lastSeenAt: monitoringIncident.lastSeenAt,
           })
           .from(monitoringIncident)
-          .where(
-            and(
-              eq(monitoringIncident.projectId, projectID),
-              ne(monitoringIncident.state, "delivered"),
-            ),
-          )
+          .where(eq(monitoringIncident.projectId, projectID))
           .orderBy(desc(monitoringIncident.lastSeenAt))
           .limit(10),
       ],

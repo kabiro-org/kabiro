@@ -164,26 +164,42 @@ function initialDraft(): ProjectSetupDraftRecord {
   };
 }
 
-const jsonField = (raw: unknown, key: string) =>
-  raw && typeof raw === "object" && !Array.isArray(raw)
-    ? (raw as Record<string, unknown>)[key]
-    : null;
+const asRecord = (raw: unknown): Record<string, unknown> | null =>
+  raw && typeof raw === "object" && !Array.isArray(raw) ? (raw as Record<string, unknown>) : null;
 
-const parseIntent = (raw: unknown): RepositoryIntentRecord | null => {
-  const v = jsonField(raw, "repositoryIntent");
-  return v && typeof v === "object" && !Array.isArray(v) ? (v as RepositoryIntentRecord) : null;
-};
+const parseIntent = (raw: unknown): RepositoryIntentRecord | null =>
+  (asRecord(asRecord(raw)?.["repositoryIntent"]) as RepositoryIntentRecord | null) ?? null;
 
 const parsePending = (raw: unknown): RepositoryIntentRecord[] => {
-  const v = jsonField(raw, "intents");
+  const v = asRecord(raw)?.["intents"];
   return Array.isArray(v) ? [...(v as RepositoryIntentRecord[])] : [];
 };
 
-async function readPending(db: SetupDb) {
-  const [row] = await db
+const matchesCredential = (stored: ImportCredential, row: RepositoryIntentRecord) =>
+  stored.commandID === row.commandID && stored.fingerprint === row.fingerprint;
+
+export function hasPendingIntentConflict(
+  pending: readonly Pick<
+    RepositoryIntentRecord,
+    "projectID" | "setupID" | "slug" | "credentialKey" | "state"
+  >[],
+  params: { projectID: string; setupID: string; slug: string; key: string | null },
+): boolean {
+  return pending.some(
+    (e) =>
+      e.projectID === params.projectID ||
+      e.setupID === params.setupID ||
+      (e.state !== "failed" && e.slug === params.slug) ||
+      (params.key !== null && e.credentialKey === params.key),
+  );
+}
+
+async function readPending(db: SetupDb, lock = false) {
+  const query = db
     .select({ payload: installationSetting.payload })
     .from(installationSetting)
     .where(eq(installationSetting.key, PENDING_INTENTS_KEY));
+  const [row] = lock ? await query.for("update") : await query;
   return parsePending(row?.payload);
 }
 
@@ -197,12 +213,7 @@ async function lockPending(tx: SetupDb) {
       updatedBy: null,
     })
     .onConflictDoNothing({ target: installationSetting.key });
-  const [row] = await tx
-    .select({ payload: installationSetting.payload })
-    .from(installationSetting)
-    .where(eq(installationSetting.key, PENDING_INTENTS_KEY))
-    .for("update");
-  return parsePending(row?.payload);
+  return readPending(tx, true);
 }
 
 async function writePending(
@@ -373,7 +384,7 @@ export function createProjectSetupController(options: {
         fingerprint: row.fingerprint,
         token: importToken,
       });
-    } else if (existing.commandID !== row.commandID || existing.fingerprint !== row.fingerprint) {
+    } else if (!matchesCredential(existing, row)) {
       throw conflictError();
     }
   }
@@ -468,8 +479,7 @@ export function createProjectSetupController(options: {
     let token: string | undefined;
     if (row.credentialKey) {
       const stored = await options.secrets.read(row.credentialKey);
-      if (!stored || stored.commandID !== row.commandID || stored.fingerprint !== row.fingerprint)
-        throw unavailableError();
+      if (!stored || !matchesCredential(stored, row)) throw unavailableError();
       token = stored.token;
     }
     await setIntentState(row.commandID, { state: "create-intended" });
@@ -578,7 +588,7 @@ export function createProjectSetupController(options: {
           ),
         ),
       );
-    return view(userID);
+    return loadDraft(db, userID);
   }
 
   async function save(userID: string, input: unknown) {
@@ -607,7 +617,7 @@ export function createProjectSetupController(options: {
       )
       .returning({ userId: accountAccess.userId });
     if (!rows.length) throw conflictError();
-    return view(userID);
+    return loadDraft(db, userID);
   }
 
   async function startAnother(userID: string, setupID: string) {
@@ -626,7 +636,7 @@ export function createProjectSetupController(options: {
       )
       .returning({ userId: accountAccess.userId });
     if (!rows.length) throw conflictError();
-    return view(userID);
+    return loadDraft(db, userID);
   }
 
   async function assertNoConflict(
@@ -634,16 +644,7 @@ export function createProjectSetupController(options: {
     pending: readonly RepositoryIntentRecord[],
     params: { projectID: string; setupID: string; slug: string; key: string | null },
   ) {
-    if (
-      pending.some(
-        (e) =>
-          e.projectID === params.projectID ||
-          e.setupID === params.setupID ||
-          e.slug === params.slug ||
-          (params.key !== null && e.credentialKey === params.key),
-      )
-    )
-      throw conflictError();
+    if (hasPendingIntentConflict(pending, params)) throw conflictError();
     const [existing] = await tx
       .select({ id: project.id })
       .from(project)
@@ -693,20 +694,17 @@ export function createProjectSetupController(options: {
       const key = value.importToken ? `imports/${value.id}/${value.commandID}` : null;
       await assertNoConflict(tx, pending, { projectID, setupID: value.id, slug: draft.slug, key });
       const now = new Date().toISOString();
-      const base = {
+      const record: RepositoryIntentRecord = {
+        commandID: value.commandID,
         setupID: value.id,
+        userID,
+        projectID,
         name: draft.name,
         slug: draft.slug,
         kind: draft.kind,
         sourceURL,
-      };
-      const record: RepositoryIntentRecord = {
-        ...base,
-        commandID: value.commandID,
-        userID,
-        projectID,
         credentialKey: key,
-        fingerprint: fingerprintFor(options.signingKey, base, value.importToken ?? ""),
+        fingerprint: "",
         state: key ? "credential-intended" : "create-intended",
         defaultBranch: null,
         error: null,
@@ -715,6 +713,7 @@ export function createProjectSetupController(options: {
         updatedAt: now,
         completedAt: null,
       };
+      record.fingerprint = fingerprintFor(options.signingKey, record, value.importToken ?? "");
       await writePending(tx, [...pending, record], userID);
       await patchDraft(tx, userID, value.id, {
         state: "creating",
@@ -727,7 +726,7 @@ export function createProjectSetupController(options: {
     if (!row || row.userID !== userID) throw conflictError();
     await ensureCredential(row, value.importToken);
     await executeRegistration(row, admitted || row.state === "credential-intended");
-    return view(userID);
+    return loadDraft(db, userID);
   }
 
   async function check(userID: string, setupID: string) {
@@ -737,7 +736,7 @@ export function createProjectSetupController(options: {
       const row = await loadIntent(db, draft.commandID);
       if (row) await executeRegistration(row, false);
     }
-    return view(userID);
+    return loadDraft(db, userID);
   }
 
   async function retry(userID: string, setupID: string) {
@@ -747,7 +746,7 @@ export function createProjectSetupController(options: {
     const row = await loadIntent(db, draft.commandID);
     if (row?.state !== "failed") throw conflictError();
     await executeRegistration(row, true);
-    return view(userID);
+    return loadDraft(db, userID);
   }
 
   async function recover() {
