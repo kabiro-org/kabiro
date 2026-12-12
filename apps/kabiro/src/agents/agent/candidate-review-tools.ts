@@ -21,7 +21,7 @@ export type ReviewScope = {
   previousSHA: string | null;
   focusNeedsApp: boolean;
   attemptID: string;
-  evidence: Array<Record<string, unknown>>;
+  evidence: unknown;
 };
 
 export type Inventory = Array<{ path: string; sha: string; size: number }>;

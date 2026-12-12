@@ -76,9 +76,8 @@ function createBetterAuthInstance(params: {
   cookiePrefix: string;
 }) {
   const { database, policy, baseURL, secret, cookiePrefix } = params;
-  const { databaseAdapter, recordIdentitySetupTest } = createInstallationBridgedAdapter(
-    database.db,
-  );
+  const { databaseAdapter, recordIdentitySetupTest, reconcileDirectoryAccess } =
+    createInstallationBridgedAdapter(database.db);
   const identityPolicyPlugin = identityPolicy(policy);
   const {
     externalIdentity: _externalIdentity,
@@ -100,7 +99,7 @@ function createBetterAuthInstance(params: {
     plugins: [
       { ...identityPolicyPlugin, schema: identityPolicySchema },
       ...kabiroForgeIssuer(database, secret, baseURL, policy),
-      ...directoryProvisioning(policy),
+      ...directoryProvisioning(policy, reconcileDirectoryAccess),
       ...(policy.provider
         ? [
             sso({

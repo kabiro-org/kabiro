@@ -2,6 +2,7 @@ import { and, desc, eq, exists, isNotNull, notExists, or, sql } from "drizzle-or
 import { type createDatabase, drizzleTransaction, isUniqueViolation } from "#db/client";
 import { accountAccess, installationSetting, project, projectMembership } from "#db/schema";
 import { createRegisterProjectInput, type RegisterProjectInput } from "#domain/project";
+import { enqueueAccessRevocationIn, enqueueProjectAccessIn } from "../../platform/access/api";
 import { requireActiveAccountIn, requireSystemManagerIn } from "../../platform/access/authority";
 import { reportFailure } from "../../platform/server/failure-log";
 import { CommandError } from "../../shared/command-error";
@@ -126,7 +127,7 @@ export function createProjectService(dependencies: ProjectServiceDependencies) {
         } catch {
           // An unconfirmed remote read never admits Project or background work.
         }
-        const rows = await dependencies.database.client.begin(async (client) => {
+        const { rows, skippedAdmins } = await dependencies.database.client.begin(async (client) => {
           const { systemManager } = await requireActiveAccountIn(client, userID, true);
           if (!systemManager) throw new CommandError("forbidden", "System Manager access required");
           if (!defaultBranch)
@@ -153,6 +154,7 @@ export function createProjectService(dependencies: ProjectServiceDependencies) {
             manageProject: true,
             updatedBy: userID,
           });
+          const deferredAdmins = await enqueueProjectAccessIn(client, id, userID);
           const now = new Date().toISOString();
           await db
             .update(project)
@@ -172,10 +174,15 @@ export function createProjectService(dependencies: ProjectServiceDependencies) {
               },
             })
             .where(eq(project.id, id));
-          return created;
+          return { rows: created, skippedAdmins: deferredAdmins };
         });
         const registered = rows[0];
         if (!registered) throw new Error("Project insert returned no row");
+        if (skippedAdmins.length > 0) {
+          void dependencies.database.client
+            .begin((sql) => enqueueAccessRevocationIn(sql, skippedAdmins, registered.id))
+            .catch(reportFailure("Project access reconciliation remains pending"));
+        }
         void dependencies
           .onRegistered(registered.id, userID, false)
           .catch(reportFailure("Registered Project preparation needs attention"));

@@ -20,7 +20,11 @@ import {
 import type { createForgejoClient } from "#forge/forge";
 import { ForgeAmbiguousWriteError } from "#forge/forge";
 import { CommandError } from "../../shared/command-error";
-import { createAccessController } from "../access/api";
+import {
+  createAccessController,
+  enqueueAccessRevocationIn,
+  enqueueProjectAccessIn,
+} from "../access/api";
 import { createTypedOpenBaoStore, type OpenBaoOptions } from "../secrets/openbao";
 import { reportFailure } from "../server/failure-log";
 import { starterFiles } from "./starter";
@@ -390,6 +394,7 @@ export function createProjectSetupController(options: {
   }
 
   async function finishRegistration(row: RepositoryIntentRecord, branch: string) {
+    let skippedAdmins: string[] = [];
     await sql.begin(async (transaction) => {
       const tx = drizzleTransaction(transaction);
       const [manager] = await tx
@@ -428,6 +433,7 @@ export function createProjectSetupController(options: {
         manageProject: true,
         updatedBy: row.userID,
       });
+      skippedAdmins = await enqueueProjectAccessIn(transaction, row.projectID, row.userID);
       const now = new Date().toISOString();
       const committed: RepositoryIntentRecord = {
         ...(locked ?? row),
@@ -456,6 +462,13 @@ export function createProjectSetupController(options: {
         expression`${accountAccess.setupDraft}->>'commandID' = ${row.commandID}`,
       );
     });
+    if (skippedAdmins.length > 0) {
+      void sql
+        .begin((transaction) =>
+          enqueueAccessRevocationIn(transaction, skippedAdmins, row.projectID),
+        )
+        .catch(reportFailure("Project access reconciliation remains pending"));
+    }
     await removeCredential(row);
     await options.onCreated(row.projectID, row.userID);
   }

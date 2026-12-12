@@ -5,7 +5,6 @@ import {
   check,
   foreignKey,
   index,
-  integer,
   jsonb,
   type PgTableExtraConfigValue,
   text,
@@ -43,8 +42,6 @@ export const monitoringHook = kabiroSchema.table(
     instructions: text("instructions"),
     captureOtelPayloads: boolean("capture_otel_payloads").default(false).notNull(),
     sourceAssignments: jsonb("source_assignments").$type<MCPAssignment[]>().default([]).notNull(),
-    receivedWindow: timestamp("received_window", { withTimezone: true }).defaultNow().notNull(),
-    receivedCount: integer("received_count").default(0).notNull(),
   },
   (table): PgTableExtraConfigValue[] => [
     index("monitoring_hook_project_idx").on(table.projectId),

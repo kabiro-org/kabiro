@@ -1,5 +1,5 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
-import { and, asc, count, desc, eq, inArray, lt, or, sql as query } from "drizzle-orm";
+import { and, asc, count, desc, eq, inArray, sql as query } from "drizzle-orm";
 import type { z } from "zod";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import {
@@ -35,6 +35,7 @@ import {
   parseOtlpTraces,
 } from "./otel";
 import { type MonitoringSignal, monitoringDigest } from "./payload";
+import { createMonitoringRateLimiter, type MonitoringRateLimiter } from "./rate-limit";
 
 type MonitoringDatabase = ReturnType<typeof createDatabase>;
 
@@ -43,6 +44,11 @@ type MonitoringControllerDeps = {
   signingKey: string;
   origin: string;
   wake: (projectId: string) => void;
+  rateLimiter: MonitoringRateLimiter;
+};
+
+export type MonitoringControllerOptions = {
+  rateLimiter?: MonitoringRateLimiter;
 };
 
 type DrizzleTx = ReturnType<typeof drizzleTransaction>;
@@ -126,19 +132,6 @@ async function lockAuthenticatedHookIn(
   if (!hook?.enabled || !matchesDigest(expectedDigest, presented))
     throw new CommandError("not-found", "Webhook not found");
   return hook;
-}
-
-async function consumeRateLimitToken(db: DrizzleTx, id: string): Promise<boolean> {
-  const expired = lt(monitoringHook.receivedWindow, query`now()-interval '1 minute'`);
-  const [rate] = await db
-    .update(monitoringHook)
-    .set({
-      receivedCount: query<number>`CASE WHEN ${expired} THEN 1 ELSE ${monitoringHook.receivedCount}+1 END`,
-      receivedWindow: query<Date>`CASE WHEN ${expired} THEN now() ELSE ${monitoringHook.receivedWindow} END`,
-    })
-    .where(and(eq(monitoringHook.id, id), or(expired, lt(monitoringHook.receivedCount, 120))))
-    .returning({ id: monitoringHook.id });
-  return Boolean(rate);
 }
 
 async function prepareSignalContexts(
@@ -392,7 +385,7 @@ async function receiveMonitoringSignals(
   const result = await deps.database.client.begin(async (sql) => {
     const db = drizzleTransaction(sql);
     const hook = await lockAuthenticatedHookIn(db, deps.signingKey, id, presented, "secret");
-    if (!(await consumeRateLimitToken(db, id))) {
+    if (!deps.rateLimiter.consume(id)) {
       return {
         projectId: hook.projectId,
         limited: true,
@@ -455,7 +448,7 @@ async function receiveOtelPayload(
       if (hook.captureOtelPayloads !== capturePayloads) {
         return { retryCapture: hook.captureOtelPayloads } as const;
       }
-      if (!(await consumeRateLimitToken(db, id))) {
+      if (!deps.rateLimiter.consume(id)) {
         return {
           projectId: hook.projectId,
           limited: true,
@@ -518,8 +511,6 @@ async function viewMonitoring(deps: MonitoringControllerDeps, projectId: string,
         name: monitoringHook.name,
         version: monitoringHook.version,
         enabled: monitoringHook.enabled,
-        receivedCount: monitoringHook.receivedCount,
-        receivedWindow: query<string>`${monitoringHook.receivedWindow}::text`,
         captureOtelPayloads: monitoringHook.captureOtelPayloads,
         delegatedBy: monitoringHook.delegatedBy,
         policyId: monitoringHook.policyId,
@@ -538,7 +529,7 @@ async function viewMonitoring(deps: MonitoringControllerDeps, projectId: string,
       return {
         ...hook,
         delegation: "prepare-ticket" as const,
-        lastReceivedAt: hook.receivedCount > 0 ? hook.receivedWindow : null,
+        lastReceivedAt: deps.rateLimiter.lastReceivedAt(hook.id),
         sourceIds,
         connectionIds: sourceIds,
       };
@@ -715,8 +706,10 @@ export function createMonitoringController(
   signingKey: string,
   origin: string,
   wake: (projectId: string) => void,
+  options?: MonitoringControllerOptions,
 ) {
-  const deps: MonitoringControllerDeps = { database, signingKey, origin, wake };
+  const rateLimiter = options?.rateLimiter ?? createMonitoringRateLimiter();
+  const deps: MonitoringControllerDeps = { database, signingKey, origin, wake, rateLimiter };
   const authorityIn = (sql: DatabaseTransaction, incidentId: string) =>
     monitoringAuthorityIn(database, sql, incidentId);
 
@@ -747,6 +740,7 @@ export function createMonitoringController(
       rawPayload: unknown,
       authKind: "secret" | "deploy-bearer" = "secret",
     ) => receiveOtelPayload(deps, id, presented, payloadDigest, rawPayload, authKind),
+    resetRateLimit: (hookId?: string) => rateLimiter.reset(hookId),
   };
 }
 

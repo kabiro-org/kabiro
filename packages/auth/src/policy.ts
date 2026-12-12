@@ -354,7 +354,10 @@ export async function resolveIdentity(
   return { action: "link", userId, profile: "preserve" } as const;
 }
 
-export function directoryProvisioning(policy: IdentityPolicy): BetterAuthPlugin[] {
+export function directoryProvisioning(
+  policy: IdentityPolicy,
+  reconcileAccess: (userId: string, active: boolean) => Promise<void>,
+): BetterAuthPlugin[] {
   if (!policy.directory) return [];
   if (!policy.provider) throw new Error("Directory provisioning requires company sign-in");
   const issuer = policy.provider.oidcConfig?.issuer;
@@ -385,12 +388,8 @@ export function directoryProvisioning(policy: IdentityPolicy): BetterAuthPlugin[
         // Native SCIM creates its own user. Existing email is an error, never an identity link.
         return { action: "create" };
       },
-      async reconcileUser(input, { database }) {
-        await database.update({
-          model: "accountAccess",
-          where: [{ field: "userId", value: input.userId }],
-          update: { directoryDisabledAt: input.active ? null : new Date() },
-        });
+      async reconcileUser(input) {
+        await reconcileAccess(input.userId, input.active);
       },
     },
   });

@@ -1,5 +1,11 @@
 import { createHash } from "node:crypto";
+import { promisify } from "node:util";
+import { gunzip, gzip } from "node:zlib";
 import { CommandError } from "../../shared/command-error";
+
+const gzipAsync = promisify(gzip);
+const gunzipAsync = promisify(gunzip);
+const MAX_BLOB_UNCOMPRESSED_BYTES = 128 * 1024 * 1024;
 
 type ObjectListPage = {
   entries: Array<{ key: string; lastModified: Date }>;
@@ -395,7 +401,7 @@ async function putCompressedBlob(
   raw: Uint8Array<ArrayBuffer>,
   objects: PrivateObjects,
 ): Promise<BlobRef> {
-  const compressed = new Uint8Array(Bun.gzipSync(raw));
+  const compressed = new Uint8Array(await gzipAsync(raw));
   const sha256 = objectDigest(compressed);
   // Unique UUID prefix ensures a new write never reuses a >24h key eligible for GC deletion.
   const key = `kabiro-blobs/v1/${namespace}/${crypto.randomUUID()}-${sha256.slice(0, 16)}.gz`;
@@ -411,7 +417,9 @@ async function readCompressedBlob(ref: BlobRef, objects: PrivateObjects): Promis
   const compressed = new Uint8Array(await objects.read(ref.key));
   if (compressed.byteLength !== ref.bytes || objectDigest(compressed) !== ref.sha256)
     throw new CommandError("unavailable", "The stored blob failed integrity verification.");
-  return Bun.gunzipSync(compressed);
+  return new Uint8Array(
+    await gunzipAsync(compressed, { maxOutputLength: MAX_BLOB_UNCOMPRESSED_BYTES }),
+  );
 }
 
 async function readDecodedTextBlob(

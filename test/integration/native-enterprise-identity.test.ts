@@ -345,6 +345,12 @@ test("native OIDC binds verified issuer/subject, rejects nonce/signature/replay/
     expect(
       await database.client`SELECT id FROM auth.session WHERE user_id=${directorySession.user.id}`,
     ).toHaveLength(0);
+    expect(
+      (
+        await database.client`SELECT revocation->>'state' AS state, revocation->>'version' AS version
+        FROM kabiro.account_access WHERE user_id=${directorySession.user.id}`
+      )[0],
+    ).toEqual({ state: "pending", version: "1" });
     const afterDisable = await login({ sub: "directory-a", email: "directory@example.test" });
     expect(afterDisable.response.headers.get("set-cookie") ?? "").not.toContain("session_token");
     await database.client`UPDATE kabiro.account_access SET disabled_at=now() WHERE user_id=${directorySession.user.id}`;

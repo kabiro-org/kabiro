@@ -4,6 +4,11 @@ import {
   monitoringDigest,
   monitoringSignals,
 } from "../../apps/kabiro/src/integrations/monitoring/payload";
+import {
+  createMonitoringRateLimiter,
+  MONITORING_RATE_LIMIT_MAX_REQUESTS,
+  MONITORING_RATE_LIMIT_WINDOW_MS,
+} from "../../apps/kabiro/src/integrations/monitoring/rate-limit";
 import { createMonitoringRoutes } from "../../apps/kabiro/src/integrations/monitoring/routes";
 import { kabiroProcess } from "../fixtures/kabiro-process";
 import { monitoringFixture } from "../fixtures/monitoring";
@@ -22,11 +27,13 @@ test("monitoring binds a shared source and Project, deduplicates occurrences and
     revision = uid(),
     hook = uid();
   const woken: string[] = [];
+  const rateLimiter = createMonitoringRateLimiter();
   const controller = createMonitoringController(
     database,
     "owned-monitoring-key",
     "https://kabiro.example",
     (id) => woken.push(id),
+    { rateLimiter },
   );
   const routes = createMonitoringRoutes(controller);
   const post = (url: string, value: unknown, extra: RequestInit = {}) =>
@@ -142,9 +149,15 @@ test("monitoring binds a shared source and Project, deduplicates occurrences and
     expect((await post(url, alert, { body: "{" }))?.status).toBe(400);
     expect((await post(url, alert, { body: "x".repeat(128 * 1024 + 1) }))?.status).toBe(409);
 
-    await database.client`UPDATE kabiro.monitoring_hook SET received_count=119,received_window=now() WHERE id=${hook}`;
+    // Fill remaining tokens up to 119 so the next request is the 120th (allowed) and the 121st returns 429.
+    const used = rateLimiter.snapshot(hook)?.count ?? 0;
+    for (let i = used; i < MONITORING_RATE_LIMIT_MAX_REQUESTS - 1; i++) {
+      expect(rateLimiter.consume(hook)).toBe(true);
+    }
     expect((await post(url, alert))?.status).toBe(202);
-    expect((await post(url, alert))?.status).toBe(429);
+    const limited = await post(url, alert);
+    expect(limited?.status).toBe(429);
+    expect(limited?.headers.get("retry-after")).toBe("60");
     const rotated = await controller.change(project, hook, manager, "rotate", {
       commandId: uid(),
       expectedVersion: 1,
@@ -156,10 +169,11 @@ test("monitoring binds a shared source and Project, deduplicates occurrences and
     expect((await post(rotatedUrl, alert))?.status).toBe(404);
 
     await controller.save(project, manager, { ...input, commandId: uid(), expectedVersion: 2 });
-    await database.client`UPDATE kabiro.monitoring_hook SET received_count=0 WHERE id=${hook}`;
+    controller.resetRateLimit(hook);
     expect((await post(rotatedUrl, alert))?.status).toBe(202);
     view = await controller.view(project, manager);
     expect(view.incidents[0]?.occurrences).toBe(10);
+    expect(view.hooks[0]?.lastReceivedAt).toBeTruthy();
     await expect(controller.authorize(incidentId)).rejects.toThrow("delegation");
     const [stored] = await database.client<
       { data: string }[]
@@ -190,7 +204,9 @@ test("monitoring binds a shared source and Project, deduplicates occurrences and
 });
 
 test("Input intake serializes the fifty-unsettled bound, rolls back overflow and still counts duplicates", async () => {
-  const f = await monitoringFixture();
+  let clock = 1_700_000_000_000;
+  const rateLimiter = createMonitoringRateLimiter({ now: () => clock });
+  const f = await monitoringFixture({ rateLimiter });
   const key = fixtureValue(f.url.split("/").at(-1), "owned webhook key");
   const receive = (fingerprints: string[]) =>
     f.controller.receive(
@@ -219,10 +235,6 @@ test("Input intake serializes the fifty-unsettled bound, rolls back overflow and
         WHERE hook_id=${f.hookId} AND fingerprint=${monitoringSignals({ fingerprint: fp })[0]?.fingerprint ?? ""}`;
     await expect(receive(["overflow-first", "overflow-second"])).rejects.toThrow("50 unsettled");
     expect(await count()).toBe(49);
-    const [rate] = await f.database.client<
-      { receivedCount: number }[]
-    >`SELECT received_count AS "receivedCount" FROM kabiro.monitoring_hook WHERE id=${f.hookId}`;
-    expect(rate?.receivedCount).toBe(1);
 
     const competing = await Promise.allSettled([receive(["last-a"]), receive(["last-b"])]);
     expect(competing.filter((r) => r.status === "fulfilled")).toHaveLength(1);
@@ -243,12 +255,15 @@ test("Input intake serializes the fifty-unsettled bound, rolls back overflow and
       WHERE hook_id=${f.hookId} AND fingerprint=${monitoringSignals({ fingerprint: "request-1" })[0]?.fingerprint ?? ""}`;
     expect(await receive(["after-settlement"])).toMatchObject({ accepted: 1 });
     expect(await count()).toBe(51);
-    await f.database
-      .client`UPDATE kabiro.monitoring_hook SET received_count=120,received_window=now()-interval '2 minutes' WHERE id=${f.hookId}`;
+
+    // Exhaust the current window, then advance past the 1-minute window to confirm clean reset.
+    while (rateLimiter.consume(f.hookId)) {
+      // Drain remaining tokens in the current window.
+    }
+    expect(await receive(["request-0"])).toMatchObject({ limited: true });
+    clock += MONITORING_RATE_LIMIT_WINDOW_MS + 1;
     expect(await receive(["request-0"])).toMatchObject({ limited: false, duplicates: 1 });
-    const [reset] = await f.database.client<{ count: number; current: boolean }[]>`
-      SELECT received_count AS count,received_window > now()-interval '1 minute' AS current FROM kabiro.monitoring_hook WHERE id=${f.hookId}`;
-    expect(reset).toEqual({ count: 1, current: true });
+    expect(rateLimiter.snapshot(f.hookId)).toMatchObject({ count: 1, current: true });
   } finally {
     await f.dispose();
   }

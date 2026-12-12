@@ -11,6 +11,7 @@ import { createWorkspaceSourceController } from "../../apps/kabiro/src/coding/wo
 import {
   createAccessRevocation,
   createAccountRevocation,
+  enqueueAccessRevocationIn,
 } from "../../apps/kabiro/src/platform/access/revocation";
 import {
   createRuntimeAccess,
@@ -303,6 +304,7 @@ async function verifyEditorIngress(protocol: string) {
     await connected.promise;
     expect(await echoed.promise).toBe("queued immediately");
     expect(upstreamHeaders.at(-1)?.get("cookie")).toBe("theia-connection-token=frontend-token");
+    await database.client.begin((tx) => enqueueAccessRevocationIn(tx, [userID]));
     const revocations = createAccessRevocation(
       database,
       createAccountRevocation({

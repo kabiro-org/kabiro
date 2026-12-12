@@ -80,9 +80,9 @@ test("SSE read invalidations cover agents, system, releases, inputs, sources and
     await Bun.sleep(100);
     expect(memberEvents).toEqual([]);
 
-    // Monitoring hook rate-limit ticks stay silent; config updates emit inbox + agents + system + inputs.
+    // Monitoring hook no-op updates stay silent; config updates emit inbox + agents + system + inputs.
     await database.client`UPDATE kabiro.monitoring_hook
-      SET received_count=received_count+1,received_window=now() WHERE id=${fixture.hookId}`;
+      SET name=name WHERE id=${fixture.hookId}`;
     await Bun.sleep(100);
     expect(memberEvents).toEqual([]);
     await database.client`UPDATE kabiro.monitoring_hook

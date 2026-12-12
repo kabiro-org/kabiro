@@ -64,19 +64,19 @@ type LockedUsageRow = {
 
 function shouldApplyUsageEntry(
   row: LockedUsageRow,
-  eventID: string,
+  value: Pick<UsageEntry, "eventID" | "source">,
   fingerprint: string,
   cursor?: { sessionID: string; sequence: number },
 ): boolean {
   if (row.settledAt === null) {
-    const existing = Object.hasOwn(row.activeEventIds, eventID)
-      ? row.activeEventIds[eventID]
+    const existing = Object.hasOwn(row.activeEventIds, value.eventID)
+      ? row.activeEventIds[value.eventID]
       : undefined;
     if (existing === undefined) return true;
     if (existing !== fingerprint) throw new Error("Usage event replay changed observation");
     return false;
   }
-  if (!cursor) return true;
+  if (!cursor) return value.source === "unobserved";
   const prevSeq = Number(row.replayCursors?.[cursor.sessionID]?.sequence ?? 0);
   return cursor.sequence > prevSeq;
 }
@@ -210,7 +210,7 @@ export function createUsageJournal(database: Database) {
         .where(eq(usageOperation.id, operationID))
         .for("update");
       if (!row) throw new Error("Usage must be admitted before observation");
-      if (shouldApplyUsageEntry(row, value.eventID, fingerprint, cursor)) {
+      if (shouldApplyUsageEntry(row, value, fingerprint, cursor)) {
         await applyUsageDeltaIn(db, operationID, row, value, fingerprint);
       }
       if (cursor) await advanceIn(db, operationID, cursor.sessionID, cursor.sequence);
@@ -234,19 +234,16 @@ export function createUsageJournal(database: Database) {
     record,
     settle,
     async abandon(operationID: string) {
-      const [row] = await database.db
-        .select({ createdAt: usageOperation.createdAt })
-        .from(usageOperation)
+      await database.db
+        .update(usageOperation)
+        .set({
+          hasUnknown: true,
+          outcome: "unknown",
+          settledAt: expression`now()`,
+          activeEventIds: {},
+          replayCursors: expression`CASE WHEN ${usageOperation.engine} = 'opencode' THEN ${usageOperation.replayCursors} ELSE '{}'::jsonb END`,
+        })
         .where(and(eq(usageOperation.id, operationID), isNull(usageOperation.settledAt)));
-      if (!row) return;
-      await record(operationID, {
-        eventID: "recovery:unobserved",
-        source: "unobserved",
-        outcome: "unknown",
-        counters: unknownCounters(),
-        occurredAt: row.createdAt.toISOString(),
-      });
-      await settle(operationID, "unknown");
     },
     async advance(operationID: string, sessionID: string, sequence: number) {
       parseCursor(sessionID, sequence);

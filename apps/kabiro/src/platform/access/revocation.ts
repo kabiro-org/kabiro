@@ -1,5 +1,5 @@
 import { and, eq, inArray, isNotNull, notInArray } from "drizzle-orm";
-import { type createDatabase, drizzleTransaction } from "#db/client";
+import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import {
   accountAccess,
   agentTurn,
@@ -12,43 +12,82 @@ import { reportFailure } from "../server/failure-log";
 
 type Database = ReturnType<typeof createDatabase>;
 
-async function flushDeferredRevocations(database: Database): Promise<boolean> {
-  return database.client.begin(async (sql) => {
-    const [row] = await sql<{ payload: Record<string, unknown> }[]>`
-      SELECT payload FROM kabiro.installation_setting
-      WHERE key = 'access_revocation_deferred' AND payload <> '{}'::jsonb FOR UPDATE`;
-    if (!row) return false;
-    const [updated] = await sql<{ hasRemaining: boolean }[]>`
-      WITH counts AS (
-        SELECT key::uuid AS user_id, value::bigint AS delta
-        FROM jsonb_each_text(${JSON.stringify(row.payload)}::jsonb)
-      ),
-      bumped AS (
-        UPDATE kabiro.account_access a
-        SET revocation = jsonb_build_object(
-          'state', 'pending',
-          'version', COALESCE((a.revocation->>'version')::bigint, 0) + c.delta,
-          'processedVersion', COALESCE((a.revocation->>'processedVersion')::bigint, 0),
-          'updatedAt', now()::text, 'completedAt', NULL
-        )
-        FROM (
-          SELECT a.user_id, counts.delta FROM kabiro.account_access a
-          JOIN counts ON counts.user_id = a.user_id ORDER BY a.user_id FOR NO KEY UPDATE OF a SKIP LOCKED
-        ) c
-        WHERE a.user_id = c.user_id RETURNING a.user_id
-      ),
-      rem AS (
-        SELECT COALESCE(jsonb_object_agg(c.user_id::text, c.delta), '{}'::jsonb) AS payload
-        FROM counts c JOIN kabiro.account_access a ON a.user_id = c.user_id
-        WHERE c.user_id NOT IN (SELECT user_id FROM bumped)
+/**
+ * Atomically marks the target `account_access` rows for access revocation/reconciliation
+ * and emits `pg_notify('kabiro_access_revoked', ...)` inside the caller's transaction.
+ * Locks rows in ascending `user_id` order to prevent deadlocks.
+ */
+export async function enqueueAccessRevocationIn(
+  tx: DatabaseTransaction,
+  userIds: readonly string[],
+  notifyId?: string,
+): Promise<void> {
+  const sorted = [...new Set(userIds)].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  if (sorted.length > 0) {
+    await tx`
+      WITH locked AS (
+        SELECT user_id
+        FROM kabiro.account_access
+        WHERE user_id = ANY(${sorted}::uuid[])
+        ORDER BY user_id
+        FOR NO KEY UPDATE
       )
-      UPDATE kabiro.installation_setting s
-      SET state = CASE WHEN rem.payload = '{}'::jsonb THEN 'idle' ELSE 'pending' END,
-          payload = rem.payload, updated_at = now()
-      FROM rem WHERE s.key = 'access_revocation_deferred'
-      RETURNING rem.payload <> '{}'::jsonb AS "hasRemaining"`;
-    return Boolean(updated?.hasRemaining);
-  });
+      UPDATE kabiro.account_access a
+      SET revocation = jsonb_build_object(
+        'state', 'pending',
+        'version', COALESCE((a.revocation->>'version')::bigint, 0) + 1,
+        'processedVersion', COALESCE((a.revocation->>'processedVersion')::bigint, 0),
+        'updatedAt', now()::text,
+        'completedAt', NULL
+      )
+      FROM locked
+      WHERE a.user_id = locked.user_id`;
+  }
+  const payload = notifyId ?? sorted[0];
+  if (payload) {
+    await tx`SELECT pg_notify('kabiro_access_revoked', ${payload}::text)`;
+  }
+}
+
+/**
+ * Commits access reconciliation for a newly created Project: synchronously marks the
+ * creator and any unlocked System Managers inside the transaction, returning any
+ * concurrently locked System Manager IDs for non-blocking post-commit enqueue.
+ */
+export async function enqueueProjectAccessIn(
+  tx: DatabaseTransaction,
+  projectId: string,
+  creatorId: string,
+): Promise<string[]> {
+  await enqueueAccessRevocationIn(tx, [creatorId], projectId);
+  const admins = await tx<{ userId: string }[]>`
+    SELECT user_id::text AS "userId"
+    FROM kabiro.account_access
+    WHERE administrator_since IS NOT NULL AND user_id <> ${creatorId}::uuid
+    ORDER BY user_id`;
+  if (admins.length === 0) return [];
+  const adminIds = admins.map((row) => row.userId);
+  const bumped = await tx<{ userId: string }[]>`
+    WITH locked AS (
+      SELECT user_id
+      FROM kabiro.account_access
+      WHERE user_id = ANY(${adminIds}::uuid[])
+      ORDER BY user_id
+      FOR NO KEY UPDATE SKIP LOCKED
+    )
+    UPDATE kabiro.account_access a
+    SET revocation = jsonb_build_object(
+      'state', 'pending',
+      'version', COALESCE((a.revocation->>'version')::bigint, 0) + 1,
+      'processedVersion', COALESCE((a.revocation->>'processedVersion')::bigint, 0),
+      'updatedAt', now()::text,
+      'completedAt', NULL
+    )
+    FROM locked
+    WHERE a.user_id = locked.user_id
+    RETURNING a.user_id::text AS "userId"`;
+  const bumpedSet = new Set(bumped.map((row) => row.userId));
+  return adminIds.filter((id) => !bumpedSet.has(id));
 }
 
 async function processRevocationBatch(
@@ -88,7 +127,7 @@ async function processRevocationBatch(
   return rows.length === 64;
 }
 
-// SQL commits revocation intent and NOTIFY together; startup and periodic drain repair missed notifications.
+// Write paths commit revocation intent and NOTIFY together; startup and periodic drain repair missed notifications.
 export function createAccessRevocation(
   database: Database,
   revoke: (userID: string, disabled: boolean) => Promise<void>,
@@ -98,16 +137,6 @@ export function createAccessRevocation(
   let closed = false;
   let listener: Awaited<ReturnType<Database["client"]["listen"]>> | undefined;
   let timer: ReturnType<typeof setInterval> | undefined;
-  let retryTimer: ReturnType<typeof setTimeout> | undefined;
-
-  function scheduleDeferredRetry() {
-    if (closed || retryTimer) return;
-    retryTimer = setTimeout(() => {
-      retryTimer = undefined;
-      wake();
-    }, 75);
-    retryTimer.unref();
-  }
 
   async function drain() {
     if (closed) return;
@@ -120,8 +149,6 @@ export function createAccessRevocation(
       const failures: unknown[] = [];
       do {
         wakeAgain = false;
-        const hasDeferred = await flushDeferredRevocations(database);
-        if (hasDeferred) scheduleDeferredRetry();
         if (
           await processRevocationBatch(database.client, failedUsers, failures, () => closed, revoke)
         )
@@ -146,7 +173,6 @@ export function createAccessRevocation(
     async close() {
       closed = true;
       if (timer) clearInterval(timer);
-      if (retryTimer) clearTimeout(retryTimer);
       await listener?.unlisten();
       await running?.catch(() => {});
     },

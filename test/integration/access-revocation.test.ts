@@ -1,6 +1,15 @@
 import { expect, test } from "bun:test";
+import { createInstallationBridgedAdapter } from "#auth/adapter-bridge";
+import { createProjectService } from "../../apps/kabiro/src/planning/projects/service";
 import { createForgeIdentityRoutes } from "../../apps/kabiro/src/platform/access/forge";
-import { createAccessRevocation } from "../../apps/kabiro/src/platform/access/revocation";
+import {
+  createAccessRevocation,
+  enqueueAccessRevocationIn,
+} from "../../apps/kabiro/src/platform/access/revocation";
+import {
+  createAccessService,
+  createMembershipCommands,
+} from "../../apps/kabiro/src/platform/access/service";
 import { eventually, kabiroProcess } from "../fixtures/kabiro-process";
 
 test("native Forge connection confirms independently while failed account reconciliation stays durable", async () => {
@@ -116,9 +125,12 @@ test("failed native reconciliation stays pending without blocking other accounts
   });
   try {
     const ids = [failedID, healthyID, ...laterIDs];
-    await database.client`INSERT INTO auth."user"(id,name,email)
-      SELECT id::uuid,'Owned reconciliation',id||'@company.test' FROM unnest(${ids}::text[]) id`;
-    await database.client`UPDATE kabiro.account_access SET disabled_at=now() WHERE user_id=ANY(${ids}::uuid[])`;
+    await database.client.begin(async (tx) => {
+      await tx`INSERT INTO auth."user"(id,name,email)
+        SELECT id::uuid,'Owned reconciliation',id||'@company.test' FROM unnest(${ids}::text[]) id`;
+      await tx`UPDATE kabiro.account_access SET disabled_at=now() WHERE user_id=ANY(${ids}::uuid[])`;
+      await enqueueAccessRevocationIn(tx, ids);
+    });
     await observer.start();
     const rows = await database.client<{ userID: string; done: boolean }[]>`
       SELECT user_id::text AS "userID",(revocation->>'version')::bigint=(revocation->>'processedVersion')::bigint AS done
@@ -137,12 +149,37 @@ test("failed native reconciliation stays pending without blocking other accounts
 test("native directory disablement commits recoverable revocation; response loss and a newer change stay pending", async () => {
   const fixture = await kabiroProcess();
   const database = fixture.connect();
+  const adminID = crypto.randomUUID();
   const userID = crypto.randomUUID();
+  const { reconcileDirectoryAccess } = createInstallationBridgedAdapter(database.db);
+  const accessService = createAccessService({
+    database,
+    identity: {
+      policy: { sessionDays: 7, companySignIn: false, emergencyOnly: false },
+      createManagedUser: async () => undefined,
+      changePassword: async () => {},
+      view: async () => {
+        throw new Error("Unused in test");
+      },
+      save: async () => {
+        throw new Error("Unused in test");
+      },
+      activate: async () => {
+        throw new Error("Unused in test");
+      },
+    },
+    revokeMember: async () => {},
+    revokeAccount: async () => {},
+    forgeOrigin: undefined,
+  });
   let observer: ReturnType<typeof createAccessRevocation> | undefined;
   try {
-    await database.client`INSERT INTO auth."user"(id,name,email) VALUES(${userID},'Owned revoked member',${`${userID}@company.test`})`;
+    await database.client`INSERT INTO auth."user"(id,name,email) VALUES
+      (${adminID},'Owned admin',${`${adminID}@company.test`}),
+      (${userID},'Owned revoked member',${`${userID}@company.test`})`;
+    await database.client`UPDATE kabiro.account_access SET administrator_since=now() WHERE user_id=${adminID}`;
     await database.client`INSERT INTO auth.session(id,user_id,token,expires_at) VALUES(${crypto.randomUUID()},${userID},${crypto.randomUUID()},now()+interval '7 days')`;
-    await database.client`UPDATE kabiro.account_access SET directory_disabled_at=now() WHERE user_id=${userID}`;
+    await reconcileDirectoryAccess(userID, false);
     expect(await database.client`SELECT id FROM auth.session WHERE user_id=${userID}`).toHaveLength(
       0,
     );
@@ -165,8 +202,7 @@ test("native directory disablement commits recoverable revocation; response loss
     await observer.close();
     observer = createAccessRevocation(database, async (id, disabled) => {
       calls.push(disabled);
-      if (disabled)
-        await database.client`UPDATE kabiro.account_access SET directory_disabled_at=NULL WHERE user_id=${id}`;
+      if (disabled) await reconcileDirectoryAccess(id, true);
     });
     await observer.drain();
     expect(
@@ -178,7 +214,7 @@ test("native directory disablement commits recoverable revocation; response loss
     await observer.drain();
     expect(calls).toEqual([true, true, false]);
     await observer.start();
-    await database.client`UPDATE kabiro.account_access SET disabled_at=now() WHERE user_id=${userID}`;
+    await accessService.setAccountAccess(adminID, userID, true);
     await eventually(
       async () =>
         (
@@ -247,26 +283,42 @@ test("revocation acknowledgement preserves bigint versions above the safe-intege
   }
 }, 30_000);
 
-test("new Projects commit access reconciliation for existing System Managers and their initial Developer", async () => {
+test("new Projects and membership changes commit access reconciliation for existing System Managers and affected members", async () => {
   const fixture = await kabiroProcess();
   const database = fixture.connect();
   const managerID = crypto.randomUUID();
-  const projectID = crypto.randomUUID();
+  const otherManagerID = crypto.randomUUID();
+  const memberID = crypto.randomUUID();
+  const memberEmail = `${memberID}@company.test`;
+  const slug = `owned-${crypto.randomUUID().slice(0, 8)}`;
   try {
-    await database.client`INSERT INTO auth."user"(id,name,email) VALUES(${managerID},'Owned manager',${`${managerID}@company.test`})`;
-    await database.client`UPDATE kabiro.account_access SET administrator_since=COALESCE(administrator_since,now()) WHERE user_id=${managerID}`;
-    await database.client.begin(async (sql) => {
-      await sql`INSERT INTO kabiro.project(id,slug,name,repository_url,default_branch,actor_template_path,created_by)
-        VALUES(${projectID},${`owned-${projectID}`},'Owned new Project','https://forge.test/kabiro/product','main','.kabiro/actor-template.json',${managerID})`;
-      await sql`INSERT INTO kabiro.project_membership(project_id,user_id,role,manage_project,updated_by)
-        VALUES(${projectID},${managerID},'developer',true,${managerID})`;
+    await database.client`INSERT INTO auth."user"(id,name,email) VALUES
+      (${managerID},'Owned manager',${`${managerID}@company.test`}),
+      (${otherManagerID},'Other manager',${`${otherManagerID}@company.test`}),
+      (${memberID},'Owned member',${memberEmail})`;
+    await database.client`UPDATE kabiro.account_access SET administrator_since=COALESCE(administrator_since,now()) WHERE user_id IN (${managerID},${otherManagerID})`;
+    const projects = createProjectService({
+      database,
+      localRepositoryOrigin: "https://forge.test",
+      forgeOwner: "kabiro",
+      readDefaultBranch: async () => "main",
+      onRegistered: async () => {},
     });
-    expect(
-      (
-        await database.client`SELECT revocation->>'version' AS version,revocation->>'processedVersion' AS processed_version
-        FROM kabiro.account_access WHERE user_id=${managerID}`
-      )[0],
-    ).toMatchObject({ version: "2", processed_version: "0" });
+    const created = await projects.register(managerID, {
+      slug,
+      name: "Owned new Project",
+      repositoryUrl: `https://forge.test/kabiro/${slug}.git`,
+      defaultBranch: "main",
+      actorTemplatePath: ".kabiro/actor-template.json",
+    });
+    for (const adminID of [managerID, otherManagerID]) {
+      expect(
+        (
+          await database.client`SELECT revocation->>'version' AS version,revocation->>'processedVersion' AS processed_version
+          FROM kabiro.account_access WHERE user_id=${adminID}`
+        )[0],
+      ).toMatchObject({ version: "1", processed_version: "0" });
+    }
     const calls: string[] = [];
     const observer = createAccessRevocation(database, async (id) => {
       calls.push(id);
@@ -276,7 +328,55 @@ test("new Projects commit access reconciliation for existing System Managers and
     } finally {
       await observer.close();
     }
-    expect(calls).toEqual([managerID]);
+    expect(calls.sort()).toEqual([managerID, otherManagerID].sort());
+
+    const memberships = createMembershipCommands(database);
+    await memberships.change({
+      projectID: created.id,
+      actorID: managerID,
+      target: { email: memberEmail, role: "developer", manageProject: false },
+    });
+    expect(
+      (
+        await database.client`SELECT revocation->>'version' AS version
+        FROM kabiro.account_access WHERE user_id=${memberID}`
+      )[0],
+    ).toEqual({ version: "1" });
+    // No-op membership update does not bump revocation version.
+    await memberships.change({
+      projectID: created.id,
+      actorID: managerID,
+      target: { email: memberEmail, role: "developer", manageProject: false },
+    });
+    expect(
+      (
+        await database.client`SELECT revocation->>'version' AS version
+        FROM kabiro.account_access WHERE user_id=${memberID}`
+      )[0],
+    ).toEqual({ version: "1" });
+    // Role demotion and removal each bump revocation version.
+    await memberships.change({
+      projectID: created.id,
+      actorID: managerID,
+      target: { email: memberEmail, role: "product-contributor", manageProject: false },
+    });
+    expect(
+      (
+        await database.client`SELECT revocation->>'version' AS version
+        FROM kabiro.account_access WHERE user_id=${memberID}`
+      )[0],
+    ).toEqual({ version: "2" });
+    await memberships.change({
+      projectID: created.id,
+      actorID: managerID,
+      target: { userID: memberID },
+    });
+    expect(
+      (
+        await database.client`SELECT revocation->>'version' AS version
+        FROM kabiro.account_access WHERE user_id=${memberID}`
+      )[0],
+    ).toEqual({ version: "3" });
   } finally {
     await database.client.end();
     await fixture.dispose();

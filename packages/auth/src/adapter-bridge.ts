@@ -6,6 +6,7 @@ import type { createDatabase } from "#db/client";
 import {
   type AccountExternalIdentityRecord,
   accountAccess,
+  authSession,
   betterAuthSchema,
   installationSetting,
 } from "#db/schema";
@@ -258,8 +259,61 @@ export function createInstallationBridgedAdapter(db: AuthDatabase["db"]) {
     );
   }
 
+  async function reconcileDirectoryAccessIn(
+    activeDB: AuthDatabase["db"],
+    userId: string,
+    active: boolean,
+  ): Promise<void> {
+    const [current] = await activeDB
+      .select({
+        disabledAt: accountAccess.disabledAt,
+        directoryDisabledAt: accountAccess.directoryDisabledAt,
+      })
+      .from(accountAccess)
+      .where(eq(accountAccess.userId, userId))
+      .for("no key update");
+    if (!current) return;
+    const changed = active ? current.directoryDisabledAt !== null : true;
+    if (changed) {
+      await activeDB
+        .update(accountAccess)
+        .set({
+          directoryDisabledAt: active ? null : expression`now()`,
+          updatedAt: expression`now()`,
+          revocation: expression`jsonb_build_object(
+            'state', 'pending',
+            'version', COALESCE((${accountAccess.revocation}->>'version')::bigint, 0) + 1,
+            'processedVersion', COALESCE((${accountAccess.revocation}->>'processedVersion')::bigint, 0),
+            'updatedAt', now()::text,
+            'completedAt', NULL
+          )`,
+        })
+        .where(eq(accountAccess.userId, userId));
+      if (!active || current.disabledAt !== null) {
+        await activeDB.delete(authSession).where(eq(authSession.userId, userId));
+      }
+      await activeDB.execute(
+        expression`SELECT pg_notify('kabiro_access_revoked', ${userId}::text)`,
+      );
+    } else if (current.disabledAt !== null) {
+      await activeDB.delete(authSession).where(eq(authSession.userId, userId));
+    }
+  }
+
+  async function reconcileDirectoryAccess(userId: string, active: boolean): Promise<void> {
+    const inTransaction = currentAuthDB.getStore();
+    if (inTransaction) {
+      await reconcileDirectoryAccessIn(inTransaction, userId, active);
+      return;
+    }
+    await db.transaction((transaction) =>
+      reconcileDirectoryAccessIn(transaction as unknown as AuthDatabase["db"], userId, active),
+    );
+  }
+
   return {
     databaseAdapter,
     recordIdentitySetupTest,
+    reconcileDirectoryAccess,
   };
 }

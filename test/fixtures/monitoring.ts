@@ -7,6 +7,7 @@ import { createMCPConnections } from "../../apps/kabiro/src/integrations/mcp/con
 import { mcpDigest } from "../../apps/kabiro/src/integrations/mcp/controller-library";
 import { createMonitoringController } from "../../apps/kabiro/src/integrations/monitoring/controller";
 import { monitoringDigest } from "../../apps/kabiro/src/integrations/monitoring/payload";
+import type { MonitoringRateLimiter } from "../../apps/kabiro/src/integrations/monitoring/rate-limit";
 import { createMonitoringRoutes } from "../../apps/kabiro/src/integrations/monitoring/routes";
 import { eventually, kabiroProcess } from "./kabiro-process";
 
@@ -85,7 +86,9 @@ export async function seedMonitoringDelegation(
   return { incidentID, policyID, hookID, connectionID };
 }
 
-export async function monitoringFixture(options: { readIssue?: (id: string) => string } = {}) {
+export async function monitoringFixture(
+  options: { readIssue?: (id: string) => string; rateLimiter?: MonitoringRateLimiter } = {},
+) {
   const host = await kabiroProcess();
   const database = host.connect();
   const userId = crypto.randomUUID();
@@ -139,6 +142,7 @@ export async function monitoringFixture(options: { readIssue?: (id: string) => s
     "owned-monitoring-secret",
     "https://kabiro.example",
     () => {},
+    options.rateLimiter ? { rateLimiter: options.rateLimiter } : undefined,
   );
   const routes = createMonitoringRoutes(controller);
   async function addSource(scope: "personal" | "project") {

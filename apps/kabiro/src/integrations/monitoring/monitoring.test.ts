@@ -13,6 +13,11 @@ import {
   redactOtelText,
 } from "./otel";
 import { monitoringSignals } from "./payload";
+import {
+  createMonitoringRateLimiter,
+  MONITORING_RATE_LIMIT_MAX_REQUESTS,
+  MONITORING_RATE_LIMIT_WINDOW_MS,
+} from "./rate-limit";
 import { createMonitoringRoutes } from "./routes";
 import { createMonitoringDraft, monitoringSaveNotice } from "./settings-types";
 
@@ -808,5 +813,54 @@ describe("monitoring sources, routes, candidate diff, and settings notice", () =
     expect(draft.input.connectionIds).toEqual(["conn-1"]);
     expect(draft.input.delegation).toBe("prepare-ticket");
     expect(draft.input.enabled).toBe(true);
+  });
+
+  test("in-memory webhook rate limiter enforces fixed window, isolates hooks, expires cleanly, and bounds entries", () => {
+    let clock = 1_700_000_000_000;
+    const limiter = createMonitoringRateLimiter({
+      windowMs: MONITORING_RATE_LIMIT_WINDOW_MS,
+      maxRequests: MONITORING_RATE_LIMIT_MAX_REQUESTS,
+      maxEntries: 3,
+      now: () => clock,
+    });
+
+    expect(limiter.lastReceivedAt("hook-a")).toBeNull();
+    expect(limiter.snapshot("hook-a")).toBeNull();
+
+    for (let i = 0; i < MONITORING_RATE_LIMIT_MAX_REQUESTS; i++) {
+      expect(limiter.consume("hook-a")).toBe(true);
+    }
+    expect(limiter.consume("hook-a")).toBe(false);
+    expect(limiter.snapshot("hook-a")).toEqual({
+      count: MONITORING_RATE_LIMIT_MAX_REQUESTS,
+      current: true,
+      lastReceivedAt: new Date(clock).toISOString(),
+    });
+
+    // Other hooks remain isolated.
+    expect(limiter.consume("hook-b")).toBe(true);
+    expect(limiter.snapshot("hook-b")?.count).toBe(1);
+
+    // Advancing past the 1-minute window resets the count on next request.
+    clock += MONITORING_RATE_LIMIT_WINDOW_MS;
+    expect(limiter.snapshot("hook-a")?.current).toBe(false);
+    expect(limiter.snapshot("hook-a")?.count).toBe(0);
+    expect(limiter.consume("hook-a")).toBe(true);
+    expect(limiter.snapshot("hook-a")).toEqual({
+      count: 1,
+      current: true,
+      lastReceivedAt: new Date(clock).toISOString(),
+    });
+
+    // Bounded capacity evicts the oldest entry when exceeding maxEntries.
+    expect(limiter.consume("hook-c")).toBe(true);
+    expect(limiter.consume("hook-d")).toBe(true);
+    expect(limiter.size).toBeLessThanOrEqual(3);
+
+    // Reset clears a single hook or all hooks cleanly.
+    limiter.reset("hook-a");
+    expect(limiter.snapshot("hook-a")).toBeNull();
+    limiter.reset();
+    expect(limiter.size).toBe(0);
   });
 });

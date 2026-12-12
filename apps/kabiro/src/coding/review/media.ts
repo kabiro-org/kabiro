@@ -133,6 +133,7 @@ async function resolveStillOrigin(
   db: MediaDrizzle,
   changeID: string,
   input: StillInput,
+  preloadedEvidence?: unknown[],
 ): Promise<{ commitSHA: string | undefined; attemptID: string | null; page: string | undefined }> {
   if (input.source === "preview") {
     const [attempt] = await db
@@ -148,7 +149,7 @@ async function resolveStillOrigin(
       attemptID: media.runtimeAttemptId,
       duration: expression<number>`${media.durationMs}`,
       session: media.browserSessionId,
-      evidence: expression<unknown[]>`${candidateReview.evidence}`,
+      evidence: expression<unknown>`${candidateReview.evidence}`,
     })
     .from(media)
     .innerJoin(candidateReview, eq(candidateReview.id, media.reviewId))
@@ -164,8 +165,8 @@ async function resolveStillOrigin(
     .for("share", { of: media });
   if (recording && input.timestampMs > recording.duration + 100)
     throw new CommandError("conflict", "Frame timestamp exceeds the original recording");
-  const decodedEvidence = recording ? await readJsonBlob<unknown>(recording.evidence) : [];
-  const evidence = Array.isArray(decodedEvidence) ? decodedEvidence : [];
+  const evidence =
+    preloadedEvidence ?? (Array.isArray(recording?.evidence) ? recording.evidence : []);
   const page = recording
     ? findObservedRecordingPage(evidence, recording.session, input.timestampMs)
     : undefined;
@@ -313,6 +314,25 @@ export function createReviewMedia(
         sha: reviewMedia.sha256,
         state: reviewMedia.state,
       };
+      // Hydrate recording review evidence outside the PostgreSQL transaction/lock.
+      let preloadedEvidence: unknown[] | undefined;
+      if (input.source === "recording") {
+        const [recordingEvidence] = await database.db
+          .select({ evidence: expression<unknown>`${candidateReview.evidence}` })
+          .from(reviewMedia)
+          .innerJoin(candidateReview, eq(candidateReview.id, reviewMedia.reviewId))
+          .where(
+            and(
+              eq(reviewMedia.id, input.recordingId),
+              eq(reviewMedia.changeId, changeID),
+              eq(reviewMedia.kind, "recording"),
+            ),
+          );
+        if (recordingEvidence) {
+          const decoded = await readJsonBlob<unknown>(recordingEvidence.evidence);
+          preloadedEvidence = Array.isArray(decoded) ? decoded : [];
+        }
+      }
       await database.client.begin(async (sql) => {
         await reviewChangeIn(sql, changeID, userID, true);
         const db = drizzleTransaction(sql);
@@ -324,7 +344,7 @@ export function createReviewMedia(
           page = assertMatchingPreviousStill({ previous, changeID, userID, sha, input });
           return;
         }
-        const origin = await resolveStillOrigin(db, changeID, input);
+        const origin = await resolveStillOrigin(db, changeID, input, preloadedEvidence);
         if (!origin.commitSHA)
           throw new CommandError("conflict", "Original review context is no longer available");
         page = origin.page;
