@@ -186,6 +186,14 @@ test("first bootstrap configures least-privilege roles/policies, timeouts, root 
         "kabiro-environments": openBaoPolicy,
         "kabiro-admin": adminPolicy,
       });
+      for (const [path, caps] of [
+        ["kabiro/data/deploy-targets/*", ["create", "read", "update", "delete"]],
+        ["kabiro/data/deploy-oidc/*", ["create", "read", "update"]],
+        ["kabiro/data/agent-runtimes/*", ["create", "read", "update", "delete"]],
+      ] as const) {
+        for (const cap of caps) expect(allowed(openBaoPolicy, path, cap)).toBe(true);
+      }
+      expect(allowed(openBaoPolicy, "kabiro/data/deploy-oidc/*", "delete")).toBe(false);
       expect(backupPolicy).toContain(
         'path "sys/storage/raft/snapshot" { capabilities = ["read"] }',
       );

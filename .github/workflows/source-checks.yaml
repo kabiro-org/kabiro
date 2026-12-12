@@ -64,6 +64,8 @@ jobs:
       # only the Theia extension needed by support tests. No browser bundle or image.
       - name: Prepare development adapters and check types
         run: mise exec -- bun run typecheck
+      - name: Build production web bundle
+        run: mise exec -- bun run build
       - name: Lint and validate Helm chart against Kubernetes schemas
         run: |
           set -euo pipefail

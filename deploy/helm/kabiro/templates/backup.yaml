@@ -81,12 +81,14 @@ spec:
         seccompProfile: {type: RuntimeDefault}
       affinity:
         podAffinity:
-          requiredDuringSchedulingIgnoredDuringExecution:
-            - topologyKey: kubernetes.io/hostname
-              labelSelector:
-                matchLabels:
-                  app.kubernetes.io/instance: {{ .Release.Name | quote }}
-                  app.kubernetes.io/component: kabiro
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                topologyKey: kubernetes.io/hostname
+                labelSelector:
+                  matchLabels:
+                    app.kubernetes.io/instance: {{ .Release.Name | quote }}
+                    app.kubernetes.io/component: kabiro
       containers:
         - name: hold
           image: {{ $rcloneImage }}
@@ -179,15 +181,25 @@ spec:
             runAsUser: 1000
             runAsGroup: 1000
             seccompProfile: {type: RuntimeDefault}
-          # The state claim is ReadWriteOnce, so the Pod runs where Kabiro runs.
+          # Prefer co-location with Kabiro and backup-store so both RWO claims attach on
+          # the same node without deadlocking when a node drains or Kabiro moves.
           affinity:
             podAffinity:
-              requiredDuringSchedulingIgnoredDuringExecution:
-                - topologyKey: kubernetes.io/hostname
-                  labelSelector:
-                    matchLabels:
-                      app.kubernetes.io/instance: {{ .Release.Name | quote }}
-                      app.kubernetes.io/component: kabiro
+              preferredDuringSchedulingIgnoredDuringExecution:
+                - weight: 100
+                  podAffinityTerm:
+                    topologyKey: kubernetes.io/hostname
+                    labelSelector:
+                      matchLabels:
+                        app.kubernetes.io/instance: {{ .Release.Name | quote }}
+                        app.kubernetes.io/component: kabiro
+                - weight: 100
+                  podAffinityTerm:
+                    topologyKey: kubernetes.io/hostname
+                    labelSelector:
+                      matchLabels:
+                        app.kubernetes.io/instance: {{ .Release.Name | quote }}
+                        app.kubernetes.io/component: backup-store
           initContainers:
             - name: own-backup
               image: {{ $rcloneImage }}
@@ -271,6 +283,9 @@ spec:
                 - {name: BAO_CACERT, value: /bao/tls/ca.crt}
                 - {name: BACKUP_RETENTION, value: {{ $retention | quote }}}
                 - {name: BACKUP_EXEC_TIMEOUT_SECONDS, value: {{ $execTimeout | quote }}}
+                {{- if (default (dict) .Values.backup.openbao).excludeUnsealKey }}
+                - {name: BACKUP_EXCLUDE_OPENBAO_KEY, value: "true"}
+                {{- end }}
                 {{- if .Values.backup.remote.path }}
                 - {name: BACKUP_REMOTE, value: {{ .Values.backup.remote.path | quote }}}
                 - {name: RCLONE_CONFIG, value: /rclone/rclone.conf}
@@ -313,8 +328,8 @@ spec:
                 secretName: {{ .Values.backup.openbao.tokenSecret }}
                 items: [{key: token, path: token}]
             {{- else }}
-            {{- /* Kabiro creates this Secret when it bootstraps OpenBao. Optional, so a first run
-            before that, or an installation not yet adopted, writes openbao.skipped and warns. */}}
+            {{- /* Kabiro creates this Secret when it bootstraps OpenBao. Kept optional on the volume
+            so the Job still runs other steps and fails loudly in openbao.sh/finalize.sh if missing. */}}
             - name: openbao-login
               secret:
                 secretName: {{ $name }}-backup-openbao

@@ -24,7 +24,7 @@ spec:
         app.kubernetes.io/instance: {{ .Release.Name | quote }}
         app.kubernetes.io/component: forgejo
       annotations:
-        checksum/config: {{ include (print $.Template.BasePath "/config.yaml") . | sha256sum }}
+        checksum/forgejo-config: {{ printf "%s\n%s" (include "kabiro.forgeURL" .) (join "," (uniq $gitHosts)) | sha256sum }}
     spec:
       nodeSelector:
         {{- include "kabiro.nodeSelector" . | nindent 8 }}

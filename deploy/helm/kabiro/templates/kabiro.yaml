@@ -46,7 +46,7 @@ spec:
         {{- include "kabiro.nodeSelector" . | nindent 8 }}
       {{- include "kabiro.tolerations" . | nindent 6 }}
       serviceAccountName: {{ include "kabiro.name" . }}
-      terminationGracePeriodSeconds: 30
+      terminationGracePeriodSeconds: 120
       securityContext:
         seccompProfile: {type: RuntimeDefault}
       # No fsGroup: kubelet would add group read and write to every retained state file, and
@@ -96,6 +96,7 @@ spec:
                 fieldRef: {fieldPath: metadata.namespace}
             - {name: KABIRO_HELM_RELEASE, value: {{ .Release.Name | quote }}}
             - {name: KABIRO_INGRESS_TLS_SECRET, value: "{{ include "kabiro.name" . }}-ingress-tls"}
+            - {name: KABIRO_EDGE_DEPLOYMENT, value: "{{ include "kabiro.name" . }}-edge"}
             - {name: KABIRO_INGRESS_TLS_HOSTS, value: {{ include "kabiro.ingressHosts" . | quote }}}
             - {name: KABIRO_INGRESS_TLS_STATE_DIRECTORY, value: /var/lib/kabiro/ingress-tls}
           resources:

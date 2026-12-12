@@ -146,6 +146,59 @@ const forgeTokenSchema = z.object({
   admin: z.string().regex(/^[a-zA-Z0-9_-]{20,256}$/),
 });
 
+const openbaoSealStatusSchema = z.object({
+  initialized: z.boolean(),
+  sealed: z.boolean(),
+});
+const openbaoUnsealMaterialSchema = z.object({
+  keys_base64: z.array(z.string().min(1)).length(1),
+});
+
+export async function unsealOpenBao(input: {
+  directory: string;
+  address: string;
+  caFile: string;
+  fetch?: (url: URL, options: RequestInit) => Promise<Response>;
+}): Promise<"unsealed" | "already-unsealed" | "uninitialized"> {
+  const address = new URL(input.address);
+  if (address.protocol !== "https:" || address.username || address.password)
+    throw new Error("OpenBao requires authenticated TLS");
+  const ca = await readFile(input.caFile, "utf8");
+  const request = input.fetch ?? fetch;
+  const statusOptions = {
+    method: "GET",
+    redirect: "error" as const,
+    signal: AbortSignal.timeout(5_000),
+    tls: { ca },
+  };
+  const statusResponse = await request(new URL("/v1/sys/seal-status", address), statusOptions);
+  if (!statusResponse.ok) {
+    await statusResponse.body?.cancel();
+    throw new Error(`OpenBao seal-status returned HTTP ${statusResponse.status}`);
+  }
+  const status = openbaoSealStatusSchema.parse(await statusResponse.json());
+  if (!status.initialized) return "uninitialized";
+  if (!status.sealed) return "already-unsealed";
+  const bootstrap = openbaoUnsealMaterialSchema.parse(
+    JSON.parse(await readFile(resolve(input.directory, "bootstrap.json"), "utf8")),
+  );
+  const unsealOptions = {
+    method: "POST",
+    redirect: "error" as const,
+    signal: AbortSignal.timeout(10_000),
+    tls: { ca },
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ key: bootstrap.keys_base64[0] }),
+  };
+  const unsealResponse = await request(new URL("/v1/sys/unseal", address), unsealOptions);
+  if (!unsealResponse.ok) {
+    await unsealResponse.body?.cancel();
+    throw new Error(`OpenBao unseal returned HTTP ${unsealResponse.status}`);
+  }
+  await unsealResponse.body?.cancel();
+  return "unsealed";
+}
+
 async function startKubernetesInstallation() {
   const bootStart = Date.now();
   const directory = required("KABIRO_STATE_DIRECTORY");
@@ -288,11 +341,13 @@ async function startKubernetesInstallation() {
     await verifyStateStorageWritable(directory);
   })();
 
+  const openbaoDirectory = resolve(directory, "openbao");
+  const openbaoCAFile = required("KABIRO_OPENBAO_CA_FILE");
   const openbaoTask = (async () => {
     const bootstrapped = await bootstrapOpenBao({
-      directory: resolve(directory, "openbao"),
+      directory: openbaoDirectory,
       address: openbaoAddress,
-      caFile: required("KABIRO_OPENBAO_CA_FILE"),
+      caFile: openbaoCAFile,
     });
     const secretName = `${openbaoName.slice(0, -"-openbao".length)}-backup-openbao`;
     await applySecret(namespace, secretName, {
@@ -401,9 +456,36 @@ printf '%s\n%s\n' "$MUTATION_TOKEN" "$ADMIN_TOKEN"`);
     stderr: "inherit",
   });
   let stopping = false;
+  let sealCheckInFlight = false;
+  const sealCheckTimer = setInterval(() => {
+    if (stopping || sealCheckInFlight) return;
+    sealCheckInFlight = true;
+    void unsealOpenBao({
+      directory: openbaoDirectory,
+      address: openbaoAddress,
+      caFile: openbaoCAFile,
+    })
+      .then((outcome) => {
+        if (outcome === "unsealed") {
+          console.log("Detected sealed OpenBao instance; unsealed automatically");
+        }
+      })
+      .catch((cause: unknown) => {
+        if (!stopping) {
+          console.warn(
+            `OpenBao seal check failed: ${cause instanceof Error ? cause.message : String(cause)}`,
+          );
+        }
+      })
+      .finally(() => {
+        sealCheckInFlight = false;
+      });
+  }, 30_000);
+  sealCheckTimer.unref?.();
   const stop = () => {
     if (stopping) return;
     stopping = true;
+    clearInterval(sealCheckTimer);
     void rm(readyFile, { force: true });
     if (child.exitCode === null) child.kill("SIGTERM");
   };

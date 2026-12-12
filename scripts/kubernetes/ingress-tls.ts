@@ -16,6 +16,7 @@ export type RenewIngressTLSInput = {
   namespace: string;
   release: string;
   secretName: string;
+  edgeDeployment?: string;
   caFile?: string;
   caKeyFile?: string;
   stateDirectory?: string;
@@ -249,7 +250,11 @@ export async function renewIngressTLS(input: RenewIngressTLSInput) {
     !dnsName(input.release) ||
     input.release.length > 53 ||
     input.release.includes(".") ||
-    !dnsName(input.secretName)
+    !dnsName(input.secretName) ||
+    (input.edgeDeployment !== undefined &&
+      (!dnsName(input.edgeDeployment) ||
+        input.edgeDeployment.length > 63 ||
+        input.edgeDeployment.includes(".")))
   )
     throw new Error("Ingress TLS requires an exact Namespace, Helm release and Secret name");
   const hosts = canonicalHosts(input.hosts);
@@ -468,6 +473,36 @@ export async function renewIngressTLS(input: RenewIngressTLSInput) {
       undefined,
       "Ingress TLS patch was not confirmed; observe the Secret before another renewal",
     );
+    if (input.edgeDeployment) {
+      const edgePatch = {
+        spec: {
+          template: {
+            metadata: {
+              annotations: {
+                "kabiro.dev/tls-rotated-at": new Date(
+                  (input.now ?? new Date()).getTime(),
+                ).toISOString(),
+              },
+            },
+          },
+        },
+      };
+      const edgePatchFile = await privateFile("edge-patch.json", JSON.stringify(edgePatch));
+      await command(
+        [
+          ...kubectl,
+          "patch",
+          "deployment",
+          input.edgeDeployment,
+          "--type=merge",
+          `--patch-file=${edgePatchFile}`,
+          "-o",
+          "name",
+        ],
+        undefined,
+        "Ingress TLS edge deployment reload patch failed",
+      );
+    }
     return result("renewed", next);
   } finally {
     await rm(directory, { recursive: true, force: true });
@@ -476,12 +511,19 @@ export async function renewIngressTLS(input: RenewIngressTLSInput) {
 
 if (import.meta.main) {
   try {
+    const secretName = process.env["KABIRO_INGRESS_TLS_SECRET"] ?? "";
+    const edgeDeployment =
+      process.env["KABIRO_EDGE_DEPLOYMENT"] ??
+      (secretName.endsWith("-ingress-tls")
+        ? `${secretName.slice(0, -"-ingress-tls".length)}-edge`
+        : undefined);
     console.log(
       JSON.stringify(
         await renewIngressTLS({
           namespace: process.env["KABIRO_NAMESPACE"] ?? "",
           release: process.env["KABIRO_HELM_RELEASE"] ?? "",
-          secretName: process.env["KABIRO_INGRESS_TLS_SECRET"] ?? "",
+          secretName,
+          ...(edgeDeployment ? { edgeDeployment } : {}),
           hosts: JSON.parse(process.env["KABIRO_INGRESS_TLS_HOSTS"] ?? "null"),
           ...(process.env["KABIRO_INGRESS_TLS_STATE_DIRECTORY"] !== undefined
             ? { stateDirectory: process.env["KABIRO_INGRESS_TLS_STATE_DIRECTORY"] }

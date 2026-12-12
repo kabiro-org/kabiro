@@ -1,6 +1,6 @@
 {
   "name": "kabiro",
-  "version": "0.0.0",
+  "version": "1.0.0",
   "private": true,
   "license": "Apache-2.0",
   "type": "module",
@@ -91,7 +91,6 @@
     "turndown": "7.2.5",
     "turndown-plugin-gfm": "1.0.2",
     "yaml": "2.9.1",
-    "yjs": "13.6.33",
     "zod": "4.6.7"
   },
   "devDependencies": {

@@ -1,5 +1,22 @@
 {{- $localStatus := "bao status -address=https://127.0.0.1:8200 -ca-cert=/bao/tls/ca.crt >/dev/null; result=$?; test \"$result\" -eq 0 -o \"$result\" -eq 2" -}}
 {{- $openbaoImage := include "kabiro.serviceImage" (dict "root" . "name" "openbao") -}}
+{{- $openbaoConfig := printf `{
+  "storage": {"raft": {"path": "/bao/data", "node_id": "kabiro"}},
+  "api_addr": "https://%s-openbao.%s.svc:8200",
+  "cluster_addr": "https://127.0.0.1:8201",
+  "listener": {"tcp": {"address": "0.0.0.0:8200", "tls_cert_file": "/bao/tls/tls.crt", "tls_key_file": "/bao/tls/tls.key"}},
+  "ui": false
+}` (include "kabiro.name" .) .Release.Namespace -}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "kabiro.name" . }}-openbao
+  labels:
+    {{- include "kabiro.labels" . | nindent 4 }}
+data:
+  config.json: |
+{{- $openbaoConfig | nindent 4 }}
+---
 apiVersion: apps/v1
 kind: StatefulSet
 metadata:
@@ -19,7 +36,7 @@ spec:
         app.kubernetes.io/instance: {{ .Release.Name | quote }}
         app.kubernetes.io/component: openbao
       annotations:
-        checksum/config: {{ include (print $.Template.BasePath "/config.yaml") . | sha256sum }}
+        checksum/openbao-config: {{ $openbaoConfig | sha256sum }}
         {{- $existing := include "kabiro.existingSecretChecksum" (dict "root" . "names" (list .Values.existingSecrets.openbaoTLS)) }}
         {{- if $existing }}
         checksum/existing-secrets: {{ $existing }}
@@ -49,12 +66,15 @@ spec:
           securityContext:
             runAsNonRoot: true
             {{- include "kabiro.containerSecurity" . | nindent 12 }}
+          # Only an initialized and unsealed OpenBao (exit 0) is Ready. The Service sets
+          # publishNotReadyAddresses: true so Kabiro bootstrap and seal recovery can still
+          # reach OpenBao while it is sealed (exit 2).
           readinessProbe:
             exec:
               command:
                 - sh
                 - -c
-                - 'bao status -address=https://{{ include "kabiro.name" . }}-openbao.{{ .Release.Namespace }}.svc:8200 -ca-cert=/bao/tls/ca.crt >/dev/null; result=$?; test "$result" -eq 0 -o "$result" -eq 2'
+                - 'bao status -address=https://{{ include "kabiro.name" . }}-openbao.{{ .Release.Namespace }}.svc:8200 -ca-cert=/bao/tls/ca.crt >/dev/null'
             periodSeconds: 5
             timeoutSeconds: 5
           # A sealed OpenBao (exit 2) is alive; only an unreachable listener (exit 1) restarts it.

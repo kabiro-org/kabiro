@@ -1,10 +1,25 @@
 {{- if (default (dict) .Values.podDisruptionBudget).enabled }}
-{{- range $component := list "kabiro" "forgejo" "openbao" }}
+{{- $edge := default (dict) .Values.edge }}
+{{- $tlsMode := include "kabiro.tlsMode" . }}
+{{- $edgeUseRecreate := or (eq $tlsMode "acme") (eq (toString $edge.hostPorts) "true") }}
+{{- $edgeReplicas := ternary 1 (int (default 1 $edge.replicas)) $edgeUseRecreate }}
+{{- $voice := default (dict) .Values.voice }}
+{{- $voiceEnabled := or (not (hasKey $voice "enabled")) (ne (toString (get $voice "enabled")) "false") }}
+{{- $components := list
+  (dict "name" "kabiro" "enabled" true "replicas" 1)
+  (dict "name" "forgejo" "enabled" true "replicas" 1)
+  (dict "name" "openbao" "enabled" true "replicas" 1)
+  (dict "name" "postgres" "enabled" (ne (include "kabiro.postgresEnabled" .) "") "replicas" 1)
+  (dict "name" "edge" "enabled" (ne (include "kabiro.edgeEnabled" .) "") "replicas" $edgeReplicas)
+  (dict "name" "voice" "enabled" $voiceEnabled "replicas" (int (default 1 $voice.replicas))) }}
+{{- /* Never create minAvailable: 1 PDBs on single-replica workloads (disruptionsAllowed: 0 blocks node drains). */ -}}
+{{- range $component := $components }}
+{{- if and $component.enabled (gt (int $component.replicas) 1) }}
 ---
 apiVersion: policy/v1
 kind: PodDisruptionBudget
 metadata:
-  name: {{ include "kabiro.name" $ }}-{{ $component }}
+  name: {{ include "kabiro.name" $ }}-{{ $component.name }}
   labels:
     {{- include "kabiro.labels" $ | nindent 4 }}
 spec:
@@ -12,37 +27,8 @@ spec:
   selector:
     matchLabels:
       app.kubernetes.io/instance: {{ $.Release.Name | quote }}
-      app.kubernetes.io/component: {{ $component | quote }}
+      app.kubernetes.io/component: {{ $component.name | quote }}
 {{- end }}
-{{- if include "kabiro.postgresEnabled" . }}
----
-apiVersion: policy/v1
-kind: PodDisruptionBudget
-metadata:
-  name: {{ include "kabiro.name" . }}-postgres
-  labels:
-    {{- include "kabiro.labels" . | nindent 4 }}
-spec:
-  minAvailable: 1
-  selector:
-    matchLabels:
-      app.kubernetes.io/instance: {{ .Release.Name | quote }}
-      app.kubernetes.io/component: postgres
-{{- end }}
-{{- if include "kabiro.edgeEnabled" . }}
----
-apiVersion: policy/v1
-kind: PodDisruptionBudget
-metadata:
-  name: {{ include "kabiro.name" . }}-edge
-  labels:
-    {{- include "kabiro.labels" . | nindent 4 }}
-spec:
-  minAvailable: 1
-  selector:
-    matchLabels:
-      app.kubernetes.io/instance: {{ .Release.Name | quote }}
-      app.kubernetes.io/component: edge
 {{- end }}
 {{- end }}
 {{- $sm := default (dict) (default (dict) .Values.metrics).serviceMonitor }}
@@ -52,9 +38,20 @@ apiVersion: monitoring.coreos.com/v1
 kind: ServiceMonitor
 metadata:
   name: {{ include "kabiro.name" . }}
+  {{- with $sm.namespace }}
+  namespace: {{ . | quote }}
+  {{- end }}
   labels:
     {{- include "kabiro.labels" . | nindent 4 }}
+    {{- with $sm.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
 spec:
+  {{- if $sm.namespace }}
+  namespaceSelector:
+    matchNames:
+      - {{ .Release.Namespace | quote }}
+  {{- end }}
   selector:
     matchLabels:
       app.kubernetes.io/instance: {{ .Release.Name | quote }}

@@ -7,8 +7,20 @@ const bootstrapSchema = z.object({
   root_token: z.string(),
 });
 const loginSchema = z.object({ role_id: z.string().min(1), secret_id: z.string().min(1) });
-export const openBaoPolicy =
-  'path "kabiro/data/projects/*" { capabilities = ["create", "read", "update"] }\npath "kabiro/data/models/*" { capabilities = ["create", "read", "update"] }\npath "kabiro/data/mcp/*" { capabilities = ["create", "read"] }\npath "kabiro/data/identity/*" { capabilities = ["create", "read", "update"] }\npath "kabiro/data/imports/*" { capabilities = ["create", "read", "update"] }\npath "kabiro/metadata/imports/*" { capabilities = ["delete"] }\npath "kabiro/data/release-access/*" { capabilities = ["create", "read"] }\npath "kabiro/data/release-publish/*" { capabilities = ["create", "read"] }\npath "auth/token/renew-self" { capabilities = ["update"] }';
+export const openBaoPolicy = [
+  'path "kabiro/data/projects/*" { capabilities = ["create", "read", "update"] }',
+  'path "kabiro/data/models/*" { capabilities = ["create", "read", "update"] }',
+  'path "kabiro/data/mcp/*" { capabilities = ["create", "read"] }',
+  'path "kabiro/data/identity/*" { capabilities = ["create", "read", "update"] }',
+  'path "kabiro/data/imports/*" { capabilities = ["create", "read", "update"] }',
+  'path "kabiro/metadata/imports/*" { capabilities = ["delete"] }',
+  'path "kabiro/data/release-access/*" { capabilities = ["create", "read"] }',
+  'path "kabiro/data/release-publish/*" { capabilities = ["create", "read"] }',
+  'path "kabiro/data/deploy-targets/*" { capabilities = ["create", "read", "update", "delete"] }',
+  'path "kabiro/data/deploy-oidc/*" { capabilities = ["create", "read", "update"] }',
+  'path "kabiro/data/agent-runtimes/*" { capabilities = ["create", "read", "update", "delete"] }',
+  'path "auth/token/renew-self" { capabilities = ["update"] }',
+].join("\n");
 export const backupPolicy =
   'path "sys/storage/raft/snapshot" { capabilities = ["read"] }\npath "auth/token/renew-self" { capabilities = ["update"] }';
 // Writes only the two policies and two AppRoles below. It cannot touch mounts, seal state or its own

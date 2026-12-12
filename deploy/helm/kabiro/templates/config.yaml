@@ -85,19 +85,3 @@ data:
   KABIRO_VOICE_TRANSCRIPTION_MODEL: {{ .Values.voice.model | quote }}
   KABIRO_VOICE_TRANSCRIPTION_MODE: "external"
   {{- end }}
----
-apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: {{ include "kabiro.name" . }}-openbao
-  labels:
-    {{- include "kabiro.labels" . | nindent 4 }}
-data:
-  config.json: |
-    {
-      "storage": {"raft": {"path": "/bao/data", "node_id": "kabiro"}},
-      "api_addr": "https://{{ include "kabiro.name" . }}-openbao.{{ .Release.Namespace }}.svc:8200",
-      "cluster_addr": "https://127.0.0.1:8201",
-      "listener": {"tcp": {"address": "0.0.0.0:8200", "tls_cert_file": "/bao/tls/tls.crt", "tls_key_file": "/bao/tls/tls.key"}},
-      "ui": false
-    }

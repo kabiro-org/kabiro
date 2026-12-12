@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { access, chmod, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { parse as parseYAML } from "yaml";
 import { pinnedNativeSandboxSpec } from "#runtime-kubernetes/substrate-profile";
 import pins from "../../deploy/substrate/pins.json";
 import { nativeInstallationFixture } from "../../test/fixtures/native-project";
@@ -12,7 +13,7 @@ import {
   preflightOptionsFromArguments,
   runPreflight,
 } from "./preflight";
-import { verifyStateStorageWritable } from "./start";
+import { unsealOpenBao, verifyStateStorageWritable } from "./start";
 
 const meta = (name: string, namespace?: string, labels: Record<string, string> = {}) => ({
   name,
@@ -39,6 +40,12 @@ function clusterFixture() {
       sandboxClasses: [{ name: "gvisor", configRef: { name: configuration.profile } }],
       template: {
         nodeSelector: { ...nodeLabels },
+        tolerations: [] as Array<{
+          key?: string;
+          operator?: "Equal" | "Exists";
+          value?: string;
+          effect?: "NoSchedule" | "PreferNoSchedule" | "NoExecute";
+        }>,
         resources: { requests: { cpu: "4", memory: "8Gi" }, limits: { cpu: "4", memory: "8Gi" } },
       },
     },
@@ -46,7 +53,10 @@ function clusterFixture() {
   };
   const node = {
     metadata: meta("owned-node", undefined, { ...nodeLabels }),
-    spec: {},
+    spec: {} as {
+      unschedulable?: boolean;
+      taints?: Array<{ key: string; value?: string; effect: string }>;
+    },
     status: {
       nodeInfo: { bootID: crypto.randomUUID(), architecture: "amd64", operatingSystem: "linux" },
       conditions: [{ type: "Ready", status: "True" }],
@@ -403,5 +413,139 @@ test.each([
       } finally {
         if (mode === "readonly") await chmod(dir, 0o700);
       }
+    }),
+);
+
+test.each([
+  [
+    "documented runtime taint",
+    [{ key: "kabiro.dev/role", value: "runtime", effect: "NoSchedule" }],
+    [],
+    0,
+  ],
+  [
+    "pool Equal toleration",
+    [{ key: "dedicated", value: "sandbox", effect: "NoSchedule" }],
+    [
+      {
+        key: "dedicated",
+        operator: "Equal" as const,
+        value: "sandbox",
+        effect: "NoSchedule" as const,
+      },
+    ],
+    0,
+  ],
+  [
+    "pool Exists toleration",
+    [{ key: "dedicated", value: "anything", effect: "NoExecute" }],
+    [{ key: "dedicated", operator: "Exists" as const }],
+    0,
+  ],
+  [
+    "PreferNoSchedule soft taint",
+    [{ key: "spot", value: "true", effect: "PreferNoSchedule" }],
+    [],
+    0,
+  ],
+  [
+    "untolerated NoSchedule taint",
+    [{ key: "dedicated", value: "gpu", effect: "NoSchedule" }],
+    [],
+    1,
+  ],
+])(
+  "preflight node taint admission handles %s",
+  async (_label, taints, tolerations, expectedExit) => {
+    const f = clusterFixture();
+    f.node.spec.taints = taints;
+    f.pool.spec.template.tolerations = tolerations;
+    const checks = await runReadOnly(f);
+    expect(preflightExitCode(checks)).toBe(expectedExit);
+  },
+);
+
+test("reference deploy/substrate/worker-pool.yaml matches Substrate v1.0.1 WorkerPool schema and preflight", async () => {
+  const manifest = parseYAML(await readFile("deploy/substrate/worker-pool.yaml", "utf8")) as {
+    apiVersion: string;
+    kind: string;
+    metadata: { name: string; namespace: string; labels: Record<string, string> };
+    spec: {
+      replicas: number;
+      workerImage: string;
+      sandboxClasses: Array<{ name: string; configRef: { name: string } }>;
+      template: {
+        nodeSelector: Record<string, string>;
+        tolerations: Array<{
+          key?: string;
+          operator?: "Equal" | "Exists";
+          value?: string;
+          effect?: "NoSchedule" | "PreferNoSchedule" | "NoExecute";
+        }>;
+        resources: {
+          requests: { cpu: string; memory: string };
+          limits: { cpu: string; memory: string };
+        };
+      };
+    };
+  };
+  expect(manifest.apiVersion).toBe("ate.dev/v1");
+  expect(manifest.kind).toBe("WorkerPool");
+  expect(manifest.spec.workerImage).toBe(pins.substrate.workerImage);
+  expect(manifest.spec.sandboxClasses).toEqual([
+    { name: "gvisor", configRef: { name: pins.gvisor.version } },
+  ]);
+  expect(manifest.spec.template.nodeSelector).toMatchObject({
+    "kubernetes.io/os": "linux",
+    "kabiro.dev/role": "runtime",
+  });
+  expect(manifest.spec.template.tolerations).toContainEqual({
+    key: "kabiro.dev/role",
+    operator: "Equal",
+    value: "runtime",
+    effect: "NoSchedule",
+  });
+  expect(manifest.spec.template.resources.requests).toEqual(
+    manifest.spec.template.resources.limits,
+  );
+  // Feed the reference WorkerPool directly through runPreflight against a runtime-tainted node.
+  const f = clusterFixture();
+  f.pool.spec = { ...manifest.spec };
+  f.node.metadata.labels["kabiro.dev/role"] = "runtime";
+  f.node.spec.taints = [{ key: "kabiro.dev/role", value: "runtime", effect: "NoSchedule" }];
+  expect(preflightExitCode(await runReadOnly(f))).toBe(0);
+});
+
+test.each([
+  ["sealed OpenBao is unsealed", { initialized: true, sealed: true }, "unsealed", 1],
+  ["unsealed OpenBao is no-op", { initialized: true, sealed: false }, "already-unsealed", 0],
+  ["uninitialized OpenBao is skipped", { initialized: false, sealed: true }, "uninitialized", 0],
+] as const)(
+  "unsealOpenBao periodic seal recovery: %s",
+  async (_label, sealStatus, expectedOutcome, expectedUnsealCalls) =>
+    withTempDir("kabiro-unseal-", async (dir) => {
+      const caFile = join(dir, "ca.crt");
+      await writeFile(caFile, "fixture-ca");
+      await writeFile(
+        join(dir, "bootstrap.json"),
+        JSON.stringify({ keys_base64: ["fixture-unseal-key"], root_token: "" }),
+      );
+      const unsealBodies: unknown[] = [];
+      const outcome = await unsealOpenBao({
+        directory: dir,
+        address: "https://kabiro-openbao.kabiro.svc:8200",
+        caFile,
+        fetch: async (url, options) => {
+          if (url.pathname === "/v1/sys/seal-status") return Response.json(sealStatus);
+          if (url.pathname === "/v1/sys/unseal") {
+            unsealBodies.push(JSON.parse(String(options.body ?? "null")));
+            return Response.json({ sealed: false });
+          }
+          return new Response("not found", { status: 404 });
+        },
+      });
+      expect(outcome).toBe(expectedOutcome);
+      expect(unsealBodies).toHaveLength(expectedUnsealCalls);
+      if (expectedUnsealCalls > 0) expect(unsealBodies[0]).toEqual({ key: "fixture-unseal-key" });
     }),
 );

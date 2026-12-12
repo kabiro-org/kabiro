@@ -361,7 +361,7 @@ async function runClusterChaos(page: Page, baseURL: string, workspaceID: string)
       "-d",
       "kabiro",
       "-tAc",
-      "SELECT 'kabiro-editor-' || replace(payload->>'resourceId', '-', '') FROM kabiro.operation WHERE kind='workspace.developer_ide' AND payload->>'resourceId' IS NOT NULL ORDER BY updated_at DESC LIMIT 1;",
+      "SELECT 'kabiro-editor-' || replace(developer_ide->>'resourceId', '-', '') FROM kabiro.account_access WHERE developer_ide->>'resourceId' IS NOT NULL ORDER BY COALESCE((developer_ide->>'updatedAt')::timestamptz, updated_at) DESC LIMIT 1;",
     ])
   ).stdout;
   if (!editorNsOut?.startsWith("kabiro-editor-")) {

@@ -17,6 +17,7 @@
 {{- $edgeImage := default (include "kabiro.serviceImage" (dict "root" . "name" "edge")) $edge.image -}}
 {{- $saAnnotations := default (dict) $edge.serviceAccountAnnotations -}}
 {{- $useRecreate := or (eq $tlsMode "acme") (eq (toString $edge.hostPorts) "true") -}}
+{{- $edgeReplicas := ternary 1 (int (default 1 $edge.replicas)) $useRecreate -}}
 {{- $staticConfig := printf `global:
   checkNewVersion: false
   sendAnonymousUsage: false
@@ -47,7 +48,7 @@ entryPoints:
         idleTimeout: 300s%s
 providers:
   file:
-    filename: /etc/traefik/dynamic/routes.yaml
+    directory: /etc/traefik/dynamic
     watch: true%s
 `
   (ternary "\n  ssh:\n    address: \":2222\"" "" (ne $sshEnabled ""))
@@ -138,7 +139,7 @@ metadata:
     {{- include "kabiro.labels" . | nindent 4 }}
     app.kubernetes.io/component: edge
 spec:
-  replicas: 1
+  replicas: {{ $edgeReplicas }}
   {{- if $useRecreate }}
   strategy:
     type: Recreate
@@ -364,5 +365,39 @@ spec:
       port: 443
       targetPort: websecure
       protocol: TCP
+{{- end }}
+{{- if include "kabiro.managedIngressTLS" . }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $name }}-edge-reload
+  labels:
+    {{- include "kabiro.labels" . | nindent 4 }}
+    app.kubernetes.io/component: edge
+rules:
+  - apiGroups: ["apps"]
+    resources: [deployments]
+    resourceNames: [{{ printf "%s-edge" $name | quote }}]
+    verbs: [get, patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $name }}-edge-reload
+  labels:
+    {{- include "kabiro.labels" . | nindent 4 }}
+    app.kubernetes.io/component: edge
+subjects:
+  - kind: ServiceAccount
+    name: {{ $name }}-ingress-tls
+    namespace: {{ .Release.Namespace }}
+  - kind: ServiceAccount
+    name: {{ $name }}
+    namespace: {{ .Release.Namespace }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $name }}-edge-reload
 {{- end }}
 {{- end }}

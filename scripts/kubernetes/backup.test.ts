@@ -64,9 +64,19 @@ async function fixture() {
     string,
     string,
   ];
-  for (const dir of [backup, scripts, bin, `${root}/state/openbao`, `${root}/tmp`, `${root}/tools`])
+  for (const dir of [
+    backup,
+    scripts,
+    bin,
+    `${root}/state/openbao`,
+    `${root}/openbao-login`,
+    `${root}/tmp`,
+    `${root}/tools`,
+  ])
     await mkdir(dir, { recursive: true });
   await writeFile(`${root}/state/openbao/bootstrap.json`, "{}");
+  await writeFile(`${root}/openbao-login/role-id`, "fixture-role-id");
+  await writeFile(`${root}/openbao-login/secret-id`, "fixture-credential");
   for (const name of await readdir(`${source}/files/backup`)) {
     const text = await readFile(`${source}/files/backup/${name}`, "utf8");
     const rewritten = text.replace(
@@ -575,7 +585,10 @@ test("complete backup, OpenBao AppRole, external Postgres/S3, and duplicate time
     const [code, , stderr] = await f.start("first").result;
     expect(code).toBe(0);
     expect(stderr).toContain("database has rows without a parent");
-    await f.expectSet("postgres.dump forgejo.tar.gz state.tar.gz openbao.skipped COMPLETE");
+    expect(stderr).toContain("state.tar.gz (containing openbao/bootstrap.json unseal key)");
+    await f.expectSet(
+      "postgres.dump forgejo.tar.gz state.tar.gz openbao.snap openbao.ok !openbao.skipped COMPLETE",
+    );
     const entries = await readdir(f.backup);
     expect(entries).not.toContain("20261113T100000Z");
     expect(entries).not.toContain("20261114T100000Z");
@@ -594,11 +607,24 @@ test("complete backup, OpenBao AppRole, external Postgres/S3, and duplicate time
     expect(await Bun.file(`${f.backup}/${firstSet}/postgres.dump`).bytes()).toEqual(archive);
   });
 
+  // Missing OpenBao credentials must fail loudly instead of silently skipping OpenBao.
   await withFixture(async (f) => {
-    await mkdir(`${f.root}/openbao-login`);
-    await writeFile(`${f.root}/openbao-login/secret-id`, "fixture-credential");
-    expect((await f.start("first").result)[0]).toBe(0);
-    await f.expectSet("openbao.snap openbao.ok !openbao.skipped state.tar.gz COMPLETE");
+    await rm(`${f.root}/openbao-login`, { recursive: true, force: true });
+    const [code, , stderr] = await f.start("first").result;
+    expect(code).not.toBe(0);
+    expect(stderr).toContain("OpenBao snapshot credentials are missing");
+    await f.expectSet("openbao.failed !openbao.ok !openbao.skipped !COMPLETE state.tar.gz");
+  });
+
+  // BACKUP_EXCLUDE_OPENBAO_KEY=true excludes openbao/bootstrap.json from state.tar.gz.
+  await withFixture(async (f) => {
+    const [code, , stderr] = await f.start("first", { BACKUP_EXCLUDE_OPENBAO_KEY: "true" }).result;
+    expect(code).toBe(0);
+    expect(stderr).not.toContain("containing openbao/bootstrap.json unseal key");
+    await f.expectSet("openbao.snap openbao.ok state.tar.gz COMPLETE");
+    const list = Bun.spawnSync(["tar", "-tzf", `${f.backup}/${firstSet}/state.tar.gz`]);
+    expect(list.exitCode).toBe(0);
+    expect(list.stdout.toString()).not.toContain("openbao/bootstrap.json");
   });
 
   await withFixture(async (f) => {

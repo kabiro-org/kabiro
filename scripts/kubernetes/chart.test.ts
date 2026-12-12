@@ -209,6 +209,7 @@ test.concurrent("default local chart configuration, security, images, probes, an
   expect(at(app, "spec.progressDeadlineSeconds")).toBe(1_200);
   expect(tplAnn(app, "kabiro.dev/upgrade-revision")).toBeUndefined();
   expect(at(appPod, "serviceAccountName")).toBe("portable");
+  expect(at(appPod, "terminationGracePeriodSeconds")).toBe(120);
   expect(at(appPod, "securityContext.fsGroup")).toBeUndefined();
   const readyHttp = { path: "/health/ready?installation=complete", port: 3000 };
   expect(appMain).toMatchObject({
@@ -389,12 +390,17 @@ test.concurrent("default local chart configuration, security, images, probes, an
     timeoutSeconds: 10,
     failureThreshold: 6,
   });
-  for (const key of ["startupProbe", "readinessProbe"])
-    hasAll(at<string[]>(bao, `${key}.exec.command`).join(" "), [
-      "bao status -address=https://",
-      "-ca-cert=/bao/tls/ca.crt",
-      'test "$result" -eq 0 -o "$result" -eq 2',
-    ]);
+  hasAll(at<string[]>(bao, "startupProbe.exec.command").join(" "), [
+    "bao status -address=https://",
+    "-ca-cert=/bao/tls/ca.crt",
+    'test "$result" -eq 0 -o "$result" -eq 2',
+  ]);
+  const baoReadyCmd = at<string[]>(bao, "readinessProbe.exec.command").join(" ");
+  hasAll(baoReadyCmd, ["bao status -address=https://", "-ca-cert=/bao/tls/ca.crt"]);
+  expect(baoReadyCmd).not.toContain("-eq 2");
+  expect(
+    tplAnn(find(all, "StatefulSet", "portable-objects"), "kabiro.dev/upgrade-revision"),
+  ).toBeUndefined();
   const longRunning = workloads(all).filter(
     (w) => !["Job", "CronJob"].includes(String(w["kind"])) && nameOf(w) !== "portable-backup-store",
   );
@@ -618,7 +624,29 @@ test.concurrent("default backup schedule, store, scripts, image pins, AppRole lo
     },
   });
   expect(all.some((r) => nameOf(r) === "portable-backup-openbao")).toBe(false);
-  expect(JSON.stringify(at(pod, "affinity"))).toContain('"app.kubernetes.io/component":"kabiro"');
+  expect(
+    at(
+      podOf(find(all, "StatefulSet", "portable-backup-store")),
+      "affinity.podAffinity.requiredDuringSchedulingIgnoredDuringExecution",
+    ),
+  ).toBeUndefined();
+  expect(
+    JSON.stringify(
+      at(
+        podOf(find(all, "StatefulSet", "portable-backup-store")),
+        "affinity.podAffinity.preferredDuringSchedulingIgnoredDuringExecution",
+      ),
+    ),
+  ).toContain('"app.kubernetes.io/component":"kabiro"');
+  expect(
+    at(pod, "affinity.podAffinity.requiredDuringSchedulingIgnoredDuringExecution"),
+  ).toBeUndefined();
+  expect(
+    JSON.stringify(at(pod, "affinity.podAffinity.preferredDuringSchedulingIgnoredDuringExecution")),
+  ).toContain('"app.kubernetes.io/component":"kabiro"');
+  expect(
+    JSON.stringify(at(pod, "affinity.podAffinity.preferredDuringSchedulingIgnoredDuringExecution")),
+  ).toContain('"app.kubernetes.io/component":"backup-store"');
   expect(envMap(runner)).toMatchObject({
     BACKUP_RETENTION: "7",
     POSTGRES_POD: "portable-postgres-0",
@@ -665,7 +693,8 @@ test.concurrent("default backup schedule, store, scripts, image pins, AppRole lo
       "auth/approle/login",
       "role_id=@/openbao-login/role-id",
       "secret_id=@/openbao-login/secret-id",
-      "openbao.skipped",
+      "openbao.failed",
+      "BACKUP_EXCLUDE_OPENBAO_KEY",
     ],
     "finalize.sh": ["exit 1"],
   };
@@ -768,18 +797,64 @@ test.concurrent("chart overrides: starterImages, maintenance fence, CPU right-si
   const ext = (
     await render([
       ...extPgS3,
-      ...set(`${edgeSpec} podDisruptionBudget.enabled=true metrics.serviceMonitor.enabled=true`),
+      ...set(
+        `${edgeSpec} podDisruptionBudget.enabled=true metrics.serviceMonitor.enabled=true maintenance.fenceOnUpgrade=true`,
+      ),
       ...setStr("tls.mode=secret tls.secretName=prod-tls"),
     ])
   ).all;
   expect(find(ext, "StatefulSet", "portable-postgres")).toBeUndefined();
   expect(find(ext, "StatefulSet", "portable-objects")).toBeUndefined();
-  expect(find(ext, "PodDisruptionBudget")).toBeDefined();
-  expect(find(ext, "PodDisruptionBudget", "portable-edge")).toBeDefined();
-  expect(find(ext, "PodDisruptionBudget", "portable-zero")).toBeUndefined();
+  // Single-replica workloads must never get minAvailable: 1 PDBs (blocks kubectl drain).
+  expect(find(ext, "PodDisruptionBudget")).toBeUndefined();
   expect(find(ext, "ServiceMonitor")).toBeDefined();
   expect(find(ext, "Deployment", "portable-edge")).toBeDefined();
   expect(find(ext, "Ingress")).toBeUndefined();
+  // Maintenance fence honors external PostgreSQL when postgres.enabled=false.
+  const extMaint = find(ext, "Job", "portable-maintenance");
+  expect(envMap(c0(extMaint))["DATABASE_URL"]).toEqual({
+    secretKeyRef: { name: "ext-pg", key: "url" },
+  });
+  expect(envMap(c0(extMaint))["KABIRO_DATABASE_PASSWORD"]).toBeUndefined();
+  // Prometheus ServiceMonitor NetworkPolicy opens port 3000 on kabiro from monitoring namespace.
+  const metricsPol = find(ext, "NetworkPolicy", "portable-allow-kabiro-metrics");
+  expect(at(metricsPol, "spec.podSelector.matchLabels")).toEqual({
+    "app.kubernetes.io/instance": "portable",
+    "app.kubernetes.io/component": "kabiro",
+  });
+  expect(at(metricsPol, "spec.ingress")).toEqual([
+    {
+      from: [
+        { namespaceSelector: { matchLabels: { "kubernetes.io/metadata.name": "monitoring" } } },
+      ],
+      ports: [{ protocol: "TCP", port: 3000 }],
+    },
+  ]);
+
+  // Multi-replica edge receives a PDB when replicas > 1, while single-replica services still do not.
+  const multiEdge = (
+    await render([
+      ...extPgS3,
+      ...set(`${edgeSpec} edge.replicas=2 podDisruptionBudget.enabled=true`),
+      ...setStr("tls.mode=secret tls.secretName=prod-tls"),
+    ])
+  ).all;
+  expect(find(multiEdge, "PodDisruptionBudget", "portable-edge")).toBeDefined();
+  expect(find(multiEdge, "PodDisruptionBudget", "portable-kabiro")).toBeUndefined();
+  expect(find(multiEdge, "PodDisruptionBudget", "portable-openbao")).toBeUndefined();
+
+  // Changing Kabiro-only settings in config.yaml does not change OpenBao or Forgejo config checksums.
+  const changedApp = await allOf("adminEmail=ops-changed@kabiro.local");
+  const baselineApp = await allOf();
+  expect(tplAnn(find(changedApp, "Deployment", "portable"), "checksum/config")).not.toBe(
+    tplAnn(find(baselineApp, "Deployment", "portable"), "checksum/config"),
+  );
+  expect(
+    tplAnn(find(changedApp, "StatefulSet", "portable-openbao"), "checksum/openbao-config"),
+  ).toBe(tplAnn(find(baselineApp, "StatefulSet", "portable-openbao"), "checksum/openbao-config"));
+  expect(
+    tplAnn(find(changedApp, "StatefulSet", "portable-forgejo"), "checksum/forgejo-config"),
+  ).toBe(tplAnn(find(baselineApp, "StatefulSet", "portable-forgejo"), "checksum/forgejo-config"));
 
   const localPreset = (
     await render(
@@ -1310,6 +1385,18 @@ test.concurrent("Built-in Edge supports domain derivation, local CA, public ACME
   const traefikDynamic = parse(edgeCfg["routes.yaml"] ?? "") as Doc;
   expect(at(traefikStatic, "entryPoints.websecure.address")).toBe(":8443");
   expect(at(traefikStatic, "entryPoints.ssh.address")).toBe(":2222");
+  expect(at(traefikStatic, "providers.file")).toEqual({
+    directory: "/etc/traefik/dynamic",
+    watch: true,
+  });
+  expect(at(find(all, "Role", "portable-edge-reload"), "rules")).toEqual([
+    {
+      apiGroups: ["apps"],
+      resources: ["deployments"],
+      resourceNames: ["portable-edge"],
+      verbs: ["get", "patch"],
+    },
+  ]);
   expect(at<string>(traefikDynamic, "http.routers.kabiro.rule")).toContain("kabiro.example.com");
   expect(at<string>(traefikDynamic, "http.routers.kabiro.rule")).toContain(
     "\\.runtime\\.kabiro\\.example\\.com$",

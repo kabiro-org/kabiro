@@ -846,3 +846,60 @@ test("missing API address does not fall back, and CLI diagnostics stay bounded a
     "Ingress TLS renewal failed; verify the retained CA, Secret ownership and access\n",
   );
 });
+
+test("renews leaf and patches edge Deployment annotation kabiro.dev/tls-rotated-at when edgeDeployment is set", async () => {
+  const f = await fixture();
+  let edgePatchPayload: Record<string, unknown> | undefined;
+  let edgeDeploymentPatched = "";
+  const now = new Date();
+  const result = await renew(f, {
+    edgeDeployment: "kabiro-edge",
+    now,
+    execute: async (args: readonly string[], input?: string) => {
+      if (args[0] === "kubectl" && args[8] === "patch" && args[9] === "deployment") {
+        edgeDeploymentPatched = args[10] ?? "";
+        const patchArg = args.find((a) => a.startsWith("--patch-file="));
+        expect(patchArg).toBeDefined();
+        const patchPath = (patchArg ?? "").slice("--patch-file=".length);
+        expect(await modeOf(patchPath)).toBe(0o600);
+        edgePatchPayload = JSON.parse(await readFile(patchPath, "utf8")) as Record<string, unknown>;
+        return { stdout: `deployment.apps/${edgeDeploymentPatched}`, stderr: "", exitCode: 0 };
+      }
+      return f.execute(args, input);
+    },
+  });
+  expect(result.status).toBe("renewed");
+  expect(edgeDeploymentPatched).toBe("kabiro-edge");
+  expect(edgePatchPayload).toEqual({
+    spec: {
+      template: {
+        metadata: {
+          annotations: {
+            "kabiro.dev/tls-rotated-at": now.toISOString(),
+          },
+        },
+      },
+    },
+  });
+  await f.cleaned();
+
+  // Current certificate must NOT trigger an edge Deployment rollout.
+  const fCurrent = await fixture();
+  fCurrent.useLeaf(await fCurrent.leaf(90));
+  let deploymentCalls = 0;
+  const currentRes = await renew(fCurrent, {
+    edgeDeployment: "kabiro-edge",
+    execute: async (args: readonly string[], input?: string) => {
+      if (args[0] === "kubectl" && args[8] === "patch" && args[9] === "deployment") {
+        deploymentCalls++;
+      }
+      return fCurrent.execute(args, input);
+    },
+  });
+  expect(currentRes.status).toBe("current");
+  expect(deploymentCalls).toBe(0);
+  await fCurrent.cleaned();
+
+  // Invalid edgeDeployment name is rejected before any kubectl/openssl call.
+  await expect(renew(fCurrent, { edgeDeployment: "bad/edge" })).rejects.toThrow("exact Namespace");
+});

@@ -79,7 +79,7 @@ RUN apk add --no-cache ca-certificates git libgcc libstdc++ \
   && kabiro-runtime-connector 2>&1 | grep -q 'usage: kabiro-runtime-connector'
 
 LABEL org.opencontainers.image.source="https://github.com/maxcodefaster/kabiro"
-LABEL org.opencontainers.image.version="0.1.0"
+LABEL org.opencontainers.image.version="1.0.0"
 
 ENTRYPOINT ["/usr/local/bin/kabiro-runtime-connector"]
 CMD []

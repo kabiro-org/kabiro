@@ -77,6 +77,17 @@ const kubernetesMetadataSchema = z.object({
   annotations: z.record(z.string(), z.string()).default({}),
 });
 const pinnedImageSchema = z.string().regex(/^[a-zA-Z0-9.:/_-]+@sha256:[a-f0-9]{64}$/);
+const tolerationSchema = z.object({
+  key: z.string().optional(),
+  operator: z.enum(["Equal", "Exists"]).default("Equal"),
+  value: z.string().optional(),
+  effect: z.enum(["NoSchedule", "PreferNoSchedule", "NoExecute"]).optional(),
+});
+const taintSchema = z.object({
+  key: z.string(),
+  value: z.string().optional(),
+  effect: z.string(),
+});
 const workerPoolSchema = z.object({
   metadata: kubernetesMetadataSchema,
   spec: z
@@ -97,6 +108,7 @@ const workerPoolSchema = z.object({
       template: z
         .object({
           nodeSelector: z.record(z.string(), z.string()).default({}),
+          tolerations: z.array(tolerationSchema).default([]),
           resources: z.object({
             requests: z.record(z.string(), z.string()),
             limits: z.record(z.string(), z.string()),
@@ -119,7 +131,7 @@ const nodeSchema = z.object({
   spec: z
     .object({
       unschedulable: z.boolean().optional(),
-      taints: z.array(z.unknown()).optional(),
+      taints: z.array(taintSchema).optional(),
     })
     .optional(),
   status: z.object({
@@ -230,7 +242,36 @@ function requirePreflightBasePool(
   return base[0];
 }
 
-function preflightNodeReady(node: z.infer<typeof nodeSchema>, architecture: NativeArchitecture) {
+function taintToleratedByPool(
+  taint: z.infer<typeof taintSchema>,
+  tolerations: readonly z.infer<typeof tolerationSchema>[],
+): boolean {
+  // PreferNoSchedule is a soft scheduling preference and does not prevent scheduling.
+  if (taint.effect === "PreferNoSchedule") return true;
+  // Documented runtime worker node pool taint is always accepted for runtime worker nodes.
+  if (
+    taint.key === "kabiro.dev/role" &&
+    taint.value === "runtime" &&
+    taint.effect === "NoSchedule"
+  ) {
+    return true;
+  }
+  return tolerations.some((toleration) => {
+    if (toleration.effect && toleration.effect !== taint.effect) return false;
+    if (toleration.operator === "Exists") {
+      return !toleration.key || toleration.key === taint.key;
+    }
+    return toleration.key === taint.key && (toleration.value ?? "") === (taint.value ?? "");
+  });
+}
+
+function preflightNodeReady(
+  node: z.infer<typeof nodeSchema>,
+  architecture: NativeArchitecture,
+  tolerations: readonly z.infer<typeof tolerationSchema>[] = [],
+) {
+  const taints = node.spec?.taints ?? [];
+  const taintsAccepted = taints.every((taint) => taintToleratedByPool(taint, tolerations));
   return Boolean(
     !node.metadata.deletionTimestamp &&
       node.metadata.labels["kubernetes.io/hostname"] !== undefined &&
@@ -241,7 +282,7 @@ function preflightNodeReady(node: z.infer<typeof nodeSchema>, architecture: Nati
       nativeArchitecture.safeParse(architecture).success &&
       node.status.nodeInfo.operatingSystem === "linux" &&
       !node.spec?.unschedulable &&
-      !node.spec?.taints?.length &&
+      taintsAccepted &&
       node.status.conditions.some((c) => c.type === "Ready" && c.status === "True") &&
       !node.status.conditions.some(
         (c) =>
@@ -342,7 +383,7 @@ export async function runPreflight(
         (node) =>
           Object.entries(base.spec.template.nodeSelector).every(
             ([key, value]) => node.metadata.labels[key] === value,
-          ) && preflightNodeReady(node, architecture),
+          ) && preflightNodeReady(node, architecture, base.spec.template.tolerations),
       );
       if (!readyNodes.length)
         throw new Error(

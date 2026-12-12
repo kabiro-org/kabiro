@@ -4,10 +4,14 @@ load_set
 
 failed=0
 for name in postgres forgejo objects openbao state; do
-  if [ ! -f "$DIR/$name.ok" ] && [ ! -f "$DIR/$name.skipped" ]; then
-    echo "Backup set $SET is incomplete: $name did not finish" >&2
-    failed=1
+  if [ -f "$DIR/$name.ok" ]; then
+    continue
   fi
+  if [ "$name" = postgres ] && [ -f "$DIR/$name.skipped" ]; then
+    continue
+  fi
+  echo "Backup set $SET is incomplete: $name did not finish" >&2
+  failed=1
 done
 if [ "$failed" -ne 0 ]; then
   exit 1
@@ -15,7 +19,6 @@ fi
 : > "$DIR/COMPLETE"
 echo "Backup set $SET is complete"
 if [ -f "$DIR/postgres.skipped" ]; then echo "WARNING: set $SET has no PostgreSQL dump (external PostgreSQL)" >&2; fi
-if [ -f "$DIR/openbao.skipped" ]; then echo "WARNING: set $SET has no OpenBao snapshot" >&2; fi
 
 # Keep the newest BACKUP_RETENTION complete sets. Incomplete sets from earlier runs and the object
 # changes that belong to deleted sets go with them.
@@ -34,6 +37,9 @@ for old in $sets; do
 done
 
 if [ -n "${BACKUP_REMOTE:-}" ]; then
+  if [ "${BACKUP_EXCLUDE_OPENBAO_KEY:-false}" != "true" ]; then
+    echo "WARNING: state.tar.gz (containing openbao/bootstrap.json unseal key) and openbao.snap are being uploaded to the same remote ($BACKUP_REMOTE). Restrict bucket access strictly, or set backup.openbao.excludeUnsealKey=true and back up the unseal key separately." >&2
+  fi
   # Sets and the object mirror are copied, never synchronized: lifecycle rules at the remote decide
   # what to delete.
   upload() {

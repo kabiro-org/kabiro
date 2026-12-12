@@ -48,11 +48,20 @@ spec:
             - name: KABIRO_AUTH_SECRET
               valueFrom:
                 secretKeyRef: {name: {{ include "kabiro.credentialsSecret" . | quote }}, key: auth-secret}
+            {{- if include "kabiro.postgresEnabled" . }}
             - name: KABIRO_DATABASE_PASSWORD
               valueFrom:
                 secretKeyRef: {name: {{ include "kabiro.credentialsSecret" . | quote }}, key: database-password}
             - name: DATABASE_URL
               value: "postgresql://kabiro:$(KABIRO_DATABASE_PASSWORD)@{{ include "kabiro.name" . }}-postgres.{{ .Release.Namespace }}.svc:5432/kabiro"
+            {{- else }}
+            {{- $extDB := default (dict) .Values.externalDatabase }}
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ required "Set externalDatabase.existingSecret when postgres.enabled is false" $extDB.existingSecret | quote }}
+                  key: {{ default "url" $extDB.urlKey | quote }}
+            {{- end }}
           volumeMounts:
             - {name: substrate-configuration, mountPath: /run/kabiro/substrate-configuration, readOnly: true}
             - {name: substrate-control, mountPath: /run/kabiro/substrate-control, readOnly: true}

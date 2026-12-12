@@ -9,37 +9,38 @@
 #
 # Actors from different Projects safely share this multi-replica WorkerPool —
 # never dedicate a Node or WorkerPool per Project. Adjust `replicas` (or scale
-# with HPA/Karpenter) and set `workerBudget` to ~80% of one runtime node.
+# with HPA/Karpenter), set `kubernetes.io/arch` to match your runtime nodes
+# (`amd64` or `arm64`), and size `spec.template.resources` (`requests == limits`)
+# above half a runtime node's allocatable memory so one worker Pod schedules per node.
 apiVersion: ate.dev/v1
 kind: WorkerPool
 metadata:
   name: kabiro-workers
   namespace: ate-system
   labels:
+    kabiro.runtime/profile: nightly-20261109-975fb172241c
     kabiro.dev/pool: shared
 spec:
   replicas: 2
-  sandboxConfigName: gvisor
-  workerBudget:
-    cpuMillicores: 6000
-    memoryBytes: 25769803776 # 24 GiB per worker node (on 32 GiB nodes)
+  workerImage: ghcr.io/agent-substrate/substrate/ateworker-gvisor@sha256:fd0c6a46d6c69d485856171e632906e774594bea9d00011a4d7038be3e084a2a
+  sandboxClasses:
+    - name: gvisor
+      configRef:
+        name: nightly-20261109-975fb172241c
   template:
-    metadata:
-      labels:
-        kabiro.dev/pool: shared
-    spec:
-      nodeSelector:
-        kubernetes.io/os: linux
-        kabiro.dev/role: runtime
-      tolerations:
-        - key: kabiro.dev/role
-          operator: Equal
-          value: runtime
-          effect: NoSchedule
-      affinity:
-        podAntiAffinity:
-          requiredDuringSchedulingIgnoredDuringExecution:
-            - topologyKey: kubernetes.io/hostname
-              labelSelector:
-                matchLabels:
-                  kabiro.dev/pool: shared
+    nodeSelector:
+      kubernetes.io/os: linux
+      kubernetes.io/arch: amd64
+      kabiro.dev/role: runtime
+    tolerations:
+      - key: kabiro.dev/role
+        operator: Equal
+        value: runtime
+        effect: NoSchedule
+    resources:
+      requests:
+        cpu: "6"
+        memory: "24Gi"
+      limits:
+        cpu: "6"
+        memory: "24Gi"
