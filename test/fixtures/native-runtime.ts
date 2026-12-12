@@ -98,6 +98,13 @@ export async function nativeRuntimeFixture(
       request["actor"]?.["atespace"] ??
       (kind === "Atespace" ? metadata?.["name"] : undefined);
     if (typeof scope !== "string") throw Error(`Missing owned native scope for ${method}`);
+    const objectName =
+      kind === "ActorTemplate"
+        ? String(request["actorTemplate"]?.["name"] ?? metadata?.["name"] ?? "")
+        : kind === "Actor" || kind === "ActorEgressPolicy"
+          ? String(request["actor"]?.["name"] ?? metadata?.["name"] ?? "")
+          : "";
+    const key = objectName ? `${kind}:${objectName}` : kind;
     calls.push({ method, scope });
     await before?.(method);
     let objects = resources.get(scope);
@@ -106,7 +113,7 @@ export async function nativeRuntimeFixture(
       resources.set(scope, objects);
     }
     if (method.startsWith("Get")) {
-      const saved = objects.get(kind);
+      const saved = objects.get(key);
       if (!saved) throw new SubstrateRPCError("NotFound", "Owned native resource absent");
       return structuredClone(saved);
     }
@@ -127,7 +134,7 @@ export async function nativeRuntimeFixture(
         },
       };
       if (kind === "Actor") Object.assign(value, { status: { state: "ACTOR_STATE_SUSPENDED" } });
-      objects.set(kind, value);
+      objects.set(key, value);
       if (lose === method) {
         lose = undefined;
         throw new SubstrateRPCError("Unavailable", "Owned lost native reply");
@@ -135,24 +142,24 @@ export async function nativeRuntimeFixture(
       return structuredClone(value);
     }
     if (method === "ResumeActor") {
-      const actor = nativeActor.parse(objects.get("Actor"));
+      const actor = nativeActor.parse(objects.get(key));
       actor.metadata.version = String(BigInt(actor.metadata.version) + 1n);
       actor.status = {
         ...actor.status,
         state: "ACTOR_STATE_RUNNING",
         workerAssignment: { sandboxRuntime: f.config.runtime },
       };
-      objects.set("Actor", actor);
+      objects.set(key, actor);
       return { actor: structuredClone(actor) };
     }
     if (method === "DeleteActor") {
-      const actor = nativeActor.parse(objects.get("Actor"));
+      const actor = nativeActor.parse(objects.get(key));
       if (
         request["options"]?.["uid"] !== actor.metadata.uid ||
         request["options"]?.["version"] !== actor.metadata.version
       )
         throw Error("Foreign or stale native Delete");
-      objects.delete("Actor");
+      objects.delete(key);
       return {};
     }
     throw Error(`Uncommissioned controlled native method ${method}`);

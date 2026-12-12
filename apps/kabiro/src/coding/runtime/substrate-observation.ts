@@ -14,6 +14,7 @@ type ObservationBindingIntent = {
   templateUID: string;
   runtime: z.infer<typeof nativeRuntime>;
   actorSelector: Record<string, string>;
+  sourceTag?: { atespace: string; name: string } | undefined;
 };
 
 type ObservationBinding = {
@@ -59,6 +60,20 @@ const sameCanonical = (actual: unknown, expected: unknown) =>
   JSON.stringify(canonicalSubstrateJSON(actual)) ===
   JSON.stringify(canonicalSubstrateJSON(expected));
 
+export function matchesSourceTag(
+  actual: unknown,
+  expected: { atespace: string; name: string } | undefined,
+): boolean {
+  if (expected === undefined) return actual === undefined;
+  if (!actual || typeof actual !== "object") return false;
+  const tag = actual as Record<string, unknown>;
+  return (
+    tag["atespace"] === expected.atespace &&
+    tag["name"] === expected.name &&
+    Object.keys(tag).every((key) => key === "atespace" || key === "name")
+  );
+}
+
 export function requireSubstrateActor(
   value: unknown,
   binding: Pick<
@@ -73,7 +88,7 @@ export function requireSubstrateActor(
     (binding.actorUID !== null && actor.metadata.uid !== binding.actorUID) ||
     actor.actorTemplate.atespace !== binding.atespace ||
     actor.actorTemplate.name !== (binding.intent.templateName ?? "runtime") ||
-    actor.sourceTag ||
+    !matchesSourceTag(actor.sourceTag, binding.intent.sourceTag) ||
     !actor.workerSelector?.matchLabels ||
     !sameCanonical(actor.workerSelector.matchLabels, binding.intent.actorSelector) ||
     !binding.attemptedAt

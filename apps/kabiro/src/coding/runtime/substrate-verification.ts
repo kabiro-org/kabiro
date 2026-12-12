@@ -2,7 +2,6 @@ import { and, eq, inArray, isNotNull, isNull, ne } from "drizzle-orm";
 import type { createDatabase } from "#db/client";
 import { runtimeAttempt } from "#db/schema";
 import { runtimeIdentity, substrateRepositoryCloneURL } from "#domain/runtime";
-import { runtimeVerificationProcess } from "#runtime-kubernetes/agent-process";
 import type { SubstrateCall } from "#runtime-kubernetes/substrate-control";
 import { createCodingRuntimeShutdown } from "../../agents/agent/api";
 import type { RuntimeHub } from "./hub";
@@ -20,7 +19,6 @@ import {
   recoverProvisions,
   renderBoundSubstrateTemplate,
   type SubstrateWorkspaceConfiguration,
-  VERIFICATION_CHANNEL,
 } from "./substrate-configuration";
 import { withRuntimeSingleflight } from "./substrate-grant";
 import {
@@ -175,7 +173,7 @@ export function createSubstrateVerification(
               userID,
               attemptID,
             ),
-          async buildPlan({ selected, generation, attemptID, scope, priorIntent }) {
+          async buildPlan({ selected, scope, priorIntent }) {
             const environment = priorIntent?.environment ??
               (await readProjectEnvironmentIn(
                 database.client,
@@ -185,8 +183,7 @@ export function createSubstrateVerification(
                 version: 0,
                 secretKey: null,
               };
-            const forgeURL = new URL(substrateRepositoryCloneURL(scope.repository, selected))
-              .origin;
+            new URL(substrateRepositoryCloneURL(scope.repository, selected));
             const nativeProject = await nativeProjectConfiguration(
               priorIntent?.projectTemplate,
               readConfiguration,
@@ -197,24 +194,7 @@ export function createSubstrateVerification(
             const template = renderBoundSubstrateTemplate({
               config: selected,
               secret,
-              attemptID,
-              generation,
-              revision: scope.revision,
-              actorTemplatePath: scope.actorTemplatePath,
-              projectTemplate: nativeProject.frozen,
               nativeProject: nativeProject.template,
-              environmentVersion: environment.version,
-              channels: VERIFICATION_CHANNEL,
-              processes: [
-                runtimeVerificationProcess({
-                  forgeURL,
-                  runnerUUID: scope.runnerUUID,
-                  runnerToken: scope.runnerToken,
-                  runnerLabel: "kabiro-verification",
-                  handle: scope.jobHandle,
-                }),
-              ],
-              sourceWorkspaceID: attemptID,
             });
             return {
               template,

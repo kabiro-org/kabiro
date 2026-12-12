@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { runtimeIdentity } from "#domain/runtime";
+import { runtimeIdentity, runtimeProjectParentBootstrapToken } from "#domain/runtime";
 import {
   nativeActor,
   type SubstrateCall,
@@ -11,6 +11,7 @@ import {
 } from "#runtime-kubernetes/substrate-control";
 import { createRuntimeController } from "../../apps/kabiro/src/coding/runtime/controller";
 import { readRepositoryFileAtRevision } from "../../apps/kabiro/src/coding/runtime/git-http";
+import { createRuntimeBootstrapEndpoint } from "../../apps/kabiro/src/coding/runtime/substrate-bootstrap";
 import {
   substrateVerificationPrincipalIn,
   substrateVerificationSourceIn,
@@ -115,7 +116,7 @@ test("native Verification provisions isolated Actor, handles capacity retry, pre
 
   const call: SubstrateCall = async (method, input) => {
     const request = input as Record<string, Record<string, unknown>>;
-    const kind = method.replace(/^(Get|Create)/, "");
+    const kind = method.replace(/^(Get|Create|Resume|Delete)/, "");
     const name =
       request["atespace"]?.["name"] ??
       (request["atespace"]?.["metadata"] as { name?: string } | undefined)?.name ??
@@ -124,13 +125,28 @@ test("native Verification provisions isolated Actor, handles capacity retry, pre
       request["actor"]?.["atespace"] ??
       (request["actor"]?.["metadata"] as { atespace?: string } | undefined)?.atespace;
     if (typeof name !== "string") throw new Error("Missing namespace");
+    const objectName =
+      kind === "ActorTemplate"
+        ? String(
+            request["actorTemplate"]?.["name"] ??
+              (request["actorTemplate"]?.["metadata"] as { name?: string } | undefined)?.name ??
+              "",
+          )
+        : kind === "Actor" || kind === "ActorEgressPolicy"
+          ? String(
+              request["actor"]?.["name"] ??
+                (request["actor"]?.["metadata"] as { name?: string } | undefined)?.name ??
+                "",
+            )
+          : "";
+    const key = objectName ? `${kind}:${objectName}` : kind;
     let activeObjects = spaces.get(name);
     if (!activeObjects) {
       activeObjects = new Map();
       spaces.set(name, activeObjects);
     }
     if (method.startsWith("Get")) {
-      const value = activeObjects.get(kind);
+      const value = activeObjects.get(key);
       if (!value) throw new SubstrateRPCError("NotFound", "absent");
       return structuredClone(value);
     }
@@ -154,7 +170,7 @@ test("native Verification provisions isolated Actor, handles capacity retry, pre
         },
       };
       if (kind === "Actor") Object.assign(value, { status: { state: "ACTOR_STATE_SUSPENDED" } });
-      activeObjects.set(kind, value);
+      activeObjects.set(key, value);
       return structuredClone(value);
     }
     if (method === "ResumeActor") {
@@ -162,18 +178,18 @@ test("native Verification provisions isolated Actor, handles capacity retry, pre
         rejectInitialResume = false;
         throw new SubstrateRPCError("ResourceExhausted", "no worker has room for the actor");
       }
-      const actor = nativeActor.parse(activeObjects.get("Actor"));
+      const actor = nativeActor.parse(activeObjects.get(key));
       actor.metadata.version = "2";
       actor.status = {
         state: "ACTOR_STATE_RUNNING",
         workerAssignment: { sandboxRuntime: f.config.runtime },
       };
-      activeObjects.set("Actor", actor);
+      activeObjects.set(key, actor);
       return { actor };
     }
     if (method === "DeleteActor") {
       deletes++;
-      activeObjects.delete("Actor");
+      activeObjects.delete(key);
       return {};
     }
     throw new Error(`Unexpected native method ${method}`);
@@ -224,13 +240,32 @@ test("native Verification provisions isolated Actor, handles capacity retry, pre
     for (const kind of ["Atespace", "AtespaceAccessPolicy", "ActorTemplate", "Actor"])
       expect(creates.get(kind)).toBe(1);
 
-    // Bootstrap template carries verification process, custom registry CA, and no persisted secrets.
-    const template = spaces.get(`fa-${attemptID.replaceAll("-", "")}`)?.get("ActorTemplate") as {
+    // Bootstrap template carries custom registry CA and zero per-attempt secrets;
+    // dynamic bootstrap serves verification process, revision, and runner handle.
+    const projectSpace = spaces.get(`proj-${f.projectID.replaceAll("-", "")}`);
+    const [gen1Row] = await sql<{ actorUID: string; templateName: string }[]>`
+      SELECT actor_uid AS "actorUID", provision_resources#>>'{template,value,metadata,name}' AS "templateName"
+      FROM kabiro.runtime_attempt WHERE id=${attemptID}`;
+    const template = projectSpace?.get(`ActorTemplate:${gen1Row?.templateName}`) as {
       containers: { env: { value: string }[] }[];
     };
-    const bootstrap = JSON.parse(template.containers[0]?.env[0]?.value ?? "null");
+    const templateBootstrap = JSON.parse(template.containers[0]?.env[0]?.value ?? "null");
     const kabiroCA = await Bun.file(configuration.kabiroCAFile ?? "").text();
-    expect(bootstrap.kabiroCA).toBe(`${kabiroCA.trimEnd()}\n${registryCA}`);
+    expect(templateBootstrap.version).toBe(2);
+    expect(templateBootstrap.kabiroCA).toBe(`${kabiroCA.trimEnd()}\n${registryCA}`);
+    expect(JSON.stringify(template)).not.toContain("owned-private-runner-token");
+    const bootstrapEndpoint = createRuntimeBootstrapEndpoint(f.database, "owned-native-secret");
+    const bootstrapRes = await bootstrapEndpoint(
+      new Request("https://kabiro.test/internal/runtime-bootstrap", {
+        headers: {
+          authorization: `Bearer ${runtimeProjectParentBootstrapToken("owned-native-secret", f.projectID)}`,
+          "X-Kabiro-Project-ID": f.projectID,
+          "X-Kabiro-Runtime-Actor-UID": gen1Row?.actorUID ?? "",
+        },
+      }),
+    );
+    expect(bootstrapRes.status).toBe(200);
+    const bootstrap = await bootstrapRes.json();
     expect(bootstrap.assignment.revision).toBe(revision);
     expect(bootstrap.assignment.processes[0].env.KABIRO_RUNNER_HANDLE).toBe("owned-exact-job");
     const [persisted] =
@@ -268,9 +303,12 @@ test("native Verification provisions isolated Actor, handles capacity retry, pre
       generation: "2",
       revision,
     });
-    const successorTemplate = spaces
-      .get(`fa-${successorID.replaceAll("-", "")}`)
-      ?.get("ActorTemplate") as { containers: { name: string; image: string }[] };
+    const [gen2Row] = await sql<{ templateName: string }[]>`
+      SELECT provision_resources#>>'{template,value,metadata,name}' AS "templateName"
+      FROM kabiro.runtime_attempt WHERE id=${successorID}`;
+    const successorTemplate = projectSpace?.get(`ActorTemplate:${gen2Row?.templateName}`) as {
+      containers: { name: string; image: string }[];
+    };
     expect(successorTemplate.containers.map(({ name, image }) => ({ name, image }))).toEqual([
       { name: "kabiro-control", image: upgradedImage },
       ...nativeProjectDefinition.containers.map(({ name, image }) => ({ name, image })),

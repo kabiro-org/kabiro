@@ -21,7 +21,7 @@ test("controller fixtures retain a deterministic uncreated native binding and im
       WHERE attempt.id=${attemptID} AND attempt.atespace IS NOT NULL AND NULLIF(attempt.meta->'environmentIntent', 'null'::jsonb) IS NOT NULL`;
     expect(saved).toMatchObject({
       state: "ready",
-      atespace: `fa-${attemptID.replaceAll("-", "")}`,
+      atespace: `proj-${f.projectID.replaceAll("-", "")}`,
       actor_uid: null,
       attempted_at: null,
       version: 0,

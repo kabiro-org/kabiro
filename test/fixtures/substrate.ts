@@ -5,7 +5,11 @@ import { z } from "zod";
 import { createDatabase } from "#db/client";
 import { personalWorkspaceIdentity, ticketWorkspaceIdentity } from "#domain/digests";
 import { canonicalRequirementContent } from "#domain/requirement";
-import { runtimeConnectorTokens, runtimeIdentity, runtimeProjectEntryToken } from "#domain/runtime";
+import {
+  runtimeIdentity,
+  runtimeProjectEntryTokenV2,
+  runtimeProjectParentBootstrapToken,
+} from "#domain/runtime";
 import {
   nativeActor,
   type SubstrateCall,
@@ -67,7 +71,7 @@ export async function substrateFixture(
   const branch =
     kind === "personal" ? "main" : `kabiro/change-${changeID.replaceAll("-", "").slice(0, 12)}`;
   const attemptID = runtimeIdentity(workspaceID, 1).attemptID;
-  const atespace = `fa-${attemptID.replaceAll("-", "")}`,
+  const atespace = `proj-${projectID.replaceAll("-", "")}`,
     name = `runtime-${attemptID.replaceAll("-", "")}`;
   await database.client.begin(async (sql) => {
     await sql`INSERT INTO auth."user"(id,name,email,email_verified) VALUES(${userID},'Native fixture',${`${userID}@kabiro.local`},true)`;
@@ -390,32 +394,15 @@ export function nativeAdapterTemplate(input: {
     content: input.projectTemplateContent,
     sha256: createHash("sha256").update(input.projectTemplateContent).digest("hex"),
   };
-  const tokens = runtimeConnectorTokens(input.secret, input.attemptID, 1);
   const bootstrap = nativeProjectBootstrap({
-    projectTemplate: { path: projectTemplate.path, sha256: projectTemplate.sha256 },
-    assignment: {
-      runtimeAttemptId: input.attemptID,
-      repositoryIdentity: input.projectID,
-      repositoryUrl: input.repositoryURL,
-      revision: input.revision,
-      controlUrl: input.connectorURL,
-      environmentVersion: 0,
-    },
-    source: {
-      workspaceId: input.workspaceID,
-      projectId: input.projectID,
-      repositoryUrl: input.repositoryURL,
-      originUrl: input.repositoryURL,
-      revision: input.revision,
-      branch: input.branch,
-    },
-    parentToken: tokens.parent,
-    childToken: tokens.child,
+    projectId: input.projectID,
+    controlUrl: input.connectorURL,
+    bootstrapToken: runtimeProjectParentBootstrapToken(input.secret, input.projectID),
     kabiroCA: input.kabiroCA,
     entryTokens: Object.fromEntries(
       project.containers.map(({ name }) => [
         name,
-        runtimeProjectEntryToken(input.secret, input.attemptID, 1, name),
+        runtimeProjectEntryTokenV2(input.secret, input.projectID, name),
       ]),
     ),
   });
@@ -481,7 +468,7 @@ export async function recordUncreatedWorkspaceAttempt(
       created_by,atespace,meta)
       VALUES(${attemptID},${scope.projectID},${scope.changeID},${input.workspaceID},
         ${input.generation},${input.revision ?? scope.revision},'create-intended',
-        ${input.createdBy},${`fa-${attemptID.replaceAll("-", "")}`},
+        ${input.createdBy},${`proj-${scope.projectID.replaceAll("-", "")}`},
         jsonb_build_object(
           'parentConnectorTokenHash',${input.parentHash}::text,
           'createIntendedAt',now()::text,

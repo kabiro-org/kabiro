@@ -1,6 +1,7 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import { and, eq, sql as expression, inArray } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
+import { z } from "zod";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { project, runtimeAttempt } from "#db/schema";
 import {
@@ -9,12 +10,17 @@ import {
   environmentMetadata,
   type ProjectEnvironment,
 } from "#domain/project";
-import { hashConnectorToken, runtimeProjectEntryToken } from "#domain/runtime";
+import {
+  hashConnectorToken,
+  runtimeProjectEntryToken,
+  runtimeProjectEntryTokenV2,
+} from "#domain/runtime";
 import { parseSubstrateProjectTemplate } from "#runtime-kubernetes/substrate-project-template";
 import { json } from "../../platform/server/http";
 import { CommandError } from "../../shared/command-error";
 import {
   nativeProjectEntryIn,
+  resolveActorEnvironmentEntryIn,
   substrateRuntimePrincipalIn,
   substrateWorkspaceGrantIn,
 } from "../runtime/api";
@@ -32,7 +38,30 @@ type DrizzleTx = ReturnType<typeof drizzleTransaction>;
 export type SourceTransport = {
   sourceConnected(attemptID: string): boolean;
   sourceEpoch(attemptID: string): number | undefined;
+  waitForUpdate?: (attemptID: string, timeoutMS: number, signal?: AbortSignal) => Promise<void>;
 };
+
+const SOURCE_WAIT_TIMEOUT_MS = 15_000;
+const uuidSchema = z.uuid();
+const containerNameSchema = z.string().regex(/^[a-z][a-z0-9-]{0,62}$/);
+
+async function waitForSourceConnected(
+  sourceTransport: SourceTransport | undefined,
+  attemptID: string,
+  signal: AbortSignal | undefined,
+  timeoutMS = SOURCE_WAIT_TIMEOUT_MS,
+): Promise<boolean> {
+  if (sourceTransport?.sourceConnected(attemptID)) return true;
+  if (!sourceTransport?.waitForUpdate) return false;
+  const deadline = Date.now() + timeoutMS;
+  while (!sourceTransport.sourceConnected(attemptID)) {
+    if (signal?.aborted) return false;
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) return false;
+    await sourceTransport.waitForUpdate(attemptID, remaining, signal);
+  }
+  return true;
+}
 
 export type RuntimeEnvironmentIntent = {
   environment: ProjectEnvironment;
@@ -357,6 +386,39 @@ async function loadVerifiedEnvironmentBundle(
   return stored.bundle;
 }
 
+async function loadSelectedEnvironmentBundle(input: {
+  db: DrizzleTx;
+  secrets: EnvironmentSecrets;
+  signingKey: string | undefined;
+  projectID: string;
+  verification: boolean;
+  environmentPayload: Record<string, unknown>;
+}): Promise<{ version: number; selected: EnvironmentBundle } | null> {
+  const secretKey =
+    typeof input.environmentPayload["secretKey"] === "string"
+      ? input.environmentPayload["secretKey"]
+      : null;
+  const rawEnvironment = input.environmentPayload["environment"];
+  const environment: ProjectEnvironment | null =
+    rawEnvironment === "development" || rawEnvironment === "main-preview" ? rawEnvironment : null;
+  const version = Number(input.environmentPayload["version"]);
+  const bundle = secretKey
+    ? environment
+      ? await loadVerifiedEnvironmentBundle(
+          input.db,
+          input.secrets,
+          input.projectID,
+          environment,
+          secretKey,
+          version,
+          input.signingKey,
+        )
+      : null
+    : emptyEnvironment;
+  if (!bundle) return null;
+  return { version, selected: selectRuntimeEnvironment(bundle, input.verification) };
+}
+
 async function resolveRuntimeEnvironmentResponse(input: {
   db: DrizzleTx;
   secrets: EnvironmentSecrets;
@@ -367,40 +429,48 @@ async function resolveRuntimeEnvironmentResponse(input: {
   admittedSourceEpoch: number | undefined;
   sourceTransport: SourceTransport | undefined;
 }): Promise<Response> {
-  const secretKey =
-    typeof input.runtime.environmentPayload["secretKey"] === "string"
-      ? input.runtime.environmentPayload["secretKey"]
-      : null;
-  const rawEnvironment = input.runtime.environmentPayload["environment"];
-  const environment: ProjectEnvironment | null =
-    rawEnvironment === "development" || rawEnvironment === "main-preview" ? rawEnvironment : null;
-  const version = Number(input.runtime.environmentPayload["version"]);
-  const bundle = secretKey
-    ? environment
-      ? await loadVerifiedEnvironmentBundle(
-          input.db,
-          input.secrets,
-          input.runtime.projectID,
-          environment,
-          secretKey,
-          version,
-          input.signingKey,
-        )
-      : null
-    : emptyEnvironment;
-  if (!bundle) return unavailableResponse();
-  const selected = selectRuntimeEnvironment(bundle, input.runtime.verification);
+  const resolved = await loadSelectedEnvironmentBundle({
+    db: input.db,
+    secrets: input.secrets,
+    signingKey: input.signingKey,
+    projectID: input.runtime.projectID,
+    verification: input.runtime.verification,
+    environmentPayload: input.runtime.environmentPayload,
+  });
+  if (!resolved) return unavailableResponse();
   if (input.nativeEntry) {
     const failure = validateNativeDelivery(
-      selected,
+      resolved.selected,
       input.attemptID,
       input.admittedSourceEpoch,
       input.sourceTransport,
     );
     if (failure) return failure;
   }
-  return json({ version, bundle: selected }, 200, { "cache-control": "no-store" });
+  return json({ version: resolved.version, bundle: resolved.selected }, 200, {
+    "cache-control": "no-store",
+  });
 }
+
+function verifyNativeEntryTokenV2(
+  secret: string | undefined,
+  projectID: string,
+  container: string,
+  token: string,
+) {
+  let expected: string;
+  try {
+    expected = runtimeProjectEntryTokenV2(secret ?? "", projectID, container);
+  } catch {
+    return false;
+  }
+  return (
+    token.length === expected.length && timingSafeEqual(Buffer.from(token), Buffer.from(expected))
+  );
+}
+
+const notFoundResponse = () =>
+  new Response("Not found", { status: 404, headers: { "cache-control": "no-store" } });
 
 export function createRuntimeEnvironmentEndpoint(
   database: Database,
@@ -413,8 +483,8 @@ export function createRuntimeEnvironmentEndpoint(
     const token = request.headers.get("authorization")?.match(/^Bearer ([A-Za-z0-9_-]+)$/)?.[1];
     if (!token) return unauthorizedResponse();
     const nativeEntry = request.headers.has("X-Kabiro-Runtime-Container");
-    return database.client
-      .begin(async (sql) => {
+    const runAttempt = () =>
+      database.client.begin(async (sql) => {
         const db = drizzleTransaction(sql);
         const runtime = await loadRuntimeAttempt(db, attemptID);
         if (!runtime) return unauthorizedResponse();
@@ -445,15 +515,151 @@ export function createRuntimeEnvironmentEndpoint(
           admittedSourceEpoch,
           sourceTransport,
         });
-      })
-      .catch((cause) => {
-        if (
-          nativeEntry &&
-          cause instanceof CommandError &&
-          ["forbidden", "not-found", "conflict", "invalid"].includes(cause.code)
-        )
-          return forbiddenResponse();
-        return unavailableResponse();
       });
+
+    try {
+      const first = await runAttempt();
+      if (nativeEntry && first.status === 409 && sourceTransport?.waitForUpdate) {
+        const connected = await waitForSourceConnected(
+          sourceTransport,
+          attemptID,
+          request.signal,
+          SOURCE_WAIT_TIMEOUT_MS,
+        );
+        if (!connected) return pendingSourceResponse();
+        return await runAttempt();
+      }
+      return first;
+    } catch (cause) {
+      if (
+        nativeEntry &&
+        cause instanceof CommandError &&
+        ["forbidden", "not-found", "conflict", "invalid"].includes(cause.code)
+      )
+        return forbiddenResponse();
+      return unavailableResponse();
+    }
+  };
+}
+
+type ByActorAttemptOutcome =
+  | { done: true; response: Response }
+  | { done: false; attemptID: string };
+
+async function resolveByActorEnvironmentOnce(input: {
+  database: Database;
+  secrets: EnvironmentSecrets;
+  secret: string;
+  sourceTransport: SourceTransport | undefined;
+  projectID: string;
+  actorUID: string;
+  container: string;
+}): Promise<ByActorAttemptOutcome> {
+  return input.database.client.begin(async (sql) => {
+    const entry = await resolveActorEnvironmentEntryIn(
+      input.database,
+      sql,
+      input.secret,
+      input.projectID,
+      input.actorUID,
+      input.container,
+    );
+    if (!entry.ok) {
+      return {
+        done: true as const,
+        response: entry.status === 404 ? notFoundResponse() : forbiddenResponse(),
+      };
+    }
+    const admittedSourceEpoch = input.sourceTransport?.sourceConnected(entry.attemptID)
+      ? input.sourceTransport.sourceEpoch(entry.attemptID)
+      : undefined;
+    if (admittedSourceEpoch === undefined || admittedSourceEpoch <= 0) {
+      return { done: false as const, attemptID: entry.attemptID };
+    }
+    const resolved = await loadSelectedEnvironmentBundle({
+      db: drizzleTransaction(sql),
+      secrets: input.secrets,
+      signingKey: input.secret,
+      projectID: entry.projectID,
+      verification: entry.verification,
+      environmentPayload: entry.environmentPayload,
+    });
+    if (!resolved) return { done: true as const, response: unavailableResponse() };
+    const failure = validateNativeDelivery(
+      resolved.selected,
+      entry.attemptID,
+      admittedSourceEpoch,
+      input.sourceTransport,
+    );
+    if (failure) return { done: true as const, response: failure };
+    return {
+      done: true as const,
+      response: json(
+        {
+          environment: { version: resolved.version, bundle: resolved.selected },
+          assignment: entry.assignment,
+          ...(entry.childToken ? { childToken: entry.childToken } : {}),
+        },
+        200,
+        { "cache-control": "no-store" },
+      ),
+    };
+  });
+}
+
+export function createRuntimeEnvironmentByActorEndpoint(
+  database: Database,
+  secrets: EnvironmentSecrets,
+  secret: string,
+  sourceTransport?: SourceTransport,
+) {
+  return async (request: Request): Promise<Response> => {
+    if (request.method !== "GET") return unauthorizedResponse();
+    const token = request.headers.get("authorization")?.match(/^Bearer ([A-Za-z0-9_-]+)$/)?.[1];
+    const projectID = request.headers.get("X-Kabiro-Project-ID") ?? "";
+    const actorUID = request.headers.get("X-Kabiro-Runtime-Actor-UID") ?? "";
+    const container = request.headers.get("X-Kabiro-Runtime-Container") ?? "";
+    if (
+      !token ||
+      !uuidSchema.safeParse(projectID).success ||
+      !uuidSchema.safeParse(actorUID).success ||
+      !containerNameSchema.safeParse(container).success ||
+      !verifyNativeEntryTokenV2(secret, projectID, container, token)
+    ) {
+      return unauthorizedResponse();
+    }
+
+    const resolveOnce = () =>
+      resolveByActorEnvironmentOnce({
+        database,
+        secrets,
+        secret,
+        sourceTransport,
+        projectID,
+        actorUID,
+        container,
+      });
+
+    try {
+      const first = await resolveOnce();
+      if (first.done) return first.response;
+      const connected = await waitForSourceConnected(
+        sourceTransport,
+        first.attemptID,
+        request.signal,
+        SOURCE_WAIT_TIMEOUT_MS,
+      );
+      if (!connected) return pendingSourceResponse();
+      const second = await resolveOnce();
+      return second.done ? second.response : pendingSourceResponse();
+    } catch (cause) {
+      if (
+        cause instanceof CommandError &&
+        ["forbidden", "not-found", "conflict", "invalid"].includes(cause.code)
+      ) {
+        return forbiddenResponse();
+      }
+      return unavailableResponse();
+    }
   };
 }

@@ -19,6 +19,8 @@ type InternalServices = Pick<
   | "mcpSourceEndpoint"
   | "relayModel"
   | "releaseController"
+  | "runtimeBootstrapEndpoint"
+  | "runtimeEnvironmentByActorEndpoint"
   | "runtimeEnvironmentEndpoint"
   | "kabiroOrigin"
 > & {
@@ -35,6 +37,8 @@ export function createInternalProtocol(services: InternalServices) {
     mcpSourceEndpoint,
     relayModel,
     releaseController,
+    runtimeBootstrapEndpoint,
+    runtimeEnvironmentByActorEndpoint,
     runtimeEnvironmentEndpoint,
     kabiroOrigin,
   } = services;
@@ -109,6 +113,9 @@ export function createInternalProtocol(services: InternalServices) {
         .credentials(request, publicationCredentials[1])
         .catch(() => new Response(null, { status: 503, headers: { "cache-control": "no-store" } }));
     }
+    if (pathname === "/internal/runtime-bootstrap") return runtimeBootstrapEndpoint(request);
+    if (pathname === "/internal/runtime-environment/by-actor")
+      return runtimeEnvironmentByActorEndpoint(request);
     const runtimeEnvironment = pathname.match(/^\/internal\/runtime-environment\/([0-9a-f-]{36})$/);
     if (runtimeEnvironment?.[1]) return runtimeEnvironmentEndpoint(request, runtimeEnvironment[1]);
     const browserTool = pathname.match(/^\/internal\/build-browser\/([0-9a-f-]+)\/([0-9a-f-]+)$/);

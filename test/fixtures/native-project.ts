@@ -26,35 +26,15 @@ export const nativeProjectTemplate = {
 export const nativeProjectDefinition = parseSubstrateProjectTemplate(content);
 type Bootstrap = Parameters<typeof renderSubstrateTemplate>[2];
 
-export function nativeProjectBootstrap(
-  input: Omit<Partial<Bootstrap>, "assignment"> & {
-    assignment?: Partial<Bootstrap["assignment"]>;
-  } = {},
-): Bootstrap {
-  const assignment = {
-    version: 1,
-    runtimeAttemptId: "owned-native-attempt",
-    generation: 1,
-    controlUrl: "wss://kabiro.test/internal/runtime-connect",
-    environmentVersion: 0,
-    actorTemplatePath: nativeProjectTemplate.path,
-    workspaceFolder: "/var/lib/kabiro/source/project",
-    remoteWorkspaceFolder: "/var/lib/kabiro/source/project",
-    repositoryUrl: "https://kabiro.test/source",
-    repositoryIdentity: "owned-project",
-    revision: "a".repeat(40),
-    preserveWorkspace: true,
-    channels: [{ name: "ide", kind: "ide", target: "", healthPath: "" }],
-    processes: [],
-  };
+export function nativeProjectBootstrap(input: Partial<Bootstrap> = {}): Bootstrap {
   return {
-    source: { workspaceId: "owned-workspace", projectId: "owned-project" },
-    parentToken: "owned-parent",
-    childToken: "owned-child",
+    version: 2,
+    projectId: "owned-project",
+    controlUrl: "wss://kabiro.test/internal/runtime-connect",
+    bootstrapToken: "owned-parent-bootstrap-v2",
     kabiroCA: "-----BEGIN CERTIFICATE-----\nowned-public-ca\n-----END CERTIFICATE-----\n",
-    entryTokens: { work: "owned-work-entry", database: "owned-database-entry" },
+    entryTokens: { work: "owned-work-entry-v2", database: "owned-database-entry-v2" },
     ...input,
-    assignment: { ...assignment, ...input.assignment },
   };
 }
 

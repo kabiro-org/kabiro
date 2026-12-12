@@ -49,24 +49,11 @@ const actorIdentityVolume = (name: string) => ({
   },
 });
 
-type SubstrateBootstrap = {
-  assignment: {
-    version: number;
-    runtimeAttemptId: string;
-    generation: number;
-    controlUrl: string;
-    environmentVersion: number;
-    actorTemplatePath: string;
-    workspaceFolder: string;
-    remoteWorkspaceFolder: string;
-    checkoutFolder?: string;
-    connectorStateDir?: string;
-    [key: string]: unknown;
-  };
-  source: unknown;
-  projectTemplate?: { path: string; sha256: string };
-  parentToken: string;
-  childToken: string;
+export type SubstrateDynamicBootstrap = {
+  version: 2;
+  projectId: string;
+  controlUrl: string;
+  bootstrapToken: string;
   kabiroCA: string;
   entryTokens: Record<string, string>;
 };
@@ -116,9 +103,9 @@ export function renderSubstrateTemplate(
     workerSelector: Record<string, string>;
     resources?: { cpuMilli: number; memoryMiB: number } | undefined;
   },
-  bootstrap: SubstrateBootstrap,
+  bootstrap: SubstrateDynamicBootstrap,
   projectTemplate: SubstrateProjectTemplate,
-  templateName = "runtime",
+  templateName?: string,
 ) {
   const resources = substrateResourceReservation(config);
   const project = structuredClone(projectTemplate);
@@ -143,21 +130,18 @@ export function renderSubstrateTemplate(
     { name: "kabiro-identity", mountPath: "/run/ate/identity" },
   ];
   const projectCheckout = `${substrateProjectSource(project)}/project`;
-  const { entryTokens, ...controlBootstrap } = structuredClone(bootstrap);
-  const assignmentAt = (checkout: string, connectorStateDir: string) => ({
-    ...structuredClone(bootstrap.assignment),
-    workspaceFolder: checkout,
-    remoteWorkspaceFolder: checkout,
-    ...(bootstrap.assignment.checkoutFolder === undefined ? {} : { checkoutFolder: checkout }),
-    connectorStateDir,
-  });
-  controlBootstrap.assignment = assignmentAt(
-    "/var/lib/kabiro/source/project",
-    "/var/lib/kabiro/control",
-  );
+  const controlBootstrap = {
+    version: 2 as const,
+    projectId: bootstrap.projectId,
+    controlUrl: bootstrap.controlUrl,
+    bootstrapToken: bootstrap.bootstrapToken,
+    kabiroCA: bootstrap.kabiroCA,
+    workspaceFolder: "/var/lib/kabiro/source/project",
+    connectorStateDir: "/var/lib/kabiro/control",
+  };
   const containers = project.containers.map(
     ({ command, args, env, volumeMounts, ...container }) => {
-      const entryToken = entryTokens[container.name];
+      const entryToken = bootstrap.entryTokens[container.name];
       if (!entryToken) throw new Error(`Native Project entry token is missing: ${container.name}`);
       if (
         volumeMounts?.some(({ mountPath }) =>
@@ -170,26 +154,26 @@ export function renderSubstrateTemplate(
         throw new Error("Project volumes must not overlap Kabiro tools, public trust or Skills");
       const work = container.name === "work";
       const argv = [...(command ?? []), ...(args ?? [])];
-      const nativeProject = {
-        container: container.name,
-        entryToken,
-        kabiroCA: bootstrap.kabiroCA,
-        assignment: work
-          ? assignmentAt(projectCheckout, "/tmp/kabiro-connector")
-          : {
-              version: bootstrap.assignment.version,
-              runtimeAttemptId: bootstrap.assignment.runtimeAttemptId,
-              generation: bootstrap.assignment.generation,
-              controlUrl: bootstrap.assignment.controlUrl,
-              environmentVersion: bootstrap.assignment.environmentVersion,
-            },
-        ...(work
-          ? {
-              childToken: bootstrap.childToken,
-              ...(command ? { preparation: { command: argv } } : {}),
-            }
-          : { command: argv }),
-      };
+      const nativeProject = work
+        ? {
+            version: 2 as const,
+            projectId: bootstrap.projectId,
+            container: container.name,
+            controlUrl: bootstrap.controlUrl,
+            entryToken,
+            kabiroCA: bootstrap.kabiroCA,
+            workspaceFolder: projectCheckout,
+            ...(command ? { preparation: { command: argv } } : {}),
+          }
+        : {
+            version: 2 as const,
+            projectId: bootstrap.projectId,
+            container: container.name,
+            controlUrl: bootstrap.controlUrl,
+            entryToken,
+            kabiroCA: bootstrap.kabiroCA,
+            command: argv,
+          };
       return {
         ...container,
         command: [`${toolsPath}/usr/local/bin/kabiro-runtime-connector`, "native-project"],
@@ -208,8 +192,7 @@ export function renderSubstrateTemplate(
       };
     },
   );
-  return {
-    metadata: { atespace, name: templateName },
+  const spec = {
     containers: [
       {
         name: "kabiro-control",
@@ -261,6 +244,11 @@ export function renderSubstrateTemplate(
       actorIdentityVolume("kabiro-identity"),
     ],
     workerSelector: { matchLabels: { ...config.workerSelector } },
+  };
+  const resolvedTemplateName = templateName ?? `tpl-${substrateTemplateSHA256(spec).slice(0, 16)}`;
+  return {
+    metadata: { atespace, name: resolvedTemplateName },
+    ...spec,
   };
 }
 

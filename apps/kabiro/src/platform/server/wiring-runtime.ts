@@ -23,13 +23,20 @@ import { createSkillController, createSkillService } from "../../agents/skills/c
 import { createUIPreferenceController } from "../../app/preferences/controller";
 import { createEnvironmentController } from "../../coding/environments/controller";
 import { createOpenBaoEnvironmentSecrets } from "../../coding/environments/openbao";
-import { createRuntimeEnvironmentEndpoint } from "../../coding/environments/runtime";
+import {
+  createRuntimeEnvironmentByActorEndpoint,
+  createRuntimeEnvironmentEndpoint,
+} from "../../coding/environments/runtime";
 import { createReleaseSecrets } from "../../coding/releases/access-grants";
 import { createReleaseController } from "../../coding/releases/controller";
 import { createVisualReviewController } from "../../coding/review/controller";
 import { createReviewMedia } from "../../coding/review/media";
 import { createReviewMediaRoutes } from "../../coding/review/media-routes";
-import { createDesktopVncHandler, createSubstrateBrowsers } from "../../coding/runtime/api";
+import {
+  createDesktopVncHandler,
+  createRuntimeBootstrapEndpoint,
+  createSubstrateBrowsers,
+} from "../../coding/runtime/api";
 import { createRuntimeController } from "../../coding/runtime/controller";
 import { createRuntimeDemand } from "../../coding/runtime/demand";
 import { RuntimeHub } from "../../coding/runtime/hub";
@@ -260,7 +267,14 @@ export async function wireRuntime({
     );
   });
 
+  const runtimeBootstrapEndpoint = createRuntimeBootstrapEndpoint(database, runtimeSecret);
   const runtimeEnvironmentEndpoint = createRuntimeEnvironmentEndpoint(
+    database,
+    environmentSecrets,
+    runtimeSecret,
+    runtimeHub,
+  );
+  const runtimeEnvironmentByActorEndpoint = createRuntimeEnvironmentByActorEndpoint(
     database,
     environmentSecrets,
     runtimeSecret,
@@ -560,7 +574,9 @@ export async function wireRuntime({
 
   return {
     runtimeHub,
+    runtimeBootstrapEndpoint,
     runtimeEnvironmentEndpoint,
+    runtimeEnvironmentByActorEndpoint,
     relayModel,
     reviewMedia,
     reviewMediaRoutes,

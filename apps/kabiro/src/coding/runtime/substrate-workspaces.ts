@@ -1,6 +1,5 @@
 import {
   and,
-  asc,
   desc,
   eq,
   inArray,
@@ -13,26 +12,16 @@ import {
 } from "drizzle-orm";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import {
-  agentTurn,
   change,
   developmentWorkspace,
-  modelSettings,
   project as projectModel,
   runtimeAttempt,
   ticket as ticketModel,
 } from "#db/schema";
-import type { ModelProvider } from "#domain/models";
-import {
-  runtimeBuildBrowserToken,
-  runtimeIdentity,
-  runtimeModelToken,
-  substrateKabiroURL,
-} from "#domain/runtime";
+import { runtimeIdentity } from "#domain/runtime";
 import type { SystemContract } from "#domain/system-contract";
-import { runtimeAgentProcess } from "#runtime-kubernetes/agent-process";
 import type { SubstrateCall } from "#runtime-kubernetes/substrate-control";
 import { createCodingRuntimeShutdown } from "../../agents/agent/api";
-import { modelEnvironment } from "../../agents/models/api";
 import { projectAuthorityIn, projectDevelopmentAuthorityIn } from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";
 import { resolveRepositoryRevision } from "./git-http";
@@ -47,7 +36,6 @@ import {
   absentBoundNativeResource,
   applyActorEdgeConfiguration,
   assertCurrentSubstrateDatabase,
-  buildDeclaredAppAssignment,
   configuredSubstrateInstallation,
   createSubstrateControls,
   declaredAppName,
@@ -60,8 +48,6 @@ import {
   renderBoundSubstrateTemplate,
   resolveProjectSubstrateConfig,
   retainedSubstrateConfiguration,
-  type SubstrateAssignmentChannel,
-  type SubstrateAssignmentProcess,
   type SubstrateDatabase,
   type SubstrateInstallationConfiguration,
   type SubstrateWorkspaceConfiguration,
@@ -147,50 +133,6 @@ type WorkspaceProvisionPhase =
       startRecorded: boolean;
     };
 
-async function agentConfiguration(
-  database: SubstrateDatabase,
-  changeID: string | null,
-  secret: string,
-  attemptID: string,
-  generation: number,
-  binding: unknown,
-) {
-  const [admitted] = changeID
-    ? await database.db
-        .select({
-          modelID: query<string | null>`${agentTurn.authority}->>'modelId'`,
-          provider: query<ModelProvider | null>`${modelSettings.settings}->>'provider'`,
-          reasoningEffort: query<
-            "medium" | "high" | "xhigh" | "max" | null
-          >`${agentTurn.authority}->>'codingReasoning'`,
-        })
-        .from(agentTurn)
-        .leftJoin(
-          modelSettings,
-          and(
-            eq(modelSettings.scopeType, "connection"),
-            query`${modelSettings.connectionId}::text=${agentTurn.authority}->'modelConnection'->>'connectionID'`,
-            query`${modelSettings.connectionVersion}::text=${agentTurn.authority}->'modelConnection'->>'version'`,
-          ),
-        )
-        .where(eq(agentTurn.changeId, changeID))
-        .orderBy(asc(agentTurn.createdAt), asc(agentTurn.id))
-        .limit(1)
-    : [];
-  const defaultAgentModelID = process.env["KABIRO_AGENT_MODEL_ID"]?.trim() || "kabiro-coding-model";
-  const modelID = admitted?.modelID ?? defaultAgentModelID;
-  return {
-    modelBaseURL: substrateKabiroURL(`/internal/model/${attemptID}/v1`, binding),
-    modelToken: runtimeModelToken(secret, attemptID, generation),
-    modelID,
-    modelIDs: admitted ? [modelID] : modelEnvironment().models,
-    provider: admitted?.provider ?? "openai",
-    ...(admitted?.reasoningEffort ? { reasoningEffort: admitted.reasoningEffort } : {}),
-    browserURL: substrateKabiroURL(`/internal/build-browser/${attemptID}`, binding),
-    browserToken: runtimeBuildBrowserToken(secret, attemptID, generation),
-  };
-}
-
 async function advanceStoppedWorkspacePredecessor(options: {
   database: SubstrateDatabase;
   sql: SubstrateDatabase["client"];
@@ -228,7 +170,10 @@ async function advanceStoppedWorkspacePredecessor(options: {
   if (
     await absentBoundNativeResource(editor, "GetActor", {
       actor: {
-        atespace: substrateAtespaceName(attemptID, latest.intent.configuration.atespace),
+        atespace: substrateAtespaceName(
+          latest.intent.configuration.projectID,
+          latest.intent.configuration.atespace,
+        ),
         name: `runtime-${attemptID.replaceAll("-", "")}`,
       },
     })
@@ -331,7 +276,7 @@ export async function classifyWorkspaceProvisionPhase(options: {
         oomStepFrom:
           generation > 1 ? await previousCrashedOomResources(sql, workspaceID, "workspace") : null,
       });
-  const atespace = substrateAtespaceName(attemptID, config.atespace);
+  const atespace = substrateAtespaceName(config.projectID, config.atespace);
   const [workspace] = await db
     .select({
       owner: developmentWorkspace.ownerUserId,
@@ -504,40 +449,10 @@ async function prepareWorkspaceProvisionPlan(options: {
       version: 0,
       secretKey: null,
     };
-  const agent = await agentConfiguration(
-    database,
-    changeID ?? null,
-    options.secret,
-    attemptID,
-    generation,
-    config,
-  );
-  const appAssignment = systemContract
-    ? buildDeclaredAppAssignment(systemContract, config, attemptID)
-    : undefined;
-  const channels: SubstrateAssignmentChannel[] = [
-    { name: "ide", kind: "ide", target: "", healthPath: "" },
-    ...(appAssignment?.channels ?? []),
-    { name: "agent", kind: "agent", target: "http://127.0.0.1:4096", healthPath: "/api/info" },
-  ];
-  const processes: SubstrateAssignmentProcess[] = [
-    ...(appAssignment?.processes ?? []),
-    runtimeAgentProcess(agent),
-  ];
   const template = renderBoundSubstrateTemplate({
     config,
     secret: options.secret,
-    attemptID,
-    generation,
-    revision,
-    actorTemplatePath,
-    projectTemplate,
     nativeProject,
-    environmentVersion: environment.version,
-    channels,
-    processes,
-    sourceWorkspaceID: workspaceID,
-    branch,
   });
   const intent: WorkspaceIntent = {
     configuration: config,
@@ -744,6 +659,7 @@ export function createSubstrateWorkspaces(
       const provisioned = await provisionAndPrepareBoundResources(sql, {
         label: "Workspace",
         atespace: phase.atespace,
+        projectID: phase.config.projectID,
         ...(phase.config.atespace ? { sharedAtespace: true } : {}),
         editorPrincipal: phase.config.editorPrincipal,
         template: plan.template,

@@ -14,10 +14,10 @@ import {
   renderSubstrateBrowserTemplate,
   renderSubstrateTemplate,
   substrateBootstrapCA,
+  substrateTemplateSHA256,
 } from "./substrate-template";
 
 const img = (name: string, ch: string) => `registry.test/${name}@sha256:${ch.repeat(64)}`;
-const repoURL = "https://kabiro.test/internal/runtime-source/owned/repository-capability";
 
 function fixture() {
   const project = parseSubstrateProjectTemplate(
@@ -64,40 +64,15 @@ function fixture() {
     workerSelector: { "kabiro.dev/deployment": "owned", "kubernetes.io/arch": "arm64" },
   };
   const bootstrap = {
-    projectTemplate: { path: ".kabiro/actor-template.json", sha256: "d".repeat(64) },
-    assignment: {
-      version: 1,
-      runtimeAttemptId: "owned-attempt",
-      generation: 3,
-      workspaceFolder: "/old/control/project",
-      remoteWorkspaceFolder: "/old/project",
-      checkoutFolder: "/old/checkout",
-      connectorStateDir: "/old/connector",
-      repositoryUrl: repoURL,
-      repositoryIdentity: "owned-project",
-      revision: "owned-revision",
-      preserveWorkspace: true,
-      actorTemplatePath: ".kabiro/actor-template.json",
-      controlUrl: "wss://kabiro.test/internal/runtime-connector",
-      environmentVersion: 7,
-      channels: [{ name: "ide", kind: "ide", target: "", healthPath: "" }],
-      processes: [{ name: "app", command: ["/bin/sh", "-c", "start-app"] }],
-    },
-    source: {
-      workspaceId: "owned-workspace",
-      projectId: "owned-project",
-      revision: "owned-revision",
-      repositoryUrl: repoURL,
-      originUrl: repoURL,
-      branch: "main",
-    },
-    parentToken: "parent-capability",
-    childToken: "child-capability",
+    version: 2 as const,
+    projectId: "owned-project",
+    controlUrl: "wss://kabiro.test/internal/runtime-connect",
+    bootstrapToken: "parent-bootstrap-v2-capability",
     kabiroCA: "-----BEGIN CERTIFICATE-----\nkabiro-public-ca\n-----END CERTIFICATE-----\n",
     entryTokens: {
-      work: "work-entry-capability",
-      database: "database-entry-capability",
-      cache: "cache-entry-capability",
+      work: "work-entry-v2-capability",
+      database: "database-entry-v2-capability",
+      cache: "cache-entry-v2-capability",
     } as Record<string, string>,
   };
   return { project, config, bootstrap };
@@ -124,9 +99,10 @@ describe("native Actor template rendering and resources", () => {
     const f = fixture();
     const t = render(f);
     expect([t.metadata, t.containers.map((c) => c.name)]).toEqual([
-      { atespace: "owned", name: "runtime" },
+      { atespace: "owned", name: `tpl-${substrateTemplateSHA256(t).slice(0, 16)}` },
       ["kabiro-control", "work", "database", "cache"],
     ]);
+    expect(t.metadata.name).toMatch(/^tpl-[a-f0-9]{16}$/);
     expect(ctr(t, "kabiro-control")).toMatchObject({
       image: f.config.workloadImage,
       command: ["/usr/local/bin/kabiro-runtime-connector", "native-parent"],
@@ -153,46 +129,40 @@ describe("native Actor template rendering and resources", () => {
     const work = wireOf(t, "work");
     const workDir = "/workspaces/monorepo/project";
     expect(work).toEqual({
+      version: 2,
+      projectId: f.bootstrap.projectId,
       container: "work",
+      controlUrl: f.bootstrap.controlUrl,
       entryToken: f.bootstrap.entryTokens["work"],
       kabiroCA: f.bootstrap.kabiroCA,
-      assignment: {
-        ...f.bootstrap.assignment,
-        workspaceFolder: workDir,
-        remoteWorkspaceFolder: workDir,
-        checkoutFolder: workDir,
-        connectorStateDir: "/tmp/kabiro-connector",
-      },
-      childToken: f.bootstrap.childToken,
+      workspaceFolder: workDir,
       preparation: {
         command: ["/bin/sh", "-ec", "printf '%s\\n' \"$MODE\"; ./prepare", "--", "two words"],
       },
     });
-    expect(work["assignment"]).not.toHaveProperty("childToken");
-    for (const k of "command parentToken source entryTokens".split(" "))
+    for (const k of "command parentToken childToken assignment source entryTokens".split(" "))
       expect(work).not.toHaveProperty(k);
     for (const s of [
-      f.bootstrap.parentToken,
+      f.bootstrap.bootstrapToken,
       req(f.bootstrap.entryTokens["database"]),
       req(f.bootstrap.entryTokens["cache"]),
     ])
       expect(JSON.stringify(work)).not.toContain(s);
 
-    const { entryTokens, ...ctrlBoot } = f.bootstrap;
-    const srcDir = "/var/lib/kabiro/source/project";
-    expect(wireOf(t, "kabiro-control")).toEqual({
-      ...ctrlBoot,
-      assignment: {
-        ...f.bootstrap.assignment,
-        workspaceFolder: srcDir,
-        remoteWorkspaceFolder: srcDir,
-        checkoutFolder: srcDir,
-        connectorStateDir: "/var/lib/kabiro/control",
-      },
+    const ctrl = wireOf(t, "kabiro-control");
+    expect(ctrl).toEqual({
+      version: 2,
+      projectId: f.bootstrap.projectId,
+      controlUrl: f.bootstrap.controlUrl,
+      bootstrapToken: f.bootstrap.bootstrapToken,
+      kabiroCA: f.bootstrap.kabiroCA,
+      workspaceFolder: "/var/lib/kabiro/source/project",
+      connectorStateDir: "/var/lib/kabiro/control",
     });
-    const ctrlJSON = JSON.stringify(wireOf(t, "kabiro-control"));
-    expect(ctrlJSON).not.toContain("entryTokens");
-    for (const tok of Object.values(entryTokens)) expect(ctrlJSON).not.toContain(tok);
+    for (const k of "entryTokens parentToken childToken assignment source".split(" "))
+      expect(ctrl).not.toHaveProperty(k);
+    const ctrlJSON = JSON.stringify(ctrl);
+    for (const tok of Object.values(f.bootstrap.entryTokens)) expect(ctrlJSON).not.toContain(tok);
 
     const noPrep = fixture();
     delete req(noPrep.project.containers[0]).command;
@@ -204,30 +174,24 @@ describe("native Actor template rendering and resources", () => {
       const p = req(f.project.containers.find((i) => i.name === name));
       const wire = wireOf(t, name);
       expect(wire).toEqual({
+        version: 2,
+        projectId: f.bootstrap.projectId,
         container: name,
+        controlUrl: f.bootstrap.controlUrl,
         entryToken: f.bootstrap.entryTokens[name],
         kabiroCA: f.bootstrap.kabiroCA,
-        assignment: {
-          version: 1,
-          runtimeAttemptId: "owned-attempt",
-          generation: 3,
-          controlUrl: f.bootstrap.assignment.controlUrl,
-          environmentVersion: 7,
-        },
         command: [...req(p.command), ...(p.args ?? [])],
       });
       const raw = JSON.stringify(wire);
       for (const s of [
-        f.bootstrap.parentToken,
-        f.bootstrap.childToken,
-        repoURL,
-        f.bootstrap.source.workspaceId,
-        ...Object.entries(entryTokens)
+        f.bootstrap.bootstrapToken,
+        ...Object.entries(f.bootstrap.entryTokens)
           .filter(([c]) => c !== name)
           .map(([, v]) => v),
       ])
         expect(raw).not.toContain(s);
-      expect(wire).not.toHaveProperty("preparation");
+      for (const k of "preparation workspaceFolder childToken assignment".split(" "))
+        expect(wire).not.toHaveProperty(k);
     }
 
     expect(t.volumes).toEqual([
@@ -298,11 +262,7 @@ describe("native Actor template rendering and resources", () => {
         ).toBe(false);
     }
     const pubVol = JSON.stringify(t.volumes.find((v) => v.name === "kabiro-public"));
-    for (const tok of [
-      f.bootstrap.parentToken,
-      f.bootstrap.childToken,
-      ...Object.values(entryTokens),
-    ])
+    for (const tok of [f.bootstrap.bootstrapToken, ...Object.values(f.bootstrap.entryTokens)])
       expect(pubVol).not.toContain(tok);
   });
 
@@ -312,10 +272,7 @@ describe("native Actor template rendering and resources", () => {
       req(req(f.project.containers[0]).volumeMounts?.[0]).mountPath = mp;
       const t = render(f);
       expect(ctr(t, "work").volumeMounts).toContainEqual({ name: "source", mountPath: mp });
-      expect(wireOf(t, "work")["assignment"]).toMatchObject({
-        workspaceFolder: `${mp}/project`,
-        remoteWorkspaceFolder: `${mp}/project`,
-      });
+      expect(wireOf(t, "work")["workspaceFolder"]).toBe(`${mp}/project`);
       expect(ctr(t, "kabiro-control").volumeMounts).toContainEqual({
         name: "source",
         mountPath: "/var/lib/kabiro/source",
@@ -397,8 +354,13 @@ describe("native Actor template rendering and resources", () => {
         JSON.stringify({ ...fs.project, snapshotConfig: { preferredFidelity: pf } }),
       );
       const before = structuredClone(fs);
-      expect(render(fs)).toStrictEqual({
+      const rendered = render(fs);
+      expect(rendered).toStrictEqual({
         ...def,
+        metadata: {
+          atespace: "owned",
+          name: `tpl-${substrateTemplateSHA256(rendered).slice(0, 16)}`,
+        },
         snapshotConfig: {
           preferredFidelity: pf,
           goldenSnapshotConfig: { mode: "GOLDEN_SNAPSHOT_MODE_DISABLED" },

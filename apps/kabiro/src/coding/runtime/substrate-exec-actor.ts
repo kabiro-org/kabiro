@@ -42,6 +42,7 @@ import {
   absentBoundNativeResource,
   invalidateVerifiedSubstrateMetadata,
   isNotFoundRPC,
+  projectAtespaceName,
   verifySubstrateEgress,
   verifySubstrateProfile,
 } from "./substrate-configuration";
@@ -107,7 +108,13 @@ const configurationSchema = z.strictObject({
     .optional(),
   templateName: z
     .string()
-    .regex(/^runtime(?:-[a-f0-9]{32})?$/)
+    .regex(/^(?:runtime(?:-[a-f0-9]{32})?|tpl-[a-f0-9]{8,58})$/)
+    .optional(),
+  sourceTag: z
+    .strictObject({
+      atespace: z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/),
+      name: z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/),
+    })
     .optional(),
   atespaceUID: z.uuid(),
   templateUID: z.uuid(),
@@ -216,7 +223,7 @@ export function createSubstrateExecContext(
   if (!ownerID) throw new Error("Native execution owner is missing");
   const attemptID = runtimeIdentity(ownerID, config.generation).attemptID;
   const compactID = attemptID.replaceAll("-", "");
-  const atespace = config.atespace ?? `fa-${compactID}`;
+  const atespace = config.atespace ?? projectAtespaceName(config.projectID);
   const templateName =
     config.templateName ?? (config.atespace ? `runtime-${compactID}` : "runtime");
   const actorName = `runtime-${compactID}`;
@@ -772,7 +779,13 @@ async function deleteNativeActorAndTemplate(
       "Unknown create outcome retained; absent Actor without an original UID is not confirmed deletion",
     );
   invalidateVerifiedSubstrateMetadata(ctx.atespace, ctx.templateName);
-  if (!ctx.config.atespace || ctx.templateName === "runtime") return;
+  if (
+    !ctx.config.atespace ||
+    ctx.atespace.startsWith("proj-") ||
+    ctx.templateName === "runtime" ||
+    ctx.templateName.startsWith("tpl-")
+  )
+    return;
   try {
     await ctx.call("DeleteActorTemplate", {
       actorTemplate: { atespace: ctx.atespace, name: ctx.templateName },

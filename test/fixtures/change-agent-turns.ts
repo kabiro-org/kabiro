@@ -156,7 +156,7 @@ export async function fixture(
       }
       // Controlled ready state only. No native Create has been dispatched.
       await sql`INSERT INTO kabiro.runtime_attempt(id, project_id, change_id, workspace_id, generation, revision, state, created_by, atespace, meta)
-        VALUES (${attemptID}, ${projectID}, ${changeID}, ${workspaceID}, 1, ${baseSHA}, 'create-intended', ${userID}, ${`fa-${attemptID.replaceAll("-", "")}`},
+        VALUES (${attemptID}, ${projectID}, ${changeID}, ${workspaceID}, 1, ${baseSHA}, 'create-intended', ${userID}, ${`proj-${projectID.replaceAll("-", "")}`},
           jsonb_build_object(
             'parentConnectorTokenHash', ${connectorHash ?? "b".repeat(64)}::text,
             'createIntendedAt', now()::text,

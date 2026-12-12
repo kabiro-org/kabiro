@@ -1,3 +1,4 @@
+import { expect, test } from "bun:test";
 import {
   hashConnectorToken,
   runtimeBuildBrowserToken,
@@ -5,11 +6,12 @@ import {
   runtimeIdentity,
   runtimeModelToken,
   runtimeProjectEntryToken,
+  runtimeProjectEntryTokenV2,
+  runtimeProjectParentBootstrapToken,
   runtimePublicationToken,
   substrateKabiroURL,
   substrateRepositoryCloneURL,
 } from "./runtime";
-import { expect, test } from "bun:test";
 
 const KEYS = [
   "KABIRO_FORGEJO_API_URL",
@@ -198,4 +200,18 @@ test("runtimeIdentity and scoped capability tokens are deterministic, distinct, 
   for (const c of ["a", "work-1", "work-", "a".repeat(63)])
     expect(runtimeProjectEntryToken("s", "a", 1, c)).toHaveLength(43);
   expect(() => runtimeProjectEntryToken("", "a", 1, "work")).toThrow("secret");
+
+  // v2 project-scoped dynamic bootstrap & container entry tokens
+  const pBoot = runtimeProjectParentBootstrapToken(sec, pid);
+  const pWork = runtimeProjectEntryTokenV2(sec, pid, "work");
+  const pDb = runtimeProjectEntryTokenV2(sec, pid, "database");
+  expect(pBoot).toMatch(/^[A-Za-z0-9_-]{43}$/);
+  expect(pBoot).toBe(runtimeProjectParentBootstrapToken(sec, pid));
+  expect(pWork).toBe(runtimeProjectEntryTokenV2(sec, pid, "work"));
+  expect(new Set([pBoot, pWork, pDb, entry, conn.parent, conn.child]).size).toBe(6);
+  expect(pBoot).not.toBe(runtimeProjectParentBootstrapToken(sec, "other-project"));
+  expect(pWork).not.toBe(runtimeProjectEntryTokenV2(sec, "other-project", "work"));
+  expect(() => runtimeProjectParentBootstrapToken("", pid)).toThrow("secret");
+  expect(() => runtimeProjectParentBootstrapToken(sec, "BAD_PROJECT")).toThrow("Project");
+  expect(() => runtimeProjectEntryTokenV2(sec, pid, "BAD_CONTAINER")).toThrow("container");
 });

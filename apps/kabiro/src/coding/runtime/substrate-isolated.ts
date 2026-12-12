@@ -2,14 +2,8 @@ import { and, eq, inArray, isNotNull, isNull, ne, sql as query } from "drizzle-o
 import { type createDatabase, drizzleTransaction } from "#db/client";
 import { notifyInvalidation, notifyRuntimeAttemptById } from "#db/invalidation";
 import { project, runtimeAttempt } from "#db/schema";
-import {
-  runtimeIdentity,
-  runtimePublicationToken,
-  substrateKabiroURL,
-  substrateRepositoryCloneURL,
-} from "#domain/runtime";
+import { runtimeIdentity, substrateRepositoryCloneURL } from "#domain/runtime";
 import type { SystemContract } from "#domain/system-contract";
-import { runtimeVerificationProcess } from "#runtime-kubernetes/agent-process";
 import {
   type NativeActor,
   nativeActor,
@@ -37,7 +31,6 @@ import {
   renderBoundSubstrateTemplate,
   type SubstrateDatabase,
   type SubstrateWorkspaceConfiguration,
-  VERIFICATION_CHANNEL,
 } from "./substrate-configuration";
 import { runtimeActorObservationSchema } from "./substrate-exec-actor";
 import { liveNativeActorWhere, withRuntimeSingleflight } from "./substrate-grant";
@@ -47,6 +40,7 @@ import {
   substrateIsolatedGrantIn,
   substrateStagingOwner,
 } from "./substrate-isolated-grant";
+import { matchesSourceTag } from "./substrate-observation";
 import {
   type BoundNativeProvisioningFacts,
   buildBoundSubstrateBase,
@@ -75,6 +69,7 @@ type IsolatedIntent = {
   version: string | null;
   environment: SubstrateIsolatedConfiguration["environment"];
   declaration: StagingDeclaration | null;
+  systemContract?: SystemContract | null;
   templateSHA256: string;
 };
 
@@ -88,7 +83,12 @@ type IsolatedProvision = BoundNativeProvisioningFacts & {
   intent: IsolatedIntent;
 };
 
-const isUnstartedSuspendedActor = (actor: NativeActor, uid: string | null, version: string) =>
+const isUnstartedSuspendedActor = (
+  actor: NativeActor,
+  uid: string | null,
+  version: string,
+  expectedSourceTag?: { atespace: string; name: string },
+) =>
   actor.metadata.uid === uid &&
   actor.metadata.version === version &&
   actor.status.state === "ACTOR_STATE_SUSPENDED" &&
@@ -96,7 +96,7 @@ const isUnstartedSuspendedActor = (actor: NativeActor, uid: string | null, versi
   !actor.status.assignedNode &&
   !actor.status.lastAssignedGeneration &&
   !actor.status.snapshots?.length &&
-  actor.sourceTag === undefined;
+  matchesSourceTag(actor.sourceTag, expectedSourceTag);
 
 async function recordStagingCapacityFailure(
   database: SubstrateDatabase,
@@ -135,10 +135,26 @@ async function recordStagingCapacityFailure(
       observed.data.state !== "ACTOR_STATE_SUSPENDED"
     )
       return;
+    const rawSourceTag = (meta.bindingIntent as Record<string, unknown> | null | undefined)?.[
+      "sourceTag"
+    ];
+    const expectedSourceTag =
+      rawSourceTag &&
+      typeof rawSourceTag === "object" &&
+      typeof (rawSourceTag as Record<string, unknown>)["atespace"] === "string" &&
+      typeof (rawSourceTag as Record<string, unknown>)["name"] === "string"
+        ? {
+            atespace: String((rawSourceTag as Record<string, unknown>)["atespace"]),
+            name: String((rawSourceTag as Record<string, unknown>)["name"]),
+          }
+        : undefined;
     const actor = nativeActor.parse(
       await editor("GetActor", { actor: { atespace: binding.atespace, name: meta.actorName } }),
     );
-    if (!isUnstartedSuspendedActor(actor, binding.actorUid, observed.data.version)) return;
+    if (
+      !isUnstartedSuspendedActor(actor, binding.actorUid, observed.data.version, expectedSourceTag)
+    )
+      return;
     const failed = await db
       .update(runtimeAttempt)
       .set({
@@ -195,8 +211,7 @@ async function buildIsolatedPlan(opts: {
   readContract: (repository: string, revision: string) => Promise<SystemContract>;
   readConfiguration?: ProjectConfigurationReader | undefined;
 }) {
-  const { sql, secret, selected, generation, attemptID, purpose, userID, scope, priorIntent } =
-    opts;
+  const { sql, secret, selected, attemptID, purpose, userID, scope, priorIntent } = opts;
   const isStaging = purpose.isolatedKind === "staging";
   const envRow = isStaging
     ? await readProjectEnvironmentIn(sql, selected.projectID, "main-preview")
@@ -223,28 +238,10 @@ async function buildIsolatedPlan(opts: {
         })),
       }
     : null;
-  let pubProcess: ReturnType<typeof runtimeVerificationProcess> | undefined;
   if (!isStaging) {
-    const forgeURL = new URL(substrateRepositoryCloneURL(scope.repository, selected)).origin;
+    new URL(substrateRepositoryCloneURL(scope.repository, selected));
     if (!scope.runnerUUID || !scope.runnerToken || !scope.jobHandle || !scope.version)
       throw new Error("Native publication requires its bound runner and version");
-    pubProcess = runtimeVerificationProcess({
-      forgeURL,
-      runnerUUID: scope.runnerUUID,
-      runnerToken: scope.runnerToken,
-      runnerLabel: "kabiro-publication",
-      handle: scope.jobHandle,
-      publication: {
-        id: purpose.isolatedID,
-        version: scope.version,
-        credentialURL: substrateKabiroURL(
-          `/internal/releases/${purpose.isolatedID}/credentials`,
-          selected,
-        ),
-        credentialToken: runtimePublicationToken(secret, purpose.isolatedID),
-        registryURL: forgeURL,
-      },
-    });
   }
   const nativeProject = await nativeProjectConfiguration(
     priorIntent?.projectTemplate,
@@ -256,16 +253,7 @@ async function buildIsolatedPlan(opts: {
   const template = renderBoundSubstrateTemplate({
     config: selected,
     secret,
-    attemptID,
-    generation,
-    revision: scope.revision,
-    actorTemplatePath: scope.actorTemplatePath,
-    projectTemplate: nativeProject.frozen,
     nativeProject: nativeProject.template,
-    environmentVersion: environment.version,
-    channels: appAssignment?.channels ?? VERIFICATION_CHANNEL,
-    processes: appAssignment ? appAssignment.processes : pubProcess ? [pubProcess] : [],
-    sourceWorkspaceID: attemptID,
   });
   return {
     template,
@@ -285,6 +273,7 @@ async function buildIsolatedPlan(opts: {
       version: scope.version,
       environment,
       declaration,
+      systemContract: contract ?? null,
       templateSHA256: substrateTemplateSHA256(template),
     },
   };

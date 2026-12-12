@@ -425,7 +425,7 @@ const kubernetesName = z.string().regex(/^[a-z0-9][a-z0-9.-]{0,252}$/);
 const resetResources = z.strictObject({
   nativeScopes: z.array(
     z.strictObject({
-      name: z.string().regex(/^fa-[a-f0-9]{32}$/),
+      name: z.string().regex(/^(?:fa|proj)-[a-f0-9]{32}$/),
       connection: substrateConnection,
     }),
   ),
@@ -467,7 +467,7 @@ async function readResetResources(database: ReturnType<typeof createDatabase>) {
       SELECT atespace AS name,meta#>'{bindingIntent,connection}' AS connection FROM kabiro.runtime_attempt
       WHERE atespace IS NOT NULL
       UNION
-      SELECT COALESCE(atespace,'fa-'||replace(id::text,'-','')) AS name,provision_intent#>'{configuration,connection}' AS connection
+      SELECT COALESCE(atespace,'proj-'||replace(project_id::text,'-','')) AS name,provision_intent#>'{configuration,connection}' AS connection
         FROM kabiro.runtime_attempt WHERE provision_intent IS NOT NULL`;
     const pools = await sql<{ namespace: string; name: string }[]>`
       SELECT payload#>>'{payload,intent,pool,metadata,namespace}' AS namespace,

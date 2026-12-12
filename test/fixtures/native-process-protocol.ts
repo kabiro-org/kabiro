@@ -88,8 +88,15 @@ export async function nativeProcessProtocol(
       request["actorTemplate"]?.["atespace"] ??
       request["actor"]?.["atespace"] ??
       (kind === "Atespace" ? metadata?.["name"] : undefined);
-    if (typeof scope !== "string" || !/^fa-[a-f0-9]{32}$/.test(scope))
+    if (typeof scope !== "string" || !/^(?:fa|proj)-[a-f0-9]{32}$/.test(scope))
       throw Error("Controlled native protocol requires its exact scope");
+    const objectName =
+      kind === "ActorTemplate"
+        ? String(request["actorTemplate"]?.["name"] ?? metadata?.["name"] ?? "")
+        : kind === "Actor" || kind === "ActorEgressPolicy"
+          ? String(request["actor"]?.["name"] ?? metadata?.["name"] ?? "")
+          : "";
+    const key = objectName ? `${kind}:${objectName}` : kind;
     calls.push({ method, scope });
     let objects = resources.get(scope);
     if (!objects) {
@@ -97,12 +104,12 @@ export async function nativeProcessProtocol(
       resources.set(scope, objects);
     }
     if (method.startsWith("Get")) {
-      const saved = objects.get(kind);
+      const saved = objects.get(key);
       if (!saved) throw new SubstrateRPCError("NotFound", "Controlled native resource absent");
       return structuredClone(saved);
     }
     if (method.startsWith("Create")) {
-      if (!declaration || objects.has(kind))
+      if (!declaration || objects.has(key))
         throw Error("Controlled native Create cannot replace an existing resource");
       const [clock] = await database.client<{ created: string }[]>`
         SELECT clock_timestamp()::text AS created`;
@@ -117,10 +124,10 @@ export async function nativeProcessProtocol(
         },
       };
       if (kind === "Actor") Object.assign(value, { status: { state: "ACTOR_STATE_SUSPENDED" } });
-      objects.set(kind, value);
+      objects.set(key, value);
       return structuredClone(value);
     }
-    const actor = nativeActor.parse(objects.get("Actor"));
+    const actor = nativeActor.parse(objects.get(key));
     if (request["actor"]?.["name"] !== actor.metadata.name)
       throw Error("Controlled native operation names another Actor");
     if (method === "ResumeActor") {
@@ -129,7 +136,7 @@ export async function nativeProcessProtocol(
         state: "ACTOR_STATE_RUNNING",
         workerAssignment: { sandboxRuntime: base.runtime },
       };
-      objects.set("Actor", actor);
+      objects.set(key, actor);
       return { actor: structuredClone(actor) };
     }
     if (
@@ -137,7 +144,7 @@ export async function nativeProcessProtocol(
       request["options"]?.["version"] !== actor.metadata.version
     )
       throw Error("Controlled native Delete must name its original UID and version");
-    objects.delete("Actor");
+    objects.delete(key);
     return {};
   };
   const server = Bun.serve({

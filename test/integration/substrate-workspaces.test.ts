@@ -4,7 +4,14 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import type { ServerWebSocket } from "bun";
 import { notifyPersonalWorkspaceInvalidation } from "#db/invalidation";
-import { runtimeIdentity } from "#domain/runtime";
+import {
+  runtimeBuildBrowserToken,
+  runtimeConnectorTokens,
+  runtimeIdentity,
+  runtimeModelToken,
+  runtimeProjectEntryTokenV2,
+  runtimeProjectParentBootstrapToken,
+} from "#domain/runtime";
 import { defaultExecutionPolicy } from "#domain/usage";
 import {
   nativeActor,
@@ -18,10 +25,14 @@ import {
   createChangeIntegration,
   createDeliveryCoordination,
 } from "../../apps/kabiro/src/coding/delivery/integration";
+import { createEnvironmentController } from "../../apps/kabiro/src/coding/environments/controller";
+import type { StoredEnvironment } from "../../apps/kabiro/src/coding/environments/openbao";
+import { createRuntimeEnvironmentByActorEndpoint } from "../../apps/kabiro/src/coding/environments/runtime";
 import { createRuntimeController } from "../../apps/kabiro/src/coding/runtime/controller";
 import { removeRuntimeRepository } from "../../apps/kabiro/src/coding/runtime/git-http";
 import type { RuntimeSocketData } from "../../apps/kabiro/src/coding/runtime/hub";
 import { substrateTemplateSHA256 } from "../../apps/kabiro/src/coding/runtime/substrate";
+import { createRuntimeBootstrapEndpoint } from "../../apps/kabiro/src/coding/runtime/substrate-bootstrap";
 import {
   retireCrashedBootstrapAttempt,
   substrateWorkspaceGrantIn,
@@ -115,8 +126,9 @@ function createNativeStore(
   f: SubFixture,
   opts: {
     shouldLose?: (method: string, kind: string) => string | undefined;
-    crashAtespace?: string;
+    crashActorName?: string;
     deletedActors?: Array<{ atespace: string; name: string; uid: string; version: string }>;
+    deletedTemplates?: Array<{ atespace: string; name: string }>;
   } = {},
 ) {
   const spaces = new Map<string, Map<string, Record<string, unknown>>>();
@@ -141,9 +153,24 @@ function createNativeStore(
         "default",
     );
     const objects = bucket(space);
-    const kind = method.replace(/^(Get|Create|Delete)/, "");
+    const kind = method.replace(/^(Get|Create|Delete|Resume)/, "");
+    const objectName =
+      kind === "ActorTemplate"
+        ? String(
+            req["actorTemplate"]?.["name"] ??
+              (req["actorTemplate"]?.["metadata"] as { name?: string } | undefined)?.name ??
+              "",
+          )
+        : kind === "Actor" || kind === "ActorEgressPolicy"
+          ? String(
+              req["actor"]?.["name"] ??
+                (req["actor"]?.["metadata"] as { name?: string } | undefined)?.name ??
+                "",
+            )
+          : "";
+    const key = objectName ? `${kind}:${objectName}` : kind;
     if (method.startsWith("Get")) {
-      const obj = objects.get(kind);
+      const obj = objects.get(key);
       if (!obj) throw new SubstrateRPCError("NotFound", "absent");
       return structuredClone(obj);
     }
@@ -168,20 +195,20 @@ function createNativeStore(
         },
         ...(kind === "Actor" ? { status: { state: "ACTOR_STATE_SUSPENDED" } } : {}),
       };
-      objects.set(kind, value);
+      objects.set(key, value);
       const lostMsg = opts.shouldLose?.(method, kind);
       if (lostMsg) throw new SubstrateRPCError("Unavailable", lostMsg);
       return structuredClone(value);
     }
     if (method === "ResumeActor") {
-      const actor = nativeActor.parse(objects.get("Actor"));
+      const actor = nativeActor.parse(objects.get(key));
       actor.metadata.version = String(Number(actor.metadata.version) + 1);
-      if (opts.crashAtespace && space === opts.crashAtespace) {
+      if (opts.crashActorName && actor.metadata.name === opts.crashActorName) {
         actor.status = {
           state: "ACTOR_STATE_CRASHED",
           crash: { message: 'wakeup probe for "kabiro-control" never returned 200 within 5m0s' },
         };
-        objects.set("Actor", actor);
+        objects.set(key, actor);
         throw new SubstrateRPCError(
           "Internal",
           'wakeup probe for "kabiro-control" never returned 200',
@@ -191,11 +218,11 @@ function createNativeStore(
         state: "ACTOR_STATE_RUNNING",
         workerAssignment: { sandboxRuntime: f.config.runtime },
       };
-      objects.set("Actor", actor);
+      objects.set(key, actor);
       return { actor: structuredClone(actor) };
     }
     if (method === "DeleteActor") {
-      const current = nativeActor.parse(objects.get("Actor"));
+      const current = nativeActor.parse(objects.get(key));
       const o = req["options"] as { uid?: string; version?: string } | undefined;
       if (o?.uid !== current.metadata.uid || o?.version !== current.metadata.version)
         throw new Error("Strict DeleteActor preconditions failed");
@@ -205,7 +232,12 @@ function createNativeStore(
         uid: o.uid,
         version: o.version,
       });
-      objects.delete("Actor");
+      objects.delete(key);
+      return {};
+    }
+    if (method === "DeleteActorTemplate") {
+      opts.deletedTemplates?.push({ atespace: space, name: objectName });
+      objects.delete(key);
       return {};
     }
     throw new Error(`Unexpected ${method}`);
@@ -257,7 +289,10 @@ test("Workspace bootstrap carries installation registry CA without changing Proj
       await writeFile(registryCAFile, registryCA);
       const started = await f.controller().start(f.projectID, f.userID);
       if (!started) throw new Error("Workspace was not admitted");
-      const tpl = f.resources.get(`fa-${started.id.replaceAll("-", "")}`)?.get("ActorTemplate") as {
+      const projectBucket = f.resources.get(`proj-${f.projectID.replaceAll("-", "")}`);
+      const tpl = [...(projectBucket?.entries() ?? [])].find(([k]) =>
+        k.startsWith("ActorTemplate:tpl-"),
+      )?.[1] as {
         containers: { env: { value: string }[] }[];
       };
       const kabiroCA = await Bun.file(f.configuration.kabiroCAFile ?? "").text();
@@ -343,7 +378,7 @@ test(
           controller().start(f.projectID, collaborator, f.workspaceID),
         ).rejects.toThrow();
 
-        const objects = store.bucket(`fa-${f.attemptID.replaceAll("-", "")}`);
+        const objects = store.bucket(`proj-${f.projectID.replaceAll("-", "")}`);
         const policy = objects.get("AtespaceAccessPolicy");
         if (!policy) throw new Error("Policy missing");
         objects.set("AtespaceAccessPolicy", { ...policy, bindings: [] });
@@ -357,7 +392,8 @@ test(
         config.connectorURL = "wss://rotated.kabiro.test/internal/runtime-connect";
         expect((await controller().start(f.projectID, f.userID))?.id).toBe(f.attemptID);
         expect((await controller().get(f.attemptID))?.native?.actorUID).toBe(
-          nativeActor.parse(objects.get("Actor")).metadata.uid,
+          nativeActor.parse(objects.get(`Actor:runtime-${f.attemptID.replaceAll("-", "")}`))
+            .metadata.uid,
         );
         expect(store.creates.get("Actor")).toBe(1);
         expect(await computeAllocationIn(sql, null)).toEqual({
@@ -758,10 +794,13 @@ test(
       await writeFile(ca, testCA);
       const gen1AttemptID = runtimeIdentity(f.workspaceID, 1).attemptID;
       const gen2AttemptID = runtimeIdentity(f.workspaceID, 2).attemptID;
-      const gen1Atespace = `fa-${gen1AttemptID.replaceAll("-", "")}`;
+      const projectAtespace = `proj-${f.projectID.replaceAll("-", "")}`;
       const deletedActors: Array<{ atespace: string; name: string; uid: string; version: string }> =
         [];
-      const store = createNativeStore(f, { crashAtespace: gen1Atespace, deletedActors });
+      const store = createNativeStore(f, {
+        crashActorName: `runtime-${gen1AttemptID.replaceAll("-", "")}`,
+        deletedActors,
+      });
       const listener = f.database.coordination();
       let listenMeta: { unlisten(): Promise<void> } | undefined;
       let unsub: (() => void) | undefined;
@@ -804,7 +843,7 @@ test(
         });
         expect(deletedActors).toEqual([
           {
-            atespace: gen1Atespace,
+            atespace: projectAtespace,
             name: `runtime-${gen1AttemptID.replaceAll("-", "")}`,
             uid: gen1?.actorUID ?? "",
             version: "2",
@@ -878,6 +917,334 @@ test(
         await listener.end({ timeout: 1 });
         await removeRuntimeRepository(gen1AttemptID);
         await removeRuntimeRepository(gen2AttemptID);
+        await f.dispose();
+      }
+    }),
+  60_000,
+);
+
+test(
+  "shared Project Atespace and tpl- ActorTemplate serve two workspaces with zero baked secrets, safe Stop, and v2 dynamic bootstrap/by-actor endpoints",
+  () =>
+    withTempDir("substrate-shared-project-v2-", async (dir) => {
+      const repo = join(dir, "repository");
+      const revision = await initGitRepo(repo, {
+        README: "source\n",
+        [nativeProjectTemplate.path]: nativeProjectTemplate.content,
+        ".kabiro/system.json": JSON.stringify({
+          version: 1,
+          primaryApp: "web",
+          apps: [
+            {
+              id: "web",
+              label: "Web",
+              command: ["node", "server.mjs"],
+              port: 4300,
+              healthPath: "/",
+            },
+          ],
+        }),
+      });
+      const f = await substrateFixture(revision);
+      const sql = f.database.client;
+      const secret = "owned-native-secret";
+      const ca = join(dir, "ca.pem");
+      await writeFile(ca, testCA);
+      const secondUser = uid();
+      const deletedActors: Array<{ atespace: string; name: string; uid: string; version: string }> =
+        [];
+      const deletedTemplates: Array<{ atespace: string; name: string }> = [];
+      const store = createNativeStore(f, { deletedActors, deletedTemplates });
+      const storedEnv = new Map<string, StoredEnvironment>();
+      const secrets = {
+        configured: true,
+        read: async (key: string) => storedEnv.get(key),
+        create: async (key: string, value: StoredEnvironment) => void storedEnv.set(key, value),
+      };
+      let secondAttemptID: string | undefined;
+      try {
+        await sql`DELETE FROM kabiro.development_workspace WHERE id=${f.workspaceID}`;
+        await sql`UPDATE kabiro.project SET repository_url=${`file://${repo}`} WHERE id=${f.projectID}`;
+        await sql`UPDATE kabiro.project_membership SET manage_project=true WHERE project_id=${f.projectID} AND user_id=${f.userID}`;
+        await sql`INSERT INTO auth."user"(id,name,email,email_verified) VALUES(${secondUser},'Second Dev',${`${secondUser}@kabiro.local`},true)`;
+        await sql`INSERT INTO kabiro.project_membership(project_id,user_id,role,updated_by) VALUES(${f.projectID},${secondUser},'developer',${f.userID})`;
+
+        const envController = createEnvironmentController(f.database, secrets, secret);
+        await envController.save(f.projectID, f.userID, "development", {
+          commandID: uid(),
+          version: 0,
+          variables: [
+            { name: "APP_MODE", value: "dynamic-v2", runtime: true, verification: false },
+          ],
+        });
+
+        const runtime = createRuntimeController(f.database, f.hub, secret, {
+          configuration: installConfig(f, ca),
+          call: store.call,
+          provisionerCall: store.call,
+          forge: envForgejoClient(),
+        });
+
+        // Start two personal workspaces in the same project concurrently!
+        const [first, second] = await Promise.all([
+          runtime.start(f.projectID, f.userID),
+          runtime.start(f.projectID, secondUser),
+        ]);
+        if (!first || !second) throw new Error("Both workspaces must be admitted");
+        secondAttemptID = second.id;
+        expect(first.id).not.toBe(second.id);
+
+        // Both workspaces share proj-<projectId> and the exact same tpl-<hash> template:
+        // ONLY 1 CreateAtespace, 1 CreateAtespaceAccessPolicy, 1 CreateActorTemplate, 2 CreateActor!
+        expect(store.creates.get("Atespace")).toBe(1);
+        expect(store.creates.get("AtespaceAccessPolicy")).toBe(1);
+        expect(store.creates.get("ActorTemplate")).toBe(1);
+        expect(store.creates.get("Actor")).toBe(2);
+
+        const projectAtespace = `proj-${f.projectID.replaceAll("-", "")}`;
+        const bucket = store.bucket(projectAtespace);
+        const tplEntries = [...bucket.entries()].filter(([k]) => k.startsWith("ActorTemplate:"));
+        expect(tplEntries).toHaveLength(1);
+        const template = tplEntries[0]?.[1] as {
+          metadata: { atespace: string; name: string };
+          containers: { name: string; env: { name: string; value: string }[] }[];
+        };
+        expect(template.metadata.atespace).toBe(projectAtespace);
+        expect(template.metadata.name).toMatch(/^tpl-[a-f0-9]{16}$/);
+
+        // Zero per-attempt secrets appear anywhere inside the rendered ActorTemplate!
+        const serializedTemplate = JSON.stringify(template);
+        for (const attemptID of [first.id, second.id]) {
+          const tokens = runtimeConnectorTokens(secret, attemptID, 1);
+          for (const forbidden of [
+            tokens.parent,
+            tokens.child,
+            runtimeModelToken(secret, attemptID, 1),
+            runtimeBuildBrowserToken(secret, attemptID, 1),
+            attemptID,
+          ]) {
+            expect(serializedTemplate).not.toContain(forbidden);
+          }
+        }
+
+        // Verify /internal/runtime-bootstrap returns exact Go-compatible v2 JSON and rejects bad auth/UID/project.
+        const [firstRow] = await sql<{ actorUID: string }[]>`
+          SELECT actor_uid AS "actorUID" FROM kabiro.runtime_attempt WHERE id=${first.id}`;
+        const actorUID = firstRow?.actorUID ?? "";
+        expect(actorUID).toMatch(/^[0-9a-f-]{36}$/);
+
+        const bootstrapEndpoint = createRuntimeBootstrapEndpoint(f.database, secret);
+        const parentBootstrapToken = runtimeProjectParentBootstrapToken(secret, f.projectID);
+        const bootReq = (overrides: Record<string, string> = {}) =>
+          new Request("https://kabiro.test/internal/runtime-bootstrap", {
+            headers: {
+              authorization: `Bearer ${parentBootstrapToken}`,
+              "X-Kabiro-Project-ID": f.projectID,
+              "X-Kabiro-Runtime-Actor-UID": actorUID,
+              ...overrides,
+            },
+          });
+
+        const bootOk = await bootstrapEndpoint(bootReq());
+        expect(bootOk.status).toBe(200);
+        const bootBody = await bootOk.json();
+        const firstTokens = runtimeConnectorTokens(secret, first.id, 1);
+        expect(Object.keys(bootBody).toSorted()).toEqual([
+          "assignment",
+          "attemptId",
+          "generation",
+          "parentToken",
+          "projectTemplate",
+          "source",
+        ]);
+        expect(bootBody).toMatchObject({
+          attemptId: first.id,
+          generation: 1,
+          parentToken: firstTokens.parent,
+          projectTemplate: {
+            path: nativeProjectTemplate.path,
+            sha256: nativeProjectTemplate.sha256,
+          },
+          source: {
+            projectId: f.projectID,
+            revision,
+            branch: "main",
+          },
+          assignment: {
+            version: 1,
+            runtimeAttemptId: first.id,
+            generation: 1,
+            workspaceFolder: "/var/lib/kabiro/source/project",
+            remoteWorkspaceFolder: "/var/lib/kabiro/source/project",
+            connectorStateDir: "/var/lib/kabiro/control",
+            repositoryIdentity: f.projectID,
+            preserveWorkspace: true,
+            revision,
+            environmentVersion: 1,
+          },
+        });
+        expect(
+          (await bootstrapEndpoint(bootReq({ authorization: "Bearer wrong-token" }))).status,
+        ).toBe(401);
+        expect((await bootstrapEndpoint(bootReq({ "X-Kabiro-Project-ID": uid() }))).status).toBe(
+          401,
+        );
+        expect(
+          (await bootstrapEndpoint(bootReq({ "X-Kabiro-Runtime-Actor-UID": uid() }))).status,
+        ).toBe(404);
+
+        // Verify /internal/runtime-environment/by-actor long-polls via hub.waitForUpdate until Source connects!
+        const byActorEndpoint = createRuntimeEnvironmentByActorEndpoint(
+          f.database,
+          secrets,
+          secret,
+          f.hub,
+        );
+        const workEntryToken = runtimeProjectEntryTokenV2(secret, f.projectID, "work");
+        const dbEntryToken = runtimeProjectEntryTokenV2(secret, f.projectID, "database");
+        const byActorReq = (
+          container: string,
+          token: string,
+          overrides: Record<string, string> = {},
+        ) =>
+          new Request("https://kabiro.test/internal/runtime-environment/by-actor", {
+            headers: {
+              authorization: `Bearer ${token}`,
+              "X-Kabiro-Project-ID": f.projectID,
+              "X-Kabiro-Runtime-Actor-UID": actorUID,
+              "X-Kabiro-Runtime-Container": container,
+              ...overrides,
+            },
+          });
+
+        // Start by-actor request BEFORE Source connects, then connect Parent with sourceReady=true!
+        const pendingWorkRes = byActorEndpoint(byActorReq("work", workEntryToken));
+        const parentSocket = {
+          data: {
+            kind: "connector",
+            role: "parent",
+            attemptID: first.id,
+            generation: 1,
+            actorUID,
+          },
+          send: () => 1,
+          close() {},
+          getBufferedAmount: () => 0,
+        } as unknown as ServerWebSocket<RuntimeSocketData>;
+        setTimeout(() => {
+          f.hub.open(parentSocket);
+          f.hub.message(
+            parentSocket,
+            JSON.stringify({
+              type: "hello",
+              role: "parent",
+              channels: [{ name: "source", kind: "source" }],
+              sourceEpoch: 1,
+            }),
+          );
+        }, 50);
+
+        const workRes = await pendingWorkRes;
+        expect(workRes.status).toBe(200);
+        const workBody = await workRes.json();
+        expect(Object.keys(workBody).toSorted()).toEqual([
+          "assignment",
+          "childToken",
+          "environment",
+        ]);
+        expect(workBody.childToken).toBe(firstTokens.child);
+        expect(workBody.environment).toEqual({
+          version: 1,
+          bundle: {
+            variables: [
+              { name: "APP_MODE", value: "dynamic-v2", runtime: true, verification: false },
+            ],
+          },
+        });
+        expect(workBody.assignment).toMatchObject({
+          version: 1,
+          runtimeAttemptId: first.id,
+          generation: 1,
+          workspaceFolder: "/workspaces/monorepo/project",
+          remoteWorkspaceFolder: "/workspaces/monorepo/project",
+          connectorStateDir: "/tmp/kabiro-connector",
+          repositoryIdentity: f.projectID,
+          environmentVersion: 1,
+        });
+        const agentProc = workBody.assignment.processes.find(
+          (p: { name: string }) => p.name === "agent",
+        );
+        expect(agentProc?.env?.["KABIRO_OPENCODE_TOKEN"]).toBe(
+          runtimeModelToken(secret, first.id, 1),
+        );
+        expect(agentProc?.env?.["KABIRO_BUILD_BROWSER_TOKEN"]).toBe(
+          runtimeBuildBrowserToken(secret, first.id, 1),
+        );
+        const appProc = workBody.assignment.processes.find(
+          (p: { name: string }) => p.name === "app",
+        );
+        expect(appProc?.env?.["KABIRO_APP_ORIGINS"]).toContain("4300");
+
+        // Service container (database) receives NO childToken and minimal Assignment (Go strict rules).
+        const dbRes = await byActorEndpoint(byActorReq("database", dbEntryToken));
+        expect(dbRes.status).toBe(200);
+        const dbBody = await dbRes.json();
+        expect(Object.keys(dbBody).toSorted()).toEqual(["assignment", "environment"]);
+        expect(dbBody).not.toHaveProperty("childToken");
+        expect(dbBody.assignment).toEqual({
+          version: 1,
+          runtimeAttemptId: first.id,
+          generation: 1,
+          controlUrl: f.config.connectorURL,
+          environmentVersion: 1,
+        });
+
+        // Reject mismatched token, project, container, and actorUID on by-actor!
+        expect((await byActorEndpoint(byActorReq("work", dbEntryToken))).status).toBe(401);
+        expect(
+          (
+            await byActorEndpoint(
+              byActorReq("work", workEntryToken, { "X-Kabiro-Project-ID": uid() }),
+            )
+          ).status,
+        ).toBe(401);
+        expect(
+          (
+            await byActorEndpoint(
+              byActorReq("unknown", runtimeProjectEntryTokenV2(secret, f.projectID, "unknown")),
+            )
+          ).status,
+        ).toBe(403);
+        expect(
+          (
+            await byActorEndpoint(
+              byActorReq("work", workEntryToken, { "X-Kabiro-Runtime-Actor-UID": uid() }),
+            )
+          ).status,
+        ).toBe(404);
+
+        // Stopping workspace 1 deletes its Actor ONLY — NEVER deletes proj-<projectId> or tpl-<hash>!
+        expect((await runtime.stop(first.id))?.state).toBe("stopped");
+        expect(deletedActors).toHaveLength(1);
+        expect(deletedActors[0]?.name).toBe(`runtime-${first.id.replaceAll("-", "")}`);
+        expect(deletedTemplates).toHaveLength(0);
+        expect(bucket.has("Atespace")).toBe(true);
+        expect(bucket.has(`ActorTemplate:${template.metadata.name}`)).toBe(true);
+        expect(bucket.has(`Actor:runtime-${second.id.replaceAll("-", "")}`)).toBe(true);
+
+        // Stopped attempt is rejected by both endpoints.
+        expect((await bootstrapEndpoint(bootReq())).status).toBe(404);
+        expect((await byActorEndpoint(byActorReq("work", workEntryToken))).status).toBe(404);
+
+        // Workspace 2 continues working cleanly in the shared Atespace & template.
+        expect((await runtime.get(second.id))?.native?.state).toBe("ACTOR_STATE_RUNNING");
+      } finally {
+        f.hub.revoke(f.attemptID);
+        if (secondAttemptID) {
+          f.hub.revoke(secondAttemptID);
+          await removeRuntimeRepository(secondAttemptID);
+        }
+        await removeRuntimeRepository(f.attemptID);
         await f.dispose();
       }
     }),

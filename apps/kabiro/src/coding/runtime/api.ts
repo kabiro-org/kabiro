@@ -15,6 +15,10 @@ export {
   scopeTheiaConnectionCookie,
   theiaConnectionToken,
 } from "./hub";
+export {
+  createRuntimeBootstrapEndpoint,
+  resolveActorEnvironmentEntryIn,
+} from "./substrate-bootstrap";
 export { type BrowserExecutionAuthority, createSubstrateBrowsers } from "./substrate-browser";
 export {
   latestWorkspaceAttemptWhere,

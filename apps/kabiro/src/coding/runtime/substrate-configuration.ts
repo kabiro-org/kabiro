@@ -4,7 +4,7 @@ import { and, desc, eq, isNotNull, sql as query } from "drizzle-orm";
 import { z } from "zod";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { project, runtimeAttempt } from "#db/schema";
-import { runtimeConnectorTokens, runtimeProjectEntryToken } from "#domain/runtime";
+import { runtimeProjectEntryTokenV2, runtimeProjectParentBootstrapToken } from "#domain/runtime";
 import type { SystemContract } from "#domain/system-contract";
 import {
   type ComputeSize,
@@ -30,7 +30,6 @@ import { reportFailure } from "../../platform/server/failure-log";
 import { policyIn } from "../../platform/usage/api";
 import { CommandError } from "../../shared/command-error";
 import { appRuntimeOrigin } from "../../shared/runtime-origins";
-import { runtimeSourceCapability } from "./git-http";
 import { substrateResources } from "./substrate-resources";
 import {
   canonicalSubstrateJSON,
@@ -83,8 +82,9 @@ export const applyOomStepUp = (base: ComputeSize, prior: ComputeSize | null): Co
     : base;
 export const declaredAppName = (id: string, primaryApp: string | undefined) =>
   id === primaryApp ? "app" : `app-${id}`;
-export const substrateAtespaceName = (attemptID: string, sharedAtespace?: string) =>
-  sharedAtespace ?? `fa-${attemptID.replaceAll("-", "")}`;
+export const projectAtespaceName = (projectID: string) => `proj-${projectID.replaceAll("-", "")}`;
+export const substrateAtespaceName = (projectID: string, sharedAtespace?: string) =>
+  sharedAtespace ?? projectAtespaceName(projectID);
 export const buildAppChannels = (contract: SystemContract) =>
   contract.apps.map((app) => ({
     name: declaredAppName(app.id, contract.primaryApp),
@@ -790,71 +790,25 @@ export async function readProjectEnvironmentIn(
 export function renderBoundSubstrateTemplate(options: {
   config: SubstrateWorkspaceConfiguration;
   secret: string;
-  attemptID: string;
-  generation: number;
-  revision: string;
-  actorTemplatePath: string;
-  projectTemplate: { path: string; sha256: string };
   nativeProject: SubstrateProjectTemplate;
-  environmentVersion: number;
-  channels: SubstrateAssignmentChannel[];
-  processes: SubstrateAssignmentProcess[];
-  sourceWorkspaceID: string;
-  branch?: string;
 }) {
-  const atespace = substrateAtespaceName(options.attemptID, options.config.atespace);
-  const templateName = options.config.atespace
-    ? `runtime-${options.attemptID.replaceAll("-", "")}`
-    : "runtime";
-  const repositoryURL = new URL(
-    `/internal/runtime-source/${options.attemptID}/${runtimeSourceCapability(options.attemptID)}`,
-    `https://${new URL(options.config.connectorURL).host}`,
-  ).href;
-  const tokens = runtimeConnectorTokens(options.secret, options.attemptID, options.generation);
+  const atespace = substrateAtespaceName(options.config.projectID, options.config.atespace);
   return renderSubstrateTemplate(
     atespace,
     options.config,
     {
+      version: 2,
+      projectId: options.config.projectID,
+      controlUrl: options.config.connectorURL,
+      bootstrapToken: runtimeProjectParentBootstrapToken(options.secret, options.config.projectID),
+      kabiroCA: substrateBootstrapCA(options.config.kabiroCAFile),
       entryTokens: Object.fromEntries(
         options.nativeProject.containers.map(({ name }) => [
           name,
-          runtimeProjectEntryToken(options.secret, options.attemptID, options.generation, name),
+          runtimeProjectEntryTokenV2(options.secret, options.config.projectID, name),
         ]),
       ),
-      projectTemplate: {
-        path: options.projectTemplate.path,
-        sha256: options.projectTemplate.sha256,
-      },
-      assignment: {
-        version: 1,
-        runtimeAttemptId: options.attemptID,
-        generation: options.generation,
-        workspaceFolder: "/var/lib/kabiro/source/project",
-        remoteWorkspaceFolder: "/workspace/project",
-        repositoryUrl: repositoryURL,
-        repositoryIdentity: options.config.projectID,
-        preserveWorkspace: true,
-        revision: options.revision,
-        actorTemplatePath: options.actorTemplatePath,
-        controlUrl: options.config.connectorURL,
-        connectorStateDir: "/var/lib/kabiro/control",
-        channels: options.channels,
-        processes: options.processes,
-        environmentVersion: options.environmentVersion,
-      },
-      source: {
-        workspaceId: options.sourceWorkspaceID,
-        projectId: options.config.projectID,
-        revision: options.revision,
-        ...(options.branch !== undefined ? { branch: options.branch } : {}),
-        repositoryUrl: repositoryURL,
-        originUrl: repositoryURL,
-      },
-      parentToken: tokens.parent,
-      childToken: tokens.child,
-      kabiroCA: substrateBootstrapCA(options.config.kabiroCAFile),
     },
     options.nativeProject,
-    templateName,
   );
 }

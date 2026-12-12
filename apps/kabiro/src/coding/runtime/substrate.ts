@@ -83,6 +83,7 @@ import {
   substrateWorkspaceRevisionIn,
 } from "./substrate-grant";
 import { substrateIsolatedGrantIn } from "./substrate-isolated-grant";
+import { matchesSourceTag } from "./substrate-observation";
 import { substrateVerificationGrantIn } from "./substrate-verification-grant";
 
 export {
@@ -366,6 +367,7 @@ async function createNativeActorOnce(
         metadata: ctx.ref,
         actorTemplate: { atespace: ctx.atespace, name: ctx.templateName },
         workerSelector: { matchLabels: ctx.retainedIntent.actorSelector },
+        ...(ctx.config.sourceTag ? { sourceTag: ctx.config.sourceTag } : {}),
       },
     });
   } catch (error) {
@@ -396,7 +398,7 @@ async function recordCapacityWaitOnExhausted(
       saved.deleted ||
       actor.status.state !== "ACTOR_STATE_SUSPENDED" ||
       actor.status.workerAssignment ||
-      actor.sourceTag !== undefined
+      !matchesSourceTag(actor.sourceTag, saved.intent.sourceTag)
     )
       return false;
     const hasUnrecordedProgress =

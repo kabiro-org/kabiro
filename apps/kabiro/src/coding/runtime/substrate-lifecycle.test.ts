@@ -63,8 +63,9 @@ describe("bound native provisioning", () => {
       workloadImage: `registry.test/native@sha256:${"a".repeat(64)}`,
       workerSelector: { "kabiro.dev/deployment": "owned" },
     },
-    nativeProjectBootstrap({ assignment: { runtimeAttemptId: crypto.randomUUID() } }),
+    nativeProjectBootstrap(),
     nativeProjectDefinition,
+    "runtime",
   );
   const emptyFacts = (): BoundNativeProvisioningFacts => ({
     atespace: null,
@@ -821,7 +822,7 @@ describe("Substrate config, Actor/ROOTFS invariants, lock & lifecycle", () => {
         workloadImage: `registry.test/native@sha256:${"a".repeat(64)}`,
         workerSelector: { "kabiro.dev/deployment": "owned" },
       },
-      nativeProjectBootstrap({ assignment: { runtimeAttemptId: crypto.randomUUID() } }),
+      nativeProjectBootstrap(),
       nativeProjectDefinition,
       templateName,
     );
@@ -972,6 +973,154 @@ describe("Substrate config, Actor/ROOTFS invariants, lock & lifecycle", () => {
 
     invalidateVerifiedSubstrateMetadata(atespace);
     clearVerifiedSubstrateMetadataCache();
+  });
+
+  test("project-scoped atespace and content-addressed tpl- templates ensure once, recover AlreadyExists, and validate sourceTag", async () => {
+    const projectID = crypto.randomUUID();
+    const projAtespace = `proj-${projectID.replaceAll("-", "")}`;
+    const editorPrincipal = "user:system:serviceaccount:owned:kabiro-control";
+    const attempted = new Date("2026-11-20T12:00:00Z");
+    const emptyFacts = (): BoundNativeProvisioningFacts => ({
+      atespace: null,
+      policy: null,
+      template: null,
+      atespaceAttemptedAt: null,
+      policyAttemptedAt: null,
+      templateAttemptedAt: null,
+      atespaceRejected: false,
+      policyRejected: false,
+      templateRejected: false,
+    });
+    const tpl = renderSubstrateTemplate(
+      projAtespace,
+      {
+        workloadImage: `registry.test/native@sha256:${"a".repeat(64)}`,
+        workerSelector: { "kabiro.dev/deployment": "owned" },
+      },
+      nativeProjectBootstrap({ projectId: projectID }),
+      nativeProjectDefinition,
+    );
+    expect(tpl.metadata.name).toMatch(/^tpl-[a-f0-9]{16}$/);
+    const sha = substrateTemplateSHA256(tpl);
+    const checks = boundNativeProvisioningChecks(
+      "Workspace",
+      projAtespace,
+      editorPrincipal,
+      tpl,
+      sha,
+    );
+    const store = new Map<string, Record<string, unknown>>();
+    const creates: string[] = [];
+    let simulateAlreadyExists = true;
+
+    const call = async (method: string) => {
+      const kind: Kind = method.includes("ActorTemplate")
+        ? "template"
+        : method.includes("AccessPolicy")
+          ? "policy"
+          : "atespace";
+      if (method.startsWith("Get")) {
+        const value = store.get(kind);
+        if (!value) throw new SubstrateRPCError("NotFound", "absent");
+        return structuredClone(value);
+      }
+      creates.push(method);
+      const value = {
+        ...(kind === "template" ? tpl : {}),
+        ...(kind === "policy"
+          ? { bindings: [{ role: "editor", members: [editorPrincipal] }] }
+          : {}),
+        metadata: {
+          name: checks(kind).name,
+          uid: crypto.randomUUID(),
+          version: "1",
+          createTime: attempted.toISOString(),
+          ...(kind === "template" ? { atespace: projAtespace } : {}),
+        },
+      };
+      if (simulateAlreadyExists && kind === "template") {
+        simulateAlreadyExists = false;
+        store.set(kind, value);
+        throw new SubstrateRPCError("AlreadyExists", "created concurrently by peer");
+      }
+      store.set(kind, value);
+      return structuredClone(value);
+    };
+
+    const runAttempt = async () => {
+      const facts = emptyFacts();
+      return provisionBoundNativeResources({
+        label: "Workspace",
+        checks,
+        projectID,
+        editor: call,
+        owner: call,
+        read: async () => structuredClone(facts),
+        authorize: async () => {},
+        dispatch: async (k) => {
+          facts[`${k}AttemptedAt`] = attempted;
+        },
+        reject: async (k) => {
+          facts[`${k}Rejected`] = true;
+        },
+        remember: async (k, val) => {
+          facts[k] = val;
+        },
+      });
+    };
+
+    const [first, second] = await Promise.all([runAttempt(), runAttempt()]);
+    expect(creates).toEqual([
+      "CreateAtespace",
+      "CreateAtespaceAccessPolicy",
+      "CreateActorTemplate",
+    ]);
+    expect(first.atespace?.metadata.uid).toBe(second.atespace?.metadata.uid);
+    expect(first.template?.metadata.uid).toBe(second.template?.metadata.uid);
+
+    // sourceTag validation accepts matching tag and rejects mismatched or unexpected tags.
+    const actorUID = crypto.randomUUID();
+    const actorName = `runtime-${crypto.randomUUID().replaceAll("-", "")}`;
+    const sourceTag = { atespace: projAtespace, name: "base-0123456789abcdef" };
+    const baseActor = {
+      metadata: {
+        atespace: projAtespace,
+        name: actorName,
+        uid: actorUID,
+        version: "1",
+        createTime: attempted.toISOString(),
+      },
+      actorTemplate: { atespace: projAtespace, name: tpl.metadata.name },
+      workerSelector: { matchLabels: { "kabiro.dev/deployment": "owned" } },
+      status: { state: "ACTOR_STATE_SUSPENDED" },
+    };
+    const bindingBase = {
+      atespace: projAtespace,
+      actorName,
+      actorUID,
+      attemptedAt: attempted.toISOString(),
+      intent: {
+        templateName: tpl.metadata.name,
+        templateUID: first.template?.metadata.uid ?? crypto.randomUUID(),
+        runtime: fixtureRuntime,
+        actorSelector: { "kabiro.dev/deployment": "owned" },
+      },
+    };
+    expect(
+      requireSubstrateActor(
+        { ...baseActor, sourceTag },
+        { ...bindingBase, intent: { ...bindingBase.intent, sourceTag } },
+      ).metadata.uid,
+    ).toBe(actorUID);
+    expect(() => requireSubstrateActor({ ...baseActor, sourceTag }, bindingBase)).toThrow(
+      "immutable create binding",
+    );
+    expect(() =>
+      requireSubstrateActor(
+        { ...baseActor, sourceTag: { atespace: projAtespace, name: "base-ffffffffffffffff" } },
+        { ...bindingBase, intent: { ...bindingBase.intent, sourceTag } },
+      ),
+    ).toThrow("immutable create binding");
   });
 
   test.each([

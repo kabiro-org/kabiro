@@ -1,5 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { z } from "zod";
+import { runtimeProjectParentBootstrapToken } from "#domain/runtime";
+import { createRuntimeBootstrapEndpoint } from "../../apps/kabiro/src/coding/runtime/substrate-bootstrap";
 import { appRuntimeOrigin } from "../../apps/kabiro/src/shared/runtime-origins";
 import { nativeRuntimeFixture } from "../fixtures/native-runtime";
 
@@ -117,20 +119,45 @@ describe("native published App origins", () => {
           const runtime = f.controller();
           const attempt = await start(runtime);
           if (!attempt) throw Error("Owned native App runtime was not admitted");
+          const projectSpace = f.resources.get(`proj-${f.projectID.replaceAll("-", "")}`);
+          const templateEntry = [...(projectSpace?.entries() ?? [])].find(([k]) =>
+            k.startsWith("ActorTemplate:tpl-"),
+          )?.[1];
           const template = z
             .object({
+              metadata: z.object({ name: z.string().regex(/^tpl-[a-f0-9]{16}$/) }),
               containers: z.array(
                 z.object({
                   env: z.array(z.object({ name: z.string(), value: z.string() })),
                 }),
               ),
             })
-            .parse(f.resources.get(`fa-${attempt.id.replaceAll("-", "")}`)?.get("ActorTemplate"));
+            .parse(templateEntry);
           const encoded = template.containers
             .flatMap((container) => container.env)
             .find((env) => env.name === "KABIRO_SUBSTRATE_BOOTSTRAP")?.value;
+          expect(JSON.parse(encoded ?? "null")).toMatchObject({
+            version: 2,
+            projectId: f.projectID,
+          });
+          expect(encoded).not.toContain("KABIRO_APP_ORIGINS");
+          const [row] = await f.database.client<{ actorUID: string }[]>`
+            SELECT actor_uid AS "actorUID" FROM kabiro.runtime_attempt WHERE id=${attempt.id}`;
+          const signingSecret = "owned-native-runtime-private-signing-secret-0123456789";
+          const bootstrapEndpoint = createRuntimeBootstrapEndpoint(f.database, signingSecret);
+          const bootResponse = await bootstrapEndpoint(
+            new Request("https://kabiro.test/internal/runtime-bootstrap", {
+              headers: {
+                authorization: `Bearer ${runtimeProjectParentBootstrapToken(signingSecret, f.projectID)}`,
+                "X-Kabiro-Project-ID": f.projectID,
+                "X-Kabiro-Runtime-Actor-UID": row?.actorUID ?? "",
+              },
+            }),
+          );
+          expect(bootResponse.status).toBe(200);
           const bootstrap = z
             .object({
+              attemptId: z.string(),
               assignment: z.object({
                 runtimeAttemptId: z.string(),
                 processes: z.array(
@@ -138,7 +165,7 @@ describe("native published App origins", () => {
                 ),
               }),
             })
-            .parse(JSON.parse(encoded ?? "null"));
+            .parse(await bootResponse.json());
           const origin = `https://${new URL(f.configuration.connectorURL).host}`;
           const expected = {
             "4321": appRuntimeOrigin(origin, attempt.id, "app"),

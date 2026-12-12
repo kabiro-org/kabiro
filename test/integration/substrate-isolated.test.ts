@@ -120,7 +120,7 @@ async function isolatedFixture() {
   let pauseResume: { entered: () => void; released: Promise<void> } | undefined;
   const call: SubstrateCall = async (method, input) => {
     const req = input as Record<string, Record<string, unknown>>;
-    const kind = method.replace(/^(Get|Create|Delete)/, "");
+    const kind = method.replace(/^(Get|Create|Delete|Resume)/, "");
     const space = String(
       req["atespace"]?.["name"] ??
         (req["atespace"]?.["metadata"] as { name?: string } | undefined)?.name ??
@@ -130,13 +130,28 @@ async function isolatedFixture() {
         (req["actor"]?.["metadata"] as { atespace?: string } | undefined)?.atespace ??
         "",
     );
+    const objectName =
+      kind === "ActorTemplate"
+        ? String(
+            req["actorTemplate"]?.["name"] ??
+              (req["actorTemplate"]?.["metadata"] as { name?: string } | undefined)?.name ??
+              "",
+          )
+        : kind === "Actor" || kind === "ActorEgressPolicy"
+          ? String(
+              req["actor"]?.["name"] ??
+                (req["actor"]?.["metadata"] as { name?: string } | undefined)?.name ??
+                "",
+            )
+          : "";
+    const key = objectName ? `${kind}:${objectName}` : kind;
     let objects = spaces.get(space);
     if (!objects) {
       objects = new Map();
       spaces.set(space, objects);
     }
     if (method.startsWith("Get")) {
-      const value = objects.get(kind);
+      const value = objects.get(key);
       if (!value) throw new SubstrateRPCError("NotFound", "absent");
       return structuredClone(value);
     }
@@ -161,7 +176,7 @@ async function isolatedFixture() {
         },
         ...(kind === "Actor" ? { status: { state: "ACTOR_STATE_SUSPENDED" } } : {}),
       };
-      objects.set(kind, value);
+      objects.set(key, value);
       if (method === lose) {
         lose = undefined;
         throw new SubstrateRPCError("Unavailable", "lost native reply");
@@ -170,10 +185,10 @@ async function isolatedFixture() {
     }
     if (method === "ResumeActor") {
       resumes++;
-      const actor = nativeActor.parse(objects.get("Actor"));
+      const actor = nativeActor.parse(objects.get(key));
       if (resumeFailure) {
         await beforeResumeFailure?.(actor);
-        objects.set("Actor", actor);
+        objects.set(key, actor);
         throw resumeFailure;
       }
       actor.metadata.version = String(Number(actor.metadata.version) + 1);
@@ -182,7 +197,7 @@ async function isolatedFixture() {
           state: "ACTOR_STATE_RESUMING",
           workerAssignment: { sandboxRuntime: f.config.runtime },
         };
-        objects.set("Actor", actor);
+        objects.set(key, actor);
         pauseResume.entered();
         await pauseResume.released;
         pauseResume = undefined;
@@ -191,14 +206,14 @@ async function isolatedFixture() {
         state: "ACTOR_STATE_RUNNING",
         workerAssignment: { sandboxRuntime: f.config.runtime },
       };
-      objects.set("Actor", actor);
+      objects.set(key, actor);
       return { actor };
     }
     if (method === "DeleteActor") {
-      const actor = nativeActor.parse(objects.get("Actor"));
+      const actor = nativeActor.parse(objects.get(key));
       expect(req["options"]).toEqual({ uid: actor.metadata.uid, version: actor.metadata.version });
       deletes++;
-      objects.delete("Actor");
+      objects.delete(key);
       return {};
     }
     throw new Error(`Unexpected RPC ${method}`);
@@ -241,9 +256,14 @@ async function isolatedFixture() {
       return { reached: reached.promise, release: () => released.resolve() };
     },
     objects(attemptID: string) {
-      const v = spaces.get(`fa-${attemptID.replaceAll("-", "")}`);
+      const v = spaces.get(`proj-${f.projectID.replaceAll("-", "")}`);
       if (!v) throw new Error("Missing Actor scope");
-      return v;
+      const actorKey = `Actor:runtime-${attemptID.replaceAll("-", "")}`;
+      return {
+        get: (k: string) => (k === "Actor" ? v.get(actorKey) : v.get(k)),
+        set: (k: string, val: Record<string, unknown>) =>
+          k === "Actor" ? v.set(actorKey, val) : v.set(k, val),
+      };
     },
     async dispose() {
       await forge.stop(true);

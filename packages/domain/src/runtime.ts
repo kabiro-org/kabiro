@@ -196,6 +196,22 @@ export function runtimeProjectEntryToken(
   );
 }
 
+export function runtimeProjectParentBootstrapToken(secret: string, projectID: string) {
+  if (!secret) throw new Error("Runtime connector secret is required");
+  if (!/^[a-z0-9][a-z0-9-]{0,62}$/.test(projectID))
+    throw new Error("Invalid native Project identity");
+  return hmacToken(secret, `kabiro-project-parent-v2:${projectID}`);
+}
+
+export function runtimeProjectEntryTokenV2(secret: string, projectID: string, container: string) {
+  if (!secret) throw new Error("Runtime connector secret is required");
+  if (!/^[a-z0-9][a-z0-9-]{0,62}$/.test(projectID))
+    throw new Error("Invalid native Project identity");
+  if (!/^[a-z][a-z0-9-]{0,62}$/.test(container))
+    throw new Error("Invalid native Project container name");
+  return hmacToken(secret, `kabiro-project-entry-v2:${projectID}:${container}`);
+}
+
 export const runtimeModelToken = (secret: string, attemptID: string, generation: number) =>
   hmacToken(secret, `kabiro-model-relay-v1:${attemptID}:${generation}`, generation);
 

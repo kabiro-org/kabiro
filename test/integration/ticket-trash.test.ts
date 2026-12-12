@@ -178,7 +178,7 @@ test("Trash fences admission before Stop, retains workspace and approval, and Re
       turnCount: 1,
     });
     expect(await readSource()).toEqual(originalWorkspace);
-    expect(originalWorkspace.atespace).toBe(`fa-${owned.attemptID.replaceAll("-", "")}`);
+    expect(originalWorkspace.atespace).toBe(`proj-${owned.projectID.replaceAll("-", "")}`);
     expect(originalWorkspace.actor).toBe(`runtime-${owned.attemptID.replaceAll("-", "")}`);
     expect(jobs.calls).toHaveLength(afterStop);
     expect(jobs.calls.filter((c) => c.method === "CreateActor")).toHaveLength(1);
