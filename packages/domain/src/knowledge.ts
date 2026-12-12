@@ -1,6 +1,6 @@
-import { hasParentCycle, nonEmpty, nonNegInt, posInt, trimmed } from "./schema-primitives";
 import { diffChars } from "diff";
 import { z } from "zod";
+import { hasParentCycle, nonEmpty, nonNegInt, posInt, trimmed } from "./schema-primitives";
 
 const knowledgePageInput = z.strictObject({
   title: trimmed(200),
@@ -141,7 +141,7 @@ export const knowledgeIcons = [
 const pageMetaBase = {
   projectId: z.uuid(),
   pageId: z.uuid(),
-  expectedMetadataVersion: posInt,
+  expectedVersion: posInt,
 };
 
 export const moveKnowledgePageInput = z.object({

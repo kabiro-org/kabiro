@@ -8,10 +8,10 @@ import {
   change,
   knowledgePage,
   modelSettings,
-  requirementRevision,
   runtimeAttempt,
   ticket,
   ticketConversation,
+  ticketRevision,
 } from "#db/schema";
 import {
   type AgentTurnCommand,
@@ -203,8 +203,9 @@ async function loadLockedChangeContextIn(
       COALESCE(change.meta->>'sessionImplementationSessionConfirmedAt', change.meta->>'sessionNativeSessionConfirmedAt') IS NOT NULL AS "nativeConfirmed"
     FROM kabiro.change change
     JOIN kabiro.ticket ticket ON ticket.id = change.ticket_id
-      AND ticket.requirement_approval_id = change.requirement_approval_id
-    JOIN kabiro.requirement_revision revision ON revision.id = ticket.approved_requirement_revision_id
+      AND ticket.approved_requirement_revision_id = change.approved_requirement_revision_id
+    JOIN kabiro.ticket_revision revision ON revision.id = ticket.approved_requirement_revision_id
+      AND revision.kind = 'requirement'
     LEFT JOIN kabiro.ticket_conversation conversation ON conversation.ticket_id = ticket.id
     WHERE change.id = ${changeID}
       AND (change.state IN ('branch-pending', 'starting', 'active') OR (
@@ -214,7 +215,7 @@ async function loadLockedChangeContextIn(
         AND EXISTS(SELECT 1 FROM kabiro.runtime_attempt WHERE id=change.runtime_attempt_id AND state IN ('failed','stopped'))
       ))
       AND change.cancel_requested_at IS NULL AND ticket.trashed_at IS NULL
-      AND revision.id = (SELECT id FROM kabiro.requirement_revision WHERE ticket_id = ticket.id ORDER BY ordinal DESC LIMIT 1)
+      AND revision.id = (SELECT id FROM kabiro.ticket_revision WHERE ticket_id = ticket.id AND kind = 'requirement' ORDER BY ordinal DESC LIMIT 1)
   `;
   if (!rows[0])
     throw new CommandError(
@@ -594,12 +595,15 @@ async function readTurnDispatchIntent(
       attemptID: agentTurn.codingRuntimeAttemptId,
       authority: agentTurn.authority,
       skills: query<unknown>`COALESCE(${agentTurn.meta}->'codingSkillAttachments', '[]'::jsonb)`,
-      criteria: query<number>`jsonb_array_length(${requirementRevision.canonicalContent}::jsonb->'acceptanceCriteria')`,
+      criteria: query<number>`jsonb_array_length(${ticketRevision.canonicalContent}::jsonb->'acceptanceCriteria')`,
     })
     .from(agentTurn)
     .innerJoin(
-      requirementRevision,
-      eq(requirementRevision.id, query`(${agentTurn.authority}->>'requirementRevisionId')::uuid`),
+      ticketRevision,
+      and(
+        eq(ticketRevision.id, query`(${agentTurn.authority}->>'requirementRevisionId')::uuid`),
+        eq(ticketRevision.kind, "requirement"),
+      ),
     )
     .where(and(eq(agentTurn.id, turnID), isNotNull(agentTurn.codingPromptId)));
   if (

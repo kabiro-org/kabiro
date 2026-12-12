@@ -203,8 +203,6 @@ try {
     const revisionID = crypto.randomUUID();
     const otherRevisionID = crypto.randomUUID();
     const mismatchedRevisionID = crypto.randomUUID();
-    const approvalID = crypto.randomUUID();
-    const otherApprovalID = crypto.randomUUID();
     const changeID = crypto.randomUUID();
     const ticketWorkspaceID = crypto.randomUUID();
     const changeAttemptID = crypto.randomUUID();
@@ -234,17 +232,16 @@ try {
         (${otherTicketID}, ${secondProjectID}, 'Other Integration Ticket', ${userID})
     `;
     await transaction`
-      INSERT INTO kabiro.requirement_revision(
-        id, ticket_id, ordinal, canonical_content, content_digest, created_by
+      INSERT INTO kabiro.ticket_revision(
+        id, ticket_id, kind, ordinal, canonical_content, content_digest, created_by
       ) VALUES
-        (${revisionID}, ${ticketID}, 1, ${canonicalContent}, ${contentDigest}, ${userID}),
-        (${otherRevisionID}, ${otherTicketID}, 1, ${otherCanonicalContent}, ${otherContentDigest}, ${userID}),
-        (${mismatchedRevisionID}, ${otherTicketID}, 2, ${mismatchedCanonicalContent}, ${mismatchedContentDigest}, ${userID})
+        (${revisionID}, ${ticketID}, 'requirement', 1, ${canonicalContent}, ${contentDigest}, ${userID}),
+        (${otherRevisionID}, ${otherTicketID}, 'requirement', 1, ${otherCanonicalContent}, ${otherContentDigest}, ${userID}),
+        (${mismatchedRevisionID}, ${otherTicketID}, 'requirement', 2, ${mismatchedCanonicalContent}, ${mismatchedContentDigest}, ${userID})
     `;
     await transaction`
       UPDATE kabiro.ticket
-      SET requirement_approval_id = ${otherApprovalID},
-          approved_requirement_revision_id = ${otherRevisionID},
+      SET approved_requirement_revision_id = ${otherRevisionID},
           requirement_approved_by = ${userID},
           requirement_approved_at = now()
       WHERE id = ${otherTicketID}
@@ -254,8 +251,7 @@ try {
       async (savepoint) => {
         await savepoint`
           UPDATE kabiro.ticket
-          SET requirement_approval_id = ${crypto.randomUUID()},
-              approved_requirement_revision_id = ${mismatchedRevisionID},
+          SET approved_requirement_revision_id = ${mismatchedRevisionID},
               requirement_approved_by = ${userID},
               requirement_approved_at = now()
           WHERE id = ${ticketID}
@@ -266,8 +262,7 @@ try {
     );
     await transaction`
       UPDATE kabiro.ticket
-      SET requirement_approval_id = ${approvalID},
-          approved_requirement_revision_id = ${revisionID},
+      SET approved_requirement_revision_id = ${revisionID},
           requirement_approved_by = ${userID},
           requirement_approved_at = now()
       WHERE id = ${ticketID}
@@ -277,10 +272,10 @@ try {
       async (savepoint) => {
         await savepoint`
           INSERT INTO kabiro.change(
-            id, project_id, ticket_id, requirement_approval_id, branch_name, base_sha,
+            id, project_id, ticket_id, approved_requirement_revision_id, branch_name, base_sha,
             state, created_by
           ) VALUES (
-            ${crypto.randomUUID()}, ${secondProjectID}, ${ticketID}, ${approvalID},
+            ${crypto.randomUUID()}, ${secondProjectID}, ${ticketID}, ${revisionID},
             'kabiro/change-111111111111', ${baseSHA}, 'branch-pending', ${userID}
           )
         `;
@@ -293,10 +288,10 @@ try {
       async (savepoint) => {
         await savepoint`
           INSERT INTO kabiro.change(
-            id, project_id, ticket_id, requirement_approval_id, branch_name, base_sha,
+            id, project_id, ticket_id, approved_requirement_revision_id, branch_name, base_sha,
             state, created_by
           ) VALUES (
-            ${crypto.randomUUID()}, ${projectID}, ${ticketID}, ${otherApprovalID},
+            ${crypto.randomUUID()}, ${projectID}, ${ticketID}, ${otherRevisionID},
             'kabiro/change-222222222222', ${baseSHA}, 'branch-pending', ${userID}
           )
         `;
@@ -306,10 +301,10 @@ try {
     );
     await transaction`
       INSERT INTO kabiro.change(
-        id, project_id, ticket_id, requirement_approval_id, branch_name, base_sha,
+        id, project_id, ticket_id, approved_requirement_revision_id, branch_name, base_sha,
         state, created_by
       ) VALUES (
-        ${changeID}, ${projectID}, ${ticketID}, ${approvalID}, ${branchName}, ${baseSHA},
+        ${changeID}, ${projectID}, ${ticketID}, ${revisionID}, ${branchName}, ${baseSHA},
         'branch-pending', ${userID}
       )
     `;
@@ -341,10 +336,10 @@ try {
       async (savepoint) => {
         await savepoint`
           INSERT INTO kabiro.change(
-            id, project_id, ticket_id, requirement_approval_id, branch_name, base_sha,
+            id, project_id, ticket_id, approved_requirement_revision_id, branch_name, base_sha,
             state, created_by
           ) VALUES (
-            ${crypto.randomUUID()}, ${projectID}, ${ticketID}, ${approvalID},
+            ${crypto.randomUUID()}, ${projectID}, ${ticketID}, ${revisionID},
             'kabiro/change-333333333333', ${baseSHA}, 'branch-pending', ${userID}
           )
         `;

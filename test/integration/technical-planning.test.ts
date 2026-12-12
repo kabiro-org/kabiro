@@ -168,7 +168,7 @@ test("technical revisions are exact, immutable, retry-safe and developer-only", 
       ),
     ).rejects.toThrow("Ticket changed");
     expect(
-      await db.client`SELECT requirement_approval_id AS id FROM kabiro.ticket WHERE id=${tid} AND requirement_approval_id IS NOT NULL`,
+      await db.client`SELECT approved_requirement_revision_id AS id FROM kabiro.ticket WHERE id=${tid} AND approved_requirement_revision_id IS NOT NULL`,
     ).toHaveLength(0);
   });
 }, 60_000);
@@ -271,7 +271,7 @@ test("full Planning confirmation durably admits exactly one technical task again
       commandId: input.commandId,
     });
     expect(
-      await db.client`SELECT requirement_approval_id AS id FROM kabiro.ticket WHERE id=${tid} AND requirement_approval_id IS NOT NULL`,
+      await db.client`SELECT approved_requirement_revision_id AS id FROM kabiro.ticket WHERE id=${tid} AND approved_requirement_revision_id IS NOT NULL`,
     ).toHaveLength(0);
     const [entry] = await db.client<
       { payload: Record<string, unknown> }[]
@@ -400,7 +400,7 @@ test("Implement freezes the exact technical revision, rejects stale source and p
       expect(head).toBe("b".repeat(40));
       const [scope] = await db.client<{ technicalID: string; prompt: string }[]>`
         SELECT ticket.approved_technical_design_revision_id AS "technicalID",t.meta->>'codingPromptText' AS prompt FROM kabiro.ticket ticket
-        JOIN kabiro.change c ON c.ticket_id=ticket.id AND c.requirement_approval_id=ticket.requirement_approval_id JOIN kabiro.agent_turn t ON t.change_id=c.id
+        JOIN kabiro.change c ON c.ticket_id=ticket.id AND c.approved_requirement_revision_id=ticket.approved_requirement_revision_id JOIN kabiro.agent_turn t ON t.change_id=c.id
         WHERE c.id=${must(change).id} AND t.coding_prompt_id IS NOT NULL`;
       expect(scope?.technicalID).toBe(designID);
       expect(scope?.prompt).toContain("Approved technical design:");

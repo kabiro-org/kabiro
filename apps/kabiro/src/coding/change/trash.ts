@@ -1,4 +1,4 @@
-import { and, eq, inArray, isNotNull, isNull, ne, or, sql } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, isNull, notInArray, or, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { type createDatabase, drizzleTransaction } from "#db/client";
 import {
@@ -51,7 +51,7 @@ export function createTicketTrashController(
             eq(developmentWorkspace.kind, "ticket"),
             eq(runtimeAttempt.isolatedKind, "verification"),
           ),
-          ne(runtimeAttempt.state, "stopped"),
+          notInArray(runtimeAttempt.state, ["provisioning", "stopped"]),
         ),
       );
   }

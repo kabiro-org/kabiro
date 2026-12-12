@@ -80,13 +80,12 @@ export async function substrateFixture(
         acceptanceCriteria: ["Stale Source writers are rejected"],
         nonGoals: [],
       });
-      const revisionID = crypto.randomUUID(),
-        approvalID = crypto.randomUUID();
+      const revisionID = crypto.randomUUID();
       await sql`INSERT INTO kabiro.ticket(id,project_id,title,created_by) VALUES(${ticketID},${projectID},'Owned native Ticket fence',${userID})`;
-      await sql`INSERT INTO kabiro.requirement_revision(id,ticket_id,ordinal,canonical_content,content_digest,created_by) VALUES(${revisionID},${ticketID},1,${content},${createHash("sha256").update(content).digest("hex")},${userID})`;
-      await sql`UPDATE kabiro.ticket SET requirement_approval_id=${approvalID},approved_requirement_revision_id=${revisionID},requirement_approved_by=${userID},requirement_approved_at=now() WHERE id=${ticketID}`;
-      await sql`INSERT INTO kabiro.change(id,project_id,ticket_id,requirement_approval_id,branch_name,base_sha,state,created_by,meta)
-        VALUES(${changeID},${projectID},${ticketID},${approvalID},${branch},${sourceRevision},'active',${userID},
+      await sql`INSERT INTO kabiro.ticket_revision(id,ticket_id,kind,ordinal,canonical_content,content_digest,created_by) VALUES(${revisionID},${ticketID},'requirement',1,${content},${createHash("sha256").update(content).digest("hex")},${userID})`;
+      await sql`UPDATE kabiro.ticket SET approved_requirement_revision_id=${revisionID},requirement_approved_by=${userID},requirement_approved_at=now() WHERE id=${ticketID}`;
+      await sql`INSERT INTO kabiro.change(id,project_id,ticket_id,approved_requirement_revision_id,branch_name,base_sha,state,created_by,meta)
+        VALUES(${changeID},${projectID},${ticketID},${revisionID},${branch},${sourceRevision},'active',${userID},
           jsonb_build_object(
             'branchCreate',
             ${JSON.stringify({

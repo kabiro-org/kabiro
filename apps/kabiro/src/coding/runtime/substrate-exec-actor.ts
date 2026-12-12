@@ -367,6 +367,9 @@ export async function insertAttemptIntentIn(
         fields.workspaceId
           ? eq(runtimeAttempt.workspaceId, fields.workspaceId)
           : isNull(runtimeAttempt.workspaceId),
+        fields.changeId
+          ? eq(runtimeAttempt.changeId, fields.changeId)
+          : isNull(runtimeAttempt.changeId),
         fields.verificationId
           ? eq(runtimeAttempt.verificationId, fields.verificationId)
           : isNull(runtimeAttempt.verificationId),

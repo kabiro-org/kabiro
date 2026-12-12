@@ -220,14 +220,14 @@ test.each<readonly [string, () => unknown, Record<string, unknown>]>([
       moveKnowledgePageInput.parse({
         projectId: PROJECT_ID,
         pageId: TICKET_ID,
-        expectedMetadataVersion: 1,
+        expectedVersion: 1,
         parentId: null,
         beforeId: null,
       }),
     {
       projectId: PROJECT_ID,
       pageId: TICKET_ID,
-      expectedMetadataVersion: 1,
+      expectedVersion: 1,
       parentId: null,
       beforeId: null,
     },
@@ -238,10 +238,10 @@ test.each<readonly [string, () => unknown, Record<string, unknown>]>([
       knowledgePageIconInput.parse({
         projectId: PROJECT_ID,
         pageId: TICKET_ID,
-        expectedMetadataVersion: 2,
+        expectedVersion: 2,
         icon: "home",
       }),
-    { projectId: PROJECT_ID, pageId: TICKET_ID, expectedMetadataVersion: 2, icon: "home" },
+    { projectId: PROJECT_ID, pageId: TICKET_ID, expectedVersion: 2, icon: "home" },
   ],
 ])("mutation validator accepts %s", (_label, run, expected) => {
   expect(run()).toEqual(expected);
@@ -355,7 +355,6 @@ test("query inputs and snapshot schemas validate epoch-ms planning payloads", ()
     trashError: null,
     convertedToEpicId: null,
     responsibleUserId: null,
-    requirementApprovalId: null,
     approvedRequirementRevisionId: null,
     approvedTechnicalDesignRevisionId: null,
     requirementApprovedBy: null,
@@ -374,7 +373,6 @@ test("query inputs and snapshot schemas validate epoch-ms planning payloads", ()
     parentId: null,
     sortOrder: 0,
     icon: "knowledge" as const,
-    metadataVersion: 1,
   };
 
   const sampleProject = planningProjectSchema.parse({

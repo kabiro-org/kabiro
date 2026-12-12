@@ -7,7 +7,6 @@ import {
   attachmentReference,
   change,
   conversationEntry,
-  requirementRevision,
   ticket,
   ticketConversation,
   ticketRevision,
@@ -316,9 +315,13 @@ async function ticketSourcesIn(
 ): Promise<ContextSource[]> {
   const sources: ContextSource[] = [];
   const pinnedRequirement = db
-    .select({ content: requirementRevision.canonicalContent })
-    .from(requirementRevision)
-    .where(requirementId ? eq(requirementRevision.id, requirementId) : expression`false`);
+    .select({ content: ticketRevision.canonicalContent })
+    .from(ticketRevision)
+    .where(
+      requirementId
+        ? and(eq(ticketRevision.id, requirementId), eq(ticketRevision.kind, "requirement"))
+        : expression`false`,
+    );
   const latestDocument = db
     .select({ content: ticketRevision.canonicalContent })
     .from(ticketRevision)

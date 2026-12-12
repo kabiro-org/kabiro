@@ -80,7 +80,7 @@ test.each([false, true])(
         acceptanceCriteria: ["Intended result is visible.", "Invalid value returns a clear error."],
         nonGoals: ["No unrelated changes."],
       };
-      await createTicketDocumentController(database).save(ticketID, owned.userID, {
+      const saved = await createTicketDocumentController(database).save(ticketID, owned.userID, {
         commandId: documentID,
         expectedVersion: fromIdeas ? 2 : 1,
         expectedDocumentId: null,
@@ -89,6 +89,9 @@ test.each([false, true])(
         description: "Settled requirements.",
         requirement,
       });
+      const revisionID = saved.requirementRevisionId;
+      if (!revisionID) throw new Error("Saved requirement revision ID missing");
+      expect(revisionID).not.toBe(documentID);
       expect(
         await database.client`SELECT id FROM kabiro.agent_turn WHERE ticket_id=${ticketID}`,
       ).toHaveLength(0);
@@ -111,7 +114,7 @@ test.each([false, true])(
       const commandID = crypto.randomUUID();
       const commission = {
         commandID,
-        revisionID: documentID,
+        revisionID,
         admitBuild: (sql: Parameters<typeof coding.admitIn>[0], changeID: string) =>
           coding.admitIn(sql, changeID, owned.userID, {
             kind: "change-start",
@@ -133,12 +136,12 @@ test.each([false, true])(
           authority->>'requirementRevisionId' AS revision,meta->>'codingPromptText' AS prompt
         FROM kabiro.agent_turn WHERE ticket_id=${ticketID} AND coding_prompt_id IS NOT NULL`;
       expect(turns).toHaveLength(1);
-      expect(turns[0]).toMatchObject({ mode: "build", kind: "change-start", revision: documentID });
+      expect(turns[0]).toMatchObject({ mode: "build", kind: "change-start", revision: revisionID });
       expect(turns[0]?.prompt).toContain(requirement.acceptanceCriteria[1]);
       expect(creates).toBe(1);
       expect(
-        await database.client`SELECT requirement_approval_id FROM kabiro.ticket
-          WHERE id=${ticketID} AND approved_requirement_revision_id=${documentID} AND requirement_approved_by=${owned.userID} AND requirement_approval_id IS NOT NULL`,
+        await database.client`SELECT approved_requirement_revision_id FROM kabiro.ticket
+          WHERE id=${ticketID} AND approved_requirement_revision_id=${revisionID} AND requirement_approved_by=${owned.userID}`,
       ).toHaveLength(1);
     } finally {
       for (const [k, v] of previous) {

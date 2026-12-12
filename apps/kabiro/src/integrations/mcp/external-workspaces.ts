@@ -91,7 +91,12 @@ export function registerWorkspaceControlTools(
     const [attempt] = await db
       .select({ id: runtimeAttempt.id })
       .from(runtimeAttempt)
-      .where(eq(runtimeAttempt.workspaceId, opened.workspaceID))
+      .where(
+        and(
+          eq(runtimeAttempt.workspaceId, opened.workspaceID),
+          ne(runtimeAttempt.state, "provisioning"),
+        ),
+      )
       .orderBy(desc(runtimeAttempt.generation))
       .limit(1);
     const previews =
@@ -111,7 +116,9 @@ export function registerWorkspaceControlTools(
     const [attempt] = await drizzleTransaction(database.client)
       .select({ meta: runtimeAttempt.meta })
       .from(runtimeAttempt)
-      .where(eq(runtimeAttempt.workspaceId, workspaceID))
+      .where(
+        and(eq(runtimeAttempt.workspaceId, workspaceID), ne(runtimeAttempt.state, "provisioning")),
+      )
       .orderBy(desc(runtimeAttempt.generation))
       .limit(1);
     const intent =

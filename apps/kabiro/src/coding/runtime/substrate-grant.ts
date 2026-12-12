@@ -62,7 +62,7 @@ export function latestWorkspaceAttemptWhere(
   table: RuntimeAttemptGenerationColumns = runtimeAttempt,
   workspace: AnyPgColumn | SQL | string = table.workspaceId,
 ): SQL {
-  return expression`NOT EXISTS(SELECT 1 FROM kabiro.runtime_attempt newer WHERE newer.workspace_id=${workspace} AND newer.generation>${table.generation})`;
+  return expression`NOT EXISTS(SELECT 1 FROM kabiro.runtime_attempt newer WHERE newer.workspace_id=${workspace} AND newer.generation>${table.generation} AND newer.state <> 'provisioning')`;
 }
 
 async function personalBootstrapAttemptIn(
@@ -146,7 +146,7 @@ export async function substrateTicketSourcePauseIn(sql: DatabaseTransaction, att
         AND NOT c.session_stop_pending AND c.session_state IN ('failed','waiting','committed','stopped')
       JOIN kabiro.ticket ticket ON ticket.id=c.ticket_id AND ticket.id=w.ticket_id
         AND ticket.trashed_at IS NULL
-        AND ticket.requirement_approval_id=c.requirement_approval_id
+        AND ticket.approved_requirement_revision_id=c.approved_requirement_revision_id
       JOIN kabiro.agent_turn original ON original.id=c.session_active_turn_id AND original.change_id=c.id
         AND original.project_id=a.project_id AND original.ticket_id=ticket.id
         AND original.created_by=a.created_by AND original.authority->>'mode'='build'
@@ -293,7 +293,7 @@ export async function substrateWorkspaceGrantIn(
   const [integration] = await db.execute<{ id: string }>(expression`
     SELECT c.id FROM kabiro.change c
     JOIN kabiro.ticket ticket ON ticket.id=c.ticket_id AND ticket.trashed_at IS NULL
-      AND ticket.requirement_approval_id=c.requirement_approval_id
+      AND ticket.approved_requirement_revision_id=c.approved_requirement_revision_id
     JOIN kabiro.runtime_attempt attempt ON attempt.id=c.runtime_attempt_id
     JOIN kabiro.project project ON project.id=c.project_id
       AND project.delivery_queue_change_id=c.id
@@ -304,8 +304,8 @@ export async function substrateWorkspaceGrantIn(
       AND attempt.state IN ('starting','ready','paused','resuming')
       AND ${liveNativeActorWhere(namedAttemptAlias)}
       AND c.session_runtime_attempt_id=attempt.id AND c.session_state='committed' AND NOT c.session_stop_pending
-      AND ticket.approved_requirement_revision_id=(SELECT id FROM kabiro.requirement_revision
-        WHERE ticket_id=ticket.id ORDER BY ordinal DESC LIMIT 1)
+      AND ticket.approved_requirement_revision_id=(SELECT id FROM kabiro.ticket_revision
+        WHERE ticket_id=ticket.id AND kind='requirement' ORDER BY ordinal DESC LIMIT 1)
       AND ${latestWorkspaceAttemptWhere(namedAttemptAlias, workspaceID)}`);
   if (integration) {
     await projectAuthorityIn(sql, userID, workspace.projectID);

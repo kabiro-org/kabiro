@@ -169,7 +169,7 @@ test("Trash fences admission before Stop, retains workspace and approval, and Re
         ticket.approved_requirement_revision_id AS "revisionID", (SELECT count(*)::integer FROM kabiro.agent_turn WHERE change_id = ${owned.changeID}) AS "turnCount"
       FROM kabiro.ticket ticket
       JOIN kabiro.development_workspace workspace ON workspace.ticket_id = ticket.id
-      JOIN kabiro.runtime_attempt attempt ON attempt.workspace_id = workspace.id WHERE ticket.id = ${owned.ticketID} AND ticket.requirement_approval_id IS NOT NULL`;
+      JOIN kabiro.runtime_attempt attempt ON attempt.workspace_id = workspace.id WHERE ticket.id = ${owned.ticketID} AND ticket.approved_requirement_revision_id IS NOT NULL`;
     expect(retained).toEqual({
       trashed: false,
       attemptState: "stopped",
@@ -329,7 +329,7 @@ test("Trash retains unknown Stop outcomes, rechecks access and recovers only its
     expect(stopped.every((id) => id === owned.attemptID)).toBe(true);
     expect(owned.requests()).toBe(0);
     expect(
-      await db.client`SELECT requirement_approval_id AS id FROM kabiro.ticket WHERE id=${owned.ticketID} AND approved_requirement_revision_id=${owned.revisionID} AND requirement_approval_id IS NOT NULL`,
+      await db.client`SELECT approved_requirement_revision_id AS id FROM kabiro.ticket WHERE id=${owned.ticketID} AND approved_requirement_revision_id=${owned.revisionID}`,
     ).toHaveLength(1);
     expect(
       await db.client`SELECT id FROM kabiro.agent_turn WHERE ticket_id=${owned.ticketID}`,

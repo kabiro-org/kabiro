@@ -57,7 +57,6 @@ export const knowledgePage = kabiroSchema.table(
       .$type<"knowledge" | "home" | "ticket" | "ide" | "preview" | "settings">()
       .default("knowledge")
       .notNull(),
-    metadataVersion: bigint("metadata_version", { mode: "number" }).default(1).notNull(),
   },
   (table): PgTableExtraConfigValue[] => [
     index("knowledge_page_parent_order").using(

@@ -2,13 +2,7 @@ import { and, desc, eq, exists, gt, inArray, isNotNull, sql } from "drizzle-orm"
 import { alias } from "drizzle-orm/pg-core";
 import type { z } from "zod";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
-import {
-  conversationEntry,
-  requirementRevision,
-  ticket,
-  ticketConversation,
-  ticketRevision,
-} from "#db/schema";
+import { conversationEntry, ticket, ticketConversation, ticketRevision } from "#db/schema";
 import { type AgentTurnCommand, agentTurnCommandInput } from "#domain/agent-execution";
 import {
   interviewQuestionInput,
@@ -112,15 +106,15 @@ export async function hasCurrentTechnicalDesign(
 ): Promise<boolean> {
   const [[latestRequirement], [approval], [conversation], [latestDesign]] = await Promise.all([
     database.db
-      .select({ id: requirementRevision.id })
-      .from(requirementRevision)
-      .where(eq(requirementRevision.ticketId, ticketID))
-      .orderBy(desc(requirementRevision.ordinal))
+      .select({ id: ticketRevision.id })
+      .from(ticketRevision)
+      .where(and(eq(ticketRevision.ticketId, ticketID), eq(ticketRevision.kind, "requirement")))
+      .orderBy(desc(ticketRevision.ordinal))
       .limit(1),
     database.db
-      .select({ id: ticket.requirementApprovalId })
+      .select({ id: ticket.approvedRequirementRevisionId })
       .from(ticket)
-      .where(and(eq(ticket.id, ticketID), isNotNull(ticket.requirementApprovalId)))
+      .where(and(eq(ticket.id, ticketID), isNotNull(ticket.approvedRequirementRevisionId)))
       .limit(1),
     database.db
       .select({ mode: ticketConversation.mode })
@@ -235,9 +229,9 @@ async function resolveTechnicalPlanningBase(
     .orderBy(desc(ticketRevision.ordinal))
     .limit(1);
   const [scope] = await db
-    .select({ id: ticket.requirementApprovalId })
+    .select({ id: ticket.approvedRequirementRevisionId })
     .from(ticket)
-    .where(and(eq(ticket.id, ticketID), isNotNull(ticket.requirementApprovalId)));
+    .where(and(eq(ticket.id, ticketID), isNotNull(ticket.approvedRequirementRevisionId)));
   if (!ticketContext?.revisionId || ticketContext.implementationAdmitted || scope) {
     if (requireExistingDesign) return undefined;
     throw new CommandError(

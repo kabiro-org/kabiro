@@ -202,19 +202,7 @@ export function createSubstrateBrowsers(
     let created: BuildBrowserNativeState | undefined;
     await database.client.begin(async (sql) => {
       const db = drizzleTransaction(sql);
-      const [session] = await db
-        .select({
-          state: browserSession.state,
-          native: browserSession.native,
-        })
-        .from(browserSession)
-        .where(
-          and(
-            eq(browserSession.id, scope.id),
-            eq(browserSession.runtimeAttemptId, scope.attemptID),
-          ),
-        )
-        .for("no key update");
+      // Lock runtime_attempt before browser_session to match global runtime_attempt -> browser_session lock order.
       const [a] = await db
         .select({
           generation: runtimeAttempt.generation,
@@ -229,6 +217,19 @@ export function createSubstrateBrowsers(
         .from(runtimeAttempt)
         .where(eq(runtimeAttempt.id, scope.attemptID))
         .for("share");
+      const [session] = await db
+        .select({
+          state: browserSession.state,
+          native: browserSession.native,
+        })
+        .from(browserSession)
+        .where(
+          and(
+            eq(browserSession.id, scope.id),
+            eq(browserSession.runtimeAttemptId, scope.attemptID),
+          ),
+        )
+        .for("no key update");
       if (!a || !session || (session.state !== "intended" && session.state !== "active"))
         throw new Error("Native Browser requires its current confirmed Parent binding");
       if (session.native) {

@@ -493,19 +493,18 @@ test("Build context reads the approved requirement revision rather than the late
       newer = await f.upload("Unapproved edit");
     const requirementID = uid(),
       newerRequirementID = uid(),
-      approvalID = uid(),
       changeID = uid();
     for (const [ordinal, id, file] of [
       [1, requirementID, approved.file],
       [2, newerRequirementID, newer.file],
     ] as const) {
       const content = attachmentMarkdown(file);
-      await sql`INSERT INTO kabiro.requirement_revision(id,ticket_id,ordinal,canonical_content,content_digest,created_by)
-        VALUES(${id},${f.ticketID},${ordinal},${content},${attachmentDigest(enc(content))},${f.userID})`;
+      await sql`INSERT INTO kabiro.ticket_revision(id,ticket_id,kind,ordinal,canonical_content,content_digest,created_by)
+        VALUES(${id},${f.ticketID},'requirement',${ordinal},${content},${attachmentDigest(enc(content))},${f.userID})`;
     }
-    await sql`UPDATE kabiro.ticket SET requirement_approval_id=${approvalID},approved_requirement_revision_id=${requirementID},requirement_approved_by=${f.userID},requirement_approved_at=now() WHERE id=${f.ticketID}`;
-    await sql`INSERT INTO kabiro.change(id,project_id,ticket_id,requirement_approval_id,branch_name,base_sha,state,created_by)
-      VALUES(${changeID},${f.projectID},${f.ticketID},${approvalID},'kabiro/change-0123456789ab',${"a".repeat(40)},'branch-pending',${f.userID})`;
+    await sql`UPDATE kabiro.ticket SET approved_requirement_revision_id=${requirementID},requirement_approved_by=${f.userID},requirement_approved_at=now() WHERE id=${f.ticketID}`;
+    await sql`INSERT INTO kabiro.change(id,project_id,ticket_id,approved_requirement_revision_id,branch_name,base_sha,state,created_by)
+      VALUES(${changeID},${f.projectID},${f.ticketID},${requirementID},'kabiro/change-0123456789ab',${"a".repeat(40)},'branch-pending',${f.userID})`;
     const latest = attachmentMarkdown(newer.file);
     await sql`INSERT INTO kabiro.ticket_revision(id,ticket_id,kind,ordinal,canonical_content,content_digest,meta,created_by)
       VALUES(${uid()},${f.ticketID},'document',1,${latest},${attachmentDigest(enc(latest))},${JSON.stringify({ title: "Unapproved edit", description: "", inputDigest: "b".repeat(64) })}::jsonb,${f.userID})`;

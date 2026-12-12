@@ -8,7 +8,6 @@ import {
   change,
   conversationEntry,
   epic,
-  requirementRevision,
   ticket,
   ticketConversation,
   ticketDependency,
@@ -113,10 +112,10 @@ async function validateOriginTicket(
       .orderBy(desc(ticketRevision.ordinal))
       .limit(1),
     db
-      .select({ id: requirementRevision.id })
-      .from(requirementRevision)
-      .where(eq(requirementRevision.ticketId, originID))
-      .orderBy(desc(requirementRevision.ordinal))
+      .select({ id: ticketRevision.id })
+      .from(ticketRevision)
+      .where(and(eq(ticketRevision.ticketId, originID), eq(ticketRevision.kind, "requirement")))
+      .orderBy(desc(ticketRevision.ordinal))
       .limit(1),
     db.select({ id: change.id }).from(change).where(eq(change.ticketId, originID)).limit(1),
     db

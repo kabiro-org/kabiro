@@ -39,7 +39,7 @@ test("idle compute records Pause before execution and leaves Workspace source/ap
       await database.client`SELECT id FROM kabiro.development_workspace WHERE change_id=${owned.changeID}`,
     ).toHaveLength(1);
     expect(
-      await database.client`SELECT requirement_approval_id AS id FROM kabiro.ticket WHERE id=${owned.ticketID} AND requirement_approval_id IS NOT NULL`,
+      await database.client`SELECT approved_requirement_revision_id AS id FROM kabiro.ticket WHERE id=${owned.ticketID} AND approved_requirement_revision_id IS NOT NULL`,
     ).toHaveLength(1);
     expect(executionIdleMS({})).toBe(15 * 60_000);
     expect(executionQuietMS({})).toBe(5 * 60_000);

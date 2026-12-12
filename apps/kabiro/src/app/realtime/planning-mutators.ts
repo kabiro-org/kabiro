@@ -155,7 +155,6 @@ export function createPlanningMutators(deps: PlanningMutatorDeps): PlanningMutat
           trashError: null,
           convertedToEpicId: null,
           responsibleUserId: null,
-          requirementApprovalId: null,
           approvedRequirementRevisionId: null,
           approvedTechnicalDesignRevisionId: null,
           requirementApprovedBy: null,

@@ -113,10 +113,10 @@ async function newerRequirements(sql: DatabaseTransaction, owned: OwnedFixture) 
     acceptanceCriteria: ["New behavior requires its own approval"],
     nonGoals: [],
   });
-  await sql`INSERT INTO kabiro.requirement_revision(id, ticket_id, ordinal, canonical_content, content_digest, created_by)
-    SELECT ${uid()}, ticket_id, ordinal + 1, ${canonical},
+  await sql`INSERT INTO kabiro.ticket_revision(id, ticket_id, kind, ordinal, canonical_content, content_digest, created_by)
+    SELECT ${uid()}, ticket_id, 'requirement', ordinal + 1, ${canonical},
       ${createHash("sha256").update(canonical).digest("hex")}, created_by
-      FROM kabiro.requirement_revision WHERE id = ${owned.revisionID}`;
+      FROM kabiro.ticket_revision WHERE id = ${owned.revisionID} AND kind = 'requirement'`;
 }
 
 async function withDbLock<T>(
@@ -1096,10 +1096,10 @@ describe("pending preparation authority", () => {
         const { turn } = await admit(owned, { kind: "change-start", commandId: uid() });
         if (boundary === "mode round trip") await modeRoundTrip(owned, conv);
         else if (boundary === "new Requirements") {
-          await sql`INSERT INTO kabiro.requirement_revision(
-            id,ticket_id,ordinal,canonical_content,content_digest,created_by)
-            SELECT ${uid()},ticket_id,ordinal+1,canonical_content,content_digest,created_by
-            FROM kabiro.requirement_revision WHERE id=${owned.revisionID}`;
+          await sql`INSERT INTO kabiro.ticket_revision(
+            id,ticket_id,kind,ordinal,canonical_content,content_digest,created_by)
+            SELECT ${uid()},ticket_id,'requirement',ordinal+1,canonical_content,content_digest,created_by
+            FROM kabiro.ticket_revision WHERE id=${owned.revisionID} AND kind='requirement'`;
         } else {
           await sql`DELETE FROM kabiro.project_membership
             WHERE project_id=${owned.projectID} AND user_id=${owned.userID}`;

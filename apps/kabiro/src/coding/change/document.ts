@@ -16,7 +16,6 @@ import { notifyInvalidation, ticketInvalidationEvents } from "#db/invalidation";
 import {
   change,
   conversationEntry,
-  requirementRevision,
   ticketConversation,
   ticketRevision,
   ticket as ticketTable,
@@ -44,7 +43,6 @@ type LockedTicket = {
   projectID: string;
   version: number;
   state: string;
-  approvalID: string | null;
   approvedRevisionID: string | null;
 };
 
@@ -72,7 +70,7 @@ async function verifyProposalEntryIn(
   completeSuccess: boolean,
   hasContinuePlanning: boolean,
 ): Promise<{ fullPlanningSource?: string; planningContextID?: string }> {
-  if (ticket.approvalID)
+  if (ticket.approvedRevisionID)
     throw new CommandError("conflict", "These requirements already have implementation scope");
   const newer = alias(conversationEntry, "newer");
   const [entry] = await db
@@ -206,13 +204,13 @@ async function writeDocumentSaveIn(
   const [[latest], [current]] = await Promise.all([
     db
       .select({
-        id: requirementRevision.id,
-        ordinal: requirementRevision.ordinal,
-        canonical: requirementRevision.canonicalContent,
+        id: ticketRevision.id,
+        ordinal: ticketRevision.ordinal,
+        canonical: ticketRevision.canonicalContent,
       })
-      .from(requirementRevision)
-      .where(eq(requirementRevision.ticketId, ticketID))
-      .orderBy(desc(requirementRevision.ordinal))
+      .from(ticketRevision)
+      .where(and(eq(ticketRevision.ticketId, ticketID), eq(ticketRevision.kind, "requirement")))
+      .orderBy(desc(ticketRevision.ordinal))
       .limit(1),
     db
       .select({ id: ticketRevision.id, ordinal: ticketRevision.ordinal })
@@ -230,11 +228,11 @@ async function writeDocumentSaveIn(
   const changed =
     !latest || requirementFormattingKey(latest.canonical) !== requirementFormattingKey(canonical);
   const requirement =
-    !ticket.approvalID && completeSuccess && changed
-      ? { id: input.commandId, ordinal: (latest?.ordinal ?? 0) + 1 }
+    !ticket.approvedRevisionID && completeSuccess && changed
+      ? { id: crypto.randomUUID(), ordinal: (latest?.ordinal ?? 0) + 1 }
       : undefined;
-  const revisionID = ticket.approvalID
-    ? (ticket.approvedRevisionID ?? latest?.id ?? null)
+  const revisionID = ticket.approvedRevisionID
+    ? ticket.approvedRevisionID
     : completeSuccess
       ? (requirement?.id ?? latest?.id ?? null)
       : null;
@@ -326,7 +324,7 @@ export function createTicketDocumentController(
               ticketTable,
               and(
                 eq(ticketTable.id, change.ticketId),
-                eq(ticketTable.requirementApprovalId, change.requirementApprovalId),
+                eq(ticketTable.approvedRequirementRevisionId, change.approvedRequirementRevisionId),
               ),
             )
             .where(
@@ -343,12 +341,13 @@ export function createTicketDocumentController(
             .orderBy(desc(ticketRevision.ordinal))
             .limit(1),
           db
-            .select({ canonical: requirementRevision.canonicalContent })
-            .from(requirementRevision)
+            .select({ canonical: ticketRevision.canonicalContent })
+            .from(ticketRevision)
             .where(
               and(
-                eq(requirementRevision.id, input.requirementRevisionId),
-                eq(requirementRevision.ticketId, ticketID),
+                eq(ticketRevision.id, input.requirementRevisionId),
+                eq(ticketRevision.ticketId, ticketID),
+                eq(ticketRevision.kind, "requirement"),
               ),
             ),
         ]);
@@ -395,7 +394,6 @@ export function createTicketDocumentController(
               projectID: ticketTable.projectId,
               version: ticketTable.version,
               state: ticketTable.state,
-              approvalID: ticketTable.requirementApprovalId,
               approvedRevisionID: ticketTable.approvedRequirementRevisionId,
             })
             .from(ticketTable)
@@ -458,7 +456,7 @@ export function createTicketDocumentController(
           };
         });
       } catch (cause) {
-        if (isUniqueViolation(cause, ["ticket_revision_pkey", "requirement_revision_pkey"])) {
+        if (isUniqueViolation(cause, ["ticket_revision_pkey"])) {
           throw new CommandError("conflict", "This save command belongs to another document");
         }
         throw cause;

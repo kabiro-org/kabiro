@@ -131,7 +131,7 @@ async function ownedBrowser() {
     const store = createAgentTurnStore(f.database);
     const [approval] = await sql<{ revision: string }[]>`
       SELECT ticket.approved_requirement_revision_id AS revision FROM kabiro.change change
-      JOIN kabiro.ticket ticket ON ticket.id=change.ticket_id AND ticket.requirement_approval_id=change.requirement_approval_id WHERE change.id=${f.changeID}`;
+      JOIN kabiro.ticket ticket ON ticket.id=change.ticket_id AND ticket.approved_requirement_revision_id=change.approved_requirement_revision_id WHERE change.id=${f.changeID}`;
     if (!approval) throw new Error("Requirement approval missing");
     const { turn } = await store.admit(
       {

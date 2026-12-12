@@ -6,16 +6,12 @@ import { notifyInvalidation, ticketInvalidationEvents } from "#db/invalidation";
 import {
   monitoringIncident,
   project,
-  requirementRevision,
   ticket,
   ticketConversation,
   ticketRevision,
 } from "#db/schema";
 import { createRequirementRevision } from "#domain/digests";
-import { CommandError } from "../../shared/command-error";
 import { type BroadcastPhraser, broadcastWorkerGateIn } from "../../agents/conversations/api";
-import type { createKnowledgeController } from "../../planning/knowledge/api";
-import type { createMCPConnections } from "../mcp/api";
 import type {
   createModelConnections,
   createModelSettingsController,
@@ -32,8 +28,11 @@ import {
   ProjectContextLimitError,
 } from "../../agents/orchestrator/api";
 import type { createSkillController } from "../../agents/skills/api";
+import type { createKnowledgeController } from "../../planning/knowledge/api";
 import { readTextBlob } from "../../platform/storage/objects";
 import { recordedMastraUsage } from "../../platform/usage/record-mastra";
+import { CommandError } from "../../shared/command-error";
+import type { createMCPConnections } from "../mcp/api";
 import {
   ACTIVE_INCIDENT_STATES,
   hasProjectDevelopmentAuthorityIn,
@@ -272,9 +271,10 @@ async function insertClarifiedTicketIn(
     content: description,
     shared: true,
   });
-  await db.insert(requirementRevision).values({
+  await db.insert(ticketRevision).values({
     id: revision.id,
     ticketId,
+    kind: "requirement",
     ordinal: 1,
     canonicalContent: revision.canonicalContent,
     contentDigest: revision.contentDigest,

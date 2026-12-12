@@ -21,7 +21,7 @@ import type {
 } from "./enums";
 import { kabiroSchema } from "./namespaces";
 import { project } from "./projects";
-import { requirementRevision, ticket } from "./tickets";
+import { ticket, ticketRevision } from "./tickets";
 
 export type ConversationContextRecord = {
   id: string;
@@ -82,7 +82,7 @@ export const conversationEntry = kabiroSchema.table(
     }).onDelete("restrict"),
     foreignKey({
       columns: [table.requirementRevisionId],
-      foreignColumns: [requirementRevision.id],
+      foreignColumns: [ticketRevision.id],
       name: "conversation_entry_requirement_revision_id_fkey",
     }).onDelete("restrict"),
     unique("conversation_entry_conversation_id_ordinal_key").on(

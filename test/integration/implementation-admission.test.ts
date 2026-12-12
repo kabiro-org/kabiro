@@ -40,7 +40,7 @@ test("Implement atomically freezes requirements and Build before branch create; 
         const input = (await request.json()) as { new_branch_name: string };
         const recorded = await database.client<Array<{ revisionID: string; turnState: string }>>`
         SELECT ticket.approved_requirement_revision_id AS "revisionID", turn.state AS "turnState"
-        FROM kabiro.change change JOIN kabiro.ticket ticket ON ticket.id = change.ticket_id AND ticket.requirement_approval_id = change.requirement_approval_id
+        FROM kabiro.change change JOIN kabiro.ticket ticket ON ticket.id = change.ticket_id AND ticket.approved_requirement_revision_id = change.approved_requirement_revision_id
         JOIN kabiro.agent_turn turn ON turn.change_id = change.id
         WHERE change.branch_name = ${input.new_branch_name} AND turn.coding_prompt_id IS NOT NULL AND (turn.meta->>'codingBootstrap')::boolean`;
         expect(recorded).toHaveLength(1);
@@ -77,8 +77,8 @@ test("Implement atomically freezes requirements and Build before branch create; 
       VALUES (${ticketID}, ${projectID}, 'Commission', 'ready', ${userID})`;
     await database.client`INSERT INTO kabiro.project_membership(project_id, user_id, role, updated_by)
       VALUES (${projectID}, ${userID}, 'product-contributor', ${userID})`;
-    await database.client`INSERT INTO kabiro.requirement_revision(id, ticket_id, ordinal, canonical_content, content_digest, created_by)
-      VALUES (${revisionID}, ${ticketID}, 1, ${canonical}, ${createHash("sha256").update(canonical).digest("hex")}, ${userID})`;
+    await database.client`INSERT INTO kabiro.ticket_revision(id, ticket_id, kind, ordinal, canonical_content, content_digest, created_by)
+      VALUES (${revisionID}, ${ticketID}, 'requirement', 1, ${canonical}, ${createHash("sha256").update(canonical).digest("hex")}, ${userID})`;
     Object.assign(globalThis.process.env, {
       KABIRO_FORGEJO_API_URL: `http://127.0.0.1:${forge.port}/api/v1/`,
       KABIRO_FORGEJO_TOKEN: "owned-test-token",
@@ -126,7 +126,7 @@ test("Implement atomically freezes requirements and Build before branch create; 
     );
     expect(branchCreates).toBe(0);
     expect(
-      await database.client`SELECT requirement_approval_id AS id FROM kabiro.ticket WHERE id=${ticketID} AND requirement_approval_id IS NOT NULL`,
+      await database.client`SELECT approved_requirement_revision_id AS id FROM kabiro.ticket WHERE id=${ticketID} AND approved_requirement_revision_id IS NOT NULL`,
     ).toHaveLength(0);
     expect(
       await database.client`SELECT id FROM kabiro.change WHERE ticket_id=${ticketID}`,
@@ -149,7 +149,7 @@ test("Implement atomically freezes requirements and Build before branch create; 
       }),
     ).rejects.toThrow("Injected admission failure");
     expect(
-      await database.client`SELECT requirement_approval_id AS id FROM kabiro.ticket WHERE id = ${ticketID} AND requirement_approval_id IS NOT NULL`,
+      await database.client`SELECT approved_requirement_revision_id AS id FROM kabiro.ticket WHERE id = ${ticketID} AND approved_requirement_revision_id IS NOT NULL`,
     ).toHaveLength(0);
     expect(
       await database.client`SELECT id FROM kabiro.change WHERE ticket_id = ${ticketID}`,

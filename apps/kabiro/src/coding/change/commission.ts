@@ -5,18 +5,13 @@ import {
   notifyInvalidation,
   ticketInvalidationEvents,
 } from "#db/invalidation";
-import {
-  change as changeTable,
-  project,
-  requirementRevision,
-  ticket as ticketTable,
-} from "#db/schema";
+import { change as changeTable, project, ticketRevision, ticket as ticketTable } from "#db/schema";
 import { changeIdentity } from "#domain/change";
 import type { createForgejoClient } from "#forge/forge";
 import { forgeRepositoryFromURL } from "#forge/repository";
 import { projectAuthorityIn } from "../../platform/access/authority";
-import { CommandError } from "../../shared/command-error";
 import { codingBudgetIn } from "../../platform/usage/api";
+import { CommandError } from "../../shared/command-error";
 import { requireDeliveredPrerequisites } from "./dependencies";
 import {
   admitChangeBuildIn,
@@ -57,29 +52,29 @@ function validateForgeRepository(
 
 async function loadApprovedProjectInputIn(db: TransactionDB, ticketID: string) {
   const latestRevision = db
-    .select({ id: requirementRevision.id })
-    .from(requirementRevision)
-    .where(eq(requirementRevision.ticketId, ticketTable.id))
-    .orderBy(desc(requirementRevision.ordinal))
+    .select({ id: ticketRevision.id })
+    .from(ticketRevision)
+    .where(and(eq(ticketRevision.ticketId, ticketTable.id), eq(ticketRevision.kind, "requirement")))
+    .orderBy(desc(ticketRevision.ordinal))
     .limit(1);
   const [input] = await db
     .select({
       repositoryURL: project.repositoryUrl,
       defaultBranch: project.defaultBranch,
-      approvalID: ticketTable.requirementApprovalId,
+      approvedRequirementRevisionID: ticketTable.approvedRequirementRevisionId,
     })
     .from(project)
     .innerJoin(ticketTable, eq(ticketTable.projectId, project.id))
     .where(
       and(
         eq(ticketTable.id, ticketID),
-        isNotNull(ticketTable.requirementApprovalId),
+        isNotNull(ticketTable.approvedRequirementRevisionId),
         eq(ticketTable.approvedRequirementRevisionId, latestRevision),
       ),
     );
-  if (!input?.approvalID)
+  if (!input?.approvedRequirementRevisionID)
     throw new CommandError("conflict", "Ticket requires an approved Requirement Revision");
-  return { ...input, approvalID: input.approvalID };
+  return { ...input, approvedRequirementRevisionID: input.approvedRequirementRevisionID };
 }
 
 function verifyBaseScope(baseHeadSha: string, implementation: ImplementationAdmission) {
@@ -96,17 +91,17 @@ async function createCommissionedChangeIn(
     projectID: string;
     ticketID: string;
     userID: string;
-    approvalID: string;
+    approvedRequirementRevisionID: string;
     repository: { owner: string; name: string };
     baseHeadSha: string;
   },
 ) {
-  const identity = changeIdentity(params.ticketID, params.approvalID);
+  const identity = changeIdentity(params.ticketID, params.approvedRequirementRevisionID);
   await db.insert(changeTable).values({
     id: identity.changeID,
     projectId: params.projectID,
     ticketId: params.ticketID,
-    requirementApprovalId: params.approvalID,
+    approvedRequirementRevisionId: params.approvedRequirementRevisionID,
     branchName: identity.branchName,
     baseSha: params.baseHeadSha,
     state: "branch-pending",
@@ -228,7 +223,7 @@ export async function commissionChangeIn(
       projectID: ticket.projectID,
       ticketID,
       userID,
-      approvalID: input.approvalID,
+      approvedRequirementRevisionID: input.approvedRequirementRevisionID,
       repository,
       baseHeadSha: base.headSha,
     });

@@ -130,7 +130,7 @@ test("Inputs prepare one unapproved Ticket without dev authority, deduplicate we
     const tid = must(must(view.incidents[0]).ticketId);
     expect(
       await f.database
-        .client`SELECT id FROM kabiro.ticket WHERE id=${tid} AND requirement_approval_id IS NOT NULL`,
+        .client`SELECT id FROM kabiro.ticket WHERE id=${tid} AND approved_requirement_revision_id IS NOT NULL`,
     ).toHaveLength(0);
 
     // Even if a caller passes legacy application-fix-and-delivery, Kabiro normalizes to prepare-ticket.
@@ -277,7 +277,7 @@ test("Monitoring diagnosis ignores personal overrides, prepares an unapproved Ti
     const tid = must(prepared?.ticketId ?? undefined);
     expect(
       await f.database
-        .client`SELECT id FROM kabiro.ticket WHERE id=${tid} AND requirement_approval_id IS NOT NULL`,
+        .client`SELECT id FROM kabiro.ticket WHERE id=${tid} AND approved_requirement_revision_id IS NOT NULL`,
     ).toHaveLength(0);
     expect(await f.database.client`SELECT id FROM kabiro.change`).toHaveLength(0);
     expect(await f.database.client`SELECT id FROM kabiro.agent_turn`).toHaveLength(0);

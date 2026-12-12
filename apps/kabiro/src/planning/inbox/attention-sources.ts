@@ -23,7 +23,6 @@ import {
   change,
   conversationEntry,
   monitoringIncident,
-  requirementRevision,
   reviewFeedback,
   ticket,
   ticketConversation,
@@ -117,10 +116,10 @@ const plainPreview = (source: AttentionSource): AttentionSource => ({
 
 function latestRequirementRevisionId(db: InboxTransactionDB, ticketIdCol: AnyColumn) {
   return db
-    .select({ id: requirementRevision.id })
-    .from(requirementRevision)
-    .where(eq(requirementRevision.ticketId, ticketIdCol))
-    .orderBy(desc(requirementRevision.ordinal))
+    .select({ id: ticketRevision.id })
+    .from(ticketRevision)
+    .where(and(eq(ticketRevision.ticketId, ticketIdCol), eq(ticketRevision.kind, "requirement")))
+    .orderBy(desc(ticketRevision.ordinal))
     .limit(1);
 }
 
@@ -598,7 +597,7 @@ export async function collectDeliverySources(
       ticket,
       and(
         eq(ticket.id, change.ticketId),
-        eq(ticket.requirementApprovalId, change.requirementApprovalId),
+        eq(ticket.approvedRequirementRevisionId, change.approvedRequirementRevisionId),
       ),
     )
     .where(

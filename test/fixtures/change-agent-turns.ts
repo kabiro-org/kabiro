@@ -74,7 +74,6 @@ export async function fixture(
   const projectID = crypto.randomUUID();
   const ticketID = crypto.randomUUID();
   const revisionID = crypto.randomUUID();
-  const approvalID = crypto.randomUUID();
   const changeID = crypto.randomUUID();
   const workspaceID = ticketWorkspaceIdentity(changeID).workspaceID;
   const attemptID = runtimeIdentity(workspaceID, 1).attemptID;
@@ -117,17 +116,16 @@ export async function fixture(
       if (host) await disableStarterSkillsIn(sql, userID, projectID, database);
       await sql`INSERT INTO kabiro.ticket(id, project_id, title, created_by)
       VALUES (${ticketID}, ${projectID}, 'Owned Build regression', ${userID})`;
-      await sql`INSERT INTO kabiro.requirement_revision(id, ticket_id, ordinal, canonical_content, content_digest, created_by)
-      VALUES (${revisionID}, ${ticketID}, 1, ${canonical}, ${createHash("sha256").update(canonical).digest("hex")}, ${userID})`;
+      await sql`INSERT INTO kabiro.ticket_revision(id, ticket_id, kind, ordinal, canonical_content, content_digest, created_by)
+      VALUES (${revisionID}, ${ticketID}, 'requirement', 1, ${canonical}, ${createHash("sha256").update(canonical).digest("hex")}, ${userID})`;
       await environmentSetup?.(sql, { userID, projectID });
       await sql`UPDATE kabiro.ticket
-        SET requirement_approval_id = ${approvalID},
-            approved_requirement_revision_id = ${revisionID},
+        SET approved_requirement_revision_id = ${revisionID},
             requirement_approved_by = ${userID},
             requirement_approved_at = now()
         WHERE id = ${ticketID}`;
-      await sql`INSERT INTO kabiro.change(id, project_id, ticket_id, requirement_approval_id, branch_name, base_sha, state, created_by)
-        VALUES (${changeID}, ${projectID}, ${ticketID}, ${approvalID}, ${`kabiro/change-${suffix}`}, ${baseSHA}, 'active', ${userID})`;
+      await sql`INSERT INTO kabiro.change(id, project_id, ticket_id, approved_requirement_revision_id, branch_name, base_sha, state, created_by)
+        VALUES (${changeID}, ${projectID}, ${ticketID}, ${revisionID}, ${`kabiro/change-${suffix}`}, ${baseSHA}, 'active', ${userID})`;
       await sql`INSERT INTO kabiro.development_workspace(id, project_id, kind, ticket_id, change_id,
       source_branch, source_revision, created_by)
       VALUES (${workspaceID}, ${projectID}, 'ticket', ${ticketID}, ${changeID}, ${`kabiro/change-${suffix}`},
@@ -609,13 +607,12 @@ export async function fixture(
           await sql`DELETE FROM kabiro.development_workspace WHERE id = ${workspaceID} AND project_id = ${projectID}`;
           await sql`DELETE FROM kabiro.change WHERE id = ${changeID} AND project_id = ${projectID}`;
           await sql`UPDATE kabiro.ticket
-            SET requirement_approval_id = NULL,
-                approved_requirement_revision_id = NULL,
+            SET approved_requirement_revision_id = NULL,
                 approved_technical_design_revision_id = NULL,
                 requirement_approved_by = NULL,
                 requirement_approved_at = NULL
-            WHERE id = ${ticketID} AND requirement_approval_id = ${approvalID} AND requirement_approved_by = ${userID}`;
-          await sql`DELETE FROM kabiro.requirement_revision WHERE ticket_id = ${ticketID} AND created_by = ${userID}`;
+            WHERE id = ${ticketID} AND approved_requirement_revision_id = ${revisionID} AND requirement_approved_by = ${userID}`;
+          await sql`DELETE FROM kabiro.ticket_revision WHERE ticket_id = ${ticketID} AND created_by = ${userID}`;
           await sql`DELETE FROM kabiro.conversation_entry WHERE conversation_id IN
             (SELECT id FROM kabiro.ticket_conversation WHERE project_id=${projectID})`;
           await sql`DELETE FROM kabiro.ticket_conversation WHERE project_id = ${projectID}`;

@@ -446,8 +446,8 @@ test("changed Requirements cannot reuse a review of the earlier approved scope",
       acceptanceCriteria: ["A different accepted behavior"],
       nonGoals: [],
     });
-    await f.sql`INSERT INTO kabiro.requirement_revision(id,ticket_id,ordinal,canonical_content,content_digest,created_by)
-      VALUES(${uid()},${f.ticketID},2,${content},${createHash("sha256").update(content).digest("hex")},${f.userID})`;
+    await f.sql`INSERT INTO kabiro.ticket_revision(id,ticket_id,kind,ordinal,canonical_content,content_digest,created_by)
+      VALUES(${uid()},${f.ticketID},'requirement',2,${content},${createHash("sha256").update(content).digest("hex")},${f.userID})`;
     await expect(f.controller.approve(f.changeID, f.userID)).rejects.toMatchObject({
       code: "conflict",
     });

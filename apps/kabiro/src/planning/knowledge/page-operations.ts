@@ -267,7 +267,8 @@ export function createKnowledgePages(
           .update(knowledgePage)
           .set({
             parentId: page.parentId,
-            metadataVersion: expression`${knowledgePage.metadataVersion}+1`,
+            version: expression`${knowledgePage.version}+1`,
+            updatedAt: expression`now()`,
           })
           .where(and(eq(knowledgePage.parentId, pageID), eq(knowledgePage.state, "active")));
         const rows = await db

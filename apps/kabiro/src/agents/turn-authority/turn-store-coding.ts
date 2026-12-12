@@ -89,12 +89,12 @@ async function validateBuildAuthorityIn(
   const approved = await sql<Array<{ id: string }>>`
     SELECT change.id FROM kabiro.change change
       JOIN kabiro.ticket ticket ON ticket.id = change.ticket_id
-        AND ticket.requirement_approval_id = change.requirement_approval_id
+        AND ticket.approved_requirement_revision_id = change.approved_requirement_revision_id
       WHERE change.id = ${command.changeId} AND change.state IN ('starting', 'active')
         AND ticket.id = ${command.ticketId} AND ticket.trashed_at IS NULL
         AND ticket.approved_requirement_revision_id = ${authority.requirementRevisionId}
-        AND ticket.approved_requirement_revision_id = (SELECT id FROM kabiro.requirement_revision
-          WHERE ticket_id = ${command.ticketId} ORDER BY ordinal DESC LIMIT 1)`;
+        AND ticket.approved_requirement_revision_id = (SELECT id FROM kabiro.ticket_revision
+          WHERE ticket_id = ${command.ticketId} AND kind = 'requirement' ORDER BY ordinal DESC LIMIT 1)`;
   if (!approved[0]) return false;
   if (
     authority.review &&

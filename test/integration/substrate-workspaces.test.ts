@@ -215,7 +215,7 @@ function createNativeStore(
 
 async function admitTicketTurn(f: SubFixture) {
   const [approval] = await f.database.client<{ revision: string }[]>`
-    SELECT approved_requirement_revision_id AS revision FROM kabiro.ticket WHERE id=${f.ticketID} AND requirement_approval_id IS NOT NULL`;
+    SELECT approved_requirement_revision_id AS revision FROM kabiro.ticket WHERE id=${f.ticketID} AND approved_requirement_revision_id IS NOT NULL`;
   if (!approval) throw new Error("Approval fixture missing");
   const turns = createAgentTurnStore(f.database);
   const { turn } = await turns.admit(

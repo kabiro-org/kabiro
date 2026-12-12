@@ -1,13 +1,7 @@
 import { and, asc, desc, eq, inArray, isNull, ne, sql as query } from "drizzle-orm";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { notifyInvalidation, ticketInvalidationEvents } from "#db/invalidation";
-import {
-  agentTurn,
-  requirementRevision,
-  ticket,
-  ticketConversation,
-  ticketRevision,
-} from "#db/schema";
+import { agentTurn, ticket, ticketConversation, ticketRevision } from "#db/schema";
 import type { CodingReasoning } from "#domain/models";
 import { projectDevelopmentAuthorityIn } from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";
@@ -50,10 +44,10 @@ export async function ensureImplementationApprovalIn(
       "The implementation command identity was reused with different input",
     );
   const [latest] = await db
-    .select({ id: requirementRevision.id })
-    .from(requirementRevision)
-    .where(eq(requirementRevision.ticketId, ticketID))
-    .orderBy(desc(requirementRevision.ordinal))
+    .select({ id: ticketRevision.id })
+    .from(ticketRevision)
+    .where(and(eq(ticketRevision.ticketId, ticketID), eq(ticketRevision.kind, "requirement")))
+    .orderBy(desc(ticketRevision.ordinal))
     .limit(1);
   if (latest?.id !== implementation.revisionID)
     throw new CommandError(
@@ -90,30 +84,28 @@ export async function ensureImplementationApprovalIn(
   }
   const [approval] = await db
     .select({
-      approvalID: ticket.requirementApprovalId,
       revisionID: ticket.approvedRequirementRevisionId,
       technicalID: ticket.approvedTechnicalDesignRevisionId,
     })
     .from(ticket)
     .where(eq(ticket.id, ticketID));
-  if (approval?.approvalID && approval.revisionID !== implementation.revisionID)
+  if (approval?.revisionID && approval.revisionID !== implementation.revisionID)
     throw new CommandError("conflict", "This Ticket already implements different requirements.");
   if (
-    approval?.approvalID &&
+    approval?.revisionID &&
     approval.technicalID !== (implementation.technicalDesignRevisionID ?? null)
   )
     throw new CommandError("conflict", "This Ticket keeps its approved technical design.");
-  if (!approval?.approvalID)
+  if (!approval?.revisionID)
     await db
       .update(ticket)
       .set({
-        requirementApprovalId: crypto.randomUUID(),
         approvedRequirementRevisionId: implementation.revisionID,
         approvedTechnicalDesignRevisionId: implementation.technicalDesignRevisionID ?? null,
         requirementApprovedBy: userID,
         requirementApprovedAt: query`now()`,
       })
-      .where(and(eq(ticket.id, ticketID), isNull(ticket.requirementApprovalId)));
+      .where(and(eq(ticket.id, ticketID), isNull(ticket.approvedRequirementRevisionId)));
   const [busy] = await db
     .select({ id: agentTurn.id })
     .from(agentTurn)

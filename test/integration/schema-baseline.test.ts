@@ -239,20 +239,19 @@ for (const kind of ["staging", "publication", "verification"] as const)
           const ticketID = crypto.randomUUID();
           const changeID = crypto.randomUUID();
           const requirementID = crypto.randomUUID();
-          const approvalID = crypto.randomUUID();
           const content = '{"summary":"Owned schema Verification"}';
           await tx`INSERT INTO kabiro.ticket(id,project_id,title,created_by)
             VALUES(${ticketID},${projectID},'Owned schema Verification',${actorID})`;
-          await tx`INSERT INTO kabiro.requirement_revision
-            (id,ticket_id,ordinal,canonical_content,content_digest,created_by)
-            VALUES(${requirementID},${ticketID},1,${content},
+          await tx`INSERT INTO kabiro.ticket_revision
+            (id,ticket_id,kind,ordinal,canonical_content,content_digest,created_by)
+            VALUES(${requirementID},${ticketID},'requirement',1,${content},
               ${createHash("sha256").update(content).digest("hex")},${actorID})`;
           await tx`UPDATE kabiro.ticket
-            SET requirement_approval_id=${approvalID},approved_requirement_revision_id=${requirementID},requirement_approved_by=${actorID},requirement_approved_at=now()
+            SET approved_requirement_revision_id=${requirementID},requirement_approved_by=${actorID},requirement_approved_at=now()
             WHERE id=${ticketID}`;
           await tx`INSERT INTO kabiro.change
-            (id,project_id,ticket_id,requirement_approval_id,branch_name,base_sha,state,created_by)
-            VALUES(${changeID},${projectID},${ticketID},${approvalID},
+            (id,project_id,ticket_id,approved_requirement_revision_id,branch_name,base_sha,state,created_by)
+            VALUES(${changeID},${projectID},${ticketID},${requirementID},
               ${`kabiro/change-${changeID.replaceAll("-", "").slice(0, 12)}`},${revision},'active',${actorID})`;
           await tx`INSERT INTO kabiro.verification
             (id,change_id,commit_sha,pull_request_number,action_run_id,created_by,meta)
@@ -518,8 +517,7 @@ test("fresh concurrent initialization and repeated startup preserve the native s
   const workspaceID = crypto.randomUUID(),
     actorUID = crypto.randomUUID();
   const ticketID = crypto.randomUUID(),
-    revisionID = crypto.randomUUID(),
-    approvalID = crypto.randomUUID();
+    revisionID = crypto.randomUUID();
   const attemptID = runtimeIdentity(workspaceID, 1).attemptID;
   try {
     const installs = await Promise.all([initialize(target.url), initialize(target.url)]);
@@ -631,6 +629,7 @@ test("fresh concurrent initialization and repeated startup preserve the native s
       "library_choice",
       "audit_event",
       "substrate_provision",
+      "requirement_revision",
     ])
       expect([...(await sql`SELECT to_regclass(${`kabiro.${table}`}) AS relation`)]).toEqual([
         { relation: null },
@@ -705,17 +704,17 @@ test("fresh concurrent initialization and repeated startup preserve the native s
       await tx`INSERT INTO kabiro.ticket(id,project_id,title,created_by)
         VALUES(${ticketID},${projectID},'Approved saved requirement',${actorID})`;
       const content = '{"summary":"Keep this approval pinned"}';
-      await tx`INSERT INTO kabiro.requirement_revision(id,ticket_id,ordinal,canonical_content,content_digest,created_by)
-        VALUES(${revisionID},${ticketID},1,${content},${createHash("sha256").update(content).digest("hex")},${actorID})`;
+      await tx`INSERT INTO kabiro.ticket_revision(id,ticket_id,kind,ordinal,canonical_content,content_digest,created_by)
+        VALUES(${revisionID},${ticketID},'requirement',1,${content},${createHash("sha256").update(content).digest("hex")},${actorID})`;
       await tx`UPDATE kabiro.ticket
-        SET requirement_approval_id=${approvalID},approved_requirement_revision_id=${revisionID},requirement_approved_by=${actorID},requirement_approved_at=now()
+        SET approved_requirement_revision_id=${revisionID},requirement_approved_by=${actorID},requirement_approved_at=now()
         WHERE id=${ticketID}`;
     });
     const records = () => sql`SELECT 'account' AS kind,to_jsonb(a) AS value FROM auth."user" a
       UNION ALL SELECT 'project',to_jsonb(p) FROM kabiro.project p
       UNION ALL SELECT 'workspace',to_jsonb(w) FROM kabiro.development_workspace w
       UNION ALL SELECT 'attempt',to_jsonb(a) FROM kabiro.runtime_attempt a
-      UNION ALL SELECT 'requirement',to_jsonb(r) FROM kabiro.requirement_revision r
+      UNION ALL SELECT 'requirement',to_jsonb(r) FROM kabiro.ticket_revision r WHERE r.kind='requirement'
       UNION ALL SELECT 'ticket',to_jsonb(t) FROM kabiro.ticket t
       UNION ALL SELECT 'attachment-storage',to_jsonb(s) FROM kabiro.installation_setting s WHERE s.key='attachment_storage'
       ORDER BY kind`;

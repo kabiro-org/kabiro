@@ -159,7 +159,7 @@ export async function readTicketAttentionIn(
     .select({
       id: ticket.id,
       responsibleUserId: ticket.responsibleUserId,
-      responsibilityVersion: ticket.responsibilityVersion,
+      version: ticket.version,
       responsibilityEvents: ticket.responsibilityEvents,
     })
     .from(ticket)
@@ -183,7 +183,7 @@ export async function readTicketAttentionIn(
       : [],
     view: ticketAttentionSchema.parse({
       responsibleId: locked.responsibleUserId,
-      version: locked.responsibilityVersion,
+      version: locked.version,
       following: ticketView?.following ?? false,
       people: await peopleIn(transaction, foundTicket.projectId),
     }),
@@ -244,7 +244,8 @@ export async function updateResponsibilityIn(
     .update(ticket)
     .set({
       responsibleUserId: input.responsibleId,
-      responsibilityVersion: current.view.version + 1,
+      version: current.view.version + 1,
+      updatedAt: sql`now()`,
       responsibilityEvents: nextEvents,
     })
     .where(eq(ticket.id, ticketID));

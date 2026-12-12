@@ -19,10 +19,10 @@ import {
   agentTurn,
   change,
   project,
-  requirementRevision,
   reviewFeedback,
   runtimeAttempt,
   ticket,
+  ticketRevision,
 } from "#db/schema";
 import { substrateRepositoryCloneURL } from "#domain/runtime";
 import type { createAgentController } from "../../agents/agent/api";
@@ -225,7 +225,7 @@ export function createChangeIntegration(
           ticket,
           and(
             eq(ticket.id, change.ticketId),
-            eq(ticket.requirementApprovalId, change.requirementApprovalId),
+            eq(ticket.approvedRequirementRevisionId, change.approvedRequirementRevisionId),
           ),
         )
         .innerJoin(currentAttempt, eq(currentAttempt.id, change.runtimeAttemptId))
@@ -246,10 +246,15 @@ export function createChangeIntegration(
             eq(
               ticket.approvedRequirementRevisionId,
               db
-                .select({ id: requirementRevision.id })
-                .from(requirementRevision)
-                .where(eq(requirementRevision.ticketId, ticket.id))
-                .orderBy(desc(requirementRevision.ordinal))
+                .select({ id: ticketRevision.id })
+                .from(ticketRevision)
+                .where(
+                  and(
+                    eq(ticketRevision.ticketId, ticket.id),
+                    eq(ticketRevision.kind, "requirement"),
+                  ),
+                )
+                .orderBy(desc(ticketRevision.ordinal))
                 .limit(1),
             ),
             notExists(

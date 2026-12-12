@@ -395,7 +395,7 @@ export function TicketTechnicalSection(props: {
           <TechnicalDesignSections
             revision={revision()}
             productRevisionID={props.workspace.latestRevision?.id}
-            editable={!props.workspace.change && !props.workspace.latestRevision?.approvalId}
+            editable={!props.workspace.change && !props.workspace.latestRevision?.approvedAt}
             storageKey={`ticket-edit:${props.workspace.userID ?? "anonymous"}:${props.workspace.current.ticket.id}:technical`}
             busy={props.workspace.pending || Boolean(props.workspace.planningBusy)}
             onPlan={props.workspace.onTechnicalPlanning}
@@ -444,7 +444,7 @@ export function TicketVersionHistoryDrawer(props: {
               revision.id === props.currentRevisionID
                 ? t("tickets.versionStateCurrent")
                 : t("tickets.versionStateEarlier"),
-            kind: revision.approvalId
+            kind: revision.approvedAt
               ? t("tickets.versionKindImplScope")
               : revision.authorKind === "ai"
                 ? t("tickets.versionKindAiElaboration")

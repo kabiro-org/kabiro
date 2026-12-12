@@ -276,7 +276,7 @@ CREATE TABLE "kabiro"."change" (
 	"id" uuid PRIMARY KEY NOT NULL,
 	"project_id" uuid NOT NULL,
 	"ticket_id" uuid NOT NULL,
-	"requirement_approval_id" uuid NOT NULL,
+	"approved_requirement_revision_id" uuid NOT NULL,
 	"branch_name" text NOT NULL,
 	"base_sha" text NOT NULL,
 	"head_sha" text,
@@ -302,7 +302,7 @@ CREATE TABLE "kabiro"."change" (
 	CONSTRAINT "change_id_project_id_key" UNIQUE("id","project_id"),
 	CONSTRAINT "change_id_ticket_id_key" UNIQUE("id","ticket_id"),
 	CONSTRAINT "change_project_id_branch_name_key" UNIQUE("project_id","branch_name"),
-	CONSTRAINT "change_requirement_approval_id_key" UNIQUE("requirement_approval_id"),
+	CONSTRAINT "change_approved_requirement_revision_id_key" UNIQUE("approved_requirement_revision_id"),
 	CONSTRAINT "change_runtime_attempt_id_key" UNIQUE("runtime_attempt_id"),
 	CONSTRAINT "change_branch_name_check" CHECK ("kabiro"."change"."branch_name" ~ '^kabiro/change-[0-9a-f]{12}$'::text),
 	CONSTRAINT "change_state_check" CHECK ("kabiro"."change"."state" IN ('branch-pending', 'starting', 'active', 'cancelling', 'cancelled', 'failed', 'delivering', 'delivered')),
@@ -412,7 +412,6 @@ CREATE TABLE "kabiro"."knowledge_page" (
 	"parent_id" uuid,
 	"sort_order" integer DEFAULT 0 NOT NULL,
 	"icon" text DEFAULT 'knowledge' NOT NULL,
-	"metadata_version" bigint DEFAULT 1 NOT NULL,
 	CONSTRAINT "knowledge_page_project_identity" UNIQUE("project_id","id"),
 	CONSTRAINT "knowledge_page_project_id_slug_key" UNIQUE("project_id","slug"),
 	CONSTRAINT "knowledge_page_not_own_parent" CHECK ("kabiro"."knowledge_page"."parent_id" IS DISTINCT FROM "kabiro"."knowledge_page"."id"),
@@ -820,18 +819,6 @@ CREATE TABLE "kabiro"."project_release" (
 	CONSTRAINT "project_release_state_check" CHECK ("kabiro"."project_release"."state" = ANY (ARRAY['pending'::text, 'dispatching'::text, 'running'::text, 'checking'::text, 'publishing'::text, 'published'::text, 'failed'::text, 'uncertain'::text]))
 );
 
-CREATE TABLE "kabiro"."requirement_revision" (
-	"id" uuid PRIMARY KEY NOT NULL,
-	"ticket_id" uuid NOT NULL,
-	"ordinal" integer NOT NULL,
-	"canonical_content" text NOT NULL,
-	"content_digest" text NOT NULL,
-	"created_by" uuid NOT NULL,
-	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
-	CONSTRAINT "requirement_revision_id_ticket_id_key" UNIQUE("id","ticket_id"),
-	CONSTRAINT "requirement_revision_ticket_id_ordinal_key" UNIQUE("ticket_id","ordinal")
-);
-
 CREATE TABLE "kabiro"."review_feedback" (
 	"id" uuid PRIMARY KEY NOT NULL,
 	"change_id" uuid NOT NULL,
@@ -1061,8 +1048,6 @@ CREATE TABLE "kabiro"."ticket" (
 	"trash_error" text,
 	"converted_to_epic_id" uuid,
 	"responsible_user_id" uuid,
-	"responsibility_version" integer DEFAULT 0 NOT NULL,
-	"requirement_approval_id" uuid,
 	"approved_requirement_revision_id" uuid,
 	"approved_technical_design_revision_id" uuid,
 	"requirement_approved_by" uuid,
@@ -1071,9 +1056,7 @@ CREATE TABLE "kabiro"."ticket" (
 	"follow_up_source" jsonb,
 	"responsibility_events" jsonb DEFAULT '[]'::jsonb NOT NULL,
 	CONSTRAINT "ticket_id_project_id_key" UNIQUE("id","project_id"),
-	CONSTRAINT "ticket_requirement_approval_id_key" UNIQUE("requirement_approval_id"),
-	CONSTRAINT "ticket_requirement_approval_id_id_key" UNIQUE("requirement_approval_id","id"),
-	CONSTRAINT "ticket_approved_requirement_revision_id_key" UNIQUE("approved_requirement_revision_id"),
+	CONSTRAINT "ticket_approved_requirement_revision_id_id_key" UNIQUE("approved_requirement_revision_id","id"),
 	CONSTRAINT "ticket_state_check" CHECK ("kabiro"."ticket"."state" IN ('inbox', 'backlog', 'ready', 'in-progress', 'cancelled', 'done'))
 );
 
@@ -1124,7 +1107,8 @@ CREATE TABLE "kabiro"."ticket_revision" (
 	CONSTRAINT "ticket_revision_id_ticket_req_key" UNIQUE("id","ticket_id","requirement_revision_id"),
 	CONSTRAINT "ticket_revision_proposal_entry_id_key" UNIQUE("proposal_entry_id"),
 	CONSTRAINT "ticket_revision_turn_id_key" UNIQUE("turn_id"),
-	CONSTRAINT "ticket_revision_kind_check" CHECK ("kabiro"."ticket_revision"."kind" = ANY (ARRAY['document'::text, 'technical_design'::text])),
+	CONSTRAINT "ticket_revision_kind_check" CHECK ("kabiro"."ticket_revision"."kind" = ANY (ARRAY['document'::text, 'requirement'::text, 'technical_design'::text])),
+	CONSTRAINT "ticket_revision_requirement_kind_check" CHECK ("kabiro"."ticket_revision"."kind" <> 'requirement'::text OR "kabiro"."ticket_revision"."requirement_revision_id" IS NULL),
 	CONSTRAINT "ticket_revision_author_kind_check" CHECK ("kabiro"."ticket_revision"."author_kind" = ANY (ARRAY['human'::text, 'ai'::text])),
 	CONSTRAINT "ticket_revision_meta_check" CHECK (jsonb_typeof("kabiro"."ticket_revision"."meta") = 'object'::text)
 );
@@ -1236,7 +1220,7 @@ ALTER TABLE "kabiro"."candidate_review" ADD CONSTRAINT "candidate_review_turn_id
 ALTER TABLE "kabiro"."candidate_review" ADD CONSTRAINT "candidate_review_verification_id_change_id_commit_sha_fkey" FOREIGN KEY ("verification_id","change_id","commit_sha") REFERENCES "kabiro"."verification"("id","change_id","commit_sha") ON DELETE no action ON UPDATE no action;
 ALTER TABLE "kabiro"."change" ADD CONSTRAINT "change_created_by_fkey" FOREIGN KEY ("created_by") REFERENCES "auth"."user"("id") ON DELETE no action ON UPDATE no action;
 ALTER TABLE "kabiro"."change" ADD CONSTRAINT "change_project_id_fkey" FOREIGN KEY ("project_id") REFERENCES "kabiro"."project"("id") ON DELETE no action ON UPDATE no action;
-ALTER TABLE "kabiro"."change" ADD CONSTRAINT "change_requirement_approval_id_ticket_id_fkey" FOREIGN KEY ("requirement_approval_id","ticket_id") REFERENCES "kabiro"."ticket"("requirement_approval_id","id") ON DELETE no action ON UPDATE no action;
+ALTER TABLE "kabiro"."change" ADD CONSTRAINT "change_approved_requirement_revision_id_ticket_id_fkey" FOREIGN KEY ("approved_requirement_revision_id","ticket_id") REFERENCES "kabiro"."ticket"("approved_requirement_revision_id","id") ON DELETE no action ON UPDATE no action;
 ALTER TABLE "kabiro"."change" ADD CONSTRAINT "change_runtime_attempt_fk" FOREIGN KEY ("runtime_attempt_id","id") REFERENCES "kabiro"."runtime_attempt"("id","change_id") ON DELETE no action ON UPDATE no action;
 ALTER TABLE "kabiro"."change" ADD CONSTRAINT "change_ticket_id_project_id_fkey" FOREIGN KEY ("ticket_id","project_id") REFERENCES "kabiro"."ticket"("id","project_id") ON DELETE no action ON UPDATE no action;
 ALTER TABLE "kabiro"."change" ADD CONSTRAINT "change_session_active_turn_id_fkey" FOREIGN KEY ("session_active_turn_id") REFERENCES "kabiro"."agent_turn"("id") ON DELETE no action ON UPDATE no action;
@@ -1245,7 +1229,7 @@ ALTER TABLE "kabiro"."change" ADD CONSTRAINT "change_session_runtime_change_fk" 
 ALTER TABLE "kabiro"."conversation_entry" ADD CONSTRAINT "conversation_entry_conversation_id_fkey" FOREIGN KEY ("conversation_id") REFERENCES "kabiro"."ticket_conversation"("id") ON DELETE cascade ON UPDATE no action;
 ALTER TABLE "kabiro"."conversation_entry" ADD CONSTRAINT "conversation_entry_created_by_fkey" FOREIGN KEY ("created_by") REFERENCES "auth"."user"("id") ON DELETE no action ON UPDATE no action;
 ALTER TABLE "kabiro"."conversation_entry" ADD CONSTRAINT "conversation_entry_in_reply_to_entry_id_fkey" FOREIGN KEY ("in_reply_to_entry_id") REFERENCES "kabiro"."conversation_entry"("id") ON DELETE restrict ON UPDATE no action;
-ALTER TABLE "kabiro"."conversation_entry" ADD CONSTRAINT "conversation_entry_requirement_revision_id_fkey" FOREIGN KEY ("requirement_revision_id") REFERENCES "kabiro"."requirement_revision"("id") ON DELETE restrict ON UPDATE no action;
+ALTER TABLE "kabiro"."conversation_entry" ADD CONSTRAINT "conversation_entry_requirement_revision_id_fkey" FOREIGN KEY ("requirement_revision_id") REFERENCES "kabiro"."ticket_revision"("id") ON DELETE restrict ON UPDATE no action;
 ALTER TABLE "kabiro"."development_workspace" ADD CONSTRAINT "development_workspace_change_id_project_id_fkey" FOREIGN KEY ("change_id","project_id") REFERENCES "kabiro"."change"("id","project_id") ON DELETE no action ON UPDATE no action;
 ALTER TABLE "kabiro"."development_workspace" ADD CONSTRAINT "development_workspace_change_id_ticket_id_fkey" FOREIGN KEY ("change_id","ticket_id") REFERENCES "kabiro"."change"("id","ticket_id") ON DELETE no action ON UPDATE no action;
 ALTER TABLE "kabiro"."development_workspace" ADD CONSTRAINT "development_workspace_created_by_fkey" FOREIGN KEY ("created_by") REFERENCES "auth"."user"("id") ON DELETE no action ON UPDATE no action;
@@ -1308,8 +1292,6 @@ ALTER TABLE "kabiro"."project_membership" ADD CONSTRAINT "project_membership_upd
 ALTER TABLE "kabiro"."project_membership" ADD CONSTRAINT "project_membership_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "auth"."user"("id") ON DELETE cascade ON UPDATE no action;
 ALTER TABLE "kabiro"."project_release" ADD CONSTRAINT "project_release_created_by_fkey" FOREIGN KEY ("created_by") REFERENCES "auth"."user"("id") ON DELETE no action ON UPDATE no action;
 ALTER TABLE "kabiro"."project_release" ADD CONSTRAINT "project_release_project_id_fkey" FOREIGN KEY ("project_id") REFERENCES "kabiro"."project"("id") ON DELETE no action ON UPDATE no action;
-ALTER TABLE "kabiro"."requirement_revision" ADD CONSTRAINT "requirement_revision_created_by_fkey" FOREIGN KEY ("created_by") REFERENCES "auth"."user"("id") ON DELETE no action ON UPDATE no action;
-ALTER TABLE "kabiro"."requirement_revision" ADD CONSTRAINT "requirement_revision_ticket_id_fkey" FOREIGN KEY ("ticket_id") REFERENCES "kabiro"."ticket"("id") ON DELETE no action ON UPDATE no action;
 ALTER TABLE "kabiro"."review_feedback" ADD CONSTRAINT "review_feedback_author_id_fkey" FOREIGN KEY ("author_id") REFERENCES "auth"."user"("id") ON DELETE no action ON UPDATE no action;
 ALTER TABLE "kabiro"."review_feedback" ADD CONSTRAINT "review_feedback_change_id_fkey" FOREIGN KEY ("change_id") REFERENCES "kabiro"."change"("id") ON DELETE no action ON UPDATE no action;
 ALTER TABLE "kabiro"."review_feedback" ADD CONSTRAINT "review_feedback_media_id_fkey" FOREIGN KEY ("media_id") REFERENCES "kabiro"."review_media"("id") ON DELETE no action ON UPDATE no action;
@@ -1340,7 +1322,7 @@ ALTER TABLE "kabiro"."ticket" ADD CONSTRAINT "ticket_source_ticket_id_fkey" FORE
 ALTER TABLE "kabiro"."ticket" ADD CONSTRAINT "ticket_trashed_by_fkey" FOREIGN KEY ("trashed_by") REFERENCES "auth"."user"("id") ON DELETE no action ON UPDATE no action;
 ALTER TABLE "kabiro"."ticket" ADD CONSTRAINT "ticket_responsible_user_id_fkey" FOREIGN KEY ("responsible_user_id") REFERENCES "auth"."user"("id") ON DELETE no action ON UPDATE no action;
 ALTER TABLE "kabiro"."ticket" ADD CONSTRAINT "ticket_requirement_approved_by_fkey" FOREIGN KEY ("requirement_approved_by") REFERENCES "auth"."user"("id") ON DELETE no action ON UPDATE no action;
-ALTER TABLE "kabiro"."ticket" ADD CONSTRAINT "ticket_approved_requirement_revision_id_id_fkey" FOREIGN KEY ("approved_requirement_revision_id","id") REFERENCES "kabiro"."requirement_revision"("id","ticket_id") ON DELETE no action ON UPDATE no action;
+ALTER TABLE "kabiro"."ticket" ADD CONSTRAINT "ticket_approved_requirement_revision_id_id_fkey" FOREIGN KEY ("approved_requirement_revision_id","id") REFERENCES "kabiro"."ticket_revision"("id","ticket_id") ON DELETE no action ON UPDATE no action;
 ALTER TABLE "kabiro"."ticket" ADD CONSTRAINT "ticket_approved_technical_design_fk" FOREIGN KEY ("approved_technical_design_revision_id","id","approved_requirement_revision_id") REFERENCES "kabiro"."ticket_revision"("id","ticket_id","requirement_revision_id") ON DELETE no action ON UPDATE no action;
 ALTER TABLE "kabiro"."ticket_conversation" ADD CONSTRAINT "ticket_conversation_created_by_fkey" FOREIGN KEY ("created_by") REFERENCES "auth"."user"("id") ON DELETE no action ON UPDATE no action;
 ALTER TABLE "kabiro"."ticket_conversation" ADD CONSTRAINT "ticket_conversation_project_id_fkey" FOREIGN KEY ("project_id") REFERENCES "kabiro"."project"("id") ON DELETE cascade ON UPDATE no action;
@@ -1353,7 +1335,7 @@ ALTER TABLE "kabiro"."ticket_revision" ADD CONSTRAINT "ticket_revision_created_b
 ALTER TABLE "kabiro"."ticket_revision" ADD CONSTRAINT "ticket_revision_planning_turn_id_fkey" FOREIGN KEY ("planning_turn_id") REFERENCES "kabiro"."agent_turn"("id") ON DELETE no action ON UPDATE no action;
 ALTER TABLE "kabiro"."ticket_revision" ADD CONSTRAINT "ticket_revision_previous_revision_id_ticket_id_fkey" FOREIGN KEY ("previous_revision_id","ticket_id") REFERENCES "kabiro"."ticket_revision"("id","ticket_id") ON DELETE no action ON UPDATE no action;
 ALTER TABLE "kabiro"."ticket_revision" ADD CONSTRAINT "ticket_revision_proposal_entry_id_fkey" FOREIGN KEY ("proposal_entry_id") REFERENCES "kabiro"."conversation_entry"("id") ON DELETE no action ON UPDATE no action;
-ALTER TABLE "kabiro"."ticket_revision" ADD CONSTRAINT "ticket_revision_requirement_revision_id_ticket_id_fkey" FOREIGN KEY ("requirement_revision_id","ticket_id") REFERENCES "kabiro"."requirement_revision"("id","ticket_id") ON DELETE no action ON UPDATE no action;
+ALTER TABLE "kabiro"."ticket_revision" ADD CONSTRAINT "ticket_revision_requirement_revision_id_ticket_id_fkey" FOREIGN KEY ("requirement_revision_id","ticket_id") REFERENCES "kabiro"."ticket_revision"("id","ticket_id") ON DELETE no action ON UPDATE no action;
 ALTER TABLE "kabiro"."ticket_revision" ADD CONSTRAINT "ticket_revision_ticket_id_fkey" FOREIGN KEY ("ticket_id") REFERENCES "kabiro"."ticket"("id") ON DELETE no action ON UPDATE no action;
 ALTER TABLE "kabiro"."ticket_revision" ADD CONSTRAINT "ticket_revision_turn_id_fkey" FOREIGN KEY ("turn_id") REFERENCES "kabiro"."agent_turn"("id") ON DELETE no action ON UPDATE no action;
 ALTER TABLE "kabiro"."usage_operation" ADD CONSTRAINT "usage_operation_project_id_fkey" FOREIGN KEY ("project_id") REFERENCES "kabiro"."project"("id") ON DELETE cascade ON UPDATE no action;
@@ -1437,7 +1419,6 @@ CREATE INDEX "project_agent_run_trace_idx" ON "kabiro"."project_agent_run" USING
 CREATE INDEX "project_agent_run_source_created_idx" ON "kabiro"."project_agent_run" USING btree ("created_at") WHERE "kabiro"."project_agent_run"."source" = 'production'::text;
 CREATE INDEX "project_membership_user_idx" ON "kabiro"."project_membership" USING btree ("user_id","project_id");
 CREATE UNIQUE INDEX "project_release_one_active" ON "kabiro"."project_release" USING btree ("project_id") WHERE (("kabiro"."project_release"."state" = ANY (ARRAY['pending'::text, 'dispatching'::text, 'running'::text, 'checking'::text, 'publishing'::text, 'uncertain'::text])) AND ("kabiro"."project_release"."ended_at" IS NULL));
-CREATE INDEX "requirement_research_idx" ON "kabiro"."requirement_revision" USING gin (research_vector(''::text, canonical_content) tsvector_ops);
 CREATE INDEX "review_feedback_change_idx" ON "kabiro"."review_feedback" USING btree ("change_id","created_at");
 CREATE INDEX "review_media_retention" ON "kabiro"."review_media" USING btree ("change_id","kind","state");
 CREATE INDEX "runtime_attempt_active_isolated_idx" ON "kabiro"."runtime_attempt" USING btree ("project_id","isolated_kind","state") WHERE (("kabiro"."runtime_attempt"."isolated_kind" IS NOT NULL) AND ("kabiro"."runtime_attempt"."state" = ANY (ARRAY['create-intended'::text, 'starting'::text, 'ready'::text, 'stop-intended'::text, 'stopping'::text, 'cleanup-failed'::text])));
@@ -1475,7 +1456,7 @@ CREATE INDEX "ticket_title_trgm_idx" ON "kabiro"."ticket" USING gin (lower(title
 CREATE UNIQUE INDEX "ticket_conversation_project_draft_uidx" ON "kabiro"."ticket_conversation" USING btree ("project_id","created_by","space") WHERE ("kabiro"."ticket_conversation"."ticket_id" IS NULL);
 CREATE UNIQUE INDEX "ticket_conversation_ticket_uidx" ON "kabiro"."ticket_conversation" USING btree ("ticket_id") WHERE ("kabiro"."ticket_conversation"."ticket_id" IS NOT NULL);
 CREATE INDEX "ticket_dependency_prerequisite_idx" ON "kabiro"."ticket_dependency" USING btree ("project_id","prerequisite_id");
-CREATE INDEX "ticket_revision_research_idx" ON "kabiro"."ticket_revision" USING gin (research_vector((meta ->> 'title'::text), canonical_content) tsvector_ops) WHERE ("kabiro"."ticket_revision"."kind" = 'document'::text);
+CREATE INDEX "ticket_revision_research_idx" ON "kabiro"."ticket_revision" USING gin (research_vector((meta ->> 'title'::text), canonical_content) tsvector_ops) WHERE ("kabiro"."ticket_revision"."kind" IN ('document'::text, 'requirement'::text));
 CREATE INDEX "usage_operation_scope_time_idx" ON "kabiro"."usage_operation" USING btree ("project_id","created_at");
 CREATE INDEX "user_ssh_key_user_created_idx" ON "kabiro"."user_ssh_key" USING btree ("user_id","created_at" DESC NULLS FIRST);
 CREATE UNIQUE INDEX "verification_one_active_per_change" ON "kabiro"."verification" USING btree ("change_id") WHERE ("kabiro"."verification"."state" = ANY (ARRAY['pending'::text, 'runner-starting'::text, 'running'::text]));
@@ -1508,5 +1489,5 @@ INSERT INTO kabiro.installation_setting(key,state,payload) VALUES
   ('attachment_storage','ready',jsonb_build_object('id',gen_random_uuid()));
 
 -- Baseline registration.
-INSERT INTO kabiro.schema_migration(version,source_digest) VALUES(1,'5f1c26ed89b4ff50c05bcf472aac247a58e1d572fda857d21414812fb52795a7');
+INSERT INTO kabiro.schema_migration(version,source_digest) VALUES(1,'0c7906583bd890335d69043fdcd21e45a59845348be6d4077c3768032a26285d');
 COMMIT;

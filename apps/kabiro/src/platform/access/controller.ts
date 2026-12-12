@@ -1,4 +1,4 @@
-import { eq } from "drizzle-orm";
+import { and, eq, ne } from "drizzle-orm";
 import type { createDatabase } from "#db/client";
 import { change, developmentWorkspace, runtimeAttempt, ticket } from "#db/schema";
 import { CommandError } from "../../shared/command-error";
@@ -47,7 +47,7 @@ export function createAccessController(database: Database) {
       })
       .from(runtimeAttempt)
       .leftJoin(developmentWorkspace, eq(developmentWorkspace.id, runtimeAttempt.workspaceId))
-      .where(eq(runtimeAttempt.id, attemptID));
+      .where(and(eq(runtimeAttempt.id, attemptID), ne(runtimeAttempt.state, "provisioning")));
     const row = rows[0];
     if (!row) {
       throw new CommandError("not-found", "Runtime not found");

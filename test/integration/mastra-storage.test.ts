@@ -167,7 +167,6 @@ test("Worker Watchdog skips idle projects with zero LLM calls and escalates stal
     const projectID = crypto.randomUUID();
     const ticketID = crypto.randomUUID();
     const revisionID = crypto.randomUUID();
-    const approvalID = crypto.randomUUID();
     const changeID = crypto.randomUUID();
     const orchConvID = crypto.randomUUID();
     const turnID = crypto.randomUUID();
@@ -180,13 +179,13 @@ test("Worker Watchdog skips idle projects with zero LLM calls and escalates stal
       VALUES (${projectID},${`watch-${projectID.slice(0, 8)}`},'Watchdog Project','https://example.invalid/watch.git','main','.kabiro/actor-template.json',${userID})`;
     await database.client`INSERT INTO kabiro.ticket(id,project_id,title,description,state,created_by)
       VALUES (${ticketID},${projectID},'Export Timeout','Fix timeout in export tests','ready',${userID})`;
-    await database.client`INSERT INTO kabiro.requirement_revision(id,ticket_id,ordinal,canonical_content,content_digest,created_by)
-      VALUES (${revisionID},${ticketID},1,'Fix export timeout',${createHash("sha256").update("Fix export timeout").digest("hex")},${userID})`;
+    await database.client`INSERT INTO kabiro.ticket_revision(id,ticket_id,kind,ordinal,canonical_content,content_digest,created_by)
+      VALUES (${revisionID},${ticketID},'requirement',1,'Fix export timeout',${createHash("sha256").update("Fix export timeout").digest("hex")},${userID})`;
     await database.client`UPDATE kabiro.ticket
-      SET requirement_approval_id=${approvalID},approved_requirement_revision_id=${revisionID},requirement_approved_by=${userID},requirement_approved_at=now()
+      SET approved_requirement_revision_id=${revisionID},requirement_approved_by=${userID},requirement_approved_at=now()
       WHERE id=${ticketID}`;
-    await database.client`INSERT INTO kabiro.change(id,project_id,ticket_id,requirement_approval_id,branch_name,base_sha,state,created_by)
-      VALUES (${changeID},${projectID},${ticketID},${approvalID},'kabiro/change-0123456789ab',${"a".repeat(40)},'active',${userID})`;
+    await database.client`INSERT INTO kabiro.change(id,project_id,ticket_id,approved_requirement_revision_id,branch_name,base_sha,state,created_by)
+      VALUES (${changeID},${projectID},${ticketID},${revisionID},'kabiro/change-0123456789ab',${"a".repeat(40)},'active',${userID})`;
     await database.client`INSERT INTO kabiro.ticket_conversation(id,project_id,ticket_id,created_by,mode)
       VALUES (${orchConvID},${projectID},NULL,${userID},'plan')`;
 

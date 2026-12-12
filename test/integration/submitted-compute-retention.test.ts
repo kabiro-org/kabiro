@@ -59,7 +59,7 @@ async function setup(reviewMS = 0) {
           change.opencode_session_id AS native,workspace.id AS workspace,
           workspace.source_revision AS revision,
           change.head_sha AS commit,
-          (SELECT count(*) FROM kabiro.ticket WHERE id=change.ticket_id AND requirement_approval_id IS NOT NULL) AS approvals
+          (SELECT count(*) FROM kabiro.ticket WHERE id=change.ticket_id AND approved_requirement_revision_id IS NOT NULL) AS approvals
         FROM kabiro.change change
         JOIN kabiro.development_workspace workspace ON workspace.change_id=change.id WHERE change.id=${f.changeID}`;
       return row;

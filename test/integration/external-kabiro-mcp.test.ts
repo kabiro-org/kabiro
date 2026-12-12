@@ -810,7 +810,7 @@ test(
       const commitSHA = sha("b");
       const designContent = "# Architecture\nUse pure Go SSH inside runtime-connector.";
       const [reqRow] = await sql<{ id: string }[]>`
-      SELECT id FROM kabiro.requirement_revision WHERE ticket_id=${f.ticketID} ORDER BY ordinal DESC LIMIT 1`;
+      SELECT id FROM kabiro.ticket_revision WHERE ticket_id=${f.ticketID} AND kind='requirement' ORDER BY ordinal DESC LIMIT 1`;
       if (!reqRow) throw new Error("Missing seeded requirement revision");
       await sql`INSERT INTO kabiro.ticket_revision(
       id, ticket_id, kind, requirement_revision_id, ordinal, canonical_content,

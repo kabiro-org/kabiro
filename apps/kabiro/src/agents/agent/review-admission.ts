@@ -202,8 +202,9 @@ export function createReviewAdmission(
             'reviewId',focus.id,'commit',focus.commit_sha,'report',focus.result) END AS focus
         FROM kabiro.change change
         JOIN kabiro.ticket ticket ON ticket.id=change.ticket_id
-          AND ticket.requirement_approval_id=change.requirement_approval_id
-        JOIN kabiro.requirement_revision revision ON revision.id=ticket.approved_requirement_revision_id
+          AND ticket.approved_requirement_revision_id=change.approved_requirement_revision_id
+        JOIN kabiro.ticket_revision revision ON revision.id=ticket.approved_requirement_revision_id
+          AND revision.kind='requirement'
         JOIN kabiro.candidate_review review ON review.change_id=change.id AND review.id=${reviewID}
         JOIN kabiro.verification verification ON verification.id=review.verification_id
         LEFT JOIN kabiro.candidate_review focus ON focus.id=review.focus_review_id
@@ -224,7 +225,7 @@ export function createReviewAdmission(
           AND (review.focus_review_id IS NULL OR focus.id IS NOT NULL)
           AND review.base_sha=COALESCE(change.integration_base_sha, change.base_sha)
           AND review.commit_sha=change.head_sha
-          AND revision.id=(SELECT id FROM kabiro.requirement_revision WHERE ticket_id=ticket.id ORDER BY ordinal DESC LIMIT 1)
+          AND revision.id=(SELECT id FROM kabiro.ticket_revision WHERE ticket_id=ticket.id AND kind='requirement' ORDER BY ordinal DESC LIMIT 1)
           AND (conversation.id IS NULL OR conversation.mode='build')`;
       if (!change)
         throw new CommandError(

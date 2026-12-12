@@ -135,13 +135,13 @@ test("Inbox retains responsibility and personal receipts while deriving current 
     await expect(svc.people(outsider, o.projectID)).rejects.toThrow("Project not found");
 
     const cmdId = uid();
-    expect(await h.assign(o.userID, 0, contrib, cmdId)).toMatchObject({
+    expect(await h.assign(o.userID, 1, contrib, cmdId)).toMatchObject({
       responsibleId: contrib,
-      version: 1,
+      version: 2,
     });
     expect((await svc.ticket(contrib, o.ticketID)).following).toBe(true);
-    await h.assign(o.userID, 0, contrib, cmdId);
-    await expect(h.assign(o.userID, 0, peer, cmdId)).rejects.toThrow("identity changed");
+    await h.assign(o.userID, 1, contrib, cmdId);
+    await expect(h.assign(o.userID, 1, peer, cmdId)).rejects.toThrow("identity changed");
     expect(
       (
         await db.client<
@@ -289,10 +289,10 @@ test("responsibility CAS, retries and history share the owned transaction, inclu
     const peer = await h.addUser("developer", "Owned recipient");
     const cmdId = uid();
     const sim = await Promise.all([
-      h.assign(o.userID, 0, peer, cmdId),
-      h.assign(o.userID, 0, peer, cmdId),
+      h.assign(o.userID, 1, peer, cmdId),
+      h.assign(o.userID, 1, peer, cmdId),
     ]);
-    expect(sim.map((v) => v.version)).toEqual([1, 1]);
+    expect(sim.map((v) => v.version)).toEqual([2, 2]);
     const events = async () =>
       (
         await db.client<{ events: Array<{ id: string }> }[]>`
@@ -300,29 +300,29 @@ test("responsibility CAS, retries and history share the owned transaction, inclu
       )[0]?.events ?? [];
     const history = await events();
     expect(history).toHaveLength(1);
-    await expect(h.assign(o.userID, 1, peer, cmdId)).rejects.toThrow("identity changed");
-    await expect(h.assign(o.userID, 0, null, cmdId)).rejects.toThrow("identity changed");
-    await expect(h.assign(peer, 0, peer, cmdId)).rejects.toThrow("identity changed");
-    await expect(h.assign(o.userID, 0, peer)).rejects.toThrow("Responsibility changed");
+    await expect(h.assign(o.userID, 2, peer, cmdId)).rejects.toThrow("identity changed");
+    await expect(h.assign(o.userID, 1, null, cmdId)).rejects.toThrow("identity changed");
+    await expect(h.assign(peer, 1, peer, cmdId)).rejects.toThrow("identity changed");
+    await expect(h.assign(o.userID, 1, peer)).rejects.toThrow("Responsibility changed");
     await svc.follow(peer, o.ticketID, false);
 
     await db.client`CREATE FUNCTION kabiro.reject_owned_inbox_event() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'Owned Inbox event rejected'; END $$`;
     await db.client`CREATE TRIGGER reject_owned_inbox_event BEFORE UPDATE ON kabiro.ticket FOR EACH ROW EXECUTE FUNCTION kabiro.reject_owned_inbox_event()`;
-    await expect(h.assign(o.userID, 1, o.userID)).rejects.toMatchObject({
+    await expect(h.assign(o.userID, 2, o.userID)).rejects.toMatchObject({
       cause: expect.objectContaining({ message: "Owned Inbox event rejected" }),
     });
     expect(await svc.ticket(peer, o.ticketID)).toMatchObject({
       responsibleId: peer,
-      version: 1,
+      version: 2,
       following: false,
     });
     expect(await events()).toEqual(history);
     await db.client`DROP TRIGGER reject_owned_inbox_event ON kabiro.ticket`;
     await db.client`DROP FUNCTION kabiro.reject_owned_inbox_event()`;
-    expect(await h.assign(o.userID, 1, null)).toMatchObject({ responsibleId: null, version: 2 });
-    expect(await h.assign(o.userID, 0, peer, cmdId)).toMatchObject({
+    expect(await h.assign(o.userID, 2, null)).toMatchObject({ responsibleId: null, version: 3 });
+    expect(await h.assign(o.userID, 1, peer, cmdId)).toMatchObject({
       responsibleId: null,
-      version: 2,
+      version: 3,
     });
     expect((await svc.ticket(peer, o.ticketID)).following).toBe(false);
     expect((await events()).filter((event) => event.id === cmdId)).toEqual(history);
@@ -332,7 +332,7 @@ test("responsibility CAS, retries and history share the owned transaction, inclu
     await db.client`UPDATE kabiro.ticket SET trashed_at=now(),trashed_by=${o.userID} WHERE id=${o.ticketID}`;
     await expect(svc.ticket(peer, o.ticketID)).rejects.toThrow("Ticket not found");
     await expect(svc.follow(peer, o.ticketID, true)).rejects.toThrow("Ticket not found");
-    await expect(h.assign(o.userID, 0, peer, cmdId)).rejects.toThrow("Ticket not found");
+    await expect(h.assign(o.userID, 1, peer, cmdId)).rejects.toThrow("Ticket not found");
     expect((await svc.list(peer)).items).toEqual([]);
   });
 }, 120_000);
@@ -344,7 +344,7 @@ test("Inbox groups exact conversation, Coding and review targets without exposin
     const admin = await h.addUser(null, "System manager");
     await db.client`UPDATE kabiro.account_access SET administrator_since=COALESCE(administrator_since,now()) WHERE user_id=${admin}`;
     expect((await svc.people(admin, o.projectID)).some((p) => p.id === admin)).toBe(false);
-    await expect(h.assign(admin, 0, admin)).rejects.toThrow("active member");
+    await expect(h.assign(admin, 1, admin)).rejects.toThrow("active member");
     await svc.follow(contrib, o.ticketID, false);
     await svc.follow(peer, o.ticketID, true);
 
@@ -469,7 +469,7 @@ test("Inbox groups exact conversation, Coding and review targets without exposin
       contextId: null,
       updates: 2,
     });
-    await h.assign(o.userID, 0, contrib);
+    await h.assign(o.userID, 1, contrib);
     expect(await h.find(contrib, `recheck:${fbID}`)).toMatchObject({
       target: "review",
       targetId: fbID,
@@ -513,8 +513,8 @@ test("technical-design and failed Coding attention follows current revisions, pa
       revID = uid(),
       desID = uid();
     await db.client`INSERT INTO kabiro.ticket(id,project_id,title,state,created_by) VALUES(${tid},${o.projectID},'Owned design attention','ready',${o.userID})`;
-    await db.client`INSERT INTO kabiro.requirement_revision(id,ticket_id,ordinal,canonical_content,content_digest,created_by)
-      SELECT ${revID},${tid},1,canonical_content,content_digest,created_by FROM kabiro.requirement_revision WHERE id=${o.revisionID}`;
+    await db.client`INSERT INTO kabiro.ticket_revision(id,ticket_id,kind,ordinal,canonical_content,content_digest,created_by)
+      SELECT ${revID},${tid},'requirement',1,canonical_content,content_digest,created_by FROM kabiro.ticket_revision WHERE id=${o.revisionID} AND kind='requirement'`;
     const design = async (id: string, ordinal: number, basis: string, prev: string | null) => {
       const content = `Owned design ${ordinal}`;
       await db.client`INSERT INTO kabiro.ticket_revision(id,ticket_id,kind,requirement_revision_id,previous_revision_id,ordinal,canonical_content,content_digest,meta,created_by,author_kind)
@@ -534,8 +534,8 @@ test("technical-design and failed Coding attention follows current revisions, pa
     expect(await h.has(o.userID, `design:${desID}`)).toBe(false);
     expect(await h.has(o.userID, `design:${d2}`)).toBe(true);
     const rev2 = uid();
-    await db.client`INSERT INTO kabiro.requirement_revision(id,ticket_id,ordinal,canonical_content,content_digest,created_by)
-      SELECT ${rev2},ticket_id,2,canonical_content,content_digest,created_by FROM kabiro.requirement_revision WHERE id=${revID}`;
+    await db.client`INSERT INTO kabiro.ticket_revision(id,ticket_id,kind,ordinal,canonical_content,content_digest,created_by)
+      SELECT ${rev2},ticket_id,'requirement',2,canonical_content,content_digest,created_by FROM kabiro.ticket_revision WHERE id=${revID} AND kind='requirement'`;
     expect(await h.has(o.userID, `design:${d2}`)).toBe(false);
     const d3 = uid();
     await design(d3, 3, rev2, d2);
@@ -549,7 +549,7 @@ test("technical-design and failed Coding attention follows current revisions, pa
     await db.client`UPDATE kabiro.agent_turn SET state='stopped' WHERE id=${planID}`;
     expect(await h.has(o.userID, `design:${d3}`)).toBe(true);
     await db.client`UPDATE kabiro.ticket
-      SET requirement_approval_id=${uid()},approved_requirement_revision_id=${rev2},approved_technical_design_revision_id=${d3},requirement_approved_by=${o.userID},requirement_approved_at=now()
+      SET approved_requirement_revision_id=${rev2},approved_technical_design_revision_id=${d3},requirement_approved_by=${o.userID},requirement_approved_at=now()
       WHERE id=${tid}`;
     expect(await h.has(o.userID, `design:${d3}`)).toBe(false);
     expect(

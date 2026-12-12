@@ -387,7 +387,7 @@ export async function getRuntimeAttempt<Native extends { state: string }>(
     .from(runtimeAttempt)
     .leftJoin(developmentWorkspace, eq(developmentWorkspace.id, runtimeAttempt.workspaceId))
     .leftJoin(project, eq(project.id, runtimeAttempt.projectId))
-    .where(eq(runtimeAttempt.id, attemptID));
+    .where(and(eq(runtimeAttempt.id, attemptID), ne(runtimeAttempt.state, "provisioning")));
   return attempt ? observeRuntimeAttempt(database, observeNative, attempt) : null;
 }
 

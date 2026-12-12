@@ -10,8 +10,8 @@ import {
   change,
   developmentWorkspace,
   project as projectTable,
-  requirementRevision,
   ticket,
+  ticketRevision,
 } from "#db/schema";
 import { requirementDigest } from "#domain/digests";
 import { canonicalRequirementContent } from "#domain/requirement";
@@ -39,7 +39,6 @@ export type ShippedWorkspaceRecord = {
   baseSha: string;
   ticketId: string;
   revisionId: string;
-  approvalId: string;
   changeId: string;
   canonicalSpec: string;
   contentDigest: string;
@@ -107,9 +106,10 @@ async function persistShippedWorkspace(database: Database, r: ShippedWorkspaceRe
       updatedAt: now,
     });
     await bindRef("ticket", r.ticketId, description);
-    await db.insert(requirementRevision).values({
+    await db.insert(ticketRevision).values({
       id: r.revisionId,
       ticketId: r.ticketId,
+      kind: "requirement",
       ordinal: 1,
       canonicalContent: r.canonicalSpec,
       contentDigest: r.contentDigest,
@@ -120,7 +120,6 @@ async function persistShippedWorkspace(database: Database, r: ShippedWorkspaceRe
     await db
       .update(ticket)
       .set({
-        requirementApprovalId: r.approvalId,
         approvedRequirementRevisionId: r.revisionId,
         requirementApprovedBy: r.userID,
         requirementApprovedAt: now,
@@ -130,7 +129,7 @@ async function persistShippedWorkspace(database: Database, r: ShippedWorkspaceRe
       ...baseRow,
       id: r.changeId,
       ticketId: r.ticketId,
-      requirementApprovalId: r.approvalId,
+      approvedRequirementRevisionId: r.revisionId,
       branchName: r.branch,
       baseSha: r.baseSha,
       state: "active",
@@ -285,7 +284,6 @@ export async function shipWorkspaceToReview(
     baseSha,
     ticketId,
     revisionId: crypto.randomUUID(),
-    approvalId: crypto.randomUUID(),
     changeId,
     ...spec,
   });

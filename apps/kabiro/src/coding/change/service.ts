@@ -5,7 +5,6 @@ import type { createDatabase } from "#db/client";
 import {
   authUser,
   conversationEntry,
-  requirementRevision,
   ticket,
   ticketConversation,
   ticketRevision,
@@ -91,6 +90,7 @@ export function createTicketService(options: {
       );
       const developer = projectAccess.develop;
       const newer = alias(conversationEntry, "newer");
+      const reqRev = alias(ticketRevision, "req_rev");
 
       const [
         { revisions, technicalPlanningPending },
@@ -102,21 +102,20 @@ export function createTicketService(options: {
       ] = await Promise.all([
         db
           .select({
-            id: requirementRevision.id,
-            ticketId: requirementRevision.ticketId,
-            ordinal: requirementRevision.ordinal,
-            canonicalContent: requirementRevision.canonicalContent,
-            contentDigest: requirementRevision.contentDigest,
-            createdAt: requirementRevision.createdAt,
-            approvalId: ticket.requirementApprovalId,
+            id: ticketRevision.id,
+            ticketId: ticketRevision.ticketId,
+            ordinal: ticketRevision.ordinal,
+            canonicalContent: ticketRevision.canonicalContent,
+            contentDigest: ticketRevision.contentDigest,
+            createdAt: ticketRevision.createdAt,
             approvedAt: ticket.requirementApprovedAt,
             author: authUser.name,
           })
-          .from(requirementRevision)
-          .leftJoin(authUser, eq(authUser.id, requirementRevision.createdBy))
-          .leftJoin(ticket, eq(ticket.approvedRequirementRevisionId, requirementRevision.id))
-          .where(eq(requirementRevision.ticketId, ticketID))
-          .orderBy(desc(requirementRevision.ordinal))
+          .from(ticketRevision)
+          .leftJoin(authUser, eq(authUser.id, ticketRevision.createdBy))
+          .leftJoin(ticket, eq(ticket.approvedRequirementRevisionId, ticketRevision.id))
+          .where(and(eq(ticketRevision.ticketId, ticketID), eq(ticketRevision.kind, "requirement")))
+          .orderBy(desc(ticketRevision.ordinal))
           .then(async (rows) => ({
             revisions: rows,
             technicalPlanningPending: await database.client.begin((tx) =>
@@ -136,7 +135,7 @@ export function createTicketService(options: {
             author: authUser.name,
             authorKind: ticketRevision.authorKind,
             proposalEntryId: ticketRevision.proposalEntryId,
-            approvalId: ticket.requirementApprovalId,
+            approvedAt: ticket.requirementApprovedAt,
           })
           .from(ticketRevision)
           .leftJoin(authUser, eq(authUser.id, ticketRevision.createdBy))
@@ -146,12 +145,13 @@ export function createTicketService(options: {
               eq(ticket.approvedRequirementRevisionId, ticketRevision.requirementRevisionId),
               exists(
                 db
-                  .select({ id: requirementRevision.id })
-                  .from(requirementRevision)
+                  .select({ id: reqRev.id })
+                  .from(reqRev)
                   .where(
                     and(
-                      eq(requirementRevision.id, ticketRevision.requirementRevisionId),
-                      eq(requirementRevision.canonicalContent, ticketRevision.canonicalContent),
+                      eq(reqRev.id, ticketRevision.requirementRevisionId),
+                      eq(reqRev.kind, "requirement"),
+                      eq(reqRev.canonicalContent, ticketRevision.canonicalContent),
                     ),
                   ),
               ),
@@ -313,10 +313,10 @@ export function createTicketService(options: {
           ),
         );
       const [latestRequirement] = await database.db
-        .select({ id: requirementRevision.id })
-        .from(requirementRevision)
-        .where(eq(requirementRevision.ticketId, ticketID))
-        .orderBy(desc(requirementRevision.ordinal))
+        .select({ id: ticketRevision.id })
+        .from(ticketRevision)
+        .where(and(eq(ticketRevision.ticketId, ticketID), eq(ticketRevision.kind, "requirement")))
+        .orderBy(desc(ticketRevision.ordinal))
         .limit(1);
       const requirementRevisionId = latestRequirement?.id ?? previous?.requirementRevisionId;
       if (!previous || !requirementRevisionId)

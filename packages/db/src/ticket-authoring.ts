@@ -3,7 +3,7 @@ import { z } from "zod";
 import { bindAttachmentReferencesIn } from "#db/attachment-binding";
 import type { createDatabase } from "#db/client";
 import { notifyInvalidation, ticketInvalidationEvents } from "#db/invalidation";
-import { requirementRevision, type TicketFollowUpSource, ticket, ticketRevision } from "#db/schema";
+import { type TicketFollowUpSource, ticket, ticketRevision } from "#db/schema";
 import { attachmentIDs } from "#domain/conversation";
 import { requirementDigest } from "#domain/digests";
 import { createTicketInput } from "#domain/ticket";
@@ -48,16 +48,17 @@ export async function appendTicketAuthoringIn(
   const contentDigest = requirementDigest(input.canonicalContent);
   if (input.requirement) {
     await db
-      .insert(requirementRevision)
+      .insert(ticketRevision)
       .values({
         id: input.requirement.id,
         ticketId: input.ticketId,
+        kind: "requirement",
         ordinal: input.requirement.ordinal,
         canonicalContent: input.canonicalContent,
         contentDigest,
         createdBy: input.createdBy,
       })
-      .returning({ id: requirementRevision.id });
+      .returning({ id: ticketRevision.id });
     if (attachmentIDs(input.canonicalContent).length)
       await bindAttachmentReferencesIn(db, {
         projectId: await resolveProjectId(),

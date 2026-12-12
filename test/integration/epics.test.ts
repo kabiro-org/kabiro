@@ -73,12 +73,11 @@ test("Epic planning enforces Project scope, immutable approvals, membership and 
         description: "",
       });
       const content = JSON.stringify({ summary: "Keep the approved onboarding intent" });
-      const revisionId = uid(),
-        approvalId = uid();
-      await database.client`INSERT INTO kabiro.requirement_revision(id,ticket_id,ordinal,canonical_content,content_digest,created_by)
-      VALUES (${revisionId},${ticketId},1,${content},${createHash("sha256").update(content).digest("hex")},${userId})`;
+      const revisionId = uid();
+      await database.client`INSERT INTO kabiro.ticket_revision(id,ticket_id,kind,ordinal,canonical_content,content_digest,created_by)
+      VALUES (${revisionId},${ticketId},'requirement',1,${content},${createHash("sha256").update(content).digest("hex")},${userId})`;
       await database.client`UPDATE kabiro.ticket
-      SET requirement_approval_id=${approvalId},approved_requirement_revision_id=${revisionId},requirement_approved_by=${userId},requirement_approved_at=now()
+      SET approved_requirement_revision_id=${revisionId},requirement_approved_by=${userId},requirement_approved_at=now()
       WHERE id=${ticketId}`;
       await assign(ticketId, child, 1);
       await move(child, otherRoot);
@@ -87,11 +86,11 @@ test("Epic planning enforces Project scope, immutable approvals, membership and 
       >`
       SELECT epic_id AS "epicId",state,version::float8 AS version FROM kabiro.ticket WHERE id=${ticketId}`;
       expect(membership).toEqual({ epicId: child, state: "inbox", version: 2 });
-      const [revision] = await database.client<Array<{ content: string; approvalId: string }>>`
-      SELECT canonical_content AS content,ticket.requirement_approval_id AS "approvalId"
-      FROM kabiro.requirement_revision revision JOIN kabiro.ticket ticket ON ticket.approved_requirement_revision_id=revision.id
-      WHERE revision.id=${revisionId}`;
-      expect(revision).toEqual({ content, approvalId });
+      const [revision] = await database.client<Array<{ content: string; revisionId: string }>>`
+      SELECT canonical_content AS content,ticket.approved_requirement_revision_id AS "revisionId"
+      FROM kabiro.ticket_revision revision JOIN kabiro.ticket ticket ON ticket.approved_requirement_revision_id=revision.id
+      WHERE revision.id=${revisionId} AND revision.kind='requirement'`;
+      expect(revision).toEqual({ content, revisionId });
       expect(
         (await planning.getProjectBoard(userId, projectId)).epics.map((e) => e.id).sort(),
       ).toEqual([root, child, otherRoot].sort());

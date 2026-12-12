@@ -6,6 +6,7 @@ import {
   inArray,
   isNotNull,
   isNull,
+  ne,
   notInArray,
   or,
   sql as query,
@@ -801,6 +802,7 @@ export function createSubstrateWorkspaces(
           and(
             eq(runtimeAttempt.id, attemptID),
             eq(runtimeAttempt.projectId, config.projectID),
+            ne(runtimeAttempt.state, "provisioning"),
             isNotNull(runtimeAttempt.workspaceId),
             isNotNull(runtimeAttempt.provisionIntent),
           ),

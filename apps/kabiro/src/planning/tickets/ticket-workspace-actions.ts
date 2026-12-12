@@ -358,7 +358,7 @@ export function createTicketWorkspaceActions(options: {
     !options.props.current.ticket.trashedAt &&
     !options.props.current.ticket.convertedToEpicId &&
     options.props.current.ticket.state !== "cancelled" &&
-    !options.props.latestRevision?.approvalId &&
+    !options.props.latestRevision?.approvedAt &&
     !options.props.change &&
     !options.proposal();
 

@@ -30,7 +30,7 @@ interface AssistantPresentationDependencies {
         baseSha: string;
         state: string;
         branchState: string;
-        requirementApprovalId?: string | undefined;
+        approvedRequirementRevisionId?: string | undefined;
         version?: number | undefined;
         branchHeadSha?: string | undefined;
         runtimeAttemptId?: string | undefined;

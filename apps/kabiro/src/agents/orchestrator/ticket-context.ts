@@ -17,7 +17,6 @@ import {
   change,
   epic,
   project as projectModel,
-  requirementRevision,
   ticket,
   ticketDependency,
   ticketRevision,
@@ -64,12 +63,12 @@ export async function admittedTicketContext(
     .as("document");
   const revision = db
     .select({
-      id: requirementRevision.id,
-      content: requirementRevision.canonicalContent,
+      id: ticketRevision.id,
+      content: ticketRevision.canonicalContent,
     })
-    .from(requirementRevision)
-    .where(eq(requirementRevision.ticketId, ticket.id))
-    .orderBy(desc(requirementRevision.ordinal))
+    .from(ticketRevision)
+    .where(and(eq(ticketRevision.ticketId, ticket.id), eq(ticketRevision.kind, "requirement")))
+    .orderBy(desc(ticketRevision.ordinal))
     .limit(1)
     .as("revision");
   const content = expression`COALESCE(${document.content},${revision.content})`;

@@ -105,7 +105,7 @@ async function moveKnowledgePage(
     pageId: input.pageId,
     parentId: input.parentId,
     beforeId: input.beforeId,
-    expectedMetadataVersion: page.metadataVersion,
+    expectedVersion: page.version,
   }).server;
 }
 
@@ -118,7 +118,7 @@ async function updateKnowledgePageIcon(
   await model.planningStore.mutate.knowledge.setIcon({
     projectId: page.projectId,
     pageId: page.id,
-    expectedMetadataVersion: page.metadataVersion,
+    expectedVersion: page.version,
     icon,
   }).server;
 }

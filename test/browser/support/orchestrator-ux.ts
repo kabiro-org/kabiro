@@ -28,7 +28,6 @@ export async function seedOrchestratorUxProject(database: Database, userID: stri
   const questionEntryID = crypto.randomUUID();
   const changeID = crypto.randomUUID();
   const revID = crypto.randomUUID();
-  const approvalID = crypto.randomUUID();
 
   await database.client.begin(async (sql) => {
     await sql`
@@ -76,22 +75,21 @@ export async function seedOrchestratorUxProject(database: Database, userID: stri
     });
     const digest = new Bun.CryptoHasher("sha256").update(reqBody).digest("hex");
     await sql`
-      INSERT INTO kabiro.requirement_revision(id, ticket_id, ordinal, canonical_content, content_digest, created_by)
-      VALUES (${revID}, ${buildTicketID}, 1, ${reqBody}, ${digest}, ${userID})
+      INSERT INTO kabiro.ticket_revision(id, ticket_id, kind, ordinal, canonical_content, content_digest, created_by)
+      VALUES (${revID}, ${buildTicketID}, 'requirement', 1, ${reqBody}, ${digest}, ${userID})
     `;
     await sql`
       UPDATE kabiro.ticket
-      SET requirement_approval_id = ${approvalID},
-          approved_requirement_revision_id = ${revID},
+      SET approved_requirement_revision_id = ${revID},
           requirement_approved_by = ${userID},
           requirement_approved_at = now()
       WHERE id = ${buildTicketID}
     `;
     await sql`
       INSERT INTO kabiro.change(
-        id, project_id, ticket_id, requirement_approval_id, branch_name, base_sha, state, created_by
+        id, project_id, ticket_id, approved_requirement_revision_id, branch_name, base_sha, state, created_by
       ) VALUES (
-        ${changeID}, ${projectID}, ${buildTicketID}, ${approvalID}, ${`kabiro/change-${changeID.replace(/-/g, "").slice(0, 12)}`}, ${"a".repeat(40)}, 'active', ${userID}
+        ${changeID}, ${projectID}, ${buildTicketID}, ${revID}, ${`kabiro/change-${changeID.replace(/-/g, "").slice(0, 12)}`}, ${"a".repeat(40)}, 'active', ${userID}
       )
     `;
   });

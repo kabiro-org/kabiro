@@ -410,6 +410,8 @@ export async function validateBrowserAuthorityIn(
     FROM kabiro.runtime_attempt attempt
     JOIN kabiro.agent_turn turn ON turn.id = ${session.turnID}
     JOIN kabiro.change change ON change.id = ${session.changeID}
+    JOIN kabiro.browser_session browser ON browser.id = ${session.id}
+      AND browser.runtime_attempt_id = attempt.id
     WHERE attempt.id = ${session.attemptID}
       AND turn.owner_token = ${ownerToken}
       AND turn.owner_expires_at > clock_timestamp() AND turn.state IN ('dispatching', 'running')
@@ -419,20 +421,15 @@ export async function validateBrowserAuthorityIn(
       AND change.session_runtime_attempt_id = attempt.id AND change.session_active_turn_id = turn.id
       AND NOT change.session_stop_pending
       AND change.session_state IN ('starting', 'working')
-      AND EXISTS (
-        SELECT 1
-        FROM kabiro.browser_session browser
-        WHERE browser.id = ${session.id}
-          AND browser.runtime_attempt_id = attempt.id
-          AND browser.turn_id = turn.id
-          AND browser.change_id = change.id
-          AND browser.agent_session_id = turn.coding_session_id
-          AND browser.agent_session_id = change.opencode_session_id
-          AND browser.generation = attempt.generation
-          AND (${purpose === "facade"} OR browser.state IN ('intended', 'active') OR
-            (${purpose === "reopen"} AND browser.state = 'closed' AND COALESCE((browser.meta->>'reopenAllowed')::boolean, false)))
-      )
-    FOR NO KEY UPDATE OF attempt`;
+      AND browser.turn_id = turn.id
+      AND browser.change_id = change.id
+      AND browser.agent_session_id = turn.coding_session_id
+      AND browser.agent_session_id = change.opencode_session_id
+      AND browser.generation = attempt.generation
+      AND (${purpose === "facade"} OR browser.state IN ('intended', 'active') OR
+        (${purpose === "reopen"} AND browser.state = 'closed' AND COALESCE((browser.meta->>'reopenAllowed')::boolean, false)))
+    FOR NO KEY UPDATE OF attempt
+    FOR SHARE OF browser`;
   if (!current || ownerIdentity(ownerToken) !== session.ownerID) {
     throw new CommandError("conflict", "Browser no longer owns this Build execution");
   }

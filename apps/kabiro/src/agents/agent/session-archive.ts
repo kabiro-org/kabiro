@@ -235,7 +235,6 @@ export function createSessionArchives(
         revision: runtimeAttempt.revision,
         actorUID: runtimeAttempt.actorUid,
         runtimeMeta: runtimeAttempt.meta,
-        requirementApprovalID: change.requirementApprovalId,
         branchName: change.branchName,
         requirementRevisionID: ticket.approvedRequirementRevisionId,
         provisionIntent: runtimeAttempt.provisionIntent,
@@ -251,7 +250,7 @@ export function createSessionArchives(
         ticket,
         and(
           eq(ticket.id, change.ticketId),
-          eq(ticket.requirementApprovalId, change.requirementApprovalId),
+          eq(ticket.approvedRequirementRevisionId, change.approvedRequirementRevisionId),
         ),
       )
       .where(
@@ -279,7 +278,6 @@ export function createSessionArchives(
           projectID: row.projectID,
           workspaceID: row.workspaceID,
           revision: row.revision,
-          requirementApprovalID: row.requirementApprovalID,
           branch: row.branchName,
           runtimeArtifacts: scalarText(config?.["workloadImage"]),
           environment: scalarText(envIntent?.["environment"]),

@@ -199,15 +199,15 @@ async function retainedPR(f: Fixture) {
 }
 
 async function additionalTicket(f: Fixture, change = false) {
-  const [ticketID, revisionID, approvalID, changeID] = [uid(), uid(), uid(), uid()];
+  const [ticketID, revisionID, changeID] = [uid(), uid(), uid()];
   const sql = f.database.client;
   await sql`INSERT INTO kabiro.ticket(id,project_id,title,state,created_by) VALUES(${ticketID},${f.projectID},'Dependent Ticket','ready',${f.userID})`;
-  await sql`INSERT INTO kabiro.requirement_revision(id,ticket_id,ordinal,canonical_content,content_digest,created_by)
-    SELECT ${revisionID},${ticketID},1,canonical_content,content_digest,${f.userID} FROM kabiro.requirement_revision WHERE id=${f.revisionID}`;
+  await sql`INSERT INTO kabiro.ticket_revision(id,ticket_id,kind,ordinal,canonical_content,content_digest,created_by)
+    SELECT ${revisionID},${ticketID},'requirement',1,canonical_content,content_digest,${f.userID} FROM kabiro.ticket_revision WHERE id=${f.revisionID} AND kind='requirement'`;
   if (change) {
-    await sql`UPDATE kabiro.ticket SET requirement_approval_id=${approvalID},approved_requirement_revision_id=${revisionID},requirement_approved_by=${f.userID},requirement_approved_at=now() WHERE id=${ticketID}`;
-    await sql`INSERT INTO kabiro.change(id,project_id,ticket_id,requirement_approval_id,branch_name,base_sha,state,created_by)
-      VALUES(${changeID},${f.projectID},${ticketID},${approvalID},${`kabiro/change-${ticketID.replaceAll("-", "").slice(0, 12)}`},${baseSHA},'active',${f.userID})`;
+    await sql`UPDATE kabiro.ticket SET approved_requirement_revision_id=${revisionID},requirement_approved_by=${f.userID},requirement_approved_at=now() WHERE id=${ticketID}`;
+    await sql`INSERT INTO kabiro.change(id,project_id,ticket_id,approved_requirement_revision_id,branch_name,base_sha,state,created_by)
+      VALUES(${changeID},${f.projectID},${ticketID},${revisionID},${`kabiro/change-${ticketID.replaceAll("-", "").slice(0, 12)}`},${baseSHA},'active',${f.userID})`;
   }
   return {
     ticketID,
@@ -218,8 +218,8 @@ async function additionalTicket(f: Fixture, change = false) {
         await tx`SET LOCAL session_replication_role=replica`;
         await tx`UPDATE kabiro.project SET delivery_queue_change_id=NULL WHERE delivery_queue_change_id IN (SELECT id FROM kabiro.change WHERE ticket_id=${ticketID})`;
         await tx`DELETE FROM kabiro.change WHERE ticket_id=${ticketID}`;
-        await tx`UPDATE kabiro.ticket SET requirement_approval_id=NULL,approved_requirement_revision_id=NULL,approved_technical_design_revision_id=NULL,requirement_approved_by=NULL,requirement_approved_at=NULL WHERE id=${ticketID}`;
-        await tx`DELETE FROM kabiro.requirement_revision WHERE ticket_id=${ticketID}`;
+        await tx`UPDATE kabiro.ticket SET approved_requirement_revision_id=NULL,approved_technical_design_revision_id=NULL,requirement_approved_by=NULL,requirement_approved_at=NULL WHERE id=${ticketID}`;
+        await tx`DELETE FROM kabiro.ticket_revision WHERE ticket_id=${ticketID}`;
         await tx`DELETE FROM kabiro.ticket_dependency WHERE ticket_id=${ticketID} OR prerequisite_id=${ticketID}`;
         await tx`DELETE FROM kabiro.ticket WHERE id=${ticketID} AND project_id=${f.projectID}`;
       });

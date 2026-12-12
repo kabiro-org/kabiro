@@ -957,14 +957,14 @@ test("PlanningProvider isolates optimistic background/board/knowledge mutations 
         id, projectId, title: "Ticket " + id.slice(0, 4), description: "", state, version,
         createdBy: USER, createdAt: 1000, updatedAt: 1000, epicId: null, trashedAt: null,
         trashStopPending: false, trashError: null, convertedToEpicId: null,
-        responsibleUserId: null, requirementApprovalId: null, approvedRequirementRevisionId: null,
+        responsibleUserId: null, approvedRequirementRevisionId: null,
         approvedTechnicalDesignRevisionId: null, requirementApprovedBy: null,
         requirementApprovedAt: null,
       });
       const makePage = (id, sortOrder, icon = "knowledge") => ({
         id, projectId: PROJ_A, slug: "p-" + sortOrder, title: "Page " + sortOrder, state: "active",
         version: 1, currentRevisionId: null, createdAt: 1000, updatedAt: 1000,
-        parentId: null, sortOrder, icon, metadataVersion: 1,
+        parentId: null, sortOrder, icon,
       });
 
       const projectA = makeProject(PROJ_A, "coastal-studio", "seaport-at-sunrise");
@@ -999,10 +999,10 @@ test("PlanningProvider isolates optimistic background/board/knowledge mutations 
         updateEpic: async (i) => ({ id: i.epicId, projectId: i.projectId, parentId: i.parentId ?? null, title: i.title ?? "E", description: i.description ?? "", version: i.expectedVersion + 1, createdBy: USER, createdAt: 1000, updatedAt: 1000 }),
         addTicketDependency: async (i) => ({ dependency: { projectId: i.projectId, ticketId: i.ticketId, prerequisiteId: i.prerequisiteId, createdBy: USER, createdAt: 2000 }, version: i.expectedVersion + 1 }),
         removeTicketDependency: async (i) => ({ ticketId: i.ticketId, prerequisiteId: i.prerequisiteId, version: i.expectedVersion + 1 }),
-        moveKnowledgePage: async (i) => ({ pageId: i.pageId, parentId: i.parentId, metadataVersion: i.expectedMetadataVersion + 1 }),
+        moveKnowledgePage: async (i) => ({ pageId: i.pageId, parentId: i.parentId, version: i.expectedVersion + 1 }),
         setKnowledgePageIcon: async (i) => {
           if (failIcon) throw new CommandError("conflict", "Wiki page changed");
-          return { pageId: i.pageId, icon: i.icon, metadataVersion: i.expectedMetadataVersion + 1 };
+          return { pageId: i.pageId, icon: i.icon, version: i.expectedVersion + 1 };
         },
       };
 
@@ -1092,7 +1092,7 @@ test("PlanningProvider isolates optimistic background/board/knowledge mutations 
 
         // 5. Optimistic knowledge icon update & rollback on outline + open page.
         failIcon = true;
-        const badIcon = ctx.client.mutate.knowledge.setIcon({ projectId: PROJ_A, pageId: PAGE_1, expectedMetadataVersion: 1, icon: "settings" });
+        const badIcon = ctx.client.mutate.knowledge.setIcon({ projectId: PROJ_A, pageId: PAGE_1, expectedVersion: 1, icon: "settings" });
         flush();
         assert.equal(untrack(ctx.outline.data)?.find((p) => p.id === PAGE_1)?.icon, "settings");
         assert.equal(untrack(ctx.page.data)?.icon, "settings");

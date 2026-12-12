@@ -70,7 +70,7 @@ export const change = kabiroSchema.table(
     id: uuid("id").primaryKey().notNull(),
     projectId: uuid("project_id").notNull(),
     ticketId: uuid("ticket_id").notNull(),
-    requirementApprovalId: uuid("requirement_approval_id").notNull(),
+    approvedRequirementRevisionId: uuid("approved_requirement_revision_id").notNull(),
     branchName: text("branch_name").notNull(),
     baseSha: text("base_sha").notNull(),
     headSha: text("head_sha"),
@@ -122,9 +122,9 @@ export const change = kabiroSchema.table(
       name: "change_project_id_fkey",
     }),
     foreignKey({
-      columns: [table.requirementApprovalId, table.ticketId],
-      foreignColumns: [ticket.requirementApprovalId, ticket.id],
-      name: "change_requirement_approval_id_ticket_id_fkey",
+      columns: [table.approvedRequirementRevisionId, table.ticketId],
+      foreignColumns: [ticket.approvedRequirementRevisionId, ticket.id],
+      name: "change_approved_requirement_revision_id_ticket_id_fkey",
     }),
     foreignKey({
       columns: [table.runtimeAttemptId, table.id],
@@ -154,7 +154,7 @@ export const change = kabiroSchema.table(
     unique("change_id_project_id_key").on(table.id, table.projectId),
     unique("change_id_ticket_id_key").on(table.id, table.ticketId),
     unique("change_project_id_branch_name_key").on(table.projectId, table.branchName),
-    unique("change_requirement_approval_id_key").on(table.requirementApprovalId),
+    unique("change_approved_requirement_revision_id_key").on(table.approvedRequirementRevisionId),
     unique("change_runtime_attempt_id_key").on(table.runtimeAttemptId),
     check(
       "change_branch_name_check",

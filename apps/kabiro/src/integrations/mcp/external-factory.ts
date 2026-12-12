@@ -10,7 +10,6 @@ import {
   project,
   projectAgent,
   projectRelease,
-  requirementRevision,
   ticket,
   ticketConversation,
   ticketRevision,
@@ -288,14 +287,14 @@ export function registerFactoryTools({ services, tool }: ExternalToolContext) {
     const [revisions, docs, designs, changes] = await Promise.all([
       db
         .select({
-          id: requirementRevision.id,
-          ordinal: requirementRevision.ordinal,
-          canonicalContent: requirementRevision.canonicalContent,
-          createdAt: requirementRevision.createdAt,
+          id: ticketRevision.id,
+          ordinal: ticketRevision.ordinal,
+          canonicalContent: ticketRevision.canonicalContent,
+          createdAt: ticketRevision.createdAt,
         })
-        .from(requirementRevision)
-        .where(eq(requirementRevision.ticketId, row.id))
-        .orderBy(desc(requirementRevision.ordinal))
+        .from(ticketRevision)
+        .where(and(eq(ticketRevision.ticketId, row.id), eq(ticketRevision.kind, "requirement")))
+        .orderBy(desc(ticketRevision.ordinal))
         .limit(5),
       db
         .select({ id: ticketRevision.id })

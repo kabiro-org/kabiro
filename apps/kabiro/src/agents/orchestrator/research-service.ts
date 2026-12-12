@@ -21,7 +21,6 @@ import {
   epic,
   knowledgePage,
   projectMembership,
-  requirementRevision,
   ticket,
   ticketDependency,
   ticketRevision,
@@ -116,7 +115,8 @@ export async function searchResearch(
       .from(sql`(SELECT 1) AS input_seed`),
   );
   const newerDocument = alias(ticketRevision, "newer_document");
-  const newerRequirement = alias(requirementRevision, "newer_requirement");
+  const existingDocument = alias(ticketRevision, "existing_document");
+  const newerRequirement = alias(ticketRevision, "newer_requirement");
   const ticketScope = activeTicketWhere(projectID, source);
   const ticketVector = sql`kabiro.research_vector(${ticket.title},${ticket.description})`;
   const documentVector = sql`kabiro.research_vector((${ticketRevision.meta}->>'title'::text),${ticketRevision.canonicalContent})`;
@@ -181,25 +181,26 @@ export async function searchResearch(
             source: sql<Source>`'ticket'::text`,
             id: ticket.id,
             label: ticket.title,
-            body: requirementRevision.canonicalContent,
+            body: ticketRevision.canonicalContent,
             updatedAt: ticket.updatedAt,
-            vector: sql`kabiro.research_vector(${ticket.title},${requirementRevision.canonicalContent})`,
+            vector: sql`kabiro.research_vector(${ticket.title},${ticketRevision.canonicalContent})`,
           })
-          .from(requirementRevision)
-          .innerJoin(ticket, eq(ticket.id, requirementRevision.ticketId))
+          .from(ticketRevision)
+          .innerJoin(ticket, eq(ticket.id, ticketRevision.ticketId))
           .crossJoin(input)
           .where(
             and(
               ticketScope,
-              sql<boolean>`kabiro.research_vector('',${requirementRevision.canonicalContent}) @@ ${input.q}`,
+              eq(ticketRevision.kind, "requirement"),
+              sql<boolean>`${documentVector} @@ ${input.q}`,
               notExists(
                 db
-                  .select({ id: ticketRevision.id })
-                  .from(ticketRevision)
+                  .select({ id: existingDocument.id })
+                  .from(existingDocument)
                   .where(
                     and(
-                      eq(ticketRevision.ticketId, ticket.id),
-                      eq(ticketRevision.kind, "document"),
+                      eq(existingDocument.ticketId, ticket.id),
+                      eq(existingDocument.kind, "document"),
                     ),
                   ),
               ),
@@ -210,7 +211,8 @@ export async function searchResearch(
                   .where(
                     and(
                       eq(newerRequirement.ticketId, ticket.id),
-                      gt(newerRequirement.ordinal, requirementRevision.ordinal),
+                      eq(newerRequirement.kind, "requirement"),
+                      gt(newerRequirement.ordinal, ticketRevision.ordinal),
                     ),
                   ),
               ),
@@ -339,10 +341,10 @@ export async function readResearch(
       .orderBy(desc(ticketRevision.ordinal))
       .limit(1);
     const requirement = db
-      .select({ body: requirementRevision.canonicalContent })
-      .from(requirementRevision)
-      .where(eq(requirementRevision.ticketId, ticket.id))
-      .orderBy(desc(requirementRevision.ordinal))
+      .select({ body: ticketRevision.canonicalContent })
+      .from(ticketRevision)
+      .where(and(eq(ticketRevision.ticketId, ticket.id), eq(ticketRevision.kind, "requirement")))
+      .orderBy(desc(ticketRevision.ordinal))
       .limit(1);
     const ticketScope = activeTicketWhere(projectID);
     const rows =

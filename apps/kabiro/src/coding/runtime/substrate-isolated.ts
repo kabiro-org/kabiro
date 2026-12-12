@@ -1,4 +1,4 @@
-import { and, eq, inArray, isNotNull, isNull, sql as query } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, isNull, ne, sql as query } from "drizzle-orm";
 import { type createDatabase, drizzleTransaction } from "#db/client";
 import { notifyInvalidation, notifyRuntimeAttemptById } from "#db/invalidation";
 import { project, runtimeAttempt } from "#db/schema";
@@ -455,6 +455,7 @@ export function createSubstrateIsolated(
           and(
             eq(runtimeAttempt.id, attemptID),
             eq(runtimeAttempt.projectId, config.projectID),
+            ne(runtimeAttempt.state, "provisioning"),
             isNull(runtimeAttempt.workspaceId),
             isNull(runtimeAttempt.changeId),
             inArray(runtimeAttempt.isolatedKind, ["staging", "publication"]),

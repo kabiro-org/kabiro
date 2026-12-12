@@ -31,7 +31,7 @@ export type ChangeView = {
   id: string;
   projectId: string;
   ticketId: string;
-  requirementApprovalId: string;
+  approvedRequirementRevisionId: string;
   branchName: string;
   baseSha: string;
   state: string;
@@ -180,7 +180,7 @@ function changeViewQuery(db: Database["db"], filter?: SQL) {
       id: changeTable.id,
       projectId: changeTable.projectId,
       ticketId: changeTable.ticketId,
-      requirementApprovalId: changeTable.requirementApprovalId,
+      approvedRequirementRevisionId: changeTable.approvedRequirementRevisionId,
       branchName: changeTable.branchName,
       baseSha: changeTable.baseSha,
       state: changeTable.state,

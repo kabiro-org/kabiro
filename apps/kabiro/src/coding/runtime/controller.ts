@@ -1,5 +1,5 @@
 import { stripVTControlCharacters } from "node:util";
-import { and, eq, exists, inArray, isNotNull, notInArray, or, sql as query } from "drizzle-orm";
+import { and, eq, exists, inArray, isNotNull, ne, notInArray, or, sql as query } from "drizzle-orm";
 import type { createDatabase, DatabaseTransaction } from "#db/client";
 import { notifyRuntimeAttemptById } from "#db/invalidation";
 import {
@@ -429,7 +429,7 @@ export function createRuntimeController(
         isolatedKind: runtimeAttempt.isolatedKind,
       })
       .from(runtimeAttempt)
-      .where(eq(runtimeAttempt.id, attemptID));
+      .where(and(eq(runtimeAttempt.id, attemptID), ne(runtimeAttempt.state, "provisioning")));
     if (!attempt) throw new CommandError("not-found", "Runtime Attempt not found");
     const owner = selectRuntimeOwner(project(attempt.projectID), attempt.isolatedKind);
     const runtime = await owner.forAttempt(attemptID);

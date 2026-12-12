@@ -24,7 +24,6 @@ import "@fontsource/sansita/400-italic.css";
 function Surface() {
   const ticketID = "10000000-0000-4000-8000-000000000002";
   const revisionID = "10000000-0000-4000-8000-000000000003";
-  const approvalID = "10000000-0000-4000-8000-000000000004";
   const drafts = new Map();
   const [open, setOpen] = createSignal(false);
   const [version, setVersion] = createSignal(3);
@@ -34,7 +33,7 @@ function Surface() {
     acceptanceCriteria: ["Keep the existing approved scope."], nonGoals: [] };
   const fresh = { ...original, summary: "Fresh manual specification without fixture directives." };
   const revision = { id: revisionID, ordinal: 1, canonicalContent: JSON.stringify(original),
-    contentDigest: "a".repeat(64), approvalId: approvalID, approvedAt: "2026-11-22T10:00:00Z" };
+    contentDigest: "a".repeat(64), approvedAt: "2026-11-22T10:00:00Z" };
   const document = (ordinal) => ({ id: "10000000-0000-4000-8000-" + String(ordinal).padStart(12, "0"),
     ordinal, title: "Owned manual Ticket", description: "Original request",
     requirementRevisionId: revisionID,
@@ -56,7 +55,7 @@ function Surface() {
             revisions: [revision], documentRevisions: version() === 4 ? [document(4), document(3)] : [document(3)],
             origin: null, followUps: [] }}
           latestRevision={revision} latestRequirement={version() === 4 ? fresh : original}
-          change={{ id: "owned-change", requirementApprovalId: approvalID, state: "starting",
+          change={{ id: "owned-change", approvedRequirementRevisionId: revisionID, state: "starting",
             baseSha: "a".repeat(40), branchName: "kabiro/owned", implementationState: "starting" }}
           storageKey={"ticket-edit:owned-user:" + ticketID} drafts={drafts}
           ticketReference="Owned Ticket" pending={false} epics={[]}

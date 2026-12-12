@@ -125,7 +125,7 @@ function TicketDocument(props: TicketWorkspaceProps) {
   const implementationRevision = () =>
     props.current.revisions.find(
       (revision) =>
-        revision.approvalId === props.change?.requirementApprovalId && revision.approvalId,
+        revision.id === props.change?.approvedRequirementRevisionId && Boolean(revision.approvedAt),
     );
   const documentNotice = () =>
     Boolean(props.change) &&

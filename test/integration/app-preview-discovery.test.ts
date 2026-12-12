@@ -117,24 +117,22 @@ test.each(["ready", "paused", "unavailable"] as const)(
         for (let index = 0; index < 5; index++) {
           const ticketID = crypto.randomUUID();
           const requirementRevisionID = crypto.randomUUID();
-          const approvalID = crypto.randomUUID();
           const changeID = crypto.randomUUID();
           const ticketWorkspace = crypto.randomUUID();
           const branch = `kabiro/change-${changeID.replaceAll("-", "").slice(0, 12)}`;
           await database.client`INSERT INTO kabiro.ticket(id,project_id,title,created_by)
             VALUES(${ticketID},${project},'Mara',${owner})`;
-          await database.client`INSERT INTO kabiro.requirement_revision(
-            id,ticket_id,ordinal,canonical_content,content_digest,created_by)
-            VALUES(${requirementRevisionID},${ticketID},1,${requirementContent},${requirementDigest},${owner})`;
+          await database.client`INSERT INTO kabiro.ticket_revision(
+            id,ticket_id,kind,ordinal,canonical_content,content_digest,created_by)
+            VALUES(${requirementRevisionID},${ticketID},'requirement',1,${requirementContent},${requirementDigest},${owner})`;
           await database.client`UPDATE kabiro.ticket
-            SET requirement_approval_id=${approvalID},
-              approved_requirement_revision_id=${requirementRevisionID},
+            SET approved_requirement_revision_id=${requirementRevisionID},
               requirement_approved_by=${owner},
               requirement_approved_at=now()
             WHERE id=${ticketID}`;
           await database.client`INSERT INTO kabiro.change(
-            id,project_id,ticket_id,requirement_approval_id,branch_name,base_sha,state,created_by)
-            VALUES(${changeID},${project},${ticketID},${approvalID},${branch},${revision},'active',${owner})`;
+            id,project_id,ticket_id,approved_requirement_revision_id,branch_name,base_sha,state,created_by)
+            VALUES(${changeID},${project},${ticketID},${requirementRevisionID},${branch},${revision},'active',${owner})`;
           await database.client`INSERT INTO kabiro.development_workspace(
             id,project_id,kind,ticket_id,change_id,source_branch,source_revision,created_by)
             VALUES(${ticketWorkspace},${project},'ticket',${ticketID},${changeID},${branch},${revision},${owner})`;

@@ -120,10 +120,10 @@ export interface PlanningTransport {
   ): Promise<{ ticketId: string; prerequisiteId: string; version: number }>;
   moveKnowledgePage(
     input: z.input<typeof moveKnowledgePageInput>,
-  ): Promise<{ pageId: string; parentId: string | null; metadataVersion: number }>;
+  ): Promise<{ pageId: string; parentId: string | null; version: number }>;
   setKnowledgePageIcon(
     input: z.input<typeof knowledgePageIconInput>,
-  ): Promise<{ pageId: string; icon: (typeof knowledgeIcons)[number]; metadataVersion: number }>;
+  ): Promise<{ pageId: string; icon: (typeof knowledgeIcons)[number]; version: number }>;
 }
 
 export interface PlanningMutators {
@@ -154,11 +154,11 @@ export interface PlanningMutators {
   readonly knowledge: {
     move(
       input: z.input<typeof moveKnowledgePageInput>,
-    ): PlanningMutationHandle<{ pageId: string; parentId: string | null; metadataVersion: number }>;
+    ): PlanningMutationHandle<{ pageId: string; parentId: string | null; version: number }>;
     setIcon(input: z.input<typeof knowledgePageIconInput>): PlanningMutationHandle<{
       pageId: string;
       icon: (typeof knowledgeIcons)[number];
-      metadataVersion: number;
+      version: number;
     }>;
   };
 }
@@ -173,7 +173,7 @@ export type PageOrderSnapshot = {
   readonly id: string;
   readonly parentId: string | null;
   readonly sortOrder: number;
-  readonly metadataVersion: number;
+  readonly version: number;
   readonly bumpedVersion: number;
 };
 
@@ -300,8 +300,8 @@ export function collectPageOrderSnapshots(
         id,
         parentId: page.parentId,
         sortOrder: page.sortOrder,
-        metadataVersion: page.metadataVersion,
-        bumpedVersion: page.metadataVersion + 1,
+        version: page.version,
+        bumpedVersion: page.version + 1,
       });
     }
   }

@@ -539,7 +539,7 @@ export function AssistantThread(props: {
                                   .detail()
                                   ?.revisions.find(
                                     (revision) => revision.id === entry().requirementRevisionId,
-                                  )?.approvalId,
+                                  )?.approvedAt,
                               )}
                               requirementVisible={
                                 props.model.workspaceView() === "ticket" &&

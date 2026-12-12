@@ -17,7 +17,6 @@ import {
   candidateReview,
   conversationEntry,
   libraryItem,
-  requirementRevision,
   reviewFeedback,
   ticketRevision,
   verification,
@@ -239,9 +238,9 @@ async function collectTurnBuildEvidence(
   const requirementId = authority["requirementRevisionId"];
   if (typeof requirementId === "string" && uuidPattern.test(requirementId)) {
     const [requirement] = await db
-      .select({ content: requirementRevision.canonicalContent })
-      .from(requirementRevision)
-      .where(eq(requirementRevision.id, requirementId));
+      .select({ content: ticketRevision.canonicalContent })
+      .from(ticketRevision)
+      .where(and(eq(ticketRevision.id, requirementId), eq(ticketRevision.kind, "requirement")));
     if (requirement)
       collector.add(`requirements:${requirementId}`, "task", requirement.content, 3_000);
   }

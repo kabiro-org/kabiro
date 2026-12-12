@@ -127,7 +127,6 @@ export const planningTicketSchema = z.object({
   trashError: z.string().nullable(),
   convertedToEpicId: z.uuid().nullable(),
   responsibleUserId: z.uuid().nullable(),
-  requirementApprovalId: z.uuid().nullable(),
   approvedRequirementRevisionId: z.uuid().nullable(),
   approvedTechnicalDesignRevisionId: z.uuid().nullable(),
   requirementApprovedBy: z.uuid().nullable(),
@@ -159,7 +158,6 @@ export const planningKnowledgePageOutlineSchema = z.object({
   parentId: z.uuid().nullable(),
   sortOrder: z.number(),
   icon: z.enum(knowledgeIcons),
-  metadataVersion: z.number(),
 });
 
 export type PlanningKnowledgePageOutline = z.infer<typeof planningKnowledgePageOutlineSchema>;

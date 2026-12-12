@@ -1,15 +1,16 @@
 import { createHash } from "node:crypto";
 import { and, desc, eq, sql as expression, notExists } from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
 import type { z } from "zod";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { notifyInvalidation, ticketInvalidationEvents } from "#db/invalidation";
-import { agentTurn, requirementRevision, ticket, ticketRevision } from "#db/schema";
+import { agentTurn, ticket, ticketRevision } from "#db/schema";
 import type { sourceCitationInput } from "#domain/conversation";
 import {
   requirementContentInput,
   type TechnicalDesignContent,
-  technicalDesignContentInput,
   type TechnicalPlanningBase,
+  technicalDesignContentInput,
   validateTechnicalDesignCoverage,
 } from "#domain/requirement";
 import { projectDevelopmentAuthorityIn } from "../../platform/access/authority";
@@ -22,13 +23,17 @@ export async function readPreviousTechnicalDesign(
   ticketID: string,
   designID: string,
 ): Promise<{ design: string; previousRequirement: string | null } | undefined> {
+  const reqRev = alias(ticketRevision, "req_rev");
   const [row] = await database.db
     .select({
       design: ticketRevision.canonicalContent,
-      previousRequirement: requirementRevision.canonicalContent,
+      previousRequirement: reqRev.canonicalContent,
     })
     .from(ticketRevision)
-    .leftJoin(requirementRevision, eq(requirementRevision.id, ticketRevision.requirementRevisionId))
+    .leftJoin(
+      reqRev,
+      and(eq(reqRev.id, ticketRevision.requirementRevisionId), eq(reqRev.kind, "requirement")),
+    )
     .where(
       and(
         eq(ticketRevision.id, designID),
@@ -109,7 +114,7 @@ export async function saveTechnicalDesignIn(
     .select({
       projectID: ticket.projectId,
       trashed: expression<boolean>`${ticket.trashedAt} IS NOT NULL OR ${ticket.convertedToEpicId} IS NOT NULL OR ${ticket.state} IN ('cancelled','done')`,
-      admitted: expression<boolean>`${ticket.requirementApprovalId} IS NOT NULL`,
+      admitted: expression<boolean>`${ticket.approvedRequirementRevisionId} IS NOT NULL`,
     })
     .from(ticket)
     .where(eq(ticket.id, input.ticketID))
@@ -152,10 +157,10 @@ export async function saveTechnicalDesignIn(
     return;
   }
   const [revision] = await db
-    .select({ id: requirementRevision.id, canonical: requirementRevision.canonicalContent })
-    .from(requirementRevision)
-    .where(eq(requirementRevision.ticketId, input.ticketID))
-    .orderBy(desc(requirementRevision.ordinal))
+    .select({ id: ticketRevision.id, canonical: ticketRevision.canonicalContent })
+    .from(ticketRevision)
+    .where(and(eq(ticketRevision.ticketId, input.ticketID), eq(ticketRevision.kind, "requirement")))
+    .orderBy(desc(ticketRevision.ordinal))
     .limit(1);
   const [document] = await db
     .select({

@@ -503,8 +503,8 @@ test("a Ticket interview receives its admitted Ticket and immutable Spec context
         nonGoals: [],
       });
       await o.db
-        .client`INSERT INTO kabiro.requirement_revision(id,ticket_id,ordinal,canonical_content,content_digest,created_by)
-        VALUES(${revID},${ticketID},1,${canonical},${createHash("sha256").update(canonical).digest("hex")},${o.u})`;
+        .client`INSERT INTO kabiro.ticket_revision(id,ticket_id,kind,ordinal,canonical_content,content_digest,created_by)
+        VALUES(${revID},${ticketID},'requirement',1,${canonical},${createHash("sha256").update(canonical).digest("hex")},${o.u})`;
       const c = o.ctrl(),
         commandID = uid();
       const response = o.track(

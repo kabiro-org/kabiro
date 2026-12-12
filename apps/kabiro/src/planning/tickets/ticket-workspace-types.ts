@@ -53,7 +53,6 @@ export type RequirementRevisionView = {
   canonicalContent: string;
   contentDigest: string;
   createdAt?: string | undefined;
-  approvalId?: string | undefined;
   approvedAt?: string | undefined;
   author?: string | null | undefined;
   authorKind?: "human" | "ai" | undefined;
@@ -69,7 +68,7 @@ export type TicketDocumentRevisionView = RequirementRevisionView & {
 
 type ChangeView = {
   id: string;
-  requirementApprovalId?: string | undefined;
+  approvedRequirementRevisionId?: string | undefined;
   state: string;
   baseSha: string;
   branchName: string;

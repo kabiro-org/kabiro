@@ -91,37 +91,6 @@ export const epic = kabiroSchema.table(
   ],
 );
 
-export const requirementRevision = kabiroSchema.table(
-  "requirement_revision",
-  {
-    id: uuid("id").primaryKey().notNull(),
-    ticketId: uuid("ticket_id").notNull(),
-    ordinal: integer("ordinal").notNull(),
-    canonicalContent: text("canonical_content").notNull(),
-    contentDigest: text("content_digest").notNull(),
-    createdBy: uuid("created_by").notNull(),
-    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
-  },
-  (table): PgTableExtraConfigValue[] => [
-    index("requirement_research_idx").using(
-      "gin",
-      sql`research_vector(''::text, canonical_content) tsvector_ops`,
-    ),
-    foreignKey({
-      columns: [table.createdBy],
-      foreignColumns: [authUser.id],
-      name: "requirement_revision_created_by_fkey",
-    }),
-    foreignKey({
-      columns: [table.ticketId],
-      foreignColumns: [ticket.id],
-      name: "requirement_revision_ticket_id_fkey",
-    }),
-    unique("requirement_revision_id_ticket_id_key").on(table.id, table.ticketId),
-    unique("requirement_revision_ticket_id_ordinal_key").on(table.ticketId, table.ordinal),
-  ],
-);
-
 export type TicketRevisionMeta = {
   title?: string;
   description?: string;
@@ -138,7 +107,7 @@ export const ticketRevision = kabiroSchema.table(
   {
     id: uuid("id").primaryKey().notNull(),
     ticketId: uuid("ticket_id").notNull(),
-    kind: text("kind").$type<"document" | "technical_design">().notNull(),
+    kind: text("kind").$type<"document" | "requirement" | "technical_design">().notNull(),
     ordinal: integer("ordinal").notNull(),
     requirementRevisionId: uuid("requirement_revision_id"),
     previousRevisionId: uuid("previous_revision_id"),
@@ -155,7 +124,7 @@ export const ticketRevision = kabiroSchema.table(
   (table): PgTableExtraConfigValue[] => [
     index("ticket_revision_research_idx")
       .using("gin", sql`research_vector((meta ->> 'title'::text), canonical_content) tsvector_ops`)
-      .where(sql`(${table.kind} = 'document'::text)`),
+      .where(sql`(${table.kind} IN ('document'::text, 'requirement'::text))`),
     foreignKey({
       columns: [table.createdBy],
       foreignColumns: [authUser.id],
@@ -178,7 +147,7 @@ export const ticketRevision = kabiroSchema.table(
     }),
     foreignKey({
       columns: [table.requirementRevisionId, table.ticketId],
-      foreignColumns: [requirementRevision.id, requirementRevision.ticketId],
+      foreignColumns: [ticketRevision.id, ticketRevision.ticketId],
       name: "ticket_revision_requirement_revision_id_ticket_id_fkey",
     }),
     foreignKey({
@@ -202,7 +171,11 @@ export const ticketRevision = kabiroSchema.table(
     unique("ticket_revision_turn_id_key").on(table.turnId),
     check(
       "ticket_revision_kind_check",
-      sql`${table.kind} = ANY (ARRAY['document'::text, 'technical_design'::text])`,
+      sql`${table.kind} = ANY (ARRAY['document'::text, 'requirement'::text, 'technical_design'::text])`,
+    ),
+    check(
+      "ticket_revision_requirement_kind_check",
+      sql`${table.kind} <> 'requirement'::text OR ${table.requirementRevisionId} IS NULL`,
     ),
     check(
       "ticket_revision_author_kind_check",
@@ -232,8 +205,6 @@ export const ticket = kabiroSchema.table(
     trashError: text("trash_error"),
     convertedToEpicId: uuid("converted_to_epic_id"),
     responsibleUserId: uuid("responsible_user_id"),
-    responsibilityVersion: integer("responsibility_version").default(0).notNull(),
-    requirementApprovalId: uuid("requirement_approval_id"),
     approvedRequirementRevisionId: uuid("approved_requirement_revision_id"),
     approvedTechnicalDesignRevisionId: uuid("approved_technical_design_revision_id"),
     requirementApprovedBy: uuid("requirement_approved_by"),
@@ -310,7 +281,7 @@ export const ticket = kabiroSchema.table(
     }),
     foreignKey({
       columns: [table.approvedRequirementRevisionId, table.id],
-      foreignColumns: [requirementRevision.id, requirementRevision.ticketId],
+      foreignColumns: [ticketRevision.id, ticketRevision.ticketId],
       name: "ticket_approved_requirement_revision_id_id_fkey",
     }),
     foreignKey({
@@ -327,9 +298,10 @@ export const ticket = kabiroSchema.table(
       name: "ticket_approved_technical_design_fk",
     }),
     unique("ticket_id_project_id_key").on(table.id, table.projectId),
-    unique("ticket_requirement_approval_id_key").on(table.requirementApprovalId),
-    unique("ticket_requirement_approval_id_id_key").on(table.requirementApprovalId, table.id),
-    unique("ticket_approved_requirement_revision_id_key").on(table.approvedRequirementRevisionId),
+    unique("ticket_approved_requirement_revision_id_id_key").on(
+      table.approvedRequirementRevisionId,
+      table.id,
+    ),
     check(
       "ticket_state_check",
       sql`${table.state} IN ('inbox', 'backlog', 'ready', 'in-progress', 'cancelled', 'done')`,

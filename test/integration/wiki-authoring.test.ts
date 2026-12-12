@@ -117,14 +117,14 @@ describe("Wiki search and tree organization", () => {
     const a = uid(),
       b = uid(),
       foreign = uid();
-    const move = (pageId: string, parentId: string | null, expectedMetadataVersion = 1) =>
+    const move = (pageId: string, parentId: string | null, expectedVersion = 1) =>
       database.db.transaction((tx) =>
         moveKnowledgePage(tx, userId, {
           projectId,
           pageId,
           parentId,
           beforeId: null,
-          expectedMetadataVersion,
+          expectedVersion,
         }),
       );
     try {
@@ -145,7 +145,7 @@ describe("Wiki search and tree organization", () => {
             pageId: foreign,
             parentId: null,
             beforeId: null,
-            expectedMetadataVersion: 1,
+            expectedVersion: 1,
           }),
         ),
       ).rejects.toThrow("Project not found");
@@ -158,29 +158,27 @@ describe("Wiki search and tree organization", () => {
           id: string;
           parentId: string | null;
           version: number;
-          metadataVersion: number;
           body: string;
         }>
-      >`SELECT id,parent_id AS "parentId",version::float8 AS version,metadata_version::float8 AS "metadataVersion",current_body AS body FROM kabiro.knowledge_page WHERE project_id=${projectId}`;
-      expect(rows.every((row) => row.version === 1 && row.body === "Human product framing.")).toBe(
-        true,
-      );
+      >`SELECT id,parent_id AS "parentId",version::float8 AS version,current_body AS body FROM kabiro.knowledge_page WHERE project_id=${projectId}`;
+      expect(rows.every((row) => row.body === "Human product framing.")).toBe(true);
       const moved = rows.find((row) => row.parentId);
       expect(moved).toBeDefined();
       if (!moved) throw new Error("Expected one moved page");
+      expect(moved.version).toBe(2);
       await expect(move(moved.id, null)).rejects.toThrow("order changed");
       await database.db.transaction((tx) =>
         setKnowledgePageIcon(tx, userId, {
           projectId,
           pageId: moved.id,
-          expectedMetadataVersion: moved.metadataVersion,
+          expectedVersion: moved.version,
           icon: "home",
         }),
       );
       const [icon] = await database.client<
         Array<{ icon: string; version: number }>
       >`SELECT icon,version::float8 AS version FROM kabiro.knowledge_page WHERE id=${moved.id}`;
-      expect(icon).toEqual({ icon: "home", version: 1 });
+      expect(icon).toEqual({ icon: "home", version: moved.version + 1 });
       await database.client`DELETE FROM kabiro.project_membership WHERE project_id=${projectId} AND user_id=${userId}`;
       await expect(move(a, null, 3)).rejects.toThrow("Project not found");
       await expect(
@@ -622,13 +620,12 @@ describe("Wiki revisions and human edits", () => {
         VALUES(${childID},${projectID},'child','Child',${pageID},'Retained child.','Retained child.',${"a".repeat(40)},${userID})`;
       await knowledge.archive(pageID, restored.version, userID);
       const [child] = await database.client`
-        SELECT parent_id AS parent,state,version::int AS version,metadata_version::int AS metadata,
+        SELECT parent_id AS parent,state,version::int AS version,
           current_body AS body FROM kabiro.knowledge_page WHERE id=${childID}`;
       expect(child).toEqual({
         parent: null,
         state: "active",
-        version: 1,
-        metadata: 2,
+        version: 2,
         body: "Retained child.",
       });
       expect(await knowledge.history(pageID, userID)).toHaveLength(2);

@@ -80,16 +80,11 @@ export async function deleteKabiroProject(
       await transaction`DELETE FROM kabiro.change WHERE project_id = ${projectID}`;
       await transaction`
         UPDATE kabiro.ticket
-        SET requirement_approval_id = NULL,
-            approved_requirement_revision_id = NULL,
+        SET approved_requirement_revision_id = NULL,
             approved_technical_design_revision_id = NULL,
             requirement_approved_by = NULL,
             requirement_approved_at = NULL
         WHERE project_id = ${projectID}
-      `;
-      await transaction`
-        DELETE FROM kabiro.requirement_revision
-        WHERE ticket_id IN (SELECT id FROM kabiro.ticket WHERE project_id = ${projectID})
       `;
       await transaction`DELETE FROM kabiro.ticket_dependency WHERE project_id = ${projectID}`;
       await transaction`DELETE FROM kabiro.ticket WHERE project_id = ${projectID}`;

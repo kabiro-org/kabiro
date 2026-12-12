@@ -50,7 +50,7 @@ export async function moveKnowledgePage(
       whereAnd(whereEq(row.projectId, args.projectId), whereEq(row.state, "active")),
   });
   const current = pages.find((page) => page.id === args.pageId);
-  if (!current || current.metadataVersion !== args.expectedMetadataVersion) {
+  if (!current || current.version !== args.expectedVersion) {
     throw new CommandError("conflict", "Wiki page order changed. Try again.");
   }
   let order: string[];
@@ -59,22 +59,22 @@ export async function moveKnowledgePage(
   } catch (cause) {
     throw classifyMovePageError(cause);
   }
-  let nextMetadataVersion = current.metadataVersion;
+  let nextVersion = current.version;
   let moved = false;
   for (const [sortOrder, id] of order.entries()) {
     const page = pages.find((item) => item.id === id);
     if (page && (page.sortOrder !== sortOrder || page.parentId !== args.parentId)) {
-      const bumped = page.metadataVersion + 1;
+      const bumped = page.version + 1;
       await db
         .update(knowledgePage)
-        .set({ parentId: args.parentId, sortOrder, metadataVersion: bumped })
+        .set({ parentId: args.parentId, sortOrder, version: bumped, updatedAt: sql`now()` })
         .where(eq(knowledgePage.id, id));
       moved = true;
-      if (id === args.pageId) nextMetadataVersion = bumped;
+      if (id === args.pageId) nextVersion = bumped;
     }
   }
   if (moved) await notifyInvalidation(db, { projectId: args.projectId, scope: "knowledge" });
-  return { pageId: args.pageId, parentId: args.parentId, metadataVersion: nextMetadataVersion };
+  return { pageId: args.pageId, parentId: args.parentId, version: nextVersion };
 }
 
 export async function setKnowledgePageIcon(
@@ -84,21 +84,21 @@ export async function setKnowledgePageIcon(
 ) {
   const args = knowledgePageIconInput.parse(rawArgs);
   await requireProjectAccess(db, userID, args.projectId);
-  const rows = await db.execute<{ id: string; icon: string; metadataVersion: number }>(
-    sql`SELECT id,icon,metadata_version::float8 AS "metadataVersion" FROM kabiro.knowledge_page WHERE id=${args.pageId}::uuid AND project_id=${args.projectId}::uuid AND state='active' FOR UPDATE`,
+  const rows = await db.execute<{ id: string; icon: string; version: number }>(
+    sql`SELECT id,icon,version::float8 AS version FROM kabiro.knowledge_page WHERE id=${args.pageId}::uuid AND project_id=${args.projectId}::uuid AND state='active' FOR UPDATE`,
   );
   const page = rows[0];
-  if (!page || page.metadataVersion !== args.expectedMetadataVersion) {
+  if (!page || page.version !== args.expectedVersion) {
     throw new CommandError("conflict", "Wiki page changed. Try again.");
   }
   if (page.icon !== args.icon) {
-    const nextVersion = page.metadataVersion + 1;
+    const nextVersion = page.version + 1;
     await db
       .update(knowledgePage)
-      .set({ icon: args.icon, metadataVersion: nextVersion })
+      .set({ icon: args.icon, version: nextVersion, updatedAt: sql`now()` })
       .where(eq(knowledgePage.id, page.id));
     await notifyInvalidation(db, { projectId: args.projectId, scope: "knowledge" });
-    return { pageId: page.id, icon: args.icon, metadataVersion: nextVersion };
+    return { pageId: page.id, icon: args.icon, version: nextVersion };
   }
-  return { pageId: page.id, icon: args.icon, metadataVersion: page.metadataVersion };
+  return { pageId: page.id, icon: args.icon, version: page.version };
 }

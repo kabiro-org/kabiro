@@ -128,7 +128,7 @@ for (const idea of [false, true])
       .poll(
         async () =>
           (
-            await database.client`SELECT id FROM kabiro.requirement_revision WHERE ticket_id=${ticketID}`
+            await database.client`SELECT id FROM kabiro.ticket_revision WHERE ticket_id=${ticketID} AND kind='requirement'`
           ).length,
       )
       .toBe(1);
@@ -174,7 +174,7 @@ for (const idea of [false, true])
     await expect.poll(() => input?.revisionId).toBeTruthy();
     const [revision] = await database.client<
       { id: string }[]
-    >`SELECT id FROM kabiro.requirement_revision WHERE ticket_id=${ticketID}`;
+    >`SELECT id FROM kabiro.ticket_revision WHERE ticket_id=${ticketID} AND kind='requirement'`;
     expect(input?.revisionId).toBe(revision?.id);
     expect(input?.commandId).toMatch(/^[a-f0-9-]{36}$/);
     expect(await calls(page)).toBe(baseline);

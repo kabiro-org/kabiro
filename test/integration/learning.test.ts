@@ -612,7 +612,7 @@ test("retrospective review is batched, private, immutable and never inferred by 
       const created = (await svc.decide(o.userID, cmd)) as { ticketId: string };
       await expect(svc.decide(o.userID, cmd)).rejects.toThrow("already has a decision");
       expect(
-        await db.client`SELECT requirement_approval_id AS id FROM kabiro.ticket WHERE id=${created.ticketId} AND requirement_approval_id IS NOT NULL`,
+        await db.client`SELECT approved_requirement_revision_id AS id FROM kabiro.ticket WHERE id=${created.ticketId} AND approved_requirement_revision_id IS NOT NULL`,
       ).toHaveLength(0);
       expect(
         await db.client`SELECT id FROM kabiro.change WHERE ticket_id=${created.ticketId}`,
@@ -1217,13 +1217,13 @@ test("an uncertain paid review is never replayed, and private proposals require 
       expect(ticket?.["description"]).toContain(content.change);
       expect(ticket?.["description"]).not.toContain(src.id);
       expect(
-        await db.client`SELECT requirement_approval_id AS id FROM kabiro.ticket WHERE id=${released.ticketId} AND requirement_approval_id IS NOT NULL`,
+        await db.client`SELECT approved_requirement_revision_id AS id FROM kabiro.ticket WHERE id=${released.ticketId} AND approved_requirement_revision_id IS NOT NULL`,
       ).toHaveLength(0);
       const [authored] = await db.client`
         SELECT revision.ordinal AS "revisionOrdinal",revision.canonical_content AS canonical,revision.content_digest AS digest,revision.created_by AS "revisionAuthor",
           document.ordinal AS "documentOrdinal",document.meta->>'title' AS title,document.meta->>'description' AS description,document.canonical_content AS "documentCanonical",document.content_digest AS "documentDigest",
           document.meta->>'inputDigest' AS "inputDigest",document.created_by AS "documentAuthor",document.author_kind AS "authorKind",document.proposal_entry_id AS "proposalEntryID"
-        FROM kabiro.requirement_revision revision JOIN kabiro.ticket_revision document ON document.requirement_revision_id=revision.id AND document.kind='document' WHERE revision.ticket_id=${released.ticketId}`;
+        FROM kabiro.ticket_revision revision JOIN kabiro.ticket_revision document ON document.requirement_revision_id=revision.id AND document.kind='document' WHERE revision.ticket_id=${released.ticketId} AND revision.kind='requirement'`;
       const canonical = JSON.stringify({
         acceptanceCriteria: [content.validation],
         nonGoals: [

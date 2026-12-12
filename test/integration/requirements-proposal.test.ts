@@ -74,7 +74,7 @@ test("AI requirements stage a proposal; confirmation is atomic, version-checked,
 
     // Staging never mutates the Ticket or creates requirement revisions
     const [before] = await db.client`
-      SELECT title,(SELECT count(*)::int FROM kabiro.requirement_revision WHERE ticket_id=${ticketID}) AS revisions
+      SELECT title,(SELECT count(*)::int FROM kabiro.ticket_revision WHERE ticket_id=${ticketID} AND kind='requirement') AS revisions
       FROM kabiro.ticket WHERE id=${ticketID}`;
     expect(before).toEqual({ title: "Original title", revisions: 0 });
 
@@ -92,11 +92,11 @@ test("AI requirements stage a proposal; confirmation is atomic, version-checked,
       description: "Human-reviewed proposal",
       requirement: output.requirement,
     };
-    await documents.save(ticketID, owned.userID, confirmInput);
-    await documents.save(ticketID, owned.userID, confirmInput);
+    const confirmed = await documents.save(ticketID, owned.userID, confirmInput);
+    expect(await documents.save(ticketID, owned.userID, confirmInput)).toEqual(confirmed);
     const [accepted] = await db.client`
       SELECT ticket.title,
-        (SELECT count(*)::int FROM kabiro.requirement_revision WHERE ticket_id=${ticketID}) AS revisions,
+        (SELECT count(*)::int FROM kabiro.ticket_revision WHERE ticket_id=${ticketID} AND kind='requirement') AS revisions,
         document.author_kind AS "authorKind"
       FROM kabiro.ticket ticket
       JOIN kabiro.ticket_revision document ON document.ticket_id=ticket.id AND document.kind='document'
@@ -111,7 +111,7 @@ test("AI requirements stage a proposal; confirmation is atomic, version-checked,
         commandId: uid(),
         expectedVersion: 1,
         expectedDocumentId: confirmInput.commandId,
-        requirementRevisionId: confirmInput.commandId,
+        requirementRevisionId: confirmed.requirementRevisionId,
       }),
     ).rejects.toThrow("changed elsewhere");
 
@@ -121,7 +121,7 @@ test("AI requirements stage a proposal; confirmation is atomic, version-checked,
           commandId: uid(),
           expectedVersion: 2,
           expectedDocumentId: confirmInput.commandId,
-          requirementRevisionId: confirmInput.commandId,
+          requirementRevisionId: confirmed.requirementRevisionId,
           title,
           description: "Concurrent edit",
           requirement: output.requirement,
@@ -138,7 +138,7 @@ test("AI requirements stage a proposal; confirmation is atomic, version-checked,
       documents.save(ticketID, stranger, { ...confirmInput, commandId: uid(), expectedVersion: 3 }),
     ).rejects.toThrow("not found");
     expect(
-      await db.client`SELECT id FROM kabiro.ticket WHERE id=${ticketID} AND requirement_approval_id IS NOT NULL`,
+      await db.client`SELECT id FROM kabiro.ticket WHERE id=${ticketID} AND approved_requirement_revision_id IS NOT NULL`,
     ).toHaveLength(0);
   } finally {
     await db.client.end();

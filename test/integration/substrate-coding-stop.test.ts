@@ -137,7 +137,7 @@ test.each(["idle", "working", "uncertain-turn"] as const)(
       if (coding === "uncertain-turn") {
         const [approval] = await sql<
           { revision: string }[]
-        >`SELECT approved_requirement_revision_id AS revision FROM kabiro.ticket WHERE id=${f.ticketID} AND requirement_approval_id IS NOT NULL`;
+        >`SELECT approved_requirement_revision_id AS revision FROM kabiro.ticket WHERE id=${f.ticketID} AND approved_requirement_revision_id IS NOT NULL`;
         if (!approval) throw new Error("Requirement approval missing");
         const { turn } = await createAgentTurnStore(f.database).admit(
           {

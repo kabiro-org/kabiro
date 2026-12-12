@@ -20,8 +20,8 @@ test("Planning admitted Change lookup is Ticket-keyed and uses the same planning
   const planning = createPlanningService(f.database);
   const prereqID = uid(),
     pendingID = uid(),
-    pendingAppID = uid();
-  const pendingChange = changeIdentity(pendingID, pendingAppID);
+    revID = uid();
+  const pendingChange = changeIdentity(pendingID, revID);
   const args = (ticketId: string, prerequisiteId = prereqID) => ({
     projectId: f.projectID,
     ticketId,
@@ -44,18 +44,17 @@ test("Planning admitted Change lookup is Ticket-keyed and uses the same planning
       acceptanceCriteria: ["Keep dependency edits bound to their planning transaction"],
       nonGoals: [],
     });
-    const revID = uid();
     await f.database
-      .client`INSERT INTO kabiro.requirement_revision(id,ticket_id,ordinal,canonical_content,content_digest,created_by) VALUES(${revID},${pendingID},1,${content},${sha256(content)},${f.userID})`;
+      .client`INSERT INTO kabiro.ticket_revision(id,ticket_id,kind,ordinal,canonical_content,content_digest,created_by) VALUES(${revID},${pendingID},'requirement',1,${content},${sha256(content)},${f.userID})`;
     await f.database
-      .client`UPDATE kabiro.ticket SET requirement_approval_id=${pendingAppID},approved_requirement_revision_id=${revID},requirement_approved_by=${f.userID},requirement_approved_at=now() WHERE id=${pendingID}`;
+      .client`UPDATE kabiro.ticket SET approved_requirement_revision_id=${revID},requirement_approved_by=${f.userID},requirement_approved_at=now() WHERE id=${pendingID}`;
     await expect(
       f.database.db.transaction(async (tx) => {
         await tx.insert(changeModel).values({
           id: pendingChange.changeID,
           projectId: f.projectID,
           ticketId: pendingID,
-          requirementApprovalId: pendingAppID,
+          approvedRequirementRevisionId: revID,
           branchName: pendingChange.branchName,
           baseSha: "a".repeat(40),
           state: "active",
@@ -177,31 +176,29 @@ async function createFixture() {
             }),
       edges: async () => (await planning.getProjectBoard(u, pid)).dependencies,
       async approved(ticketId: string) {
-        const revisionId = uid(),
-          approvalId = uid();
+        const revisionId = uid();
         const content = JSON.stringify({
           summary: "Exact dependent intent",
           acceptanceCriteria: ["Deliver it"],
           nonGoals: [],
         });
-        await db.client`INSERT INTO kabiro.requirement_revision(id,ticket_id,ordinal,canonical_content,content_digest,created_by) VALUES(${revisionId},${ticketId},1,${content},${sha256(content)},${u})`;
-        await db.client`UPDATE kabiro.ticket SET requirement_approval_id=${approvalId},approved_requirement_revision_id=${revisionId},requirement_approved_by=${u},requirement_approved_at=now() WHERE id=${ticketId}`;
+        await db.client`INSERT INTO kabiro.ticket_revision(id,ticket_id,kind,ordinal,canonical_content,content_digest,created_by) VALUES(${revisionId},${ticketId},'requirement',1,${content},${sha256(content)},${u})`;
+        await db.client`UPDATE kabiro.ticket SET approved_requirement_revision_id=${revisionId},requirement_approved_by=${u},requirement_approved_at=now() WHERE id=${ticketId}`;
         return {
           ticketId,
           revisionId,
-          approvalId,
           commission: { commandID: uid(), revisionID: revisionId, admitBuild: async () => {} },
-          ...changeIdentity(ticketId, approvalId),
+          ...changeIdentity(ticketId, revisionId),
         };
       },
       async change(a: {
         ticketId: string;
-        approvalId: string;
+        revisionId: string;
         changeID: string;
         branchName: string;
       }) {
-        await db.client`INSERT INTO kabiro.change(id,project_id,ticket_id,requirement_approval_id,branch_name,base_sha,state,created_by)
-          VALUES(${a.changeID},${pid},${a.ticketId},${a.approvalId},${a.branchName},${"a".repeat(40)},'active',${u})`;
+        await db.client`INSERT INTO kabiro.change(id,project_id,ticket_id,approved_requirement_revision_id,branch_name,base_sha,state,created_by)
+          VALUES(${a.changeID},${pid},${a.ticketId},${a.revisionId},${a.branchName},${"a".repeat(40)},'active',${u})`;
         return a.changeID;
       },
       async green(cid: string) {
@@ -425,8 +422,8 @@ test("dependency admission rereads after a planning write and late edges lose to
         relAdm = Promise.withResolvers<void>();
       const admitting = db.client.begin(async (sql) => {
         await sql`SELECT id FROM kabiro.ticket WHERE id=${third} FOR UPDATE`;
-        await sql`INSERT INTO kabiro.change(id,project_id,ticket_id,requirement_approval_id,branch_name,base_sha,state,created_by)
-          VALUES(${admitted.changeID},${pid},${third},${admitted.approvalId},${admitted.branchName},${"a".repeat(40)},'active',${ctx.userId})`;
+        await sql`INSERT INTO kabiro.change(id,project_id,ticket_id,approved_requirement_revision_id,branch_name,base_sha,state,created_by)
+          VALUES(${admitted.changeID},${pid},${third},${admitted.revisionId},${admitted.branchName},${"a".repeat(40)},'active',${ctx.userId})`;
         holdAdm.resolve(
           (await sql<Array<{ pid: number }>>`SELECT pg_backend_pid() AS pid`)[0]?.pid ?? 0,
         );

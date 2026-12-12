@@ -72,7 +72,6 @@ export const ticketFields = {
   trashError: ticketTable.trashError,
   convertedToEpicId: ticketTable.convertedToEpicId,
   responsibleUserId: ticketTable.responsibleUserId,
-  requirementApprovalId: ticketTable.requirementApprovalId,
   approvedRequirementRevisionId: ticketTable.approvedRequirementRevisionId,
   approvedTechnicalDesignRevisionId: ticketTable.approvedTechnicalDesignRevisionId,
   requirementApprovedBy: ticketTable.requirementApprovedBy,
@@ -100,7 +99,6 @@ export const knowledgeOutlineFields = {
   parentId: knowledgePageTable.parentId,
   sortOrder: knowledgePageTable.sortOrder,
   icon: knowledgePageTable.icon,
-  metadataVersion: knowledgePageTable.metadataVersion,
 };
 
 const mapTimestamps = <T extends { createdAt: Date; updatedAt: Date }>(row: T) => ({

@@ -60,7 +60,7 @@ test("initial Ticket authoring uses the caller transaction and keeps planning re
     ).rejects.toThrow("Caller rejected publication");
     for (const rows of [
       await db.client`SELECT id FROM kabiro.ticket WHERE id=${input.id}`,
-      await db.client`SELECT id FROM kabiro.requirement_revision WHERE id=${authoring.requirement.id}`,
+      await db.client`SELECT id FROM kabiro.ticket_revision WHERE id=${authoring.requirement.id} AND kind='requirement'`,
       await db.client`SELECT id FROM kabiro.ticket_revision WHERE id=${authoring.document.id} AND kind='document'`,
     ])
       expect(rows).toHaveLength(0);
@@ -89,7 +89,7 @@ test("initial Ticket authoring uses the caller transaction and keeps planning re
       ),
     ).rejects.toMatchObject({ cause: { code: "23505" } });
     expect(
-      await db.client`SELECT id FROM kabiro.requirement_revision WHERE ticket_id=${input.id}`,
+      await db.client`SELECT id FROM kabiro.ticket_revision WHERE ticket_id=${input.id} AND kind='requirement'`,
     ).toHaveLength(0);
     expect(
       await db.client`SELECT id FROM kabiro.ticket_revision WHERE ticket_id=${input.id} AND kind='document'`,
@@ -131,14 +131,15 @@ test("complete manual requirements move an Idea without approval or inference", 
         acceptanceCriteria: ["The user can edit requirements in place."],
       },
     });
-    expect(complete.requirementRevisionId).toBe(complete.id);
+    expect(complete.requirementRevisionId).toEqual(expect.any(String));
+    expect(complete.requirementRevisionId).not.toBe(complete.id);
     expect(
       (
         await db.client<{ state: string }[]>`SELECT state FROM kabiro.ticket WHERE id=${ticketID}`
       )[0]?.state,
     ).toBe("ready");
     expect(
-      await db.client`SELECT requirement_approval_id AS id FROM kabiro.ticket WHERE id=${ticketID} AND requirement_approval_id IS NOT NULL`,
+      await db.client`SELECT approved_requirement_revision_id AS id FROM kabiro.ticket WHERE id=${ticketID} AND approved_requirement_revision_id IS NOT NULL`,
     ).toHaveLength(0);
     expect(
       await db.client`SELECT id FROM kabiro.agent_turn WHERE ticket_id=${ticketID}`,
@@ -180,7 +181,7 @@ test("partial manual drafts acknowledge the next write base without making incom
     expect(partial).toEqual({
       id: partialInput.commandId,
       ticketVersion: 3,
-      requirementRevisionId: first.id,
+      requirementRevisionId: first.requirementRevisionId,
     });
     const [doc] = await db.client<{ revisionID: string | null }[]>`
       SELECT requirement_revision_id AS "revisionID" FROM kabiro.ticket_revision WHERE id=${partial.id} AND kind='document'`;
@@ -197,10 +198,11 @@ test("partial manual drafts acknowledge the next write base without making incom
       },
     });
     expect(final.ticketVersion).toBe(4);
-    expect(final.requirementRevisionId).toBe(final.id);
+    expect(final.requirementRevisionId).toEqual(expect.any(String));
+    expect(final.requirementRevisionId).not.toBe(final.id);
     expect(await documents.save(ticketID, owned.userID, partialInput)).toEqual(partial);
     expect(
-      await db.client`SELECT requirement_approval_id AS id FROM kabiro.ticket WHERE id=${ticketID} AND requirement_approval_id IS NOT NULL`,
+      await db.client`SELECT approved_requirement_revision_id AS id FROM kabiro.ticket WHERE id=${ticketID} AND approved_requirement_revision_id IS NOT NULL`,
     ).toHaveLength(0);
   });
 }, 60_000);
@@ -236,10 +238,10 @@ test("post-start human edits are immutable documents, never new Build scope or i
         title: string;
       }>
     >`SELECT (SELECT count(*)::integer FROM kabiro.ticket_revision WHERE ticket_id = ${owned.ticketID} AND kind = 'document') AS documents,
-        (SELECT count(*)::integer FROM kabiro.requirement_revision WHERE ticket_id = ${owned.ticketID}) AS requirements,
+        (SELECT count(*)::integer FROM kabiro.ticket_revision WHERE ticket_id = ${owned.ticketID} AND kind = 'requirement') AS requirements,
         (SELECT count(*)::integer FROM kabiro.agent_turn WHERE ticket_id = ${owned.ticketID}) AS turns,
         ticket.approved_requirement_revision_id AS "revisionID", ticket.title
-      FROM kabiro.ticket ticket WHERE ticket.id = ${owned.ticketID} AND ticket.requirement_approval_id IS NOT NULL`;
+      FROM kabiro.ticket ticket WHERE ticket.id = ${owned.ticketID} AND ticket.approved_requirement_revision_id IS NOT NULL`;
     expect(counts).toEqual({
       documents: 1,
       requirements: 1,
@@ -281,8 +283,8 @@ test("post-start human edits are immutable documents, never new Build scope or i
       acceptanceCriteria: ["Additional work"],
       nonGoals: [],
     });
-    await db.client`INSERT INTO kabiro.requirement_revision(id, ticket_id, ordinal, canonical_content, content_digest, created_by)
-      VALUES (${uid()}, ${owned.ticketID}, 2, ${canonical}, ${createHash("sha256").update(canonical).digest("hex")}, ${owned.userID})`;
+    await db.client`INSERT INTO kabiro.ticket_revision(id, ticket_id, kind, ordinal, canonical_content, content_digest, created_by)
+      VALUES (${uid()}, ${owned.ticketID}, 'requirement', 2, ${canonical}, ${createHash("sha256").update(canonical).digest("hex")}, ${owned.userID})`;
     await expect(
       admission.admit(owned.changeID, owned.userID, {
         kind: "change-prompt",
@@ -330,14 +332,14 @@ test.each([false, true])(
           (ticket.follow_up_source->>'revisionId')::uuid AS "sourceRevisionID",
           ticket.title,ticket.description,revision.canonical_content AS canonical,revision.content_digest AS digest,
           revision.ordinal,revision.created_by AS "createdBy",
-          (CASE WHEN ticket.requirement_approval_id IS NOT NULL THEN 1 ELSE 0 END) AS approved,
+          (CASE WHEN ticket.approved_requirement_revision_id IS NOT NULL THEN 1 ELSE 0 END) AS approved,
           (SELECT count(*)::integer FROM kabiro.change WHERE ticket_id = ticket.id) AS changes,
-          (SELECT count(*)::integer FROM kabiro.requirement_revision WHERE ticket_id = ticket.id) AS revisions,
+          (SELECT count(*)::integer FROM kabiro.ticket_revision WHERE ticket_id = ticket.id AND kind = 'requirement') AS revisions,
           (SELECT count(*)::integer FROM kabiro.ticket_revision WHERE ticket_id = ticket.id AND kind = 'document') AS documents
         FROM kabiro.ticket ticket
-        JOIN kabiro.requirement_revision revision ON revision.ticket_id=ticket.id WHERE ticket.id = ${first.ticketId}`;
+        JOIN kabiro.ticket_revision revision ON revision.ticket_id=ticket.id AND revision.kind='requirement' WHERE ticket.id = ${first.ticketId}`;
       const [original] = await db.client<{ canonical: string }[]>`
-        SELECT canonical_content AS canonical FROM kabiro.requirement_revision WHERE id=${owned.revisionID}`;
+        SELECT canonical_content AS canonical FROM kabiro.ticket_revision WHERE id=${owned.revisionID} AND kind='requirement'`;
       if (!original) throw new Error("Owned original Requirements are missing");
       const canonical = withDocument ? canonicalRequirementContent(revised) : original.canonical;
       expect(result).toEqual({

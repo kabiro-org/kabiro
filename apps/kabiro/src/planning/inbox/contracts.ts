@@ -38,7 +38,7 @@ const attentionPersonSchema = z.object({
 export type AttentionPerson = z.infer<typeof attentionPersonSchema>;
 export const ticketAttentionSchema = z.object({
   responsibleId: z.uuid().nullable(),
-  version: z.number().int().nonnegative(),
+  version: z.number().int().positive(),
   following: z.boolean(),
   people: z.array(attentionPersonSchema),
 });
@@ -46,7 +46,7 @@ export type TicketAttention = z.infer<typeof ticketAttentionSchema>;
 export const responsibilityInput = z
   .object({
     commandId: z.uuid(),
-    expectedVersion: z.number().int().nonnegative(),
+    expectedVersion: z.number().int().positive(),
     responsibleId: z.uuid().nullable(),
   })
   .strict();

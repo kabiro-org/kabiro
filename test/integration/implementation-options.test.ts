@@ -71,8 +71,8 @@ test("Implement freezes developer reasoning atomically, rejects changed replays 
         VALUES(${projectID},${userID},${role},${userID})`;
       await database.client`INSERT INTO kabiro.ticket(id,project_id,title,state,created_by)
         VALUES(${ticketID},${projectID},'Choose reasoning','ready',${userID})`;
-      await database.client`INSERT INTO kabiro.requirement_revision(id,ticket_id,ordinal,canonical_content,content_digest,created_by)
-        VALUES(${revisionID},${ticketID},1,${canonical},${createHash("sha256").update(canonical).digest("hex")},${userID})`;
+      await database.client`INSERT INTO kabiro.ticket_revision(id,ticket_id,kind,ordinal,canonical_content,content_digest,created_by)
+        VALUES(${revisionID},${ticketID},'requirement',1,${canonical},${createHash("sha256").update(canonical).digest("hex")},${userID})`;
       return {
         userID,
         projectID,
@@ -118,7 +118,7 @@ test("Implement freezes developer reasoning atomically, rejects changed replays 
     });
     expect(turns[0]?.["input"]).toMatchObject({ codingReasoning: "high" });
     expect(
-      await database.client`SELECT requirement_approval_id AS id FROM kabiro.ticket WHERE id=${developer.ticketID} AND requirement_approval_id IS NOT NULL`,
+      await database.client`SELECT approved_requirement_revision_id AS id FROM kabiro.ticket WHERE id=${developer.ticketID} AND approved_requirement_revision_id IS NOT NULL`,
     ).toHaveLength(1);
     await database.client`UPDATE kabiro.project_membership SET role='product-contributor'
       WHERE project_id=${developer.projectID} AND user_id=${developer.userID}`;
@@ -135,7 +135,7 @@ test("Implement freezes developer reasoning atomically, rejects changed replays 
       await send(contributor, { ...contributorCommand, codingReasoning: "high" }),
     ).toMatchObject({ ok: false, status: 403 });
     expect(
-      await database.client`SELECT requirement_approval_id AS id FROM kabiro.ticket WHERE id=${contributor.ticketID} AND requirement_approval_id IS NOT NULL`,
+      await database.client`SELECT approved_requirement_revision_id AS id FROM kabiro.ticket WHERE id=${contributor.ticketID} AND approved_requirement_revision_id IS NOT NULL`,
     ).toHaveLength(0);
     expect(
       await database.client`SELECT id FROM kabiro.change WHERE ticket_id=${contributor.ticketID}`,

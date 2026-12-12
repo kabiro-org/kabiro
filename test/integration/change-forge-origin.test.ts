@@ -77,10 +77,10 @@ test("Change admission accepts the configured public Forge behind a private API 
           VALUES(${projectID},${`forge-origin-${projectID}`},'Origin fixture',${repositoryURL},'main','.kabiro/actor-template.json',${userID})`;
         await tx`INSERT INTO kabiro.project_membership(project_id,user_id,role,updated_by) VALUES(${projectID},${userID},'developer',${userID})`;
         await tx`INSERT INTO kabiro.ticket(id,project_id,title,created_by) VALUES(${ticketID},${projectID},'Origin fixture',${userID})`;
-        await tx`INSERT INTO kabiro.requirement_revision(id,ticket_id,ordinal,canonical_content,content_digest,created_by)
-          VALUES(${revisionID},${ticketID},1,${content},${digest},${userID})`;
+        await tx`INSERT INTO kabiro.ticket_revision(id,ticket_id,kind,ordinal,canonical_content,content_digest,created_by)
+          VALUES(${revisionID},${ticketID},'requirement',1,${content},${digest},${userID})`;
         await tx`UPDATE kabiro.ticket
-          SET requirement_approval_id=${uid()},approved_requirement_revision_id=${revisionID},requirement_approved_by=${userID},requirement_approved_at=now()
+          SET approved_requirement_revision_id=${revisionID},requirement_approved_by=${userID},requirement_approved_at=now()
           WHERE id=${ticketID}`;
       });
       const before = forgeCalls;

@@ -1,4 +1,4 @@
-import { and, eq, inArray, isNotNull, isNull } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, isNull, ne } from "drizzle-orm";
 import type { createDatabase } from "#db/client";
 import { runtimeAttempt } from "#db/schema";
 import { runtimeIdentity, substrateRepositoryCloneURL } from "#domain/runtime";
@@ -122,6 +122,7 @@ export function createSubstrateVerification(
           and(
             eq(runtimeAttempt.id, attemptID),
             eq(runtimeAttempt.projectId, config.projectID),
+            ne(runtimeAttempt.state, "provisioning"),
             eq(runtimeAttempt.isolatedKind, "verification"),
             isNotNull(runtimeAttempt.verificationId),
             isNull(runtimeAttempt.workspaceId),

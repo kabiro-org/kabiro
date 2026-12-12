@@ -65,7 +65,7 @@ export function createPlanningKnowledgeMutators(
         if (row) {
           row.parentId = parentId;
           row.sortOrder = sortOrder;
-          row.metadataVersion = entry.bumpedVersion;
+          row.version = entry.bumpedVersion;
         }
       }
     });
@@ -77,7 +77,7 @@ export function createPlanningKnowledgeMutators(
       if (draft.page?.id !== openEntry.id) return;
       draft.page.parentId = parentId;
       if (newSortOrder >= 0) draft.page.sortOrder = newSortOrder;
-      draft.page.metadataVersion = openEntry.bumpedVersion;
+      draft.page.version = openEntry.bumpedVersion;
     });
   }
 
@@ -87,34 +87,34 @@ export function createPlanningKnowledgeMutators(
     setOutlineStore((draft) => {
       for (const row of draft.pages) {
         const prev = byId.get(row.id);
-        if (prev && row.metadataVersion === prev.bumpedVersion) {
+        if (prev && row.version === prev.bumpedVersion) {
           row.parentId = prev.parentId;
           row.sortOrder = prev.sortOrder;
-          row.metadataVersion = prev.metadataVersion;
+          row.version = prev.version;
         }
       }
     });
     const openPage = untrack(() => pageStore.page);
     const prev = openPage ? byId.get(openPage.id) : undefined;
-    if (!openPage || !prev || openPage.metadataVersion !== prev.bumpedVersion) return;
+    if (!openPage || !prev || openPage.version !== prev.bumpedVersion) return;
     setPageStore((draft) => {
       if (draft.page?.id !== prev.id) return;
       draft.page.parentId = prev.parentId;
       draft.page.sortOrder = prev.sortOrder;
-      draft.page.metadataVersion = prev.metadataVersion;
+      draft.page.version = prev.version;
     });
   }
 
   function confirmKnowledgeMoveResult(
     projectId: string,
-    result: { pageId: string; parentId: string | null; metadataVersion: number },
+    result: { pageId: string; parentId: string | null; version: number },
   ) {
     if (untrack(activeOutlineProjectId) === projectId) {
       setOutlineStore((draft) => {
         const row = draft.pages.find((item) => item.id === result.pageId);
         if (row) {
           row.parentId = result.parentId;
-          row.metadataVersion = result.metadataVersion;
+          row.version = result.version;
         }
       });
       persistCurrentOutlineSnapshot(projectId);
@@ -123,7 +123,7 @@ export function createPlanningKnowledgeMutators(
       setPageStore((draft) => {
         if (draft.page) {
           draft.page.parentId = result.parentId;
-          draft.page.metadataVersion = result.metadataVersion;
+          draft.page.version = result.version;
         }
       });
     }
@@ -133,14 +133,14 @@ export function createPlanningKnowledgeMutators(
   function confirmKnowledgeIconResult(
     projectId: string,
     pageId: string,
-    result: { pageId: string; icon: KnowledgeIconValue; metadataVersion: number },
+    result: { pageId: string; icon: KnowledgeIconValue; version: number },
   ) {
     if (untrack(activeOutlineProjectId) === projectId) {
       setOutlineStore((draft) => {
         const row = draft.pages.find((item) => item.id === result.pageId);
         if (row) {
           row.icon = result.icon;
-          row.metadataVersion = result.metadataVersion;
+          row.version = result.version;
         }
       });
       persistCurrentOutlineSnapshot(projectId);
@@ -149,7 +149,7 @@ export function createPlanningKnowledgeMutators(
       setPageStore((draft) => {
         if (draft.page) {
           draft.page.icon = result.icon;
-          draft.page.metadataVersion = result.metadataVersion;
+          draft.page.version = result.version;
         }
       });
       const updatedOpen = untrack(() => pageStore.page);
@@ -163,23 +163,23 @@ export function createPlanningKnowledgeMutators(
     projectId: string,
     pageId: string,
     nextVersion: number,
-    previousOutline: { icon: KnowledgeIconValue; metadataVersion: number } | undefined,
-    previousOpen: { icon: KnowledgeIconValue; metadataVersion: number } | undefined,
+    previousOutline: { icon: KnowledgeIconValue; version: number } | undefined,
+    previousOpen: { icon: KnowledgeIconValue; version: number } | undefined,
   ) {
     if (previousOutline && untrack(activeOutlineProjectId) === projectId) {
       setOutlineStore((draft) => {
         const row = draft.pages.find((item) => item.id === pageId);
-        if (row && row.metadataVersion === nextVersion) {
+        if (row && row.version === nextVersion) {
           row.icon = previousOutline.icon;
-          row.metadataVersion = previousOutline.metadataVersion;
+          row.version = previousOutline.version;
         }
       });
     }
     if (previousOpen && untrack(() => pageStore.page?.id) === pageId) {
       setPageStore((draft) => {
-        if (draft.page && draft.page.metadataVersion === nextVersion) {
+        if (draft.page && draft.page.version === nextVersion) {
           draft.page.icon = previousOpen.icon;
-          draft.page.metadataVersion = previousOpen.metadataVersion;
+          draft.page.version = previousOpen.version;
         }
       });
     }
@@ -231,9 +231,9 @@ export function createPlanningKnowledgeMutators(
       } catch (cause) {
         return rejectedHandle(cause);
       }
-      const nextVersion = args.expectedMetadataVersion + 1;
-      let previousOutline: { icon: KnowledgeIconValue; metadataVersion: number } | undefined;
-      let previousOpen: { icon: KnowledgeIconValue; metadataVersion: number } | undefined;
+      const nextVersion = args.expectedVersion + 1;
+      let previousOutline: { icon: KnowledgeIconValue; version: number } | undefined;
+      let previousOpen: { icon: KnowledgeIconValue; version: number } | undefined;
 
       if (untrack(activeOutlineProjectId) === args.projectId) {
         const outlineRow = untrack(() =>
@@ -242,13 +242,13 @@ export function createPlanningKnowledgeMutators(
         if (outlineRow && outlineRow.icon !== args.icon) {
           previousOutline = {
             icon: outlineRow.icon,
-            metadataVersion: outlineRow.metadataVersion,
+            version: outlineRow.version,
           };
           setOutlineStore((draft) => {
             const row = draft.pages.find((item) => item.id === args.pageId);
             if (row) {
               row.icon = args.icon;
-              row.metadataVersion = nextVersion;
+              row.version = nextVersion;
             }
           });
         }
@@ -262,12 +262,12 @@ export function createPlanningKnowledgeMutators(
       ) {
         previousOpen = {
           icon: currentPage.icon,
-          metadataVersion: currentPage.metadataVersion,
+          version: currentPage.version,
         };
         setPageStore((draft) => {
           if (draft.page && draft.page.id === args.pageId) {
             draft.page.icon = args.icon;
-            draft.page.metadataVersion = nextVersion;
+            draft.page.version = nextVersion;
           }
         });
       }
