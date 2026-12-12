@@ -256,10 +256,45 @@ func TestGatewayConcurrencyAndPerIPLimits(t *testing.T) {
 	if sshHandshakeTimeout != 135*time.Second {
 		t.Fatalf("expected sshHandshakeTimeout=135s, got %v", sshHandshakeTimeout)
 	}
-	if maxConcurrentHandshakes != 64 || maxActiveConnections != 256 || maxConnectionsPerIP != 16 {
-		t.Fatalf("unexpected default gateway limits: handshakes=%d active=%d perIP=%d",
-			maxConcurrentHandshakes, maxActiveConnections, maxConnectionsPerIP)
+	if maxConcurrentHandshakes != 64 || maxActiveConnections != 256 {
+		t.Fatalf("unexpected default gateway limits: handshakes=%d active=%d",
+			maxConcurrentHandshakes, maxActiveConnections)
 	}
+	defaultGW, err := New(Config{
+		ListenAddr:   "127.0.0.1:0",
+		AuthorizeURL: "http://127.0.0.1:1/authorize",
+		Secret:       "limit-test-secret",
+		HostKeySeed:  []byte("limit-test-seed"),
+	})
+	must(t, err)
+	if defaultGW.maxPerIP != 0 || defaultGW.maxActive != 256 || cap(defaultGW.handshakeSem) != 64 {
+		t.Fatalf("unexpected default gateway config: maxPerIP=%d maxActive=%d handshakes=%d",
+			defaultGW.maxPerIP, defaultGW.maxActive, cap(defaultGW.handshakeSem))
+	}
+
+	t.Run("default disables per-IP cap beyond 16 connections", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		addr, err := defaultGW.Start(ctx)
+		must(t, err)
+		defer defaultGW.Close()
+		held := make([]net.Conn, 0, 18)
+		defer func() {
+			for _, c := range held {
+				_ = c.Close()
+			}
+		}()
+		for i := range 18 {
+			c, err := net.DialTimeout("tcp", addr.String(), 2*time.Second)
+			must(t, err)
+			held = append(held, c)
+			banner, err := readSSHBanner(c, 2*time.Second)
+			must(t, err)
+			if !strings.HasPrefix(banner, "SSH-2.0-KabiroGateway") {
+				t.Fatalf("connection %d expected gateway banner, got %q", i, banner)
+			}
+		}
+	})
 
 	cases := []struct {
 		name           string

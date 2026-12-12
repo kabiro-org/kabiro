@@ -330,43 +330,9 @@ export function KabiroDesktopShell(props: KabiroDesktopShellProps) {
         <CommandPalette
           open={commandPaletteOpen}
           onClose={() => setCommandPaletteOpen(false)}
-          selectedProject={topDockModel.selectedProject}
-          projects={() => planning.projects.data() ?? []}
-          tickets={() => projectBoardModel.scopedTickets()}
-          boardStatus={projectBoardModel.boardStatus}
-          canDevelop={topDockModel.canDevelopProject}
-          canManage={topDockModel.canManageProject}
-          hasLiveApp={topDockModel.hasLiveApp}
-          boardHistoryOpen={projectBoardModel.boardHistoryOpen}
-          onSelectTicket={(ticketID) => projectBoardModel.selectTicket(ticketID, false, true, true)}
-          onSelectProject={(projectID) => shell.selectProject(projectID)}
-          onOpenBoard={topDockModel.openHome}
-          onOpenAgents={() => topDockModel.openAgents(false)}
-          onOpenSystem={() => topDockModel.openSystem(false)}
-          onOpenWiki={() => topDockModel.openWiki(false)}
-          onOpenLiveApp={() => topDockModel.openPreview(false)}
-          onOpenIDE={() => topDockModel.openIDE(false)}
           onOpenLocalConnect={handleOpenLocalConnect}
           onCopyAgentPrompt={handleCopyAgentPrompt}
-          onOpenSettings={() => topDockModel.openSettings()}
-          onNewChat={() => topDockModel.openOrchestrator(true)}
-          onNewTicket={() => projectBoardModel.openTicketDraft()}
           onOpenShortcuts={() => setShortcutsOpen(true)}
-          onToggleHistory={() => {
-            topDockModel.openHome();
-            projectBoardModel.setBoardHistoryOpen((open) => !open);
-          }}
-          onOpenWallpaper={() => {
-            topDockModel.openHome();
-            projectBoardModel.setActiveMenu("wallpaper-menu");
-          }}
-          onOpenTrash={() =>
-            projectBoardModel.openWorkspaceTab({
-              id: "trash",
-              view: "trash",
-              label: t("common.trash"),
-            })
-          }
         />
 
         <ProjectSetupDialog

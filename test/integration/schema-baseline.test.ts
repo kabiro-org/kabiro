@@ -93,12 +93,24 @@ test("Runtime Attempt ownership keeps all thirty-two surviving NULL/value combin
         AND conname IN ('runtime_attempt_native_owner','runtime_attempt_owner_shape_check',
           'runtime_attempt_verification_shape_check') ORDER BY conname`;
     expect([...checks]).toEqual([{ name: "runtime_attempt_native_owner" }]);
-    expect([
-      ...(await client`SELECT enumlabel AS kind FROM pg_enum
-        WHERE enumtypid='kabiro.isolated_runtime_kind'::regtype ORDER BY enumsortorder`),
-    ]).toEqual([{ kind: "staging" }, { kind: "verification" }, { kind: "publication" }]);
-    await expect(client`SELECT 'prebuild'::kabiro.isolated_runtime_kind`).rejects.toMatchObject({
-      code: "22P02",
+    const kindChecks = await client<{ name: string; definition: string }[]>`
+      SELECT conname AS name, pg_get_constraintdef(oid) AS definition FROM pg_constraint
+      WHERE conrelid='kabiro.runtime_attempt'::regclass AND contype='c'
+        AND conname='runtime_attempt_isolated_kind_check'`;
+    expect([...kindChecks]).toHaveLength(1);
+    expect(kindChecks[0]?.definition).toContain("staging");
+    expect(kindChecks[0]?.definition).toContain("verification");
+    expect(kindChecks[0]?.definition).toContain("publication");
+    expect(kindChecks[0]?.definition).not.toContain("prebuild");
+    await expect(
+      client`INSERT INTO runtime_attempt_owner_cases
+        (id,project_id,workspace_id,change_id,isolated_kind,verification_id,generation,revision,
+          state,created_by,meta)
+        VALUES(${crypto.randomUUID()},${crypto.randomUUID()},NULL,NULL,'prebuild',
+          NULL,1,${"a".repeat(40)},'create-intended',${crypto.randomUUID()},
+          jsonb_build_object('parentConnectorTokenHash',${"b".repeat(64)}::text,'createIntendedAt',now()::text))`,
+    ).rejects.toMatchObject({
+      code: "23514",
     });
     for (const workspace of [null, crypto.randomUUID()])
       for (const change of [null, crypto.randomUUID()])
@@ -106,7 +118,7 @@ test("Runtime Attempt ownership keeps all thirty-two surviving NULL/value combin
           for (const verification of [null, crypto.randomUUID()]) {
             const [previous] = await client<{ allowed: boolean }[]>`
               WITH shape AS (SELECT ${workspace}::uuid AS workspace_id,${change}::uuid AS change_id,
-                ${kind}::kabiro.isolated_runtime_kind AS isolated_kind,${verification}::uuid AS verification_id)
+                ${kind}::text AS isolated_kind,${verification}::uuid AS verification_id)
               SELECT (
                 (((workspace_id IS NOT NULL AND isolated_kind IS NULL AND verification_id IS NULL)
                   OR (workspace_id IS NULL AND change_id IS NULL AND isolated_kind='verification'

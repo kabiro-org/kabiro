@@ -129,16 +129,10 @@ exec '${sleep}' "$@"
 `,
   );
   await writeFile(`${root}/tmp/forgejo-db.sql`, "fixture forgejo database");
-  await writeFile(`${root}/tmp/forgejo.sqlite3`, "fixture full SQLite snapshot");
   await writeFile(`${root}/tmp/app.ini`, "fixture original configuration");
   await writeFile(`${root}/tmp/meta.json`, "{}");
-  await writeFile(
-    `${root}/tools/kabiro-sqlite`,
-    `#!/bin/sh\nfor last do :; done\ncase "$last" in ".backup "*) printf snapshot > "\${last#.backup }" ;; *journal_mode*) printf delete ;; *integrity_check*) printf ok ;; *foreign_key_check*) ;; *) exit 2 ;; esac\n`,
-    { mode: 0o755 },
-  );
   for (const [out, files] of [
-    ["forgejo.tar.gz", ["forgejo-db.sql", "forgejo.sqlite3", "app.ini"]],
+    ["forgejo.tar.gz", ["forgejo-db.sql", "app.ini"]],
     ["snapshot.tar.gz", ["meta.json"]],
   ] as const) {
     const res = Bun.spawnSync(["tar", "-C", `${root}/tmp`, "-czf", `${root}/${out}`, ...files]);
@@ -159,9 +153,12 @@ stall_exec() {
   wait
 }
 if [ "$container" = postgres ]; then
-  case "$*" in *'exec pg_dump '*) phase=postgres.dump ;; *'pg_restore --list'*) phase=postgres.validate ;; *'exec psql '*) phase=postgres.orphans ;; *) exit 2 ;; esac
+  phase="\${FIXTURE_EXEC_PHASE:-}"
+  if [ -z "$phase" ]; then
+    case "$*" in *'exec pg_dump '*) phase=postgres.dump ;; *'pg_restore --list'*) phase=postgres.validate ;; *'exec psql '*) phase=postgres.orphans ;; *) exit 2 ;; esac
+  fi
   if [ "\${STALL_EXEC_PHASE:-}" = "$phase" ]; then POSTGRES_PASSWORD=fixture-postgres-password "$@" || exit $?; stall_exec; exit 0; fi
-  if [ "$phase" = postgres.validate ] && [ "\${REQUIRE_VALIDATION_EOF:-0}" = 1 ]; then
+  if [ "$phase" = postgres.validate -o "$phase" = forgejo.db.validate ] && [ "\${REQUIRE_VALIDATION_EOF:-0}" = 1 ]; then
     POSTGRES_PASSWORD=fixture-postgres-password "$@"; status=$?
     [ -n "$(cat)" ] && { echo "CONTROL validation left unread input; exec completion is unconfirmed" >&2; exit 124; }
     exit "$status"
@@ -459,6 +456,8 @@ test.each([
   ["postgres.validate", "postgres", 5],
   ["postgres.orphans", "postgres", 1],
   ["forgejo.dump", "forgejo", 3],
+  ["forgejo.db.dump", "forgejo", 3],
+  ["forgejo.db.validate", "forgejo", 3],
 ] as const)(
   "closed %s bytes without exec completion terminate owned descendants and fail closed",
   async (phase, step, attempts) => {
@@ -587,7 +586,7 @@ test("complete backup, OpenBao AppRole, external Postgres/S3, and duplicate time
     expect(stderr).toContain("database has rows without a parent");
     expect(stderr).toContain("state.tar.gz (containing openbao/bootstrap.json unseal key)");
     await f.expectSet(
-      "postgres.dump forgejo.tar.gz state.tar.gz openbao.snap openbao.ok !openbao.skipped COMPLETE",
+      "postgres.dump forgejo.dump forgejo.tar.gz state.tar.gz openbao.snap openbao.ok !openbao.skipped COMPLETE",
     );
     const entries = await readdir(f.backup);
     expect(entries).not.toContain("20261113T100000Z");
@@ -597,7 +596,10 @@ test("complete backup, OpenBao AppRole, external Postgres/S3, and duplicate time
     for (const sub of [firstSet, "objects", `objects-changed/${firstSet}`])
       expect(calls).toContain(`copy ${f.backup}/${sub} offsite:fixture/${sub}`);
     const pg = await f.kubectlCalls();
-    expect(pg).toContain("pg_dump --format=custom");
+    expect(pg).toContain("pg_dump --format=custom --no-password --username=kabiro --dbname=kabiro");
+    expect(pg).toContain(
+      "pg_dump --format=custom --no-password --username=kabiro --dbname=forgejo",
+    );
     expect(pg).toContain("pg_restore --list");
 
     const archive = await Bun.file(`${f.backup}/${firstSet}/postgres.dump`).bytes();
@@ -634,7 +636,9 @@ test("complete backup, OpenBao AppRole, external Postgres/S3, and duplicate time
     }).result;
     expect(code).toBe(0);
     expect(stderr).toContain("PostgreSQL is managed externally");
-    await f.expectSet("postgres.skipped !postgres.dump forgejo.tar.gz state.tar.gz COMPLETE");
+    await f.expectSet(
+      "postgres.skipped !postgres.dump !forgejo.dump forgejo.tar.gz state.tar.gz COMPLETE",
+    );
     expect(await f.kubectlCalls()).not.toContain("pg_dump");
     const rclone = await f.rcloneCalls();
     expect(rclone).toContain(`sync objects:kabiro-prod ${f.backup}/objects`);
@@ -694,25 +698,18 @@ while [ "$#" -gt 0 ]; do case "$1" in --tempdir) temporary=$2; shift ;; --file) 
 printf '%s' "$temporary" > "$FIXTURE/$FIXTURE_ID.remote-dir"
 printf '%s' "$BACKUP_POD_UID" > "$temporary/forgejo-db.sql"
 if [ "$FIXTURE_ID" = first ]; then touch "$FIXTURE/first.remote-blocked"; while [ ! -f "$FIXTURE/first.release" ]; do sleep 0.02; done; fi
-tar -b 1 -cf "$archive" -C "$temporary" forgejo-db.sql
+tar -czf "$archive" -C "$temporary" forgejo-db.sql
 `,
         { mode: 0o755 },
       );
-      const input = await readFile(`${f.root}/tools/kabiro-sqlite`, "utf8");
-      const first = f.start(
-        "first",
-        {},
-        [pipefailShell, `${f.root}/remote.sh`, "uid-first"],
-        input,
-      );
+      const first = f.start("first", {}, [pipefailShell, `${f.root}/remote.sh`, "uid-first"]);
       await until(() => Bun.file(`${f.root}/first.remote-blocked`).exists());
       const firstDir = await readFile(`${f.root}/first.remote-dir`, "utf8");
-      const secondRun = f.start(
-        "second",
-        { BACKUP_POD_UID: nextUID },
-        [pipefailShell, `${f.root}/remote.sh`, nextUID],
-        input,
-      );
+      const secondRun = f.start("second", { BACKUP_POD_UID: nextUID }, [
+        pipefailShell,
+        `${f.root}/remote.sh`,
+        nextUID,
+      ]);
       expect((await secondRun.result)[0]).toBe(0);
       const nextDir = await readFile(`${f.root}/second.remote-dir`, "utf8");
       expect(nextDir).not.toBe(firstDir);

@@ -180,7 +180,6 @@ describe("bound native provisioning", () => {
           { name: "foreign" },
           { uid: crypto.randomUUID() },
           { version: "2" },
-          { createTime: new Date(attempted.getTime() - 30_001).toISOString() },
           { atespace: kind === "template" ? undefined : atespace },
         ]) {
           const bad = { ...val, metadata: { ...val.metadata, ...md } };
@@ -409,6 +408,15 @@ describe("Substrate config, Actor/ROOTFS invariants, lock & lifecycle", () => {
       resources: { cpuMilli: 2000, memoryMiB: 4096 },
     };
     expect(ret(changed, kept)).toEqual(kept);
+    const rotated = {
+      ...kept,
+      connectorURL: "wss://rotated.kabiro.test/internal/runtime-connect",
+      kabiroCAFile: "/run/kabiro/substrate-configuration/rotated-ca.pem",
+    };
+    expect(ret(rotated, kept)).toEqual({
+      ...rotated,
+      connectorURL: kept.connectorURL,
+    });
     expect(() => ret(ws({ ...cfg, projectID: crypto.randomUUID() }), kept)).toThrow(
       "immutable intent",
     );

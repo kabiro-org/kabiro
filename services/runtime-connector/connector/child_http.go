@@ -153,9 +153,6 @@ func (runtime *childRuntime) handleHTTPRequest(ctx context.Context, message Mess
 		}
 	}
 	authorizeAgentRequest(request, channel, runtime.assignment)
-	if channel.Kind == "ide" && validTheiaConnectionToken(message.TheiaConnectionToken) {
-		request.AddCookie(&http.Cookie{Name: "theia-connection-token", Value: message.TheiaConnectionToken})
-	}
 	response, err := runtime.httpClient.Do(request)
 	if err != nil {
 		runtime.sendError(message.StreamID, "channel request failed")

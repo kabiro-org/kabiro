@@ -33,7 +33,8 @@ export async function computeAllocationIn(sql: AllocationSQL, projectID: string 
         coalesce((session->'native'->>'reservedMemoryMiB')::int,(session->'native'->>'memoryMiB')::int) AS memory
       FROM kabiro.runtime_attempt attempt
         CROSS JOIN LATERAL jsonb_array_elements(attempt.browser_sessions) AS session
-      WHERE jsonb_typeof(session->'native') = 'object'
+      WHERE attempt.browser_sessions <> '[]'::jsonb
+        AND jsonb_typeof(session->'native') = 'object'
         AND (session->'native'->>'actorDeletedAt') IS NULL
         AND (${projectID}::uuid IS NULL OR attempt.project_id=${projectID})
       UNION ALL

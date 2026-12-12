@@ -16,6 +16,7 @@ import { ForgeMirrorWriteError } from "#forge/mirrors";
 import { boundForgeRepositoryFromURL } from "#forge/repository";
 import { createAccessController } from "../../platform/access/api";
 import { CommandError } from "../../shared/command-error";
+import { createKeyedQueue } from "../../shared/singleflight";
 
 type Database = ReturnType<typeof createDatabase>;
 type MirrorAction = "create" | "remove" | "sync";
@@ -49,21 +50,7 @@ export function createRepositoryMirrorController(options: {
 }) {
   const { database, forge } = options;
   const access = options.access ?? createAccessController(database);
-  const inFlight = new Map<string, Promise<unknown>>();
-
-  function serializeProject<T>(projectID: string, fn: () => Promise<T>): Promise<T> {
-    const previous = inFlight.get(projectID) ?? Promise.resolve();
-    const run = previous.then(fn, fn);
-    const tail = run.then(
-      () => undefined,
-      () => undefined,
-    );
-    inFlight.set(projectID, tail);
-    void tail.finally(() => {
-      if (inFlight.get(projectID) === tail) inFlight.delete(projectID);
-    });
-    return run;
-  }
+  const projectQueue = createKeyedQueue();
 
   async function project(projectID: string): Promise<ForgeRepository> {
     const [row] = await drizzleTransaction(database.client)
@@ -103,7 +90,7 @@ export function createRepositoryMirrorController(options: {
   ): Promise<RepositoryMirrorView> {
     await access.requireSystemManager(actor);
     const repo = await project(projectID);
-    return serializeProject(projectID, async () => {
+    return projectQueue.run(projectID, async () => {
       const before = await get(actor, projectID);
       assertMirrorActionAdmissible(action, before, value);
       try {

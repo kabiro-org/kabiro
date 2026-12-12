@@ -6,6 +6,7 @@ import { substrateKabiroURL } from "#domain/runtime";
 import { personalGitStatus } from "#domain/workspace";
 import { workspaceAuthorityIn, workspaceWriteAuthorityIn } from "../../platform/access/workspace";
 import { CommandError } from "../../shared/command-error";
+import { createKeyedQueue } from "../../shared/singleflight";
 import {
   type RuntimeHub,
   RuntimeParentOperationError,
@@ -156,17 +157,7 @@ export function createPersonalGit(
   database: Database,
   hub: Pick<RuntimeHub, "connected" | "parentOperation">,
 ) {
-  const queue = new Map<string, Promise<unknown>>();
-
-  function serialize<T>(workspaceID: string, run: () => Promise<T>): Promise<T> {
-    const next = (queue.get(workspaceID) ?? Promise.resolve()).catch(() => {}).then(run);
-    const clear = () => {
-      if (queue.get(workspaceID) === tail) queue.delete(workspaceID);
-    };
-    const tail = next.then(clear, clear);
-    queue.set(workspaceID, tail);
-    return next;
-  }
+  const queue = createKeyedQueue();
 
   async function source(workspaceID: string, userID: string, write: boolean): Promise<Source> {
     const [row] = await database.db
@@ -349,7 +340,7 @@ export function createPersonalGit(
       const input = mutationSchema.parse(raw);
       if (action === "commit" && !input.message.trim())
         throw new CommandError("invalid", "Enter a commit message");
-      return serialize(workspaceID, async () => {
+      return queue.run(workspaceID, async () => {
         const saved = await source(workspaceID, userID, true);
         if (PERSONAL_ONLY.has(action) && saved.kind !== "personal") {
           throw new CommandError(

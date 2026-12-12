@@ -130,6 +130,16 @@ async function bindAdmittedTurnMcpIn(
   );
 }
 
+function replayAdmittedTurn(row: typeof agentTurn.$inferSelect, digest: string) {
+  if ((row.meta.inputDigest ?? null) !== digest) {
+    throw new CommandError(
+      "conflict",
+      "The Agent command identity was reused with different input",
+    );
+  }
+  return { turn: toTurnRecord(row), replayed: true };
+}
+
 async function admitTurnIn(
   database: Database,
   transaction: DatabaseTransaction,
@@ -161,17 +171,9 @@ async function admitTurnIn(
     .select()
     .from(agentTurn)
     .where(eq(agentTurn.commandId, command.commandId));
-  if (existing) {
-    if ((existing.meta.inputDigest ?? null) !== digest) {
-      throw new CommandError(
-        "conflict",
-        "The Agent command identity was reused with different input",
-      );
-    }
-    return { turn: toTurnRecord(existing), replayed: true };
-  }
+  if (existing) return replayAdmittedTurn(existing, digest);
   const [active] = await db
-    .select({ id: agentTurn.id })
+    .select()
     .from(agentTurn)
     .where(
       and(
@@ -187,6 +189,7 @@ async function admitTurnIn(
       ),
     );
   if (active) {
+    if (active.commandId === command.commandId) return replayAdmittedTurn(active, digest);
     throw new CommandError(
       "conflict",
       "An active or unresolved Agent turn already owns this conversation",
@@ -215,15 +218,7 @@ async function admitTurnIn(
       .select()
       .from(agentTurn)
       .where(eq(agentTurn.commandId, command.commandId));
-    if (replayed) {
-      if ((replayed.meta.inputDigest ?? null) !== digest) {
-        throw new CommandError(
-          "conflict",
-          "The Agent command identity was reused with different input",
-        );
-      }
-      return { turn: toTurnRecord(replayed), replayed: true };
-    }
+    if (replayed) return replayAdmittedTurn(replayed, digest);
     throw new CommandError(
       "conflict",
       "An active or unresolved Agent turn already owns this conversation",

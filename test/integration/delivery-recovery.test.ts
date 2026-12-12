@@ -359,7 +359,7 @@ test(
       );
       const beforeReads = f.native.calls.length;
       for (const state of ["failed", "cleanup-failed", "stopped"] as const) {
-        await sql`UPDATE kabiro.runtime_attempt SET state=${state}::kabiro.runtime_attempt_state WHERE id=${attemptID}`;
+        await sql`UPDATE kabiro.runtime_attempt SET state=${state} WHERE id=${attemptID}`;
         expect(await delivery.get(owned.changeID)).toMatchObject({
           verificationState: "failed",
           verificationFailureKind: "execution-failed",
@@ -457,7 +457,7 @@ test(
       await expectWait(false);
       await sql`UPDATE kabiro.runtime_attempt SET meta=meta || '{"computeWaitReason":"compute-capacity"}'::jsonb WHERE id=${replacementID}`;
       for (const state of ["pending", "runner-starting"] as const) {
-        await sql`UPDATE kabiro.verification SET state=${state}::kabiro.verification_state WHERE id=${verificationID}`;
+        await sql`UPDATE kabiro.verification SET state=${state} WHERE id=${verificationID}`;
         expect(await deliveryRead()).toMatchObject({
           verificationId: verificationID,
           verificationState: state,
@@ -509,14 +509,14 @@ test(
       await expectWait(false);
       await sql`UPDATE kabiro.runtime_attempt SET meta=meta || '{"computeWaitReason":"compute-capacity"}'::jsonb WHERE id=${replacementID}`;
       for (const state of ["running", "cancelled", "succeeded"] as const) {
-        await sql`UPDATE kabiro.verification SET state=${state}::kabiro.verification_state,
+        await sql`UPDATE kabiro.verification SET state=${state},
         completed_at=CASE WHEN ${state !== "running"} THEN now() END WHERE id=${verificationID}`;
         await expectWait(false);
       }
       await sql`UPDATE kabiro.verification SET state='runner-starting',completed_at=NULL WHERE id=${verificationID}`;
       await expectWait(true);
       for (const state of ["failed", "cleanup-failed", "stopped"] as const) {
-        await sql`UPDATE kabiro.runtime_attempt SET state=${state}::kabiro.runtime_attempt_state,failure='Check environment could not start' WHERE id=${replacementID}`;
+        await sql`UPDATE kabiro.runtime_attempt SET state=${state},failure='Check environment could not start' WHERE id=${replacementID}`;
         expect(await deliveryRead()).toMatchObject({
           verificationState: "failed",
           verificationComputeWait: false,
@@ -968,7 +968,7 @@ test(
         "cleanup-failed",
         "failed",
       ]) {
-        await sql`UPDATE kabiro.runtime_attempt SET state=${state}::kabiro.runtime_attempt_state WHERE id=${failed}`;
+        await sql`UPDATE kabiro.runtime_attempt SET state=${state} WHERE id=${failed}`;
         await expect(
           controller.retryPromotion(owned.changeID, owned.userID, command, promotion),
         ).rejects.toThrow("cleanup are confirmed");

@@ -210,10 +210,6 @@ export function restartEditorFrame(prev: EditorPhase): EditorPhase {
     : prev;
 }
 
-export function markEditorRestartFailed(prev: EditorPhase, message: string): EditorPhase {
-  return { kind: "failed", attachment: prev.attachment, state: prev.state, message };
-}
-
 export function setEditorReconnectingPhase(prev: EditorPhase, reconnecting: boolean): EditorPhase {
   return prev.kind === "preparing" || prev.kind === "loading-frame"
     ? { ...prev, reconnecting }

@@ -6,6 +6,7 @@ import { createAttachmentStore } from "../../apps/kabiro/src/planning/attachment
 import { requireObjectStorage } from "../../apps/kabiro/src/platform/storage/bootstrap";
 import {
   type BlobRef,
+  createBlobLruCache,
   isBlobRef,
   objectDigest,
   objectStorageConfigured,
@@ -279,13 +280,23 @@ test("storeTextBlob and storeJsonBlob round-trip gzipped unique-key blobs agains
     expect(storedJsonAgain.key).not.toBe(storedJson.key);
     expect(objects.size).toBe(5);
 
-    // Corrupting the S3 object fails integrity verification on read.
-    const existing = objects.get(storedJson.key);
+    // Corrupting an S3 object fails integrity verification on uncached read.
+    const existing = objects.get(storedJsonAgain.key);
     if (!existing) throw new Error("Missing stored JSON object");
     const tampered = existing.data.slice();
     tampered[0] = (tampered[0] ?? 0) ^ 0xff;
-    objects.set(storedJson.key, { ...existing, data: tampered });
-    await expect(readJsonBlob(storedJson)).rejects.toThrow("integrity verification");
+    objects.set(storedJsonAgain.key, { ...existing, data: tampered });
+    await expect(readJsonBlob(storedJsonAgain)).rejects.toThrow("integrity verification");
+
+    // A previously cached blob also fails integrity verification when read with a cold cache.
+    const cachedExisting = objects.get(storedJson.key);
+    if (!cachedExisting) throw new Error("Missing cached JSON object");
+    const cachedTampered = cachedExisting.data.slice();
+    cachedTampered[0] = (cachedTampered[0] ?? 0) ^ 0xff;
+    objects.set(storedJson.key, { ...cachedExisting, data: cachedTampered });
+    await expect(readJsonBlob(storedJson, { cache: createBlobLruCache() })).rejects.toThrow(
+      "integrity verification",
+    );
   } finally {
     for (const [name, value] of previous) {
       if (value === undefined) delete process.env[name];

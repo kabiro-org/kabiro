@@ -47,7 +47,6 @@ import {
   isEditorSelectionStalled,
   markEditorFailed,
   markEditorReadyMessage,
-  markEditorRestartFailed,
   markEditorWorkspaceSelected,
   markSourceUnavailable,
   postActivityNavigation,
@@ -762,12 +761,6 @@ export function DeveloperIDEWorkspace(props: {
                 src={buildFrameURL(current().url)}
                 data-editor-epoch={current().epoch}
                 data-workspace-id={selected()}
-                onLoad={(event) => {
-                  if (event.currentTarget.contentDocument?.contentType === "application/json")
-                    setEditorPhase((prev) =>
-                      markEditorRestartFailed(prev, t("workspace.ideRefreshingAccess")),
-                    );
-                }}
                 onError={() =>
                   scheduleFrameReload({
                     session,

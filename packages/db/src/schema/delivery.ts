@@ -15,7 +15,7 @@ import {
 } from "drizzle-orm/pg-core";
 import { authUser } from "./auth";
 import { agentTurn } from "./coding";
-import { changeAgentState, changeState, verificationState } from "./enums";
+import type { ChangeAgentState, ChangeState, VerificationState } from "./enums";
 import { kabiroSchema } from "./namespaces";
 import { project } from "./projects";
 import { runtimeAttempt } from "./runtime";
@@ -78,7 +78,7 @@ export const change = kabiroSchema.table(
     headSha: text("head_sha"),
     integrationBaseSha: text("integration_base_sha"),
     commitError: text("commit_error"),
-    state: changeState("state").notNull(),
+    state: text("state").$type<ChangeState>().notNull(),
     version: bigint("version", { mode: "number" }).default(1).notNull(),
     createdBy: uuid("created_by").notNull(),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
@@ -88,7 +88,7 @@ export const change = kabiroSchema.table(
     runtimeAttemptId: uuid("runtime_attempt_id"),
     sessionRuntimeAttemptId: uuid("session_runtime_attempt_id"),
     opencodeSessionId: text("opencode_session_id"),
-    sessionState: changeAgentState("session_state"),
+    sessionState: text("session_state").$type<ChangeAgentState>(),
     sessionCreatedBy: uuid("session_created_by"),
     sessionUpdatedAt: timestamp("session_updated_at", { withTimezone: true }),
     sessionActiveTurnId: uuid("session_active_turn_id"),
@@ -109,7 +109,7 @@ export const change = kabiroSchema.table(
     uniqueIndex("change_one_active_per_ticket")
       .using("btree", table.ticketId.asc().nullsLast())
       .where(
-        sql`(${table.state} = ANY (ARRAY['branch-pending'::change_state, 'starting'::change_state, 'active'::change_state, 'cancelling'::change_state]))`,
+        sql`(${table.state} = ANY (ARRAY['branch-pending'::text, 'starting'::text, 'active'::text, 'cancelling'::text]))`,
       ),
     uniqueIndex("change_opencode_session_uidx")
       .using("btree", table.opencodeSessionId.asc().nullsLast())
@@ -173,8 +173,16 @@ export const change = kabiroSchema.table(
       sql`${table.branchName} ~ '^kabiro/change-[0-9a-f]{12}$'::text`,
     ),
     check(
+      "change_state_check",
+      sql`${table.state} IN ('branch-pending', 'starting', 'active', 'cancelling', 'cancelled', 'failed', 'delivering', 'delivered')`,
+    ),
+    check(
+      "change_session_state_check",
+      sql`(${table.sessionState} IS NULL) OR (${table.sessionState} IN ('starting', 'working', 'waiting', 'stopped', 'failed', 'committed'))`,
+    ),
+    check(
       "change_check",
-      sql`(${table.state} = 'cancelled'::change_state) = (${table.cancelledAt} IS NOT NULL)`,
+      sql`(${table.state} = 'cancelled'::text) = (${table.cancelledAt} IS NOT NULL)`,
     ),
     check("change_version_check", sql`${table.version} > 0`),
     check(
@@ -183,7 +191,7 @@ export const change = kabiroSchema.table(
     ),
     check(
       "change_session_starting_check",
-      sql`(${table.sessionState} IS DISTINCT FROM 'starting'::change_agent_state) OR (${table.opencodeSessionId} IS NULL) OR (length(${table.opencodeSessionId}) > 0)`,
+      sql`(${table.sessionState} IS DISTINCT FROM 'starting'::text) OR (${table.opencodeSessionId} IS NULL) OR (length(${table.opencodeSessionId}) > 0)`,
     ),
     check(
       "change_session_opencode_session_id_check",
@@ -191,7 +199,7 @@ export const change = kabiroSchema.table(
     ),
     check(
       "change_session_stop_pending_state",
-      sql`(NOT ${table.sessionStopPending}) OR ((${table.sessionState} IS NOT NULL) AND (${table.sessionState} = 'stopped'::change_agent_state))`,
+      sql`(NOT ${table.sessionStopPending}) OR ((${table.sessionState} IS NOT NULL) AND (${table.sessionState} = 'stopped'::text))`,
     ),
     check("change_meta_object_check", sql`jsonb_typeof(${table.meta}) = 'object'::text`),
     check(
@@ -226,7 +234,7 @@ export const verification = kabiroSchema.table(
     actionRunId: bigint("action_run_id", { mode: "number" }),
     actionRunUrl: text("action_run_url"),
     runtimeAttemptId: uuid("runtime_attempt_id"),
-    state: verificationState("state").default("pending").notNull(),
+    state: text("state").$type<VerificationState>().default("pending").notNull(),
     summary: text("summary"),
     createdBy: uuid("created_by").notNull(),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
@@ -238,7 +246,7 @@ export const verification = kabiroSchema.table(
     uniqueIndex("verification_one_active_per_change")
       .using("btree", table.changeId.asc().nullsLast())
       .where(
-        sql`(${table.state} = ANY (ARRAY['pending'::verification_state, 'runner-starting'::verification_state, 'running'::verification_state]))`,
+        sql`(${table.state} = ANY (ARRAY['pending'::text, 'runner-starting'::text, 'running'::text]))`,
       ),
     foreignKey({
       columns: [table.changeId],
@@ -263,12 +271,16 @@ export const verification = kabiroSchema.table(
     unique("verification_change_id_commit_sha_key").on(table.changeId, table.commitSha),
     unique("verification_runtime_attempt_id_key").on(table.runtimeAttemptId),
     check(
+      "verification_state_check",
+      sql`${table.state} IN ('pending', 'runner-starting', 'running', 'succeeded', 'failed', 'cancelled')`,
+    ),
+    check(
       "verification_check",
-      sql`(${table.state} = ANY (ARRAY['succeeded'::verification_state, 'failed'::verification_state, 'cancelled'::verification_state])) = (${table.completedAt} IS NOT NULL)`,
+      sql`(${table.state} = ANY (ARRAY['succeeded'::text, 'failed'::text, 'cancelled'::text])) = (${table.completedAt} IS NOT NULL)`,
     ),
     check(
       "verification_check1",
-      sql`(${table.state} <> ALL (ARRAY['runner-starting'::verification_state, 'running'::verification_state, 'succeeded'::verification_state, 'failed'::verification_state])) OR (${table.actionRunId} IS NOT NULL)`,
+      sql`(${table.state} <> ALL (ARRAY['runner-starting'::text, 'running'::text, 'succeeded'::text, 'failed'::text])) OR (${table.actionRunId} IS NOT NULL)`,
     ),
     check(
       "verification_commit_sha_check",

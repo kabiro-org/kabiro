@@ -48,7 +48,6 @@ import {
   substrateAtespaceName,
   substrateWorkspaceConfiguration,
 } from "./substrate-configuration";
-import { actorRPCIn } from "./substrate-exec-actor";
 import { liveNativeActorWhere, withRuntimeSingleflight } from "./substrate-grant";
 import {
   type SubstrateIsolatedOwner,
@@ -147,24 +146,20 @@ async function recordStagingCapacityFailure(
           liveNativeActorWhere(runtimeAttempt),
         ),
       );
-    const resumed = await actorRPCIn(sql, row.runtimeAttemptId, "resume", "initial");
     const meta = binding?.meta ?? {};
+    const observed = binding?.observation ? nativeActor.safeParse(binding.observation) : null;
     if (
       !binding?.atespace ||
       !meta.actorName ||
       (meta.checkpoint ?? null) !== null ||
-      !resumed?.attempted ||
-      resumed.outcome !== null ||
-      resumed.originCheckpoint !== null ||
-      resumed.actorUID !== binding.actorUid ||
-      nativeActor.parse(binding.observation).metadata.version !== resumed.nativeVersion ||
-      (await actorRPCIn(sql, row.runtimeAttemptId, "suspend", "initial"))
+      !observed?.success ||
+      observed.data.status.state !== "ACTOR_STATE_SUSPENDED"
     )
       return;
     const actor = nativeActor.parse(
       await editor("GetActor", { actor: { atespace: binding.atespace, name: meta.actorName } }),
     );
-    if (!isUnstartedSuspendedActor(actor, binding.actorUid, resumed.nativeVersion)) return;
+    if (!isUnstartedSuspendedActor(actor, binding.actorUid, observed.data.metadata.version)) return;
     await db
       .update(runtimeAttempt)
       .set({

@@ -374,9 +374,6 @@ export class RuntimeStreamManager {
         path: socket.data.path,
         ...(socket.data.headers ? { headers: socket.data.headers } : {}),
         ...(socket.data.protocol ? { protocol: socket.data.protocol } : {}),
-        ...(socket.data.theiaConnectionToken
-          ? { theiaConnectionToken: socket.data.theiaConnectionToken }
-          : {}),
       }),
     );
   }
@@ -422,7 +419,6 @@ export class RuntimeStreamManager {
     requestHeaders: () => {
       headers: Record<string, string>;
       appAuthorization?: string;
-      theiaConnectionToken?: string | undefined;
     },
     beforeSend?: (send: () => void) => Promise<void>,
     accessToken?: string,

@@ -24,10 +24,3 @@ export function kubernetesConnectionEnvironment(
     KUBERNETES_SERVICE_PORT: env["KUBERNETES_SERVICE_PORT"],
   };
 }
-
-export function runtimeNodeSelector(storageNode?: string) {
-  return {
-    "kubernetes.io/os": "linux",
-    ...(storageNode ? { "kubernetes.io/hostname": storageNode } : {}),
-  };
-}

@@ -719,7 +719,7 @@ test("Connector: Parent failure fences delayed op, Source HTTP strips creds, rec
     const p1 = f.req("source", "/v1/workspaces/workspace/read", req);
     await Bun.sleep(0);
     const fr = f.sent.parent.find((v) => v.type === "http-request");
-    expect(fr?.headers).toEqual({ "x-kabiro-writer-epoch": "1" });
+    expect(fr?.headers).toEqual({});
     expect(Buffer.from(String(fr?.["data"]), "base64").toString()).toBe('{"path":"private.txt"}');
     f.msg(f.child, { type: "http-response", streamId: fr?.streamId, status: 201 });
     f.msg(f.parent, { type: "http-response", streamId: fr?.streamId, status: 200 });

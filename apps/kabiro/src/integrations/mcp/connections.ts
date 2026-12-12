@@ -14,6 +14,7 @@ import {
   mcpSaveInput,
 } from "#domain/skills-and-mcp";
 import { CommandError, parseBoundedCommand } from "../../shared/command-error";
+import { createKeyedQueue } from "../../shared/singleflight";
 import { mcpGrantInput } from "./commands";
 import { canonicalMCPJSON, mcpDigest } from "./controller-library";
 import { createMCPLibrary } from "./library-service";
@@ -30,26 +31,6 @@ import {
 
 const OAUTH_FLOW_TTL_MS = 10 * 60_000;
 const MAX_EPHEMERAL_ENTRIES = 1_000;
-
-function createKeyedQueue() {
-  const tails = new Map<string, Promise<void>>();
-  return async function serialize<T>(key: string, fn: () => Promise<T>): Promise<T> {
-    const previous = tails.get(key) ?? Promise.resolve();
-    let release!: () => void;
-    const next = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    const tail = previous.then(() => next);
-    tails.set(key, tail);
-    await previous;
-    try {
-      return await fn();
-    } finally {
-      release();
-      if (tails.get(key) === tail) tails.delete(key);
-    }
-  };
-}
 
 function pruneTimedMap<T extends { expiresAt: number }>(map: Map<string, T>, now: number) {
   for (const [key, value] of map) {
@@ -319,7 +300,7 @@ export function createMCPConnections(
     fetcher,
     now,
     oauthFlows: new Map<string, OAuthFlowState>(),
-    serializeConnection: createKeyedQueue(),
+    serializeConnection: createKeyedQueue().run,
   };
 
   const authorizeAssignment = (assignment: MCPAssignment, projectId: string, userId: string) =>

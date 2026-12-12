@@ -222,26 +222,10 @@ export function createIdleCompute(
   }
 
   async function rollbackUnconfirmedPause(attemptID: string) {
-    // Only roll back pausing -> ready if neither native suspend dispatch
-    // nor connector revocation happened; otherwise leave state = 'pausing'
-    // so recovery can finish the pause.
-    const [dispatched] = await database.db
-      .select({ id: runtimeAttempt.id })
-      .from(runtimeAttempt)
-      .where(
-        and(
-          eq(runtimeAttempt.id, attemptID),
-          expression`EXISTS (
-            SELECT 1 FROM jsonb_each(COALESCE(${runtimeAttempt.meta}->'actorRpcs', '{}'::jsonb)) AS rpc(k, v)
-            WHERE v->>'action' = 'suspend'
-              AND (v->>'attemptedAt') IS NOT NULL
-              AND NULLIF(v->'outcome', 'null'::jsonb) IS NULL
-          )`,
-        ),
-      )
-      .limit(1);
-    const revoked = hub.connected ? !hub.connected(attemptID) : false;
-    if (dispatched || revoked) return;
+    // Only roll back pausing -> ready if connector revocation did not happen;
+    // otherwise leave state = 'pausing' so recovery can finish the pause.
+    const revoked = hub.connected ? !hub.connected(attemptID) : true;
+    if (revoked) return;
     await database.db
       .update(runtimeAttempt)
       .set({ state: "ready", updatedAt: expression`now()` })

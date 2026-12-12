@@ -333,7 +333,7 @@ func TestControlCloseIsNilSafe(t *testing.T) {
 func TestControlServesNativeSourceWhileParentBootstrapHasNotStartedReading(t *testing.T) {
 	a := validAssignment()
 	a.SetNativeSource(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("X-Kabiro-Writer-Epoch") != "17" || r.Header.Get("Authorization") != "" {
+		if r.Header.Get("Authorization") != "" || r.Header.Get("Cookie") != "" || r.Header.Get("X-Kabiro-Writer-Epoch") != "" {
 			http.Error(w, "wrong Source authority", http.StatusForbidden)
 			return
 		}

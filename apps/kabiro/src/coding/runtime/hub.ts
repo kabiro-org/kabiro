@@ -391,7 +391,7 @@ export class RuntimeHub {
       () => ({
         headers:
           channel === "source"
-            ? { "x-kabiro-writer-epoch": request.headers.get("X-Kabiro-Writer-Epoch") ?? "" }
+            ? {}
             : this.hasAppChannel(attemptID, channel)
               ? appRuntimeHeaders(request, path, originScoped)
               : safeRuntimeHeaders(request.headers),

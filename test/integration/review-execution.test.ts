@@ -261,7 +261,7 @@ run(
       SELECT gen_random_uuid(),gen_random_uuid(),change.project_id,change.ticket_id,change.id,change.created_by,
         ${JSON.stringify({ kind: "change-prompt", commandId: uid(), text: "Receipt turn", projectId: f.projectID, ticketId: f.ticketID, changeId: f.changeID, conversationId: null, createdBy: f.userID })}::jsonb,
         ${JSON.stringify(f.initial.authority)}::jsonb,
-        'completed'::kabiro.agent_turn_state,
+        'completed',
         CASE WHEN seq IN (36,37) THEN '2050-01-01 00:00:00.000003+00' WHEN seq=35 THEN '2050-01-01 00:00:00.000002+00' ELSE '2050-01-01 00:00:00.000001+00' END::timestamptz,
         '2050-01-01 00:00:00.000001+00'::timestamptz,
         jsonb_build_object(

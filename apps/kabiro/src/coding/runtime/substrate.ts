@@ -1,4 +1,3 @@
-import { isDeepStrictEqual } from "node:util";
 import {
   and,
   desc,
@@ -10,7 +9,6 @@ import {
   isNull,
   or,
 } from "drizzle-orm";
-import { z } from "zod";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import {
   agentTurn,
@@ -32,8 +30,6 @@ import { CommandError } from "../../shared/command-error";
 import type { RuntimeHub } from "./hub";
 import { trackNativeOperation } from "./native-lock";
 import {
-  actorRPCIn,
-  actorRPCOrigin,
   allow,
   binding,
   createSubstrateExecContext,
@@ -47,7 +43,7 @@ import {
   profile,
   remember,
   requireDurableROOTFS,
-  requireResumeContinuity,
+  requireROOTFSSnapshot,
   requireSettledBootstrap,
   retainedTicketPause,
   type SubstrateConfiguration,
@@ -446,10 +442,6 @@ async function stoppedWorkRetainedIn(
         expression`(${change.meta}->>'sessionStopId')::uuid = ${stopID}::uuid`,
         expression`(${change.meta}->>'sessionNativeSessionConfirmedAt') IS NOT NULL`,
         inArray(agentTurn.state, ["failed", "stopped", "completed"]),
-        expression`NOT EXISTS (
-          SELECT 1 FROM jsonb_each(COALESCE(${runtimeAttempt.meta}->'actorRpcs', '{}'::jsonb)) AS rpc(k, v)
-          WHERE NULLIF(v->'outcome', 'null'::jsonb) IS NULL
-        )`,
         latestWorkspaceAttemptWhere(runtimeAttempt, developmentWorkspace.id),
       ),
     );
@@ -585,41 +577,11 @@ async function authorizeRetainedSourceReconnect(
   ctx: SubstrateExecContext,
   sql: ExecSQL,
   workspaceID: string,
-  saved: Awaited<ReturnType<typeof binding>>,
-  actorUID: string,
-  allocation: () => Promise<Awaited<ReturnType<typeof validateObservation>>>,
+  allocation: () => Promise<ReturnType<typeof validateObservation>>,
 ) {
-  const origin = actorRPCOrigin(saved.checkpoint);
-  const resumed = await actorRPCIn(sql, ctx.attemptID, "resume", origin);
-  if (
-    !resumed?.attempted ||
-    resumed.actorUID !== actorUID ||
-    !isDeepStrictEqual(resumed.originCheckpoint, saved.checkpoint) ||
-    (await actorRPCIn(sql, ctx.attemptID, "suspend", origin))
-  )
-    return false;
   const actor = await allocation();
-  if (
-    !(await sql.begin((tx) => substrateRetainedSourceIn(tx, workspaceID, ctx.attemptID))) ||
-    (await actorRPCIn(sql, ctx.attemptID, "suspend", origin))
-  )
+  if (!(await sql.begin((tx) => substrateRetainedSourceIn(tx, workspaceID, ctx.attemptID))))
     return false;
-  if (!resumed.outcome) requireResumeContinuity(actor, saved, resumed);
-  else {
-    const completed = z
-      .object({
-        actorUID: z.literal(actorUID),
-        state: z.literal("ACTOR_STATE_RUNNING"),
-        version: z.string().regex(/^\d+$/),
-      })
-      .safeParse(resumed.outcome);
-    if (
-      !completed.success ||
-      actor.status.state !== "ACTOR_STATE_RUNNING" ||
-      BigInt(actor.metadata.version) < BigInt(completed.data.version)
-    )
-      return false;
-  }
   return ["ACTOR_STATE_RUNNING", "ACTOR_STATE_RESUMING"].includes(actor.status.state);
 }
 
@@ -632,7 +594,17 @@ async function observeConnectorAllocation(
   await profile(ctx);
   const value = await getActor(ctx);
   if (!value) throw new Error("Original native Actor not observed");
-  const actor = await validateObservation(ctx, sql, saved, value);
+  const actor = validateObservation(saved, value);
+  if (actor.status.state === "ACTOR_STATE_RESUMING") {
+    if (!actor.status.workerAssignment)
+      throw new Error("Native Resume allocation is missing worker assignment");
+    if (saved.checkpoint === null) {
+      if (actor.status.lastAssignedGeneration || actor.status.snapshots?.length)
+        throw new Error("Initial native Resume acquired an unrecorded checkpoint");
+    } else {
+      requireROOTFSSnapshot(actor, saved, nativeSnapshot.parse(saved.checkpoint));
+    }
+  }
   if (
     actor.status.state === "ACTOR_STATE_RESUMING" &&
     saved.observation &&
@@ -657,10 +629,9 @@ async function observeConnectorAllocation(
 async function authorizeStandardConnector(
   ctx: SubstrateExecContext,
   sql: ExecSQL,
-  saved: Awaited<ReturnType<typeof binding>>,
   retainedSourceParent: boolean,
   sourceOnlyUserID: string | null,
-  allocation: () => Promise<Awaited<ReturnType<typeof validateObservation>>>,
+  allocation: () => Promise<ReturnType<typeof validateObservation>>,
 ) {
   let grantMode: boolean | "start" = false;
   let principal: string;
@@ -675,14 +646,9 @@ async function authorizeStandardConnector(
   }
   const actor = await allocation();
   await currentGrant(ctx, sql, principal, false, grantMode);
-  if (actor.status.state === "ACTOR_STATE_RUNNING") return true;
-  if (actor.status.state !== "ACTOR_STATE_RESUMING") return false;
-  const origin = actorRPCOrigin(saved.checkpoint);
-  const resumed = await actorRPCIn(sql, ctx.attemptID, "resume", origin);
-  if (!resumed?.attempted || (await actorRPCIn(sql, ctx.attemptID, "suspend", origin)))
-    return false;
-  requireResumeContinuity(actor, saved, resumed);
-  return true;
+  return (
+    actor.status.state === "ACTOR_STATE_RUNNING" || actor.status.state === "ACTOR_STATE_RESUMING"
+  );
 }
 
 function authorizeConnectorRequest(ctx: SubstrateExecContext, request: Request) {
@@ -737,12 +703,11 @@ function authorizeConnectorRequest(ctx: SubstrateExecContext, request: Request) 
         workspaceID &&
         (await sql.begin((tx) => substrateRetainedSourceIn(tx, workspaceID, ctx.attemptID)))
       )
-        return authorizeRetainedSourceReconnect(ctx, sql, workspaceID, saved, actorUID, allocation);
+        return authorizeRetainedSourceReconnect(ctx, sql, workspaceID, allocation);
     }
     return authorizeStandardConnector(
       ctx,
       sql,
-      saved,
       retainedSourceParent,
       attempt.sourceOnlyStart ? attempt.userID : null,
       allocation,

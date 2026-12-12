@@ -17,7 +17,7 @@ import {
 import { authUser } from "./auth";
 import { agentTurn } from "./coding";
 import { conversationEntry } from "./conversations";
-import { ticketState } from "./enums";
+import type { TicketState } from "./enums";
 import { monitoringIncident } from "./monitoring";
 import { kabiroSchema } from "./namespaces";
 import { project } from "./projects";
@@ -219,7 +219,7 @@ export const ticket = kabiroSchema.table(
     projectId: uuid("project_id").notNull(),
     title: text("title").notNull(),
     description: text("description").default("").notNull(),
-    state: ticketState("state").default("inbox").notNull(),
+    state: text("state").$type<TicketState>().default("inbox").notNull(),
     version: bigint("version", { mode: "number" }).default(1).notNull(),
     createdBy: uuid("created_by").notNull(),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
@@ -323,6 +323,10 @@ export const ticket = kabiroSchema.table(
     check(
       "ticket_title_check",
       sql`(length(btrim(${table.title})) >= 1) AND (length(btrim(${table.title})) <= 200)`,
+    ),
+    check(
+      "ticket_state_check",
+      sql`${table.state} IN ('inbox', 'backlog', 'ready', 'in-progress', 'cancelled', 'done')`,
     ),
     check("ticket_version_check", sql`${table.version} > 0`),
     check(

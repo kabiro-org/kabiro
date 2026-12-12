@@ -50,14 +50,14 @@ func parentSourceFixture(t *testing.T, ws string) (*ParentSourceStreams, *Connec
 	return streams, conn, msgs, root
 }
 
-func sourceMessage(t *testing.T, ws, op, epoch string, body any) protocol.Message {
+func sourceMessage(t *testing.T, ws, op string, body any) protocol.Message {
 	t.Helper()
 	enc, err := json.Marshal(body)
 	must(t, err)
 	return protocol.Message{
 		Type: "http-request", StreamID: fmt.Sprintf("owned-%d", sourceRequestNumber.Add(1)), Channel: "source",
 		Method: http.MethodPost, Path: "/v1/workspaces/" + ws + "/" + op,
-		Headers: map[string]string{"x-kabiro-writer-epoch": epoch}, Data: base64.StdEncoding.EncodeToString(enc),
+		Data: base64.StdEncoding.EncodeToString(enc),
 	}
 }
 
@@ -86,9 +86,9 @@ func sourceReply(t *testing.T, msgs <-chan protocol.Message) (int, []byte) {
 
 func TestParentSourceControlUsesCanonicalTreeFencesCASAndPathBoundaries(t *testing.T) {
 	streams, conn, msgs, root := parentSourceFixture(t, "workspace-a")
-	call := func(ws, op, epoch string, body any, want int) []byte {
+	call := func(ws, op string, body any, want int) []byte {
 		t.Helper()
-		streams.Start(context.Background(), conn, sourceMessage(t, ws, op, epoch, body))
+		streams.Start(context.Background(), conn, sourceMessage(t, ws, op, body))
 		status, res := sourceReply(t, msgs)
 		if status != want {
 			t.Fatalf("%s: status %d, expected %d", op, status, want)
@@ -96,25 +96,25 @@ func TestParentSourceControlUsesCanonicalTreeFencesCASAndPathBoundaries(t *testi
 		return res
 	}
 	create := map[string]any{"path": "private.txt", "content": []byte("owned-private")}
-	first := call("workspace-a", "write", "1", create, 200)
-	if string(call("workspace-a", "write", "1", create, 200)) != string(first) {
+	first := call("workspace-a", "write", create, 200)
+	if string(call("workspace-a", "write", create, 200)) != string(first) {
 		t.Fatal("lost save reply created a different result")
 	}
-	call("workspace-a", "write", "", map[string]any{"path": "private.txt", "content": []byte("blind")}, 409)
+	call("workspace-a", "write", map[string]any{"path": "private.txt", "content": []byte("blind")}, 409)
 	outside := filepath.Join(t.TempDir(), "outside")
 	must(t, os.WriteFile(outside, []byte("outside-private"), 0600))
 	must(t, os.Symlink(outside, filepath.Join(root, "symlink")))
 	must(t, os.Link(outside, filepath.Join(root, "hardlink")))
 	for _, p := range []string{"../outside", ".git/config", "symlink", "hardlink", "/etc/passwd"} {
-		call("workspace-a", "read", "", map[string]string{"path": p}, 403)
+		call("workspace-a", "read", map[string]string{"path": p}, 403)
 	}
-	if strings.Contains(string(call("workspace-b", "read", "", map[string]string{"path": "private.txt"}, 404)), "owned-private") {
+	if strings.Contains(string(call("workspace-b", "read", map[string]string{"path": "private.txt"}, 404)), "owned-private") {
 		t.Fatal("cross-Workspace denial leaked Source")
 	}
 	if cur, err := os.ReadFile(filepath.Join(root, "private.txt")); err != nil || string(cur) != "owned-private" {
 		t.Fatal("canonical tree was not preserved")
 	}
-	if !strings.Contains(string(call("workspace-a", "search", "", map[string]any{"search": map[string]any{"query": "owned-private"}}, 200)), "private.txt") {
+	if !strings.Contains(string(call("workspace-a", "search", map[string]any{"search": map[string]any{"query": "owned-private"}}, 200)), "private.txt") {
 		t.Fatal("search did not inspect canonical Source")
 	}
 }
@@ -166,7 +166,7 @@ func TestParentSourceRejectsProxyTargetsAndUndeclaredChannels(t *testing.T) {
 		func(m *protocol.Message) { m.Method = "CONNECT" },
 		func(m *protocol.Message) { m.Data = "!invalid" },
 	} {
-		msg := sourceMessage(t, "workspace-a", "read", "", map[string]string{"path": "private.txt"})
+		msg := sourceMessage(t, "workspace-a", "read", map[string]string{"path": "private.txt"})
 		mutate(&msg)
 		streams.Start(context.Background(), conn, msg)
 		if status, _ := sourceReply(t, msgs); status != 0 {

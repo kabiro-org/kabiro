@@ -5,7 +5,6 @@ import { z } from "zod";
 import { emergencyAdministratorID } from "#auth/policy";
 import { type createDatabase, drizzleTransaction } from "#db/client";
 import { authSession, authVerification } from "#db/schema";
-import { invalidateDeveloperIDEEndpoint } from "#runtime-kubernetes/developer-ide";
 import type { RuntimeIdentityPolicyReader } from "../../platform/access/runtime";
 import { logFailure } from "../../platform/server/failure-log";
 import { json, kabiroRequestURL } from "../../platform/server/http";
@@ -401,9 +400,8 @@ function buildUpstreamProxyResponse(
   outgoing.delete("set-cookie");
   if (application) {
     outgoing.set("vary", "Accept-Encoding");
-    // Every editor pod runs an immutable digest image at its own monotonic /editor/<user>/<epoch>/
-    // path, so static application assets (bundle.js, bundle.css, fonts, wasm) never mutate within
-    // an epoch and can be cached immutably by the browser.
+    // The shared developer-ide Deployment runs an immutable digest image, so static
+    // application assets (bundle.js, bundle.css, fonts, wasm) can be cached immutably.
     outgoing.set(
       "cache-control",
       ![200, 304].includes(upstream.status) ? "no-store" : "private, max-age=86400, immutable",
@@ -480,27 +478,14 @@ async function proxyEditorUpstream(input: {
       ...(application ? { decompress: false } : {}),
     });
 
-  let origin = await input.editors.connection(input.userID, input.epoch);
-  let target = new URL(`${input.suffix}${input.url.search}`, origin);
+  const origin = await input.editors.connection(input.userID, input.epoch);
+  const target = new URL(`${input.suffix}${input.url.search}`, origin);
   if (target.origin !== origin)
     return { kind: "direct", response: json({ error: "Editor path is invalid" }, 400) };
 
-  let upstream: Response;
-  try {
-    upstream = await fetchTarget(target);
-  } catch {
-    if (input.signal.aborted) throw unavailable();
-    invalidateDeveloperIDEEndpoint(input.userID, input.epoch);
-    const refreshedOrigin = await input.editors.connection(input.userID, input.epoch);
-    if (refreshedOrigin === origin) throw unavailable();
-    origin = refreshedOrigin;
-    target = new URL(`${input.suffix}${input.url.search}`, origin);
-    if (target.origin !== origin)
-      return { kind: "direct", response: json({ error: "Editor path is invalid" }, 400) };
-    upstream = await fetchTarget(target).catch(() => {
-      throw unavailable();
-    });
-  }
+  const upstream = await fetchTarget(target).catch(() => {
+    throw unavailable();
+  });
 
   if (input.initialDocument && upstream.status === 503) {
     await upstream.body?.cancel();
@@ -759,7 +744,6 @@ export function createDeveloperIDEEdge(
         if (sockets.has(socket)) socket.close(1011, "Editor backend disconnected");
       });
       backend.addEventListener("error", () => {
-        invalidateDeveloperIDEEndpoint(socket.data.userID, socket.data.epoch);
         if (sockets.has(socket)) socket.close(1011, "Editor backend unavailable");
       });
     },

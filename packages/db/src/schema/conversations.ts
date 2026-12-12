@@ -16,11 +16,11 @@ import {
 import type { SourceCitation } from "#domain/conversation";
 import { authUser } from "./auth";
 import { change } from "./delivery";
-import {
-  conversationActor,
-  conversationEntryKind,
-  conversationMode,
-  conversationSpace,
+import type {
+  ConversationActor,
+  ConversationEntryKind,
+  ConversationMode,
+  ConversationSpace,
 } from "./enums";
 import { kabiroSchema } from "./namespaces";
 import { project } from "./projects";
@@ -32,9 +32,9 @@ export const conversationEntry = kabiroSchema.table(
     id: uuid("id").primaryKey().notNull(),
     conversationId: uuid("conversation_id").notNull(),
     ordinal: bigint("ordinal", { mode: "number" }).notNull(),
-    kind: conversationEntryKind("kind").notNull(),
-    actor: conversationActor("actor").notNull(),
-    mode: conversationMode("mode").notNull(),
+    kind: text("kind").$type<ConversationEntryKind>().notNull(),
+    actor: text("actor").$type<ConversationActor>().notNull(),
+    mode: text("mode").$type<ConversationMode>().notNull(),
     body: text("body").notNull(),
     visibility: text("visibility").$type<"all" | "developer">().default("all").notNull(),
     payload: jsonb("payload").$type<Record<string, unknown>>().default({}).notNull(),
@@ -47,9 +47,7 @@ export const conversationEntry = kabiroSchema.table(
   (table): PgTableExtraConfigValue[] => [
     uniqueIndex("conversation_entry_question_answer_uidx")
       .using("btree", table.inReplyToEntryId.asc().nullsLast())
-      .where(
-        sql`((${table.kind} = 'answer'::conversation_entry_kind) AND (${table.inReplyToEntryId} IS NOT NULL))`,
-      ),
+      .where(sql`((${table.kind} = 'answer'::text) AND (${table.inReplyToEntryId} IS NOT NULL))`),
     uniqueIndex("conversation_entry_requirement_uidx")
       .using("btree", table.requirementRevisionId.asc().nullsLast())
       .where(sql`(${table.requirementRevisionId} IS NOT NULL)`),
@@ -80,6 +78,15 @@ export const conversationEntry = kabiroSchema.table(
     check("conversation_entry_body_check", sql`length(${table.body}) <= 12000`),
     check("conversation_entry_ordinal_check", sql`${table.ordinal} > 0`),
     check(
+      "conversation_entry_kind_check",
+      sql`${table.kind} IN ('user-message', 'agent-message', 'question', 'answer', 'requirement')`,
+    ),
+    check(
+      "conversation_entry_actor_check",
+      sql`${table.actor} IN ('user', 'project-agent', 'change-agent', 'system')`,
+    ),
+    check("conversation_entry_mode_check", sql`${table.mode} IN ('plan', 'build')`),
+    check(
       "conversation_entry_visibility_check",
       sql`${table.visibility} = ANY (ARRAY['all'::text, 'developer'::text])`,
     ),
@@ -93,7 +100,7 @@ export const conversationContext = kabiroSchema.table(
     conversationId: uuid("conversation_id").notNull(),
     commandId: uuid("command_id").notNull(),
     kind: text("kind").$type<"research" | "coding">().notNull(),
-    mode: conversationMode("mode").default("plan").notNull(),
+    mode: text("mode").$type<ConversationMode>().default("plan").notNull(),
     ordinal: integer("ordinal").notNull(),
     title: text("title").notNull(),
     createdBy: uuid("created_by").notNull(),
@@ -140,8 +147,9 @@ export const conversationContext = kabiroSchema.table(
     ),
     check(
       "conversation_context_check1",
-      sql`(${table.kind} = 'coding'::text) = (${table.mode} = 'build'::conversation_mode)`,
+      sql`(${table.kind} = 'coding'::text) = (${table.mode} = 'build'::text)`,
     ),
+    check("conversation_context_mode_check", sql`${table.mode} IN ('plan', 'build')`),
     check(
       "conversation_context_check2",
       sql`(${table.kind} = 'coding'::text) OR ((${table.nativeSessionId} IS NULL) AND (${table.archivedSession} IS NULL) AND (NOT ${table.original}))`,
@@ -164,8 +172,8 @@ export const ticketConversation = kabiroSchema.table(
     id: uuid("id").primaryKey().notNull(),
     projectId: uuid("project_id").notNull(),
     ticketId: uuid("ticket_id"),
-    space: conversationSpace("space").default("project").notNull(),
-    mode: conversationMode("mode").default("plan").notNull(),
+    space: text("space").$type<ConversationSpace>().default("project").notNull(),
+    mode: text("mode").$type<ConversationMode>().default("plan").notNull(),
     version: bigint("version", { mode: "number" }).default(1).notNull(),
     createdBy: uuid("created_by").notNull(),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
@@ -206,8 +214,13 @@ export const ticketConversation = kabiroSchema.table(
     }).onDelete("restrict"),
     check("ticket_conversation_version_check", sql`${table.version} > 0`),
     check(
+      "ticket_conversation_space_values_check",
+      sql`${table.space} IN ('project', 'system', 'agents')`,
+    ),
+    check("ticket_conversation_mode_check", sql`${table.mode} IN ('plan', 'build')`),
+    check(
       "ticket_conversation_space_check",
-      sql`(${table.ticketId} IS NULL) OR (${table.space} = 'project'::conversation_space)`,
+      sql`(${table.ticketId} IS NULL) OR (${table.space} = 'project'::text)`,
     ),
   ],
 );

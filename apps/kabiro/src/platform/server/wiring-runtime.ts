@@ -441,7 +441,7 @@ export async function wireRuntime({
     () => substrateBrowsers.reconcilePreviewDesktops(),
   );
 
-  const developerEditors = createDeveloperIDEController(database);
+  const developerEditors = createDeveloperIDEController(database, config.developerIDEURL);
   const developerIDEEdge = createDeveloperIDEEdge(
     database,
     developerEditors,
@@ -536,7 +536,6 @@ export async function wireRuntime({
     async revokeMember(projectID, userID) {
       await runtimeAccess.revokeMember(projectID, userID);
       await workspaceSources.revokeMember(projectID, userID);
-      await developerEditors.revokeMember(projectID, userID);
       await developerIDEEdge.revokeUser(userID);
       hooks.revokeVoiceUser(userID);
       await sweepDesktopVnc();
@@ -548,7 +547,6 @@ export async function wireRuntime({
 
   const [observeRecoveredRuntimes] = await Promise.all([
     runtimeController.recover(),
-    developerEditors.recover(),
     substrateBrowsers
       .reconcilePreviewDesktops()
       .catch(reportFailure("Preview desktop cleanup recovery is unavailable")),

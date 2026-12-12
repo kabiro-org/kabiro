@@ -229,7 +229,7 @@ export async function resumeDeliveryChecks(
   database: Database,
   changeID: string,
   userID: string,
-  _commandID: string,
+  commandID: string,
   verificationID: string,
   stopID: string,
 ) {
@@ -237,6 +237,18 @@ export async function resumeDeliveryChecks(
     const locked = await lockChangeIn(sql, changeID);
     await projectDevelopmentAuthorityIn(sql, userID, locked.projectID);
     const tx = drizzleTransaction(sql);
+    const [recorded] = await sql<
+      { entry: { userId?: string; verificationId?: string; stopId?: string } | null }[]
+    >`SELECT meta->'checksResumes'->${commandID} AS entry FROM kabiro.change WHERE id=${changeID}`;
+    if (recorded?.entry) {
+      if (
+        recorded.entry.userId !== userID ||
+        recorded.entry.verificationId !== verificationID ||
+        recorded.entry.stopId !== stopID
+      )
+        throw new CommandError("conflict", "Checks resume changed target");
+      return;
+    }
     const [candidate] = await sql<
       { state: string | null; stopping: boolean; stopID: string | null; submitted: boolean }[]
     >`
@@ -261,11 +273,19 @@ export async function resumeDeliveryChecks(
       );
     // Restore only the submitted candidate's delivery eligibility. No turn,
     // prompt, source edit or Stop confirmation is created or replayed here.
+    const resumeEntry = JSON.stringify({
+      [commandID]: { userId: userID, verificationId: verificationID, stopId: stopID },
+    });
     await tx
       .update(changeTable)
       .set({
         sessionState: "committed",
-        meta: query`${changeTable.meta} || jsonb_build_object('sessionLastError', NULL::text)`,
+        meta: query`jsonb_set(
+          ${changeTable.meta} || jsonb_build_object('sessionLastError', NULL::text),
+          '{checksResumes}',
+          COALESCE(${changeTable.meta}->'checksResumes', '{}'::jsonb) || ${resumeEntry}::jsonb,
+          true
+        )`,
         sessionUpdatedAt: query`now()`,
       })
       .where(eq(changeTable.id, changeID));

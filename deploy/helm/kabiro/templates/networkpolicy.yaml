@@ -1,15 +1,15 @@
 {{- if .Values.networkPolicy.enabled }}
 {{- /*
 Ingress is denied for every Pod of this release, then each flow Kabiro uses is allowed:
-  Edge      <- external & in-cluster clients on 8080/8443 (and 2222 when SSH is enabled)
-  Kabiro    <- Kabiro (MCP public keys), Forgejo (callbacks, OIDC discovery), editor namespaces, Edge
-  Forgejo   <- Kabiro, Edge
-  PostgreSQL<- Kabiro, the pre-upgrade maintenance Job, the backup Job
-  OpenBao   <- Kabiro, the backup Job
-  Garage    <- Kabiro, the backup Job
-`kubectl port-forward` (kabiro:connect, Source/editor forwards) enters through the Pod's own
+  Edge          <- external & in-cluster clients on 8080/8443 (and 2222 when SSH is enabled)
+  Kabiro        <- Kabiro (MCP public keys), Forgejo (callbacks, OIDC discovery), Edge
+  Developer IDE <- Kabiro
+  Forgejo       <- Kabiro, Edge (and deploy-runner namespaces when deployRunner.enabled)
+  PostgreSQL    <- Kabiro, Forgejo, the pre-upgrade maintenance Job, the backup Job
+  OpenBao       <- Kabiro, the backup Job
+  Garage        <- Kabiro, the backup Job (and deploy-runner namespaces when deployRunner.enabled)
+`kubectl port-forward` (kabiro:connect) enters through the Pod's own
 loopback and is not subject to these policies. Probes come from the kubelet on the node.
-Editor namespaces carry app.kubernetes.io/managed-by=kabiro.
 Native Actors use their admitted public HTTPS/WSS origins through the TLS edge,
 not an internal HTTP Forgejo route. Neither path may reach PostgreSQL, OpenBao or Garage.
 */ -}}
@@ -17,9 +17,9 @@ not an internal HTTP Forgejo route. Neither path may reach PostgreSQL, OpenBao o
 {{- $instance := .Release.Name }}
 {{- $edgeEnabled := include "kabiro.edgeEnabled" . }}
 {{- $sshEnabled := include "kabiro.sshEnabled" . }}
-{{- $runtime := dict "namespaceSelector" (dict "matchLabels" (dict "app.kubernetes.io/managed-by" "kabiro")) }}
+{{- $developerIDEEnabled := include "kabiro.developerIDEEnabled" . }}
 {{- $peers := dict }}
-{{- range $component := list "kabiro" "forgejo" "postgres" "openbao" "objects" "voice" "maintenance" "backup" "edge" }}
+{{- range $component := list "kabiro" "developer-ide" "forgejo" "postgres" "openbao" "objects" "voice" "maintenance" "backup" "edge" }}
 {{- $_ := set $peers $component (dict "podSelector" (dict "matchLabels" (dict "app.kubernetes.io/instance" $instance "app.kubernetes.io/component" $component))) }}
 {{- end }}
 {{- /*
@@ -28,12 +28,16 @@ their labels. The backup steps retry their connections for that reason.
 */}}
 {{- $backup := ternary (list (get $peers "backup")) (list) .Values.backup.enabled }}
 {{- $edgePeer := ternary (list (get $peers "edge")) (list) (ne $edgeEnabled "") }}
+{{- $deployRunner := ternary (list (dict "namespaceSelector" (dict "matchLabels" (dict "kabiro.dev/ephemeral-runner" "pulumi")))) (list) (eq (toString (default false (default (dict) .Values.deployRunner).enabled)) "true") }}
 {{- $rules := list
-  (dict "component" "kabiro" "port" 3000 "from" (concat (list (get $peers "kabiro") (get $peers "forgejo") $runtime) $edgePeer))
-  (dict "component" "forgejo" "port" 3000 "from" (concat (list (get $peers "kabiro")) $edgePeer))
-  (dict "component" "postgres" "port" 5432 "from" (concat (list (get $peers "kabiro") (get $peers "maintenance")) $backup))
+  (dict "component" "kabiro" "port" 3000 "from" (concat (list (get $peers "kabiro") (get $peers "forgejo")) $edgePeer))
+  (dict "component" "forgejo" "port" 3000 "from" (concat (list (get $peers "kabiro")) $edgePeer $deployRunner))
+  (dict "component" "postgres" "port" 5432 "from" (concat (list (get $peers "kabiro") (get $peers "forgejo") (get $peers "maintenance")) $backup))
   (dict "component" "openbao" "port" 8200 "from" (concat (list (get $peers "kabiro") (get $peers "openbao")) $backup))
-  (dict "component" "objects" "port" 3900 "from" (concat (list (get $peers "kabiro")) $backup)) }}
+  (dict "component" "objects" "port" 3900 "from" (concat (list (get $peers "kabiro")) $backup $deployRunner)) }}
+{{- if $developerIDEEnabled }}
+{{- $rules = append $rules (dict "component" "developer-ide" "port" 3000 "from" (list (get $peers "kabiro"))) }}
+{{- end }}
 {{- if .Values.voice.enabled }}
 {{- $rules = append $rules (dict "component" "voice" "port" .Values.voice.port "from" (list (get $peers "kabiro"))) }}
 {{- end }}
@@ -235,5 +239,24 @@ spec:
     - ports:
         - {protocol: TCP, port: 443}
     {{- end }}
+{{- end }}
+{{- if $developerIDEEnabled }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $name }}-restrict-developer-ide-egress
+  labels:
+    {{- include "kabiro.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ $instance | quote }}
+      app.kubernetes.io/component: developer-ide
+  policyTypes: [Egress]
+  egress:
+    - ports:
+        - {protocol: UDP, port: 53}
+        - {protocol: TCP, port: 53}
 {{- end }}
 {{- end }}

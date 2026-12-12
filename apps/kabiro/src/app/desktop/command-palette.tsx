@@ -1,6 +1,5 @@
 import { formatShortcut } from "@ui-sdk/solid/shortcuts";
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
-import type { Ticket } from "../../coding/change/contracts";
 import { ticketReference } from "../../planning/projects/contracts";
 import { localizeBoardStatus } from "../../planning/tickets/ticket-board";
 import { type LocalePreference, localePreference, setLocalePreference, t } from "../i18n/client";
@@ -20,6 +19,7 @@ import {
 } from "../ui/dialog";
 import { Icon, type IconName } from "../ui/icon";
 import { setThemePreference, type ThemePreference, themePreference } from "../ui/theme";
+import { type KabiroViewModels, useDesktopWorkspace } from "./kabiro-view-models";
 
 export type CommandPaletteEntry = {
   id: string;
@@ -35,36 +35,12 @@ export type CommandPaletteEntry = {
 export interface CommandPaletteProps {
   open: () => boolean;
   onClose: () => void;
-  selectedProject: () => { readonly id: string; readonly name: string } | undefined;
-  projects: () => readonly {
-    readonly id: string;
-    readonly name: string;
-    readonly slug: string;
-  }[];
-  tickets: () => readonly Ticket[];
-  boardStatus: (ticket: Ticket) => string;
-  canDevelop: () => boolean;
-  canManage?: (() => boolean) | undefined;
-  hasLiveApp: () => boolean;
-  boardHistoryOpen: () => boolean;
-  onSelectTicket: (ticketID: string) => void;
-  onSelectProject: (projectID: string) => void;
-  onOpenBoard: () => void;
-  onOpenAgents: () => void;
-  onOpenSystem: () => void;
-  onOpenWiki: () => void;
-  onOpenLiveApp: () => void;
-  onOpenIDE: () => void;
   onOpenLocalConnect?: (() => void) | undefined;
   onCopyAgentPrompt?: (() => void) | undefined;
-  onOpenSettings: () => void;
-  onNewChat: () => void;
-  onNewTicket: () => void;
-  onToggleHistory: () => void;
-  onOpenWallpaper: () => void;
-  onOpenTrash: () => void;
   onOpenShortcuts?: (() => void) | undefined;
 }
+
+type CommandPaletteWorkspace = Pick<KabiroViewModels, "projectBoardModel" | "topDockModel">;
 
 function buildAppearanceAndLanguageEntries(): CommandPaletteEntry[] {
   const themeOptions = [
@@ -127,10 +103,12 @@ function buildAppearanceAndLanguageEntries(): CommandPaletteEntry[] {
 
 function buildProjectActionEntries(
   props: CommandPaletteProps,
+  workspace: CommandPaletteWorkspace,
   project: { readonly id: string; readonly name: string },
   modKey: string,
   appearanceAndLanguageEntries: CommandPaletteEntry[],
 ): CommandPaletteEntry[] {
+  const { projectBoardModel, topDockModel } = workspace;
   const entries: CommandPaletteEntry[] = [
     {
       id: "action:new-chat",
@@ -140,7 +118,7 @@ function buildProjectActionEntries(
       shortcut: `${modKey}J`,
       icon: "agent",
       keywords: t("desktop.paletteKeywordsAssistant"),
-      run: props.onNewChat,
+      run: () => topDockModel.openOrchestrator(true),
     },
     {
       id: "action:new-ticket",
@@ -150,18 +128,21 @@ function buildProjectActionEntries(
       shortcut: "N",
       icon: "plus",
       keywords: t("desktop.paletteKeywordsNewTicket"),
-      run: props.onNewTicket,
+      run: () => projectBoardModel.openTicketDraft(),
     },
     {
       id: "action:toggle-history",
       group: "Actions",
-      label: props.boardHistoryOpen()
+      label: projectBoardModel.boardHistoryOpen()
         ? t("desktop.paletteShowActiveWork")
         : t("desktop.paletteShowCompletedHistory"),
       meta: project.name,
       icon: "history",
       keywords: t("desktop.paletteKeywordsHistory"),
-      run: props.onToggleHistory,
+      run: () => {
+        topDockModel.openHome();
+        projectBoardModel.setBoardHistoryOpen((open) => !open);
+      },
     },
     {
       id: "action:wallpaper",
@@ -170,7 +151,10 @@ function buildProjectActionEntries(
       meta: t("common.appearance"),
       icon: "preview",
       keywords: t("desktop.paletteKeywordsWallpaper"),
-      run: props.onOpenWallpaper,
+      run: () => {
+        topDockModel.openHome();
+        projectBoardModel.setActiveMenu("wallpaper-menu");
+      },
     },
     ...appearanceAndLanguageEntries,
     {
@@ -180,10 +164,15 @@ function buildProjectActionEntries(
       meta: project.name,
       icon: "trash",
       keywords: t("desktop.paletteKeywordsTrash"),
-      run: props.onOpenTrash,
+      run: () =>
+        projectBoardModel.openWorkspaceTab({
+          id: "trash",
+          view: "trash",
+          label: t("common.trash"),
+        }),
     },
   ];
-  if (props.canDevelop() && props.onOpenLocalConnect) {
+  if (topDockModel.canDevelopProject() && props.onOpenLocalConnect) {
     entries.push({
       id: "action:local-connect",
       group: "Actions",
@@ -194,7 +183,7 @@ function buildProjectActionEntries(
       run: () => props.onOpenLocalConnect?.(),
     });
   }
-  if (props.canDevelop() && props.onCopyAgentPrompt) {
+  if (topDockModel.canDevelopProject() && props.onCopyAgentPrompt) {
     entries.push({
       id: "action:copy-agent-prompt",
       group: "Actions",
@@ -221,9 +210,10 @@ function buildProjectActionEntries(
 }
 
 function buildProjectSpaceEntries(
-  props: CommandPaletteProps,
+  workspace: CommandPaletteWorkspace,
   project: { readonly id: string; readonly name: string },
 ): CommandPaletteEntry[] {
+  const { topDockModel } = workspace;
   const entries: CommandPaletteEntry[] = [
     {
       id: "space:board",
@@ -232,7 +222,7 @@ function buildProjectSpaceEntries(
       meta: project.name,
       icon: "home",
       keywords: t("desktop.paletteKeywordsHome"),
-      run: props.onOpenBoard,
+      run: topDockModel.openHome,
     },
     {
       id: "space:agents",
@@ -241,10 +231,10 @@ function buildProjectSpaceEntries(
       meta: project.name,
       icon: "agents",
       keywords: t("desktop.paletteKeywordsAgents"),
-      run: props.onOpenAgents,
+      run: () => topDockModel.openAgents(false),
     },
   ];
-  if (props.canDevelop() || props.canManage?.()) {
+  if (topDockModel.canDevelopProject() || topDockModel.canManageProject()) {
     entries.push({
       id: "space:system",
       group: "Spaces",
@@ -252,7 +242,7 @@ function buildProjectSpaceEntries(
       meta: project.name,
       icon: "system",
       keywords: t("desktop.paletteKeywordsSystem"),
-      run: props.onOpenSystem,
+      run: () => topDockModel.openSystem(false),
     });
   }
   entries.push({
@@ -262,9 +252,9 @@ function buildProjectSpaceEntries(
     meta: project.name,
     icon: "knowledge",
     keywords: t("desktop.paletteKeywordsWiki"),
-    run: props.onOpenWiki,
+    run: () => topDockModel.openWiki(false),
   });
-  if (props.hasLiveApp()) {
+  if (topDockModel.hasLiveApp()) {
     entries.push({
       id: "space:live-app",
       group: "Spaces",
@@ -272,10 +262,10 @@ function buildProjectSpaceEntries(
       meta: project.name,
       icon: "preview",
       keywords: t("desktop.paletteKeywordsPreview"),
-      run: props.onOpenLiveApp,
+      run: () => topDockModel.openPreview(false),
     });
   }
-  if (props.canDevelop()) {
+  if (topDockModel.canDevelopProject()) {
     entries.push({
       id: "space:my-ide",
       group: "Spaces",
@@ -283,19 +273,20 @@ function buildProjectSpaceEntries(
       meta: project.name,
       icon: "ide",
       keywords: t("desktop.paletteKeywordsIde"),
-      run: props.onOpenIDE,
+      run: () => topDockModel.openIDE(false),
     });
   }
   return entries;
 }
 
-function buildTicketEntries(props: CommandPaletteProps): CommandPaletteEntry[] {
-  const activeTickets = props
-    .tickets()
+function buildTicketEntries(workspace: CommandPaletteWorkspace): CommandPaletteEntry[] {
+  const { projectBoardModel } = workspace;
+  const activeTickets = projectBoardModel
+    .scopedTickets()
     .filter((ticket) => !ticket.trashedAt && !ticket.convertedToEpicId);
   return activeTickets.map((ticket) => {
     const ref = ticketReference(ticket.id);
-    const rawStatus = props.boardStatus(ticket);
+    const rawStatus = projectBoardModel.boardStatus(ticket);
     const status = localizeBoardStatus(rawStatus);
     return {
       id: `ticket:${ticket.id}`,
@@ -304,16 +295,17 @@ function buildTicketEntries(props: CommandPaletteProps): CommandPaletteEntry[] {
       meta: `${ref} · ${status}`,
       icon: "ticket",
       keywords: `${ref} ${ticket.title} ${status} ${rawStatus} ticket`,
-      run: () => props.onSelectTicket(ticket.id),
+      run: () => projectBoardModel.selectTicket(ticket.id, false, true, true),
     };
   });
 }
 
 function buildOtherProjectEntries(
-  props: CommandPaletteProps,
+  workspace: CommandPaletteWorkspace,
   project: { readonly id: string; readonly name: string } | undefined,
 ): CommandPaletteEntry[] {
-  return props
+  const { topDockModel } = workspace;
+  return topDockModel
     .projects()
     .filter((p) => p.id !== project?.id)
     .map((candidate) => ({
@@ -323,11 +315,12 @@ function buildOtherProjectEntries(
       meta: candidate.slug,
       icon: "folder",
       keywords: `project projekt switch wechseln ${candidate.name} ${candidate.slug}`,
-      run: () => props.onSelectProject(candidate.id),
+      run: () => topDockModel.selectProject(candidate.id),
     }));
 }
 
 export function CommandPalette(props: CommandPaletteProps) {
+  const workspace = useDesktopWorkspace();
   const [query, setQuery] = createSignal("");
 
   const modKey = () => formatShortcut("mod+k").replace(/k$/i, "");
@@ -346,12 +339,18 @@ export function CommandPalette(props: CommandPaletteProps) {
   }
 
   const allEntries = createMemo<CommandPaletteEntry[]>(() => {
-    const project = props.selectedProject();
+    const project = workspace.topDockModel.selectedProject();
     const appearanceAndLanguageEntries = buildAppearanceAndLanguageEntries();
     const entries: CommandPaletteEntry[] = project
       ? [
-          ...buildProjectActionEntries(props, project, modKey(), appearanceAndLanguageEntries),
-          ...buildProjectSpaceEntries(props, project),
+          ...buildProjectActionEntries(
+            props,
+            workspace,
+            project,
+            modKey(),
+            appearanceAndLanguageEntries,
+          ),
+          ...buildProjectSpaceEntries(workspace, project),
         ]
       : [...appearanceAndLanguageEntries];
 
@@ -362,10 +361,10 @@ export function CommandPalette(props: CommandPaletteProps) {
       meta: t("desktop.paletteMetaSettings"),
       icon: "settings",
       keywords: t("desktop.paletteKeywordsSettings"),
-      run: props.onOpenSettings,
+      run: () => workspace.topDockModel.openSettings(),
     });
 
-    entries.push(...buildTicketEntries(props), ...buildOtherProjectEntries(props, project));
+    entries.push(...buildTicketEntries(workspace), ...buildOtherProjectEntries(workspace, project));
     return entries;
   });
 

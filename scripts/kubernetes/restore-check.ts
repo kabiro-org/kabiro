@@ -133,10 +133,13 @@ export async function checkSet(
         : await checkDump(dump, pgRestore, signal),
     await checkArchive(
       join(directory, "forgejo.tar.gz"),
-      /^(\.\/)?forgejo\.sqlite3$/,
-      "forgejo.sqlite3",
+      /(^|\/)(app\.ini|forgejo\.sqlite3)$/,
+      "app.ini",
       signal,
     ),
+    ...((await exists(join(directory, "forgejo.dump")))
+      ? [await checkDump(join(directory, "forgejo.dump"), pgRestore, signal)]
+      : []),
     await checkArchive(
       join(directory, "state.tar.gz"),
       /(^|\/)openbao\/bootstrap\.json$/,

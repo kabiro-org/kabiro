@@ -182,7 +182,7 @@ test("runtime environment freezes version, authenticates parent generation, isol
   }
 }, 60_000);
 
-test("retaining masked variables across version 1 -> 2 preserves runtime HMAC verification and idempotent replay", async () => {
+test("retaining masked variables across version 1 -> 2 preserves runtime HMAC verification and optimistic concurrency", async () => {
   const proc = await kabiroProcess();
   const database = proc.connect();
   const sql = database.client;
@@ -218,9 +218,10 @@ test("retaining masked variables across version 1 -> 2 preserves runtime HMAC ve
     const savedV2 = await controller.save(owned.projectID, owned.userID, "development", v2Input);
     expect(savedV2.version).toBe(2);
 
-    // Idempotent replay with the retained masked variable succeeds; mutated replay conflicts.
-    const replayedV2 = await controller.save(owned.projectID, owned.userID, "development", v2Input);
-    expect(replayedV2.version).toBe(2);
+    // Stale version saves conflict, whether identical or mutated.
+    await expect(
+      controller.save(owned.projectID, owned.userID, "development", v2Input),
+    ).rejects.toMatchObject({ code: "conflict" });
     await expect(
       controller.save(owned.projectID, owned.userID, "development", {
         ...v2Input,

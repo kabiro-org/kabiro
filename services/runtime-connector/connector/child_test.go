@@ -282,15 +282,6 @@ func TestDevelopmentChildAcceptsTerminalBeforeAgentReady(t *testing.T) {
 	awaitErr(t, runRes, 3*time.Second, "development child did not stop")
 }
 
-func TestTheiaConnectionTokenValidation(t *testing.T) {
-	for _, tok := range []string{"token", "token-123_A.b~c"} {
-		checkf(t, validTheiaConnectionToken(tok), "expected token %q valid", tok)
-	}
-	for _, tok := range []string{"", "bad token", "bad;cookie", strings.Repeat("x", 257)} {
-		checkf(t, !validTheiaConnectionToken(tok), "expected token %q invalid", tok)
-	}
-}
-
 func TestTerminalSessionSurvivesBrowserDetach(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

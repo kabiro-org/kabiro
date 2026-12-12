@@ -82,10 +82,10 @@ test("production Server Functions use real sessions, durable exact saves and no 
         headers,
         body: fixtureValue(save.postData(), "save.postData()"),
       });
-    // Exact replay acknowledges the same persisted intent, without another version increment.
+    // Re-sending the stale expectedVersion conflicts without another version increment.
     const replay = await repeat();
     expect(replay.status).toBe(200);
-    expect(await decodeResponse(replay)).toMatchObject({ ok: true });
+    expect(await decodeResponse(replay)).toMatchObject({ ok: false, status: 409 });
     const invalid = await fetch(
       await kabiroFunctionRequest(
         owned.base,
@@ -105,10 +105,6 @@ test("production Server Functions use real sessions, durable exact saves and no 
       SELECT version::int AS version,(policy->>'codingUSD')::int AS amount
       FROM kabiro.execution_policy WHERE scope='kabiro'`;
     expect(saved).toEqual({ version: 1, amount: 7 });
-    expect(
-      (await database.client`SELECT id FROM kabiro.audit_event WHERE kind='usage.policy_command'`)
-        .length,
-    ).toBe(1);
     expect(
       (
         await fetch(save.url(), {
@@ -148,11 +144,11 @@ test("production Server Functions use real sessions, durable exact saves and no 
     await database.client`UPDATE auth.session SET authenticated_at=now()`;
     await owned.kill(process);
     await owned.start();
-    expect(await decodeResponse(await repeat())).toMatchObject({ ok: true });
-    expect(
-      (await database.client`SELECT id FROM kabiro.audit_event WHERE kind='usage.policy_command'`)
-        .length,
-    ).toBe(1);
+    expect(await decodeResponse(await repeat())).toMatchObject({ ok: false, status: 409 });
+    const [afterRestart] = await database.client<Array<{ version: number; amount: number }>>`
+      SELECT version::int AS version,(policy->>'codingUSD')::int AS amount
+      FROM kabiro.execution_policy WHERE scope='kabiro'`;
+    expect(afterRestart).toEqual({ version: 1, amount: 7 });
     expect(errors).toEqual([]);
     expect(assets.some((path) => path.includes("/document-engine-"))).toBe(false);
     const clientDirectory = resolve(kabiroBuildDirectory(), "client");
@@ -172,7 +168,7 @@ test("production Server Functions use real sessions, durable exact saves and no 
           initialAndSettingsJS: assets,
           editorEngineLoaded: assets.some((path) => path.includes("/document-engine-")),
           realSession: true,
-          exactSaveReplayed: true,
+          staleSaveConflicted: true,
           restartRetainedIntent: true,
           foreignOriginDenied: true,
           anonymousDenied: true,

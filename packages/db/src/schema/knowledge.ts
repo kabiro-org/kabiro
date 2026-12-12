@@ -13,7 +13,7 @@ import {
   uuid,
 } from "drizzle-orm/pg-core";
 import { authUser } from "./auth";
-import { knowledgePageState, knowledgeRevisionKind } from "./enums";
+import type { KnowledgePageState, KnowledgeRevisionKind } from "./enums";
 import { kabiroSchema } from "./namespaces";
 import { project } from "./projects";
 
@@ -23,7 +23,7 @@ export const knowledgeRevision = kabiroSchema.table(
     id: uuid("id").primaryKey().notNull(),
     pageId: uuid("page_id").notNull(),
     ordinal: integer("ordinal").notNull(),
-    kind: knowledgeRevisionKind("kind").notNull(),
+    kind: text("kind").$type<KnowledgeRevisionKind>().notNull(),
     title: text("title").notNull(),
     body: text("body").notNull(),
     sourceCommitSha: text("source_commit_sha").notNull(),
@@ -49,6 +49,10 @@ export const knowledgeRevision = kabiroSchema.table(
       "knowledge_revision_body_check",
       sql`(length(${table.body}) >= 1) AND (length(${table.body}) <= 120000)`,
     ),
+    check(
+      "knowledge_revision_kind_check",
+      sql`${table.kind} IN ('generated', 'human', 'proposed')`,
+    ),
     check("knowledge_revision_ordinal_check", sql`${table.ordinal} > 0`),
     check(
       "knowledge_revision_source_commit_sha_check",
@@ -68,7 +72,7 @@ export const knowledgePage = kabiroSchema.table(
     projectId: uuid("project_id").notNull(),
     slug: text("slug").notNull(),
     title: text("title").notNull(),
-    state: knowledgePageState("state").default("active").notNull(),
+    state: text("state").$type<KnowledgePageState>().default("active").notNull(),
     version: bigint("version", { mode: "number" }).default(1).notNull(),
     currentRevisionId: uuid("current_revision_id"),
     currentBody: text("current_body").notNull(),
@@ -148,6 +152,7 @@ export const knowledgePage = kabiroSchema.table(
       "knowledge_page_title_check",
       sql`(length(btrim(${table.title})) >= 1) AND (length(btrim(${table.title})) <= 200)`,
     ),
+    check("knowledge_page_state_check", sql`${table.state} IN ('active', 'archived')`),
     check("knowledge_page_version_check", sql`${table.version} > 0`),
   ],
 );

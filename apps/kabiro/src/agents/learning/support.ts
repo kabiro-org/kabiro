@@ -47,6 +47,7 @@ import {
   storeJsonBlob,
 } from "../../platform/storage/objects";
 import { CommandError } from "../../shared/command-error";
+import { createKeyedQueue } from "../../shared/singleflight";
 import { calibrationCases } from "./calibration";
 import type { createLearningTargets } from "./targets";
 
@@ -269,23 +270,16 @@ export async function learningAuthorityIn(
   if (scope.developerOnly) await projectDevelopmentAuthorityIn(sql, actorId, scope.projectId);
 }
 
-const learningGroupQueues = new Map<string, Promise<void>>();
+const learningGroupQueues = createKeyedQueue();
 
 export function serializeLearningGroup<T>(
   scope: { projectId: string; ownerId: string | null; developerOnly: boolean },
   run: () => Promise<T>,
 ): Promise<T> {
-  const key = `${scope.projectId}:${scope.ownerId ?? "project"}:${scope.developerOnly}`;
-  const next = (learningGroupQueues.get(key) ?? Promise.resolve()).then(run);
-  const tail = next.then(
-    () => undefined,
-    () => undefined,
+  return learningGroupQueues.run(
+    `${scope.projectId}:${scope.ownerId ?? "project"}:${scope.developerOnly}`,
+    run,
   );
-  learningGroupQueues.set(key, tail);
-  void tail.finally(() => {
-    if (learningGroupQueues.get(key) === tail) learningGroupQueues.delete(key);
-  });
-  return next;
 }
 
 export async function lockLearningPolicyIn(sql: DatabaseTransaction, projectId: string) {

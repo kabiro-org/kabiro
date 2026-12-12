@@ -1,6 +1,7 @@
 import { and, asc, eq, sql as expression, inArray, isNotNull, isNull, lte, or } from "drizzle-orm";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { agentTurn, change, installationSetting, runtimeAttempt } from "#db/schema";
+import { createKeyedQueue } from "../../shared/singleflight";
 import { createUsageJournal } from "../usage/api";
 
 export {
@@ -11,46 +12,17 @@ export {
 
 const INSTALLATION_MAINTENANCE_KEY = "maintenance";
 
-const runtimeLocks = new Map<string, Promise<void>>();
+const runtimeQueue = createKeyedQueue();
 
-export async function withRuntimeSingleflight<T>(key: string, fn: () => Promise<T>): Promise<T> {
-  const previous = runtimeLocks.get(key) ?? Promise.resolve();
-  let release = () => {};
-  const current = new Promise<void>((resolve) => {
-    release = resolve;
-  });
-  const tail = previous.then(() => current);
-  runtimeLocks.set(key, tail);
-  await previous;
-  try {
-    return await fn();
-  } finally {
-    release();
-    if (runtimeLocks.get(key) === tail) runtimeLocks.delete(key);
-  }
-}
-
-function tryAcquireRuntimeSingleflight(key: string): (() => void) | null {
-  if (runtimeLocks.has(key)) return null;
-  let release = () => {};
-  const current = new Promise<void>((resolve) => {
-    release = resolve;
-  });
-  runtimeLocks.set(key, current);
-  let released = false;
-  return () => {
-    if (released) return;
-    released = true;
-    release();
-    if (runtimeLocks.get(key) === current) runtimeLocks.delete(key);
-  };
+export function withRuntimeSingleflight<T>(key: string, fn: () => Promise<T>): Promise<T> {
+  return runtimeQueue.run(key, fn);
 }
 
 export async function withTryRuntimeSingleflight<T>(
   key: string,
   fn: () => Promise<T>,
 ): Promise<{ acquired: true; value: T } | { acquired: false }> {
-  const release = tryAcquireRuntimeSingleflight(key);
+  const release = runtimeQueue.tryAcquire(key);
   if (!release) return { acquired: false };
   try {
     return { acquired: true, value: await fn() };
@@ -62,7 +34,7 @@ export async function withTryRuntimeSingleflight<T>(
 function tryLockRuntimeWorkspace(workspaceID: string, heldLocks: Map<string, () => void>): boolean {
   const key = `runtime:${workspaceID}`;
   if (heldLocks.has(key)) return true;
-  const release = tryAcquireRuntimeSingleflight(key);
+  const release = runtimeQueue.tryAcquire(key);
   if (!release) return false;
   heldLocks.set(key, release);
   return true;

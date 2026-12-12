@@ -433,7 +433,7 @@ test("read invalidation hub coalesces duplicate burst events per subscriber and 
   expect(received).toEqual([{ projectId: projectA, scope: "inbox", resourceId: ticket1 }]);
 });
 
-test("read invalidation hub emits monotonic SSE id headers and resyncs stale Last-Event-ID clients", async () => {
+test("read invalidation hub emits monotonic SSE id headers, replays missed authorized events, and resyncs stale Last-Event-ID clients", async () => {
   const fake = createFakeListenDatabase();
   const userA = crypto.randomUUID();
   const projectA = crypto.randomUUID();
@@ -474,43 +474,235 @@ test("read invalidation hub emits monotonic SSE id headers and resyncs stale Las
     expect(readyChunk).toContain("event: ready\ndata: {}\n\n");
     expect(readyChunk).not.toContain("event: resync\n");
 
-    // Emit duplicate + distinct notifications in one burst.
+    // Emit duplicate + distinct notifications in one burst (seq 1, 2, 3).
     fake.emit({ projectId: projectA, scope: "ticket", resourceId: ticket1, audience: "shared" });
     fake.emit({ projectId: projectA, scope: "ticket", resourceId: ticket1, audience: "shared" });
     fake.emit({ projectId: projectA, scope: "review", resourceId: ticket2, audience: "shared" });
 
-    const frames = await readSseUntil(reader1, (buf) => buf.includes("id: 2\n"));
+    const frames = await readSseUntil(reader1, (buf) => buf.includes("id: 3\n"));
     expect(frames).toContain(
-      `id: 1\nevent: invalidate\ndata: ${JSON.stringify({ projectId: projectA, scope: "ticket", resourceId: ticket1 })}\n\n`,
+      `id: 2\nevent: invalidate\ndata: ${JSON.stringify({ projectId: projectA, scope: "ticket", resourceId: ticket1 })}\n\n`,
     );
     expect(frames).toContain(
-      `id: 2\nevent: invalidate\ndata: ${JSON.stringify({ projectId: projectA, scope: "review", resourceId: ticket2 })}\n\n`,
+      `id: 3\nevent: invalidate\ndata: ${JSON.stringify({ projectId: projectA, scope: "review", resourceId: ticket2 })}\n\n`,
     );
-    expect(frames).not.toContain("id: 3\n");
+    expect(frames).not.toContain("id: 1\n");
+    expect(frames).not.toContain("id: 4\n");
 
-    // Current Last-Event-ID matches eventSeq=2 -> no server-side resync.
-    const upToDateReader = await openStream({ "last-event-id": "2" });
+    // Current Last-Event-ID matches eventSeq=3 -> no server-side replay or resync.
+    const upToDateReader = await openStream({ "last-event-id": "3" });
     const upToDateFrames = await readSseUntil(upToDateReader, (buf) =>
       buf.includes("event: ready\n"),
     );
     expect(upToDateFrames).toBe("event: ready\ndata: {}\n\n");
 
-    // Older Last-Event-ID -> emits resync with monotonic id right after ready.
-    const staleReader = await openStream({ "last-event-id": "1" });
-    const staleFrames = await readSseUntil(staleReader, (buf) => buf.includes("event: resync\n"));
-    expect(staleFrames).toBe("event: ready\ndata: {}\n\nid: 3\nevent: resync\ndata: {}\n\n");
+    // Recent Last-Event-ID within ring buffer -> replays only missed events (no resync).
+    const replayReader = await openStream({ "last-event-id": "2" });
+    const replayFrames = await readSseUntil(replayReader, (buf) => buf.includes("id: 3\n"));
+    expect(replayFrames).toBe(
+      `event: ready\ndata: {}\n\nid: 3\nevent: invalidate\ndata: ${JSON.stringify({ projectId: projectA, scope: "review", resourceId: ticket2 })}\n\n`,
+    );
+    expect(replayFrames).not.toContain("event: resync\n");
 
-    // Last-Event-ID from a previous server instance -> emits resync right after ready.
+    // Last-Event-ID from a previous server instance -> emits resync without bumping seq for others.
     const prevInstanceReader = await openStream({ "last-event-id": "999" });
     const prevInstanceFrames = await readSseUntil(prevInstanceReader, (buf) =>
       buf.includes("event: resync\n"),
     );
-    expect(prevInstanceFrames).toBe("event: ready\ndata: {}\n\nid: 4\nevent: resync\ndata: {}\n\n");
+    expect(prevInstanceFrames).toBe("event: ready\ndata: {}\n\nid: 3\nevent: resync\ndata: {}\n\n");
   } finally {
     for (const controller of controllers) controller.abort();
     await hub.close();
   }
 });
+
+test.each<{
+  name: string;
+  setup: (ctx: {
+    emit: (payload: unknown) => void;
+    reconnect: () => void;
+    userA: string;
+    userB: string;
+    projectA: string;
+    projectB: string;
+    res1: string;
+    res2: string;
+  }) => { userID: string; lastEventId: string };
+  expectedKind: "none" | "replay" | "resync";
+  expectedReplayResources?: ("res1" | "res2")[];
+}>([
+  {
+    name: "up-to-date reconnect emits nothing beyond ready",
+    setup: ({ emit, userA, projectA, res1 }) => {
+      emit({ projectId: projectA, scope: "ticket", resourceId: res1, audience: "shared" });
+      return { userID: userA, lastEventId: "1" };
+    },
+    expectedKind: "none",
+  },
+  {
+    name: "recent reconnect replays only missed authorized events (skips other project & developer-only & private)",
+    setup: ({ emit, userA, userB, projectA, projectB, res1, res2 }) => {
+      // seq 1: contributor userA saw this
+      emit({ projectId: projectA, scope: "ticket", resourceId: res1, audience: "shared" });
+      // seq 2: unauthorized projectB
+      emit({ projectId: projectB, scope: "ticket", resourceId: res2, audience: "shared" });
+      // seq 3: developer-only in projectA (userA is product-contributor)
+      emit({ projectId: projectA, scope: "conversation", resourceId: res2, audience: "developer" });
+      // seq 4: private to userB
+      emit({ projectId: projectA, scope: "inbox", resourceId: res2, audience: userB });
+      // seq 5: shared in projectA -> authorized for userA
+      emit({ projectId: projectA, scope: "review", resourceId: res2, audience: "shared" });
+      return { userID: userA, lastEventId: "1" };
+    },
+    expectedKind: "replay",
+    expectedReplayResources: ["res2"],
+  },
+  {
+    name: "multi-user reconnect with only other users' events emits nothing and avoids resync storm",
+    setup: ({ emit, userA, projectA, projectB, res1, res2 }) => {
+      emit({ projectId: projectA, scope: "ticket", resourceId: res1, audience: "shared" });
+      for (let i = 0; i < 40; i++) {
+        emit({ projectId: projectB, scope: "ticket", resourceId: res2, audience: "shared" });
+      }
+      return { userID: userA, lastEventId: "1" };
+    },
+    expectedKind: "none",
+  },
+  {
+    name: "boundary Last-Event-ID at exact 256-event window edge replays without resync",
+    setup: ({ emit, userA, projectA, projectB, res1, res2 }) => {
+      // seq 1: baseline
+      emit({ projectId: projectA, scope: "ticket", resourceId: res1, audience: "shared" });
+      // seq 2..256: 255 events on projectB
+      for (let i = 0; i < 255; i++) {
+        emit({ projectId: projectB, scope: "ticket", resourceId: res1, audience: "shared" });
+      }
+      // seq 257: 1 authorized event on projectA -> ring holds seq 2..257 (256 entries)
+      emit({ projectId: projectA, scope: "review", resourceId: res2, audience: "shared" });
+      return { userID: userA, lastEventId: "1" };
+    },
+    expectedKind: "replay",
+    expectedReplayResources: ["res2"],
+  },
+  {
+    name: "evicted Last-Event-ID older than 256-event window emits resync",
+    setup: ({ emit, userA, projectA, projectB, res1 }) => {
+      emit({ projectId: projectA, scope: "ticket", resourceId: res1, audience: "shared" });
+      // 257 subsequent events push seq 2 out of the 256-event ring buffer (holds seq 3..258)
+      for (let i = 0; i < 257; i++) {
+        emit({ projectId: projectB, scope: "ticket", resourceId: res1, audience: "shared" });
+      }
+      return { userID: userA, lastEventId: "1" };
+    },
+    expectedKind: "resync",
+  },
+  {
+    name: "invalid non-numeric Last-Event-ID emits resync",
+    setup: ({ emit, userA, projectA, res1 }) => {
+      emit({ projectId: projectA, scope: "ticket", resourceId: res1, audience: "shared" });
+      return { userID: userA, lastEventId: "not-a-number" };
+    },
+    expectedKind: "resync",
+  },
+  {
+    name: "Last-Event-ID older than PG LISTEN reconnect barrier emits resync",
+    setup: ({ emit, reconnect, userA, projectA, res1 }) => {
+      emit({ projectId: projectA, scope: "ticket", resourceId: res1, audience: "shared" });
+      reconnect();
+      emit({ projectId: projectA, scope: "review", resourceId: res1, audience: "shared" });
+      return { userID: userA, lastEventId: "1" };
+    },
+    expectedKind: "resync",
+  },
+])(
+  "read invalidation hub SSE reconnect: $name",
+  async ({ setup, expectedKind, expectedReplayResources }) => {
+    const fake = createFakeListenDatabase();
+    const userA = crypto.randomUUID();
+    const userB = crypto.randomUUID();
+    const projectA = crypto.randomUUID();
+    const projectB = crypto.randomUUID();
+    const res1 = crypto.randomUUID();
+    const res2 = crypto.randomUUID();
+    const resourceByAlias: Record<"res1" | "res2", string> = { res1, res2 };
+
+    const hub = createReadInvalidationHub(fake.database, {
+      coalesceMs: 0,
+      async loadAuthority(userID) {
+        if (userID === userA) {
+          return {
+            active: true,
+            systemManager: false,
+            projects: new Map([[projectA, "product-contributor"]]),
+          };
+        }
+        return {
+          active: true,
+          systemManager: false,
+          projects: new Map([[projectB, "developer"]]),
+        };
+      },
+    });
+
+    const controller = new AbortController();
+    try {
+      await hub.start();
+      const { userID, lastEventId } = setup({
+        emit: fake.emit,
+        reconnect: fake.reconnect,
+        userA,
+        userB,
+        projectA,
+        projectB,
+        res1,
+        res2,
+      });
+
+      const response = await hub.handleRoute(
+        new Request("http://localhost/api/events/invalidation", {
+          method: "GET",
+          headers: { "last-event-id": lastEventId },
+          signal: controller.signal,
+        }),
+        userID,
+      );
+      expect(response?.status).toBe(200);
+      const reader = response?.body?.getReader();
+      if (!reader) throw new Error("Expected SSE reader");
+
+      // All initial reconnect frames (ready + replay/resync) are enqueued synchronously in start().
+      const frames = await readSseUntil(
+        reader,
+        (buf) =>
+          expectedKind === "resync"
+            ? buf.includes("event: resync\n")
+            : expectedKind === "replay"
+              ? buf.includes("event: invalidate\n")
+              : false,
+        expectedKind === "none" ? 25 : 200,
+      );
+
+      expect(frames).toContain("event: ready\ndata: {}\n\n");
+      if (expectedKind === "none") {
+        expect(frames).toBe("event: ready\ndata: {}\n\n");
+      } else if (expectedKind === "resync") {
+        expect(frames).toContain("event: resync\ndata: {}\n\n");
+        expect(frames).not.toContain("event: invalidate\n");
+      } else {
+        expect(frames).not.toContain("event: resync\n");
+        const invalidateMatches = [...frames.matchAll(/event: invalidate\ndata: ([^\n]+)\n/g)].map(
+          (m) => JSON.parse(m[1] ?? "{}") as ReadInvalidationEvent,
+        );
+        expect(invalidateMatches.map((item) => item.resourceId)).toEqual(
+          (expectedReplayResources ?? []).map((alias) => resourceByAlias[alias]),
+        );
+      }
+    } finally {
+      controller.abort();
+      await hub.close();
+    }
+  },
+);
 
 test.each([
   { base: 500, random: 0, expectedDelay: 375, expectedNext: 1_000 },

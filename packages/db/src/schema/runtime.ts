@@ -15,7 +15,7 @@ import {
 } from "drizzle-orm/pg-core";
 import { authUser } from "./auth";
 import { change, verification } from "./delivery";
-import { isolatedRuntimeKind, runtimeAttemptState } from "./enums";
+import type { IsolatedRuntimeKind, RuntimeAttemptState } from "./enums";
 import { kabiroSchema } from "./namespaces";
 import { project } from "./projects";
 import { developmentWorkspace } from "./workspace";
@@ -93,14 +93,14 @@ export const runtimeAttempt = kabiroSchema.table(
     workspaceId: uuid("workspace_id"),
     generation: bigint("generation", { mode: "number" }).notNull(),
     revision: text("revision").notNull(),
-    state: runtimeAttemptState("state").notNull(),
+    state: text("state").$type<RuntimeAttemptState>().notNull(),
     stopIntendedAt: timestamp("stop_intended_at", { withTimezone: true }),
     failure: text("failure"),
     declaredApps: jsonb("declared_apps").default([]).notNull(),
     createdBy: uuid("created_by").notNull(),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
-    isolatedKind: isolatedRuntimeKind("isolated_kind"),
+    isolatedKind: text("isolated_kind").$type<IsolatedRuntimeKind>(),
     verificationId: uuid("verification_id"),
     readyAt: timestamp("ready_at", { withTimezone: true }),
     appReadyAt: jsonb("app_ready_at").default({}).notNull(),
@@ -125,7 +125,7 @@ export const runtimeAttempt = kabiroSchema.table(
         table.state.asc().nullsLast(),
       )
       .where(
-        sql`((${table.isolatedKind} IS NOT NULL) AND (${table.state} = ANY (ARRAY['create-intended'::runtime_attempt_state, 'starting'::runtime_attempt_state, 'ready'::runtime_attempt_state, 'stop-intended'::runtime_attempt_state, 'stopping'::runtime_attempt_state, 'cleanup-failed'::runtime_attempt_state])))`,
+        sql`((${table.isolatedKind} IS NOT NULL) AND (${table.state} = ANY (ARRAY['create-intended'::text, 'starting'::text, 'ready'::text, 'stop-intended'::text, 'stopping'::text, 'cleanup-failed'::text])))`,
       ),
     uniqueIndex("runtime_attempt_change_generation_uidx")
       .using("btree", table.changeId.asc().nullsLast(), table.generation.asc().nullsLast())
@@ -133,12 +133,12 @@ export const runtimeAttempt = kabiroSchema.table(
     uniqueIndex("runtime_attempt_one_active_per_change")
       .using("btree", table.changeId.asc().nullsLast())
       .where(
-        sql`((${table.changeId} IS NOT NULL) AND (${table.state} <> ALL (ARRAY['stopped'::runtime_attempt_state, 'failed'::runtime_attempt_state])))`,
+        sql`((${table.changeId} IS NOT NULL) AND (${table.state} <> ALL (ARRAY['stopped'::text, 'failed'::text])))`,
       ),
     uniqueIndex("runtime_attempt_one_active_per_workspace")
       .using("btree", table.workspaceId.asc().nullsLast())
       .where(
-        sql`((${table.workspaceId} IS NOT NULL) AND (${table.state} <> ALL (ARRAY['stopped'::runtime_attempt_state, 'failed'::runtime_attempt_state])))`,
+        sql`((${table.workspaceId} IS NOT NULL) AND (${table.state} <> ALL (ARRAY['stopped'::text, 'failed'::text])))`,
       ),
     uniqueIndex("runtime_attempt_workspace_generation_uidx")
       .using("btree", table.workspaceId.asc().nullsLast(), table.generation.asc().nullsLast())
@@ -148,6 +148,13 @@ export const runtimeAttempt = kabiroSchema.table(
       .where(sql`${table.atespace} LIKE 'fa-%'`),
     index("runtime_attempt_state_updated_at_idx").on(table.state, table.updatedAt),
     index("runtime_attempt_project_created_at_idx").on(table.projectId, table.createdAt),
+    index("runtime_attempt_browser_sessions_gin_idx").using("gin", table.browserSessions),
+    index("runtime_attempt_active_browser_idx")
+      .on(table.id)
+      .where(sql`${table.browserSessions} <> '[]'::jsonb`),
+    index("runtime_attempt_preview_desktop_idx")
+      .on(table.id)
+      .where(sql`${table.previewDesktop} IS NOT NULL`),
     foreignKey({
       columns: [table.changeId, table.projectId],
       foreignColumns: [change.id, change.projectId],
@@ -187,12 +194,20 @@ export const runtimeAttempt = kabiroSchema.table(
     ),
     check("runtime_attempt_generation_check", sql`${table.generation} > 0`),
     check(
+      "runtime_attempt_state_check",
+      sql`${table.state} IN ('create-intended', 'starting', 'ready', 'stop-intended', 'stopping', 'stopped', 'cleanup-failed', 'failed', 'pausing', 'paused', 'resuming')`,
+    ),
+    check(
+      "runtime_attempt_isolated_kind_check",
+      sql`(${table.isolatedKind} IS NULL) OR (${table.isolatedKind} IN ('staging', 'verification', 'publication'))`,
+    ),
+    check(
       "runtime_attempt_native_owner",
       sql`(
         (${table.workspaceId} IS NOT NULL AND ${table.isolatedKind} IS NULL AND ${table.verificationId} IS NULL)
         OR (${table.workspaceId} IS NULL AND ${table.changeId} IS NULL AND (
-          (${table.isolatedKind} = 'verification'::isolated_runtime_kind AND ${table.verificationId} IS NOT NULL)
-          OR (${table.isolatedKind} = ANY (ARRAY['staging'::isolated_runtime_kind, 'publication'::isolated_runtime_kind]) AND ${table.verificationId} IS NULL)
+          (${table.isolatedKind} = 'verification'::text AND ${table.verificationId} IS NOT NULL)
+          OR (${table.isolatedKind} = ANY (ARRAY['staging'::text, 'publication'::text]) AND ${table.verificationId} IS NULL)
         ))
       ) IS TRUE`,
     ),

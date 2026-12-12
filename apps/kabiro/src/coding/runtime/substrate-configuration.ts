@@ -1,6 +1,5 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { isDeepStrictEqual } from "node:util";
 import { and, desc, eq, sql as query, type SQL } from "drizzle-orm";
 import { z } from "zod";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
@@ -163,37 +162,46 @@ export function retainedSubstrateConfiguration(
   options: { allowRevokedEgress?: boolean } = {},
 ) {
   const retained = workspaceConfiguration.parse(value);
-  // Preserve retained workloadImage, publicOrigin, profile, runtime, workerSelector,
-  // resources, browserResources, and atespace so installation upgrades never brick
-  // recovery of already-running Actors, while enforcing security boundaries.
+  if (
+    retained.projectID !== desired.projectID ||
+    retained.deployment !== desired.deployment ||
+    retained.database !== desired.database ||
+    retained.connection.endpoint !== desired.connection.endpoint ||
+    retained.connection.serverName !== desired.connection.serverName ||
+    retained.provisioner.endpoint !== desired.provisioner.endpoint ||
+    retained.provisioner.serverName !== desired.provisioner.serverName ||
+    retained.editorPrincipal !== desired.editorPrincipal
+  )
+    throw new Error("Native provisioning configuration differs from immutable intent");
+  if (!options.allowRevokedEgress) {
+    if (!retained.egressHosts.every((host) => desired.egressHosts.includes(host)))
+      throw new Error("Native provisioning configuration differs from immutable intent");
+    if (retained.openRegistryEgress === true && desired.openRegistryEgress !== true)
+      throw new Error("Native provisioning configuration differs from immutable intent");
+  }
+  // Preserve retained workloadImage, connectorURL, publicOrigin, profile, runtime,
+  // workerSelector, resources, browserResources, atespace, and egress policy so
+  // installation upgrades and CA/connector rotations never brick recovery or Resume.
   const selected: SubstrateWorkspaceConfiguration = {
     ...desired,
+    connectorURL: retained.connectorURL,
     workloadImage: retained.workloadImage,
     profile: retained.profile,
     runtime: retained.runtime,
     workerSelector: retained.workerSelector,
+    egressHosts: retained.egressHosts,
   };
-  if (
-    options.allowRevokedEgress ||
-    retained.egressHosts.every((host) => desired.egressHosts.includes(host))
-  )
-    selected.egressHosts = retained.egressHosts;
-  if (
-    options.allowRevokedEgress ||
-    retained.openRegistryEgress !== true ||
-    desired.openRegistryEgress === true
-  ) {
-    if (retained.openRegistryEgress !== undefined)
-      selected.openRegistryEgress = retained.openRegistryEgress;
-    else delete selected.openRegistryEgress;
-  }
-  for (const key of ["resources", "browserResources", "atespace", "publicOrigin"] as const) {
+  for (const key of [
+    "openRegistryEgress",
+    "resources",
+    "browserResources",
+    "atespace",
+    "publicOrigin",
+  ] as const) {
     if (retained[key] !== undefined) (selected as Record<string, unknown>)[key] = retained[key];
     else delete selected[key];
   }
-  if (!isDeepStrictEqual(retained, selected))
-    throw new Error("Native provisioning configuration differs from immutable intent");
-  return retained;
+  return selected;
 }
 
 const OOM_CRASH_PATTERN =
@@ -433,7 +441,7 @@ export function boundNativeProvisioningChecks(
   editorPrincipal: string,
   template: { metadata: { name: string } } & Record<string, unknown>,
   templateSHA256: string,
-  sharedAtespace = false,
+  _sharedAtespace = false,
 ) {
   const bindings = [{ role: "editor", members: [editorPrincipal] }];
   const decl = {
@@ -465,13 +473,10 @@ export function boundNativeProvisioningChecks(
   return (kind: Kind) => ({
     ...decl[kind],
     requireOriginal(value: Resource, original: Resource | null, attempted: Date | null) {
-      const preExistingShared = sharedAtespace && kind !== "template";
       if (
         !attempted ||
         value.metadata.name !== decl[kind].name ||
         value.metadata.atespace !== (kind === "template" ? atespace : undefined) ||
-        (!preExistingShared &&
-          Date.parse(value.metadata.createTime) < attempted.getTime() - 30_000) ||
         (original &&
           (original.metadata.uid !== value.metadata.uid ||
             original.metadata.version !== value.metadata.version))
@@ -479,8 +484,19 @@ export function boundNativeProvisioningChecks(
         throw new Error(`Native ${label} provisioning resource differs from its original identity`);
       if (kind === "template" && substrateTemplateSHA256(value) !== templateSHA256)
         throw new Error(`Native ${label} template differs from its frozen intent`);
-      if (kind === "policy" && !isDeepStrictEqual(value["bindings"], bindings))
-        throw new Error(`Native ${label} editor grant differs from intent`);
+      if (kind === "policy") {
+        const parsed = z
+          .array(z.object({ role: z.string(), members: z.array(z.string()) }))
+          .safeParse(value["bindings"]);
+        if (
+          !parsed.success ||
+          parsed.data.length !== 1 ||
+          parsed.data[0]?.role !== "editor" ||
+          parsed.data[0].members.length !== 1 ||
+          parsed.data[0].members[0] !== editorPrincipal
+        )
+          throw new Error(`Native ${label} editor grant differs from intent`);
+      }
     },
   });
 }

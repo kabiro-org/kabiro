@@ -127,6 +127,7 @@ export const learningProposal = kabiroSchema.table(
     trial: jsonb("trial").$type<Record<string, unknown> | null>(),
   },
   (table): PgTableExtraConfigValue[] => [
+    index("learning_proposal_trial_idx").on(table.id).where(sql`${table.trial} IS NOT NULL`),
     foreignKey({
       columns: [table.decidedBy],
       foreignColumns: [authUser.id],

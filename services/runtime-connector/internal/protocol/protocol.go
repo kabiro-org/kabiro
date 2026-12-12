@@ -42,7 +42,6 @@ type Message struct {
 	Data                 string            `json:"data,omitempty"`
 	MessageType          int               `json:"messageType,omitempty"`
 	Protocol             string            `json:"protocol,omitempty"`
-	TheiaConnectionToken string            `json:"theiaConnectionToken,omitempty"`
 	Code                 int               `json:"code,omitempty"`
 	Error                string            `json:"error,omitempty"`
 	OperationID          string            `json:"operationId,omitempty"`

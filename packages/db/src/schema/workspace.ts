@@ -13,7 +13,7 @@ import {
 } from "drizzle-orm/pg-core";
 import { authUser } from "./auth";
 import { change } from "./delivery";
-import { workspaceKind } from "./enums";
+import type { WorkspaceKind } from "./enums";
 import { kabiroSchema } from "./namespaces";
 import { project } from "./projects";
 import { runtimeAttempt } from "./runtime";
@@ -24,7 +24,7 @@ export const developmentWorkspace = kabiroSchema.table(
   {
     id: uuid("id").primaryKey().notNull(),
     projectId: uuid("project_id").notNull(),
-    kind: workspaceKind("kind").notNull(),
+    kind: text("kind").$type<WorkspaceKind>().notNull(),
     ownerUserId: uuid("owner_user_id"),
     ticketId: uuid("ticket_id"),
     changeId: uuid("change_id"),
@@ -37,10 +37,10 @@ export const developmentWorkspace = kabiroSchema.table(
   (table): PgTableExtraConfigValue[] => [
     uniqueIndex("development_workspace_one_per_ticket")
       .using("btree", table.ticketId.asc().nullsLast())
-      .where(sql`(${table.kind} = 'ticket'::development_workspace_kind)`),
+      .where(sql`(${table.kind} = 'ticket'::text)`),
     uniqueIndex("development_workspace_one_personal_per_user_project")
       .using("btree", table.projectId.asc().nullsLast(), table.ownerUserId.asc().nullsLast())
-      .where(sql`(${table.kind} = 'personal'::development_workspace_kind)`),
+      .where(sql`(${table.kind} = 'personal'::text)`),
     foreignKey({
       columns: [table.changeId, table.projectId],
       foreignColumns: [change.id, change.projectId],
@@ -73,9 +73,10 @@ export const developmentWorkspace = kabiroSchema.table(
     }),
     unique("development_workspace_id_change_id_key").on(table.id, table.changeId),
     unique("development_workspace_id_project_id_key").on(table.id, table.projectId),
+    check("development_workspace_kind_check", sql`${table.kind} IN ('personal', 'ticket')`),
     check(
       "development_workspace_check",
-      sql`((${table.kind} = 'personal'::development_workspace_kind) AND (${table.ownerUserId} IS NOT NULL) AND (${table.ticketId} IS NULL) AND (${table.changeId} IS NULL)) OR ((${table.kind} = 'ticket'::development_workspace_kind) AND (${table.ownerUserId} IS NULL) AND (${table.ticketId} IS NOT NULL) AND (${table.changeId} IS NOT NULL))`,
+      sql`((${table.kind} = 'personal'::text) AND (${table.ownerUserId} IS NOT NULL) AND (${table.ticketId} IS NULL) AND (${table.changeId} IS NULL)) OR ((${table.kind} = 'ticket'::text) AND (${table.ownerUserId} IS NULL) AND (${table.ticketId} IS NOT NULL) AND (${table.changeId} IS NOT NULL))`,
     ),
     check(
       "development_workspace_source_branch_check",

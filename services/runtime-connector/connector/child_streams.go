@@ -138,9 +138,6 @@ func (runtime *childRuntime) openWebSocket(ctx context.Context, message Message)
 			headers.Set("Host", host)
 		}
 	}
-	if channel.Kind == "ide" && validTheiaConnectionToken(message.TheiaConnectionToken) {
-		headers.Add("Cookie", "theia-connection-token="+message.TheiaConnectionToken)
-	}
 	dialer := websocket.Dialer{HandshakeTimeout: controlHandshakeTimeout}
 	if message.Protocol != "" {
 		dialer.Subprotocols = []string{message.Protocol}

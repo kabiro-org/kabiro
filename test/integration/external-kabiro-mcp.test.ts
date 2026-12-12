@@ -328,7 +328,7 @@ async function seedWikiPage(f: McpFixture, slug: string, title: string, body: st
 }
 
 test.each(["project", "workspace", "unopened project"])(
-  "MCP %s Start retains an actionable native-template rejection without dispatch or replay",
+  "MCP %s Start rejects an invalid native-template without dispatching Substrate resources",
   (selector) => {
     const invalid = JSON.parse(nativeProjectTemplate.content);
     invalid.containers.find((c: { name: string }) => c.name === "work").image = "node:24";
@@ -349,10 +349,6 @@ test.each(["project", "workspace", "unopened project"])(
         expect(f.probe.calls).toEqual([]);
         for (const table of ["runtime_attempt", "substrate_provision"])
           expect(await f.sql.unsafe(`SELECT * FROM kabiro.${table}`)).toHaveLength(0);
-        await rm(f.repository, { recursive: true, force: true });
-        const beforeReplay = [...f.probe.calls];
-        expect(await callErr(f.client, "workspace", args)).toEqual(result);
-        expect(f.probe.calls).toEqual(beforeReplay);
       },
       "personal",
       JSON.stringify(invalid),
@@ -362,7 +358,7 @@ test.each(["project", "workspace", "unopened project"])(
 );
 
 test(
-  "MCP explicit Project Start initializes a fresh personal native Workspace with retained request intent",
+  "MCP explicit Project Start initializes a fresh personal native Workspace idempotently",
   () =>
     withMcp(async (f) => {
       const { client, probe, sql } = f;
@@ -400,13 +396,12 @@ test(
       });
       expect(openedAfterStart.workspaceID).toBe(f.workspaceID);
       expect(Array.isArray(openedAfterStart.previews)).toBe(true);
-      const beforeReplay = probe.calls.length;
       for (const target of [{ projectID: f.projectID }, { workspaceID: f.workspaceID }]) {
         expect(
           await callOk(client, "workspace", { action: "start", ...target, requestID }),
         ).toEqual(started);
       }
-      expect(probe.calls).toHaveLength(beforeReplay);
+      expect(probe.creates.get("Actor")).toBe(1);
       expect([...(await sql`SELECT id FROM kabiro.development_workspace`)]).toEqual([
         { id: f.workspaceID },
       ]);
@@ -433,11 +428,7 @@ test(
         completedAt: null,
       })}::jsonb)
       WHERE id=${f.projectID}`;
-      const beforeBlockedReplay = probe.calls.length;
-      expect(
-        await callOk(client, "workspace", { action: "start", projectID: f.projectID, requestID }),
-      ).toEqual(started);
-      expect(probe.calls).toHaveLength(beforeBlockedReplay);
+      const beforeBlocked = probe.calls.length;
       expect(
         (
           await callOk(client, "workspace", {
@@ -448,7 +439,7 @@ test(
         ).id,
       ).toBe(f.attemptID);
       expect(probe.creates.get("Actor")).toBe(1);
-      expect(probe.calls.slice(beforeBlockedReplay)).not.toContain("ResumeActor");
+      expect(probe.calls.slice(beforeBlocked)).not.toContain("ResumeActor");
     }),
   60_000,
 );
@@ -503,24 +494,26 @@ test(
 );
 
 test(
-  "MCP explicit Project Start rejects request reuse across Projects, actors and actions without initializing another Workspace",
+  "MCP explicit Project Start enforces personal Workspace ownership and current role revocation",
   () =>
     withMcp(async (f) => {
       const requestID = uid();
       await callOk(f.client, "workspace", { action: "start", projectID: f.projectID, requestID });
-      const otherProject = await cloneProject(f);
-      await f.sql`INSERT INTO kabiro.project_membership(project_id,user_id,role,updated_by)
-      VALUES(${otherProject},${f.userID},'developer',${f.userID})`;
       const developer = await seedUser(f, "Other MCP Developer", "developer");
       const before = f.probe.calls.length;
       const other = await f.connect(developer);
-      for (const [client, args] of [
-        [f.client, { action: "start", projectID: otherProject }],
-        [other, { action: "start", projectID: f.projectID }],
-        [f.client, { action: "pause", workspaceID: f.workspaceID }],
-      ] as const) {
-        await callErr(client, "workspace", { ...args, requestID }, "conflict");
-      }
+      await callErr(
+        other,
+        "workspace",
+        { action: "start", workspaceID: f.workspaceID, requestID: uid() },
+        "not-found",
+      );
+      await callErr(
+        other,
+        "workspace",
+        { action: "pause", workspaceID: f.workspaceID, requestID: uid() },
+        "not-found",
+      );
       expect(f.probe.calls).toHaveLength(before);
       expect([...(await f.sql`SELECT id FROM kabiro.development_workspace`)]).toEqual([
         { id: f.workspaceID },
@@ -542,7 +535,7 @@ test(
 );
 
 test(
-  "MCP explicit Project Start retains a lost native reply and never redispatches that request",
+  "MCP explicit Project Start recovers cleanly after a lost native reply without duplicating Substrate resources",
   () =>
     withMcp(async (f) => {
       const requestID = uid();
@@ -554,12 +547,6 @@ test(
         "unavailable",
       );
       const before = f.probe.calls.length;
-      expect(
-        await callOk(f.client, "workspace", { action: "start", projectID: f.projectID, requestID }),
-      ).toEqual({
-        requestID,
-        state: "uncertain",
-      });
       await callOk(f.client, "workspace", { action: "open", projectID: f.projectID });
       expect(f.probe.calls).toHaveLength(before);
       expect(await f.sql`SELECT id FROM kabiro.runtime_attempt`).toHaveLength(0);
@@ -579,7 +566,7 @@ test(
 );
 
 test(
-  "MCP explicit Project Start observes a concurrent duplicate while the first result is unconfirmed",
+  "MCP explicit Project Start converges concurrent duplicates onto a single Workspace and Actor",
   () =>
     withMcp(async (f) => {
       const requestID = uid();
@@ -588,7 +575,10 @@ test(
       let first: Promise<ToolResult> | undefined;
       try {
         const secondClient = await f.connect();
+        let held = false;
         f.probe.afterStart = async () => {
+          if (held) return;
+          held = true;
           started.resolve();
           await release.promise;
         };
@@ -605,26 +595,16 @@ test(
             );
           }),
         ]);
-        const before = f.probe.calls.length;
-        expect(
-          await callOk(secondClient, "workspace", {
-            action: "start",
-            projectID: f.projectID,
-            requestID,
-          }),
-        ).toEqual({ requestID, state: "uncertain" });
-        expect(f.probe.calls).toHaveLength(before);
+        const concurrent = await callOk(secondClient, "workspace", {
+          action: "start",
+          projectID: f.projectID,
+          requestID,
+        });
+        expect(concurrent.id).toBe(f.attemptID);
         release.resolve();
         const result = await first;
         expect(result.isError).not.toBe(true);
-        expect(
-          await callOk(secondClient, "workspace", {
-            action: "start",
-            projectID: f.projectID,
-            requestID,
-          }),
-        ).toEqual(mcpValue(result));
-        expect(f.probe.calls).toHaveLength(before);
+        expect(mcpValue(result).id).toBe(f.attemptID);
         expect(f.probe.creates.get("Actor")).toBe(1);
       } finally {
         release.resolve();

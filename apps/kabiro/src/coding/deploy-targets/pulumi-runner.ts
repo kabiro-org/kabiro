@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -139,6 +140,8 @@ export function renderDeployRunnerPodResources(input: {
   needsOidcProjection: boolean;
   oidcAudience?: string;
   nodeSelector?: Record<string, string> | undefined;
+  releaseNamespace?: string | undefined;
+  releaseInstance?: string | undefined;
 }) {
   const shortId = input.promotionId
     .replace(/[^a-z0-9]/gi, "")
@@ -174,6 +177,72 @@ export function renderDeployRunnerPodResources(input: {
     input.oidcAudience,
   );
 
+  const releaseNamespace = input.releaseNamespace?.trim();
+  const releaseInstance = input.releaseInstance?.trim();
+  const egressRules: Array<Record<string, unknown>> = [
+    {
+      ports: [
+        { protocol: "UDP", port: 53 },
+        { protocol: "TCP", port: 53 },
+      ],
+    },
+    {
+      to: [
+        {
+          ipBlock: {
+            cidr: "0.0.0.0/0",
+            except: [
+              "10.0.0.0/8",
+              "172.16.0.0/12",
+              "192.168.0.0/16",
+              "169.254.0.0/16",
+              "100.64.0.0/10",
+              "127.0.0.0/8",
+            ],
+          },
+        },
+        {
+          ipBlock: {
+            cidr: "::/0",
+            except: ["fc00::/7", "fe80::/10", "::1/128"],
+          },
+        },
+      ],
+      ports: [{ protocol: "TCP", port: 443 }],
+    },
+  ];
+
+  if (releaseNamespace) {
+    const releaseNsSelector = {
+      matchLabels: { "kubernetes.io/metadata.name": releaseNamespace },
+    };
+    const instanceLabels = releaseInstance ? { "app.kubernetes.io/instance": releaseInstance } : {};
+    egressRules.push(
+      {
+        to: [
+          {
+            namespaceSelector: releaseNsSelector,
+            podSelector: {
+              matchLabels: { ...instanceLabels, "app.kubernetes.io/component": "forgejo" },
+            },
+          },
+        ],
+        ports: [{ protocol: "TCP", port: 3000 }],
+      },
+      {
+        to: [
+          {
+            namespaceSelector: releaseNsSelector,
+            podSelector: {
+              matchLabels: { ...instanceLabels, "app.kubernetes.io/component": "objects" },
+            },
+          },
+        ],
+        ports: [{ protocol: "TCP", port: 3900 }],
+      },
+    );
+  }
+
   const manifests: Array<Record<string, unknown>> = [
     { apiVersion: "v1", kind: "Namespace", metadata: { name: namespace, labels } },
     {
@@ -184,38 +253,7 @@ export function renderDeployRunnerPodResources(input: {
         podSelector: {},
         policyTypes: ["Ingress", "Egress"],
         ingress: [],
-        egress: [
-          {
-            ports: [
-              { protocol: "UDP", port: 53 },
-              { protocol: "TCP", port: 53 },
-            ],
-          },
-          {
-            to: [
-              {
-                ipBlock: {
-                  cidr: "0.0.0.0/0",
-                  except: [
-                    "10.0.0.0/8",
-                    "172.16.0.0/12",
-                    "192.168.0.0/16",
-                    "169.254.0.0/16",
-                    "100.64.0.0/10",
-                    "127.0.0.0/8",
-                  ],
-                },
-              },
-              {
-                ipBlock: {
-                  cidr: "::/0",
-                  except: ["fc00::/7", "fe80::/10", "::1/128"],
-                },
-              },
-            ],
-            ports: [{ protocol: "TCP", port: 443 }],
-          },
-        ],
+        egress: egressRules,
       },
     },
     {
@@ -368,6 +406,8 @@ async function startIsolatedKubernetesPod(
     image: string;
     runtimeSecret: string;
     nodeSelector?: Record<string, string> | undefined;
+    releaseNamespace?: string | undefined;
+    releaseInstance?: string | undefined;
     k8sRequest?: typeof inClusterKubernetesRequest;
   },
 ): Promise<DeployRunnerStartResult> {
@@ -390,6 +430,8 @@ async function startIsolatedKubernetesPod(
     needsOidcProjection: built.needsOidcProjection,
     ...(built.oidcAudience ? { oidcAudience: built.oidcAudience } : {}),
     ...(options.nodeSelector ? { nodeSelector: options.nodeSelector } : {}),
+    ...(options.releaseNamespace ? { releaseNamespace: options.releaseNamespace } : {}),
+    ...(options.releaseInstance ? { releaseInstance: options.releaseInstance } : {}),
   });
 
   const failure = await applyManifestsToCluster(
@@ -554,6 +596,8 @@ async function executeInIsolatedKubernetesPod(
     image: string;
     runtimeSecret: string;
     nodeSelector?: Record<string, string> | undefined;
+    releaseNamespace?: string | undefined;
+    releaseInstance?: string | undefined;
     k8sRequest?: typeof inClusterKubernetesRequest;
     pollIntervalMs?: number;
     maxWaitMs?: number;
@@ -719,6 +763,23 @@ async function executeLocalPulumiCli(
   }
 }
 
+function resolveReleaseNamespace(
+  env: Readonly<Record<string, string | undefined>>,
+): string | undefined {
+  const fromEnv = env["KABIRO_NAMESPACE"]?.trim();
+  if (fromEnv) return fromEnv;
+  if (!isInClusterKubernetes(env)) return undefined;
+  try {
+    const ns = readFileSync(
+      "/var/run/secrets/kubernetes.io/serviceaccount/namespace",
+      "utf8",
+    ).trim();
+    return ns || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export function createPulumiDeployRunner(options: {
   runtimeSecret: string;
   env?: Record<string, string | undefined>;
@@ -739,10 +800,14 @@ export function createPulumiDeployRunner(options: {
 
   if (runnerImage && (isInClusterKubernetes(env) || options.k8sRequest)) {
     const nodeSelector = parseDeployRunnerNodeSelector(env);
+    const releaseNamespace = resolveReleaseNamespace(env);
+    const releaseInstance = env["KABIRO_HELM_RELEASE"]?.trim() || undefined;
     const podOpts = {
       image: runnerImage,
       runtimeSecret: options.runtimeSecret,
       ...(nodeSelector ? { nodeSelector } : {}),
+      ...(releaseNamespace ? { releaseNamespace } : {}),
+      ...(releaseInstance ? { releaseInstance } : {}),
       ...(options.k8sRequest ? { k8sRequest: options.k8sRequest } : {}),
     };
     return {

@@ -1,4 +1,3 @@
-import { isDeepStrictEqual } from "node:util";
 import {
   and,
   asc,
@@ -779,7 +778,14 @@ export function createSubstrateWorkspaces(
         recordStart,
       });
       const persisted = await saved(workspaceID, phase.generation, sql);
-      if (!isDeepStrictEqual(persisted.intent, plan.intent))
+      if (
+        persisted.intent.revision !== plan.intent.revision ||
+        persisted.intent.repositoryURL !== plan.intent.repositoryURL ||
+        persisted.intent.branch !== plan.intent.branch ||
+        persisted.intent.actorTemplatePath !== plan.intent.actorTemplatePath ||
+        persisted.intent.projectTemplate.sha256 !== plan.intent.projectTemplate.sha256 ||
+        persisted.intent.templateSHA256 !== plan.intent.templateSHA256
+      )
         throw new Error("Native Workspace inputs differ from immutable provisioning intent");
       if (persisted.atespaceRejected || persisted.policyRejected || persisted.templateRejected)
         throw new Error(

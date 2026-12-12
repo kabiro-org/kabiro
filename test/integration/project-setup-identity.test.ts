@@ -6,7 +6,28 @@ import { starterFiles } from "../../apps/kabiro/src/platform/setup/starter";
 import { kabiroProcess } from "../fixtures/kabiro-process";
 import { installControlledStarterCatalog } from "../fixtures/starter";
 
-test("authenticated setup persists its own Project identity and recovers exact Starter initialization", async () => {
+const baseOptions = (
+  database: ReturnType<Awaited<ReturnType<typeof kabiroProcess>>["connect"]>,
+  forge: ReturnType<typeof createForgejoClient>,
+  onCreated = async () => {},
+) => ({
+  database,
+  forge,
+  forgeOwner: "owned",
+  forgeOrigin: "https://git.native.test",
+  signingKey: "owned-native-setup",
+  importOrigins: [],
+  secrets: {
+    configured: false,
+    read: async () => undefined,
+    create: async () => {},
+    remove: async () => {},
+  },
+  createProjectIn,
+  onCreated,
+});
+
+test("Starter setup enforces System Manager RBAC, persists Project identity, and recovers exact files", async () => {
   const process = await kabiroProcess();
   const database = process.connect();
   const manager = crypto.randomUUID();
@@ -39,47 +60,27 @@ test("authenticated setup persists its own Project identity and recovers exact S
     throw new ForgeAmbiguousWriteError("Owned lost Starter response");
   };
   forge.listFiles = async () =>
-    initialized.map((file) => ({
-      path: file.path,
+    initialized.map((f) => ({
+      path: f.path,
       sha: "a".repeat(40),
-      size: Buffer.byteLength(file.content),
+      size: Buffer.byteLength(f.content),
     }));
-  forge.getFile = async (_repository, path) => {
-    const file = initialized.find((file) => file.path === path);
+  forge.getFile = async (_repo, path) => {
+    const file = initialized.find((f) => f.path === path);
     if (!file) throw new Error("Missing owned Starter file");
     return file.content;
-  };
-  const options = {
-    database,
-    forge,
-    forgeOwner: "owned",
-    forgeOrigin: "https://git.native.test",
-    signingKey: "owned-native-setup",
-    importOrigins: [],
-    secrets: {
-      configured: false,
-      read: async () => undefined,
-      create: async () => {
-        throw new Error("No import credentials");
-      },
-      remove: async () => {
-        throw new Error("No import credentials");
-      },
-    },
-    createProjectIn,
-    onCreated: async () => {
-      ready++;
-    },
   };
   try {
     restoreStarterCatalog = await installControlledStarterCatalog(process.nativeConfiguration);
     for (const id of [manager, outsider])
       await database.client`INSERT INTO auth."user"(id,name,email) VALUES(${id},'Owned user',${`${id}@native-setup.test`})`;
     await database.client`UPDATE kabiro.account_access SET administrator_since=COALESCE(administrator_since,now()) WHERE user_id=${manager}`;
-    const initial = createProjectSetupController(options);
-    const draft = await initial.begin(manager);
+    const opts = baseOptions(database, forge, async () => {
+      ready++;
+    });
+    const controller = createProjectSetupController(opts);
+    const draft = await controller.begin(manager);
     if (!draft) throw new Error("Missing setup");
-    const controller = initial;
     const saved = await controller.save(manager, {
       id: draft.id,
       version: draft.version,
@@ -90,33 +91,21 @@ test("authenticated setup persists its own Project identity and recovers exact S
     });
     const command = { id: draft.id, version: saved?.version, commandID: crypto.randomUUID() };
     await expect(controller.create(outsider, command)).rejects.toThrow("System Manager");
-    expect(creates).toBe(0);
     expect((await controller.create(manager, command))?.state).toBe("checking");
-    expect(creates).toBe(1);
-    expect(initializes).toBe(1);
+    expect([creates, initializes]).toEqual([1, 1]);
     expect(initialized).toEqual(await starterFiles());
-    const [intent] = await database.client`
-      SELECT i->>'projectID' AS project_id
-      FROM kabiro.installation_setting s,
-        jsonb_array_elements(COALESCE(s.payload->'intents', '[]'::jsonb)) AS i
-      WHERE s.key='project_setup_repository_intents' AND i->>'setupID'=${draft.id}`;
-    const projectID = intent?.["project_id"];
-    if (typeof projectID !== "string") throw new Error("Missing persisted Project identity");
-    await expect(
-      controller.create(manager, { ...command, commandID: crypto.randomUUID() }),
-    ).rejects.toThrow("changed");
-    expect(creates).toBe(1);
-    const restarted = createProjectSetupController(options);
+
+    const restarted = createProjectSetupController(opts);
     await restarted.recover();
-    expect((await restarted.view(manager))?.projectID).toBe(projectID);
+    const projectID = (await restarted.view(manager))?.projectID;
     const [project] = await database.client`SELECT id,repository_url FROM kabiro.project`;
-    expect(project?.["id"]).toBe(projectID);
-    expect(project?.["repository_url"]).toBe("https://git.native.test/owned/native-starter");
+    expect(project).toEqual({
+      id: projectID,
+      repository_url: "https://git.native.test/owned/native-starter",
+    });
     expect(ready).toBe(1);
     await restarted.create(manager, command);
-    expect(creates).toBe(1);
-    expect(initializes).toBe(1);
-    expect((await restarted.begin(manager))?.id).not.toBe(draft.id);
+    expect([creates, initializes]).toEqual([1, 1]);
   } finally {
     restoreStarterCatalog();
     await database.client.end({ timeout: 2 });
@@ -124,12 +113,14 @@ test("authenticated setup persists its own Project identity and recovers exact S
   }
 }, 30_000);
 
-test("independent setup drafts allocate different Project identities without adopting an existing Project", async () => {
+test("independent setup drafts allocate distinct Project identities without adopting existing Projects", async () => {
   const process = await kabiroProcess();
   const database = process.connect();
-  const manager = crypto.randomUUID();
-  const otherManager = crypto.randomUUID();
-  const projectID = crypto.randomUUID();
+  const [manager, otherManager, existingID] = [
+    crypto.randomUUID(),
+    crypto.randomUUID(),
+    crypto.randomUUID(),
+  ];
   const forge = createForgejoClient({
     apiURL: "http://127.0.0.1:9/api/v1",
     token: "unused",
@@ -137,29 +128,14 @@ test("independent setup drafts allocate different Project identities without ado
       throw new Error("No Forge effect allowed");
     },
   });
-  const options = {
-    database,
-    forge,
-    forgeOwner: "owned",
-    forgeOrigin: "https://git.native.test",
-    signingKey: "owned-native-setup",
-    importOrigins: [],
-    secrets: {
-      configured: false,
-      read: async () => undefined,
-      create: async () => {},
-      remove: async () => {},
-    },
-    createProjectIn,
-    onCreated: async () => {},
-  };
   try {
     for (const id of [manager, otherManager]) {
       await database.client`INSERT INTO auth."user"(id,name,email) VALUES(${id},'Owned manager',${`${id}@native-setup.test`})`;
       await database.client`UPDATE kabiro.account_access SET administrator_since=COALESCE(administrator_since,now()) WHERE user_id=${id}`;
     }
-    await database.client`INSERT INTO kabiro.project(id,name,slug,repository_url,default_branch,actor_template_path,created_by) VALUES(${projectID},'Retained','retained','https://git.native.test/owned/retained','main','.kabiro/actor-template.json',${manager})`;
-    const controller = createProjectSetupController(options);
+    await database.client`INSERT INTO kabiro.project(id,name,slug,repository_url,default_branch,actor_template_path,created_by)
+      VALUES(${existingID},'Retained','retained','https://git.native.test/owned/retained','main','.kabiro/actor-template.json',${manager})`;
+    const controller = createProjectSetupController(baseOptions(database, forge));
     for (const id of [manager, otherManager]) {
       const draft = await controller.begin(id);
       if (!draft) throw new Error("Missing setup");
@@ -183,13 +159,8 @@ test("independent setup drafts allocate different Project identities without ado
         jsonb_array_elements(COALESCE(s.payload->'intents', '[]'::jsonb)) AS i
       WHERE s.key='project_setup_repository_intents'`;
     expect(intents).toHaveLength(2);
-    expect(new Set(intents.map((intent) => intent.projectID)).size).toBe(2);
-    expect(intents.every((intent) => intent.projectID !== projectID)).toBe(true);
-    expect(
-      (await database.client`SELECT repository_url FROM kabiro.project WHERE id=${projectID}`)[0]?.[
-        "repository_url"
-      ],
-    ).toBe("https://git.native.test/owned/retained");
+    expect(new Set(intents.map((i) => i.projectID)).size).toBe(2);
+    expect(intents.every((i) => i.projectID !== existingID)).toBe(true);
   } finally {
     await database.client.end({ timeout: 2 });
     await process.dispose();

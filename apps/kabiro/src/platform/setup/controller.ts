@@ -820,7 +820,7 @@ function computeRepositoryFingerprint(
  * immutable, committed state/branch/completion are final, and credential
  * removal timestamp cannot change once recorded.
  */
-export function assertRepositoryIntentMutable(
+function assertRepositoryIntentMutable(
   current: RepositoryIntentSnapshot,
   next: RepositoryIntentMutation,
 ) {

@@ -29,8 +29,6 @@ async function verifyEditorIngress(protocol: string) {
   const { database, userID, projectID, hub } = f;
   const sql = database.client;
   const [otherUserID, sessionID] = [crypto.randomUUID(), crypto.randomUUID()];
-  const previousEditor = process.env["KABIRO_DEVELOPER_IDE_IMAGE"];
-  process.env["KABIRO_DEVELOPER_IDE_IMAGE"] = `registry.invalid/ide@sha256:${"4".repeat(64)}`;
   const upstreamHeaders: Headers[] = [];
   const backend = Bun.serve({
     hostname: "127.0.0.1",
@@ -61,13 +59,7 @@ async function verifyEditorIngress(protocol: string) {
       },
     },
   });
-  const editors = createDeveloperIDEController(database, {
-    prepare: async () => ({ namespaceUID: "namespace", podUID: "pod", ready: true, failed: false }),
-    observe: async () => null,
-    endpoint: async () => backend.url.origin,
-    stop: async () => {},
-    close() {},
-  });
+  const editors = createDeveloperIDEController(database, backend.url.origin);
   hub.sourceConnected = () => true;
   hub.request = async (_attempt, channel, request, path) => {
     expect(channel).toBe("source");
@@ -354,10 +346,7 @@ async function verifyEditorIngress(protocol: string) {
     socket?.close();
     void frontend.stop(true);
     await backend.stop(true);
-    await editors.close();
     await sources.close();
-    if (previousEditor === undefined) delete process.env["KABIRO_DEVELOPER_IDE_IMAGE"];
-    else process.env["KABIRO_DEVELOPER_IDE_IMAGE"] = previousEditor;
     try {
       await expect(fetch(frontend.url, { signal: AbortSignal.timeout(1_000) })).rejects.toThrow();
     } finally {
@@ -378,11 +367,8 @@ describe("developer IDE edge identity policy enforcement", () => {
   let backend: ReturnType<typeof Bun.serve>;
   let editors: ReturnType<typeof createDeveloperIDEController>;
   let sources: ReturnType<typeof createWorkspaceSourceController>;
-  let previousEditor: string | undefined;
 
   beforeAll(async () => {
-    previousEditor = process.env["KABIRO_DEVELOPER_IDE_IMAGE"];
-    process.env["KABIRO_DEVELOPER_IDE_IMAGE"] = `registry.invalid/ide@sha256:${"5".repeat(64)}`;
     f = await substrateFixture();
     const sql = f.database.client;
     await sql`INSERT INTO auth."user"(id, name, email, email_verified)
@@ -398,36 +384,15 @@ describe("developer IDE edge identity policy enforcement", () => {
       port: 0,
       fetch: () => new Response("editor ok"),
     });
-    editors = createDeveloperIDEController(f.database, {
-      prepare: async () => ({ namespaceUID: "ns", podUID: "pod", ready: true, failed: false }),
-      observe: async () => null,
-      endpoint: async () => backend.url.origin,
-      stop: async () => {},
-      close() {},
-    });
+    editors = createDeveloperIDEController(f.database, backend.url.origin);
     sources = createWorkspaceSourceController(f.database, f.hub);
     await editors.ensure(f.projectID, f.userID);
     await editors.ensure(f.projectID, emergencyAdministratorID);
-    await Promise.all([
-      eventually(
-        () => editors.get(f.userID),
-        (v) => v.state === "ready",
-        "Regular editor did not prepare",
-      ),
-      eventually(
-        () => editors.get(emergencyAdministratorID),
-        (v) => v.state === "ready",
-        "Emergency editor did not prepare",
-      ),
-    ]);
   }, 30_000);
 
   afterAll(async () => {
-    await editors?.close();
     await sources?.close();
     await backend?.stop(true);
-    if (previousEditor === undefined) delete process.env["KABIRO_DEVELOPER_IDE_IMAGE"];
-    else process.env["KABIRO_DEVELOPER_IDE_IMAGE"] = previousEditor;
     await f?.dispose();
   });
 

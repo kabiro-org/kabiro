@@ -69,6 +69,9 @@ data:
   {{- end }}
   KABIRO_FORGEJO_POD: "{{ include "kabiro.name" . }}-forgejo-0"
   KABIRO_HELM_RELEASE: {{ .Release.Name | quote }}
+  {{- if include "kabiro.developerIDEEnabled" . }}
+  KABIRO_DEVELOPER_IDE_URL: "http://{{ include "kabiro.name" . }}-developer-ide.{{ .Release.Namespace }}.svc:3000"
+  {{- end }}
   {{- with .Values.starterImages }}
   KABIRO_STARTER_IMAGES: {{ toJson . | quote }}
   {{- end }}

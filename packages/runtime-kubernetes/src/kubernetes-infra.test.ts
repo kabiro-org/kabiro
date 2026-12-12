@@ -3,7 +3,6 @@ import { runCommand, runEnvironmentCommand } from "./command";
 import { kubernetesCommand, kubernetesConnectionEnvironment } from "./config";
 import {
   inClusterKubernetesBaseURL,
-  runInClusterKubernetesREST,
   runtimeVolumeClaimSpec,
   serviceAccountConfiguration,
 } from "./kubernetes-api";
@@ -58,81 +57,6 @@ describe("in-cluster Kubernetes REST, ServiceAccount, config and storage", () =>
       { KUBERNETES_SERVICE_HOST: "10.43.0.1", KUBERNETES_SERVICE_PORT: "443/other" },
     ])
       expect(() => serviceAccountConfiguration(env)).toThrow("in-cluster API");
-  });
-
-  test("runInClusterKubernetesREST translates kubectl reads, creates and raw deletes to REST", async () => {
-    const calls: string[] = [];
-    const fakeRequest = async (method: "GET" | "POST" | "PATCH" | "DELETE", path: string) => {
-      calls.push(`${method} ${path}`);
-      if (path.endsWith("/missing-ns") || path.endsWith("/missing-pod"))
-        return { status: 404, body: '{"reason":"NotFound"}' };
-      return {
-        status: 200,
-        body: '{"metadata":{"uid":"u-1"}}',
-      };
-    };
-    const cases: Array<
-      [string[], string | undefined, { exitCode: number; stdout: string; stderr: string }, string]
-    > = [
-      [
-        ["get", "namespace", "missing-ns", "-o", "json"],
-        undefined,
-        { exitCode: 1, stdout: "", stderr: "NotFound" },
-        "GET /api/v1/namespaces/missing-ns",
-      ],
-      [
-        ["get", "pod", "missing-pod", "-n", "ns-1", "--ignore-not-found=true", "-o", "json"],
-        undefined,
-        { exitCode: 0, stdout: "", stderr: "" },
-        "GET /api/v1/namespaces/ns-1/pods/missing-pod",
-      ],
-      [
-        ["get", "pod", "editor-1", "-n", "ns-1", "-o", "json"],
-        undefined,
-        { exitCode: 0, stdout: '{"metadata":{"uid":"u-1"}}', stderr: "" },
-        "GET /api/v1/namespaces/ns-1/pods/editor-1",
-      ],
-      [
-        ["create", "-f", "-", "-o", "json"],
-        JSON.stringify({ kind: "Namespace", metadata: { name: "ns-1" } }),
-        { exitCode: 0, stdout: '{"metadata":{"uid":"u-1"}}', stderr: "" },
-        "POST /api/v1/namespaces",
-      ],
-      [
-        ["create", "-f", "-", "-o", "json"],
-        JSON.stringify({ kind: "Pod", metadata: { name: "editor-1", namespace: "ns-1" } }),
-        { exitCode: 0, stdout: '{"metadata":{"uid":"u-1"}}', stderr: "" },
-        "POST /api/v1/namespaces/ns-1/pods",
-      ],
-      [
-        ["delete", "--raw", "/api/v1/namespaces/ns-1/pods/editor-1", "-f", "-"],
-        '{"preconditions":{"uid":"u-1"}}',
-        { exitCode: 0, stdout: '{"metadata":{"uid":"u-1"}}', stderr: "" },
-        "DELETE /api/v1/namespaces/ns-1/pods/editor-1",
-      ],
-    ];
-    for (const [args, body, expected] of cases)
-      expect(await runInClusterKubernetesREST(args, body, fakeRequest)).toEqual(expected);
-    expect(calls).toEqual(cases.map((c) => c[3]));
-
-    // Dropped cluster-wide list/node/Substrate CRD branches are not translated.
-    for (const [args, body] of [
-      [["get", "workerpools", "--all-namespaces", "-o", "json"], undefined],
-      [["get", "workerpool", "pool-1", "-n", "ate-system", "-o", "json"], undefined],
-      [["get", "sandboxconfig", "nightly-1", "-o", "json"], undefined],
-      [["get", "nodes", "-o", "json"], undefined],
-      [["get", "pods", "--all-namespaces", "-o", "json"], undefined],
-      [
-        ["create", "-f", "-", "-o", "json"],
-        JSON.stringify({
-          apiVersion: "ate.dev/v1",
-          kind: "WorkerPool",
-          metadata: { name: "pool-1", namespace: "ate-system" },
-        }),
-      ],
-    ] as const) {
-      expect(await runInClusterKubernetesREST(args, body, fakeRequest)).toBeNull();
-    }
   });
 
   test("kubernetesCommand, connection environment, and runtimeVolumeClaimSpec enforce strict bounds", () => {

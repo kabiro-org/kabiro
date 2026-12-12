@@ -56,7 +56,6 @@ export async function createKabiroApplication() {
     buildBrowserEndpoint: runtime.buildBrowserEndpoint,
     database,
     demandRuntime: runtime.demandRuntime,
-    developerEditors: runtime.developerEditors,
     developerIDEEdge: runtime.developerIDEEdge,
     deliveryController: product.deliveryController,
     environmentController: platform.environmentController,

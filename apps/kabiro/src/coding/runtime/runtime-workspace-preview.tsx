@@ -342,22 +342,9 @@ export function AttachedRuntimeFrame(props: {
     navigateFrame("goto", normalized);
   }
 
-  function handleFrameLoad(event: Event & { currentTarget: HTMLIFrameElement }) {
-    const doc = event.currentTarget.contentDocument;
-    if (doc?.URL === "about:blank") return;
+  function handleFrameLoad() {
+    if (!props.url || props.url === "about:blank") return;
     const current = frameState();
-    if (
-      doc?.contentType === "application/json" &&
-      new URL(doc.URL).pathname === "/api/runtime-access"
-    ) {
-      setFrameState({
-        kind: "failed",
-        retryable: false,
-        documentFailed: false,
-        reloadGeneration: current.reloadGeneration,
-      });
-      return;
-    }
     if (current.kind === "failed" && current.documentFailed) return;
     setHasLoadedOnce(true);
     setFrameState({

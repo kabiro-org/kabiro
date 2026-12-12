@@ -235,7 +235,7 @@ export function createDeveloperIDERuntime(
         : false;
     const canWrite = source.available && !active;
     const state = !source.available ? "unavailable" : active ? "agent" : "human";
-    return json({ state, canWrite, yours: canWrite });
+    return json({ state, canWrite });
   }
 
   async function handlePause(wsID: string, req: Request, userID: string) {

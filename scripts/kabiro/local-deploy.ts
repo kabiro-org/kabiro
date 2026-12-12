@@ -144,6 +144,9 @@ if (!cleanDigest.startsWith("sha256:")) {
 }
 const clusterImage = `${imageBase}@${cleanDigest}`;
 
+const parsedArtifacts = JSON.parse(runtimeArtifacts) as Record<string, string>;
+const developerIdeImage = parsedArtifacts["developer-ide"];
+
 const rolloutStart = Date.now();
 if (helmUpgrade) {
   console.log(
@@ -160,6 +163,7 @@ if (helmUpgrade) {
       "--reset-then-reuse-values",
       "--set",
       `image=${clusterImage}`,
+      ...(developerIdeImage ? ["--set", `developerIDE.image=${developerIdeImage}`] : []),
       "--wait",
       "--timeout",
       "5m",

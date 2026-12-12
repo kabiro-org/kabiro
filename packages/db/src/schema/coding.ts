@@ -14,7 +14,7 @@ import {
 import { authUser } from "./auth";
 import { ticketConversation } from "./conversations";
 import { change } from "./delivery";
-import { agentTurnState } from "./enums";
+import type { AgentTurnState } from "./enums";
 import { kabiroSchema } from "./namespaces";
 import { project } from "./projects";
 import { runtimeAttempt } from "./runtime";
@@ -54,7 +54,7 @@ export const agentTurn = kabiroSchema.table(
     createdBy: uuid("created_by").notNull(),
     input: jsonb("input").notNull(),
     authority: jsonb("authority").notNull(),
-    state: agentTurnState("state").default("pending").notNull(),
+    state: text("state").$type<AgentTurnState>().default("pending").notNull(),
     ownerToken: uuid("owner_token"),
     ownerExpiresAt: timestamp("owner_expires_at", { withTimezone: true }),
     outcomeSummary: text("outcome_summary"),
@@ -80,17 +80,17 @@ CASE
 END) text_ops`,
       )
       .where(
-        sql`(${table.state} = ANY (ARRAY['pending'::agent_turn_state, 'dispatching'::agent_turn_state, 'running'::agent_turn_state]))`,
+        sql`(${table.state} = ANY (ARRAY['pending'::text, 'dispatching'::text, 'running'::text]))`,
       ),
     index("agent_turn_recovery_idx")
       .using("btree", table.state.asc().nullsLast(), table.ownerExpiresAt.asc().nullsLast())
       .where(
-        sql`(${table.state} = ANY (ARRAY['pending'::agent_turn_state, 'dispatching'::agent_turn_state, 'running'::agent_turn_state, 'uncertain'::agent_turn_state]))`,
+        sql`(${table.state} = ANY (ARRAY['pending'::text, 'dispatching'::text, 'running'::text, 'uncertain'::text]))`,
       ),
     uniqueIndex("agent_turn_unresolved_change_boundary_uidx")
       .using("btree", table.projectId.asc().nullsLast(), table.ticketId.asc().nullsLast())
       .where(
-        sql`((${table.changeId} IS NOT NULL) AND (${table.state} = ANY (ARRAY['pending'::agent_turn_state, 'dispatching'::agent_turn_state, 'running'::agent_turn_state, 'uncertain'::agent_turn_state])))`,
+        sql`((${table.changeId} IS NOT NULL) AND (${table.state} = ANY (ARRAY['pending'::text, 'dispatching'::text, 'running'::text, 'uncertain'::text])))`,
       ),
     foreignKey({
       columns: [table.changeId],
@@ -141,12 +141,16 @@ END) text_ops`,
       sql`((${table.input} ->> 'kind'::text) <> 'project-answer'::text) OR ((${table.authority} ->> 'mode'::text) = 'plan'::text)`,
     ),
     check(
+      "agent_turn_state_check",
+      sql`${table.state} IN ('pending', 'dispatching', 'running', 'completed', 'failed', 'stopped', 'uncertain')`,
+    ),
+    check(
       "agent_turn_check3",
-      sql`(${table.state} <> ALL (ARRAY['dispatching'::agent_turn_state, 'running'::agent_turn_state])) OR (${table.ownerToken} IS NOT NULL)`,
+      sql`(${table.state} <> ALL (ARRAY['dispatching'::text, 'running'::text])) OR (${table.ownerToken} IS NOT NULL)`,
     ),
     check(
       "agent_turn_check4",
-      sql`(${table.state} <> ALL (ARRAY['completed'::agent_turn_state, 'failed'::agent_turn_state, 'stopped'::agent_turn_state, 'uncertain'::agent_turn_state])) OR (${table.ownerToken} IS NULL)`,
+      sql`(${table.state} <> ALL (ARRAY['completed'::text, 'failed'::text, 'stopped'::text, 'uncertain'::text])) OR (${table.ownerToken} IS NULL)`,
     ),
     check(
       "agent_turn_coding_intent_presence_check",

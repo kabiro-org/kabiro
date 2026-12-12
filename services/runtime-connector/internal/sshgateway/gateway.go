@@ -29,7 +29,6 @@ const (
 	maxAuthBodyBytes        = 32 << 10
 	maxConcurrentHandshakes = 64
 	maxActiveConnections    = 256
-	maxConnectionsPerIP     = 16
 )
 
 type Config struct {
@@ -115,10 +114,9 @@ func New(cfg Config) (*Gateway, error) {
 	if activeLimit <= 0 {
 		activeLimit = maxActiveConnections
 	}
-	perIPLimit := cfg.MaxConnectionsPerIP
-	if perIPLimit <= 0 {
-		perIPLimit = maxConnectionsPerIP
-	}
+	// Per-IP capping is disabled by default (0): behind TCP passthrough proxies
+	// such as Traefik without PROXY protocol, RemoteAddr is always the proxy IP.
+	perIPLimit := max(cfg.MaxConnectionsPerIP, 0)
 	return &Gateway{
 		cfg:          cfg,
 		hostSigner:   signer,
@@ -213,7 +211,7 @@ func (g *Gateway) acceptLoop(ctx context.Context, ln net.Listener) {
 			_ = conn.Close()
 			return
 		}
-		if len(g.conns) >= g.maxActive || (ip != "" && g.connsByIP[ip] >= g.maxPerIP) {
+		if len(g.conns) >= g.maxActive || (g.maxPerIP > 0 && ip != "" && g.connsByIP[ip] >= g.maxPerIP) {
 			g.mu.Unlock()
 			_ = conn.Close()
 			continue
@@ -226,7 +224,7 @@ func (g *Gateway) acceptLoop(ctx context.Context, ln net.Listener) {
 			continue
 		}
 		g.conns[conn] = ip
-		if ip != "" {
+		if g.maxPerIP > 0 && ip != "" {
 			g.connsByIP[ip]++
 		}
 		g.mu.Unlock()
@@ -245,7 +243,7 @@ func (g *Gateway) acceptLoop(ctx context.Context, ln net.Listener) {
 			defer func() {
 				g.mu.Lock()
 				delete(g.conns, raw)
-				if connIP != "" {
+				if g.maxPerIP > 0 && connIP != "" {
 					if n := g.connsByIP[connIP] - 1; n <= 0 {
 						delete(g.connsByIP, connIP)
 					} else {

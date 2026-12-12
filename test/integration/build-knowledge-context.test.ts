@@ -33,7 +33,7 @@ test("Build freezes only authorized active Project Knowledge in its exact dispat
       await owned.database.client`INSERT INTO kabiro.knowledge_page(id, project_id, slug, title,
         current_body, generated_body, source_commit_sha, state, created_by)
         VALUES (${id}, ${projectID}, ${`page-${id}`}, 'Starter preview', ${body}, ${body}, ${"a".repeat(40)},
-          ${state}::kabiro.knowledge_page_state, ${owned.userID})`;
+          ${state}, ${owned.userID})`;
     }
     await owned.database.client`INSERT INTO kabiro.knowledge_revision(id, page_id, ordinal, kind,
       title, body, source_commit_sha, created_by) VALUES(${revisionID}, ${pageID}, 1,

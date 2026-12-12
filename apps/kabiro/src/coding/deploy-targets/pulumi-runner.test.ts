@@ -442,6 +442,8 @@ describe("Pulumi deploy runner", () => {
       stackConfigEntries: [{ key: "region", envVar: "KABIRO_STACK_CFG_0" }],
       secretConfigEntries: [{ key: "database_url", envVar: "KABIRO_TARGET_SECRET_DATABASE_URL" }],
       needsOidcProjection: false,
+      releaseNamespace: "kabiro-prod",
+      releaseInstance: "portable",
     });
     const nsManifest = manifest.manifests.find((m) => m["kind"] === "Namespace") as {
       metadata: { labels: Record<string, string> };
@@ -460,13 +462,18 @@ describe("Pulumi deploy runner", () => {
         ingress: unknown[];
         egress: Array<{
           ports?: Array<{ protocol: string; port: number }>;
-          to?: Array<{ ipBlock?: { cidr: string; except?: string[] } }>;
+          to?: Array<{
+            ipBlock?: { cidr: string; except?: string[] };
+            namespaceSelector?: { matchLabels?: Record<string, string> };
+            podSelector?: { matchLabels?: Record<string, string> };
+          }>;
         }>;
       };
     };
     expect(netpol.apiVersion).toBe("networking.k8s.io/v1");
     expect(netpol.spec.policyTypes).toEqual(["Ingress", "Egress"]);
     expect(netpol.spec.ingress).toEqual([]);
+    expect(netpol.spec.egress).toHaveLength(4);
     expect(netpol.spec.egress[0]?.ports).toEqual([
       { protocol: "UDP", port: 53 },
       { protocol: "TCP", port: 53 },
@@ -493,6 +500,43 @@ describe("Pulumi deploy runner", () => {
         },
       },
     ]);
+    expect(netpol.spec.egress[2]).toEqual({
+      to: [
+        {
+          namespaceSelector: { matchLabels: { "kubernetes.io/metadata.name": "kabiro-prod" } },
+          podSelector: {
+            matchLabels: {
+              "app.kubernetes.io/instance": "portable",
+              "app.kubernetes.io/component": "forgejo",
+            },
+          },
+        },
+      ],
+      ports: [{ protocol: "TCP", port: 3000 }],
+    });
+    expect(netpol.spec.egress[3]).toEqual({
+      to: [
+        {
+          namespaceSelector: { matchLabels: { "kubernetes.io/metadata.name": "kabiro-prod" } },
+          podSelector: {
+            matchLabels: {
+              "app.kubernetes.io/instance": "portable",
+              "app.kubernetes.io/component": "objects",
+            },
+          },
+        },
+      ],
+      ports: [{ protocol: "TCP", port: 3900 }],
+    });
+    expect(JSON.stringify(netpol.spec.egress)).not.toContain(
+      '"app.kubernetes.io/component":"kabiro"',
+    );
+    expect(JSON.stringify(netpol.spec.egress)).not.toContain(
+      '"app.kubernetes.io/component":"postgres"',
+    );
+    expect(JSON.stringify(netpol.spec.egress)).not.toContain(
+      '"app.kubernetes.io/component":"openbao"',
+    );
 
     const pod = manifest.manifests[podIndex] as {
       spec: {
@@ -644,6 +688,8 @@ describe("Pulumi deploy runner", () => {
       env: {
         KABIRO_PULUMI_RUNNER_IMAGE: "pulumi/pulumi-nodejs:3",
         KABIRO_DEPLOY_RUNNER_NODE_SELECTOR: "kabiro.dev/pool=deploy-workers",
+        KABIRO_NAMESPACE: "kabiro-prod",
+        KABIRO_HELM_RELEASE: "portable",
       },
       k8sRequest: async (method, path, body) => {
         if (method === "POST") postedBodies.push({ path, body });
@@ -661,6 +707,12 @@ describe("Pulumi deploy runner", () => {
       | { spec?: { nodeSelector?: Record<string, string> } }
       | undefined;
     expect(postedPod?.spec?.nodeSelector).toEqual({ "kabiro.dev/pool": "deploy-workers" });
+    const postedNetpol = postedBodies.find((b) => b.path.endsWith("/networkpolicies"))?.body as
+      | { spec?: { egress?: Array<{ ports?: Array<{ port: number }> }> } }
+      | undefined;
+    expect(postedNetpol?.spec?.egress?.flatMap((e) => e.ports?.map((p) => p.port) ?? [])).toEqual([
+      53, 53, 443, 3000, 3900,
+    ]);
 
     const vanished = createPulumiDeployRunner({
       runtimeSecret: "test-secret",

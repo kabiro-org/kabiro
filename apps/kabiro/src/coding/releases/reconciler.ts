@@ -134,23 +134,43 @@ async function dispatchPublicationRun(
 ) {
   await publication.protectReleaseTags(repository);
   await state(row, "dispatching");
-  await updateAttempt(sql, row.id, row.attemptID, (attempt) =>
-    attempt["dispatchIntendedAt"] == null
-      ? { ...attempt, dispatchIntendedAt: new Date().toISOString() }
-      : null,
-  );
-  const admitted = await sql.begin(async (tx) => {
+  // Claim dispatch intent and verify authority in a short transaction before calling Forgejo.
+  await sql.begin(async (tx) => {
     await projectDevelopmentAuthorityIn(tx, row.createdBy, row.projectID);
-    return publication.dispatch(
-      repository,
-      row.commitSHA,
-      row.attemptID,
-      row.version,
-      releasePackageOwner(row.projectID),
-    );
+    const db = drizzleTransaction(tx);
+    const [locked] = await db
+      .select({ attempt: projectRelease.attempt })
+      .from(projectRelease)
+      .where(eq(projectRelease.id, row.id))
+      .for("no key update");
+    if (
+      locked?.attempt &&
+      locked.attempt["id"] === row.attemptID &&
+      locked.attempt["dispatchIntendedAt"] == null
+    ) {
+      const now = new Date().toISOString();
+      await db
+        .update(projectRelease)
+        .set({
+          attempt: {
+            ...locked.attempt,
+            dispatchIntendedAt: now,
+            updatedAt: now,
+          },
+        })
+        .where(eq(projectRelease.id, row.id));
+    }
   });
+  const admitted = await publication.dispatch(
+    repository,
+    row.commitSHA,
+    row.attemptID,
+    row.version,
+    releasePackageOwner(row.projectID),
+  );
   if (admitted.jobs.length !== 1) throw new Error("Publication run must contain exactly one job");
   row.runID = admitted.id;
+  await updateAttempt(sql, row.id, row.attemptID, (attempt) => ({ ...attempt, runId: row.runID }));
 }
 
 async function ensurePublicationRun(
@@ -163,11 +183,14 @@ async function ensurePublicationRun(
   if (!row.runID && row.dispatchIntended) {
     const resolved = await resolveDispatchedRun(publication, repository, row, state);
     if (!resolved) return false;
+    await updateAttempt(sql, row.id, row.attemptID, (attempt) => ({
+      ...attempt,
+      runId: row.runID,
+    }));
   }
   if (!row.runID) {
     await dispatchPublicationRun(sql, publication, repository, row, state);
   }
-  await updateAttempt(sql, row.id, row.attemptID, (attempt) => ({ ...attempt, runId: row.runID }));
   return true;
 }
 
@@ -364,20 +387,17 @@ async function publishFinalRelease(
   await grants.state(row, "publishing");
   // The immutable intent exists before the native tag/Release write.
   await grants.authorize(sql, row.createdBy, row.projectID);
-  const url = await sql.begin(async (tx) => {
-    await projectDevelopmentAuthorityIn(tx, row.createdBy, row.projectID);
-    const receipt = row.artifacts.map((artifact) =>
-      artifact.kind === "file"
-        ? `- ${artifact.name}/${artifact.filename}: \`${artifact.digest}\``
-        : `- ${releasePackageOwner(row.projectID)}/${artifact.name}@${artifact.digest}`,
-    );
-    return publication.ensureRelease(
-      repository,
-      row.version,
-      row.commitSHA,
-      `${row.notes}\n\nSource: \`${row.commitSHA}\`${receipt.length ? `\n\nArtifacts:\n${receipt.join("\n")}` : ""}\n\n<!-- kabiro-release:${row.id} -->`,
-    );
-  });
+  const receipt = row.artifacts.map((artifact) =>
+    artifact.kind === "file"
+      ? `- ${artifact.name}/${artifact.filename}: \`${artifact.digest}\``
+      : `- ${releasePackageOwner(row.projectID)}/${artifact.name}@${artifact.digest}`,
+  );
+  const url = await publication.ensureRelease(
+    repository,
+    row.version,
+    row.commitSHA,
+    `${row.notes}\n\nSource: \`${row.commitSHA}\`${receipt.length ? `\n\nArtifacts:\n${receipt.join("\n")}` : ""}\n\n<!-- kabiro-release:${row.id} -->`,
+  );
   await sql.begin(async (tx) => {
     const txDb = drizzleTransaction(tx);
     const [locked] = await txDb
@@ -596,16 +616,14 @@ export function createReleaseCredentialsEndpoint(
         // A retry must not silently replace content already published under this version.
         await assertVersionNotPublished(row.projectID, row.version, row.contract);
         const account = await provisionGrant(row.projectID, grant.id);
-        const token = await sql.begin(async (tx) => {
-          await projectDevelopmentAuthorityIn(tx, row.createdBy, row.projectID);
-          return publication.issueToken(
-            context.repository,
-            account.username,
-            account.password,
-            "publish",
-            grant.id,
-          );
-        });
+        await sql.begin((tx) => projectDevelopmentAuthorityIn(tx, row.createdBy, row.projectID));
+        const token = await publication.issueToken(
+          context.repository,
+          account.username,
+          account.password,
+          "publish",
+          grant.id,
+        );
         credential = {
           username: account.username,
           password: account.password,

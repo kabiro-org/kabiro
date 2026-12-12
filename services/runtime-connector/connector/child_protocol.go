@@ -78,19 +78,3 @@ func allowedRequestHeader(name string) bool {
 		return true
 	}
 }
-
-func validTheiaConnectionToken(token string) bool {
-	if token == "" || len(token) > 256 {
-		return false
-	}
-	for _, character := range token {
-		if (character >= 'a' && character <= 'z') ||
-			(character >= 'A' && character <= 'Z') ||
-			(character >= '0' && character <= '9') ||
-			character == '.' || character == '_' || character == '~' || character == '-' {
-			continue
-		}
-		return false
-	}
-	return true
-}

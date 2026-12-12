@@ -1,65 +1,100 @@
 {{- /*
-Derived from the Kubernetes API and kubectl calls in packages/runtime-kubernetes,
-apps/kabiro/src/coding/deploy-targets/pulumi-k8s.ts, and scripts/kubernetes/start.ts. Kabiro creates
-developer-editor and isolated deploy-runner Namespaces, with names that are unknown until runtime,
-and its Namespace-scoped objects cannot be granted by a Role. It cannot create RoleBindings (no RBAC
-administration is granted), so a ClusterRole bound cluster-wide is the only available shape. That
-binding also covers this release's own Namespace: Kabiro ServiceAccount can write its bootstrap
-Secrets and exec into its Pods. Consequently no Role for Kabiro itself is rendered; it would add
-nothing. (backup.yaml and ingress-tls.yaml render separate Roles for their ServiceAccounts.) Treat
-the ServiceAccount as trusted infrastructure and restrict who can run Kabiro image. There is no
-namespace-scoped alternative: it would need RoleBindings, which needs the RBAC administration this
-role deliberately lacks. resourceNames cannot narrow create because the targeted editor and runner
-objects have generated names. Native execution uses the Substrate API, not Kubernetes worker Pods.
-No watch, update, list, wildcard, escalate, bind or impersonate verbs.
+Least-privilege RBAC derived from scripts/kubernetes/start.ts, scripts/kubernetes/ingress-tls.ts,
+and apps/kabiro/src/coding/deploy-targets/pulumi-runner.ts.
+By default (deployRunner.enabled=false), Kabiro requires ZERO cluster-wide RBAC: only a
+namespace-scoped Role inside the release Namespace for Forgejo bootstrap, installation Secret
+projections, and ServiceAccount identity lookup. Native execution uses the Substrate API, and
+the shared stateless developer-ide Deployment is served over cluster-local HTTP.
+When deployRunner.enabled=true, an opt-in ClusterRole grants ephemeral deploy-runner Namespace
+creation and cleanup. No watch, update, list, wildcard, escalate, bind or impersonate verbs.
 */ -}}
+{{- $name := include "kabiro.name" . }}
 apiVersion: v1
 kind: ServiceAccount
 metadata:
-  name: {{ include "kabiro.name" . }}
+  name: {{ $name }}
   labels:
     {{- include "kabiro.labels" . | nindent 4 }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
-kind: ClusterRole
+kind: Role
 metadata:
-  name: {{ .Release.Namespace }}-{{ include "kabiro.name" . }}
+  name: {{ $name }}
   labels:
     {{- include "kabiro.labels" . | nindent 4 }}
 rules:
-  # Developer-editor and isolated deploy-runner Namespaces, plus release Namespace UID lookup.
-  - apiGroups: [""]
-    resources: [namespaces]
-    verbs: [get, create, delete]
-  # Developer-editor, deploy-runner, and Forgejo bootstrap Pods.
+  # Forgejo bootstrap Pod observation and reload inside this release Namespace.
   - apiGroups: [""]
     resources: [pods]
-    verbs: [get, create, delete]
-  # Needs get and create: kubectl's WebSocket exec and port-forward start with an upgrade GET.
-  # Used for Forgejo bootstrap and developer-editor forwards, never Actor lifecycle.
+    resourceNames: [{{ printf "%s-forgejo-0" $name | quote }}]
+    verbs: [get, delete]
+  # Needs get and create: kubectl's WebSocket exec starts with an upgrade GET.
   - apiGroups: [""]
-    resources: [pods/exec, pods/portforward]
+    resources: [pods/exec]
+    resourceNames: [{{ printf "%s-forgejo-0" $name | quote }}]
     verbs: [get, create]
+  # Installation identity epoch lookup without requiring cluster-scoped namespace access.
   - apiGroups: [""]
-    resources: [pods/log]
+    resources: [serviceaccounts]
+    resourceNames: [{{ $name | quote }}]
     verbs: [get]
-  # Cluster-wide secrets access cannot be narrowed (see above). Used for installation bootstrap
-  # projections (backup OpenBao AppRole) and ephemeral deploy-runner credential Secrets.
+  # Installation bootstrap Secret projections (backup OpenBao AppRole, managed ingress TLS leaf).
   - apiGroups: [""]
     resources: [secrets]
     verbs: [get, create, patch]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
-kind: ClusterRoleBinding
+kind: RoleBinding
 metadata:
-  name: {{ .Release.Namespace }}-{{ include "kabiro.name" . }}
+  name: {{ $name }}
   labels:
     {{- include "kabiro.labels" . | nindent 4 }}
 subjects:
   - kind: ServiceAccount
-    name: {{ include "kabiro.name" . }}
+    name: {{ $name }}
+    namespace: {{ .Release.Namespace }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $name }}
+{{- if (default (dict) .Values.deployRunner).enabled }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ .Release.Namespace }}-{{ $name }}
+  labels:
+    {{- include "kabiro.labels" . | nindent 4 }}
+rules:
+  # Isolated ephemeral Pulumi deploy-runner Namespaces.
+  - apiGroups: [""]
+    resources: [namespaces]
+    verbs: [get, create, delete]
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [get, create, delete]
+  - apiGroups: [""]
+    resources: [pods/log]
+    verbs: [get]
+  - apiGroups: [""]
+    resources: [secrets]
+    verbs: [get, create, patch]
+  - apiGroups: ["networking.k8s.io"]
+    resources: [networkpolicies]
+    verbs: [get, create, delete]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ .Release.Namespace }}-{{ $name }}
+  labels:
+    {{- include "kabiro.labels" . | nindent 4 }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $name }}
     namespace: {{ .Release.Namespace }}
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: ClusterRole
-  name: {{ .Release.Namespace }}-{{ include "kabiro.name" . }}
+  name: {{ .Release.Namespace }}-{{ $name }}
+{{- end }}

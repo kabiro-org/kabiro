@@ -154,7 +154,6 @@ test.concurrent("default local chart configuration, security, images, probes, an
   const cfg = cfgOf(all);
   expect(cfg).toMatchObject({
     KABIRO_GIT_IMPORT_ORIGINS: "https://github.com,https://gitlab.com,https://codeberg.org",
-    KABIRO_PULUMI_RUNNER_IMAGE: imagePins.deployRunner,
     KABIRO_OBJECT_S3_ENDPOINT: "http://portable-objects.kabiro-proof.svc:3900",
     KABIRO_OBJECT_S3_BUCKET: "kabiro",
     KABIRO_OBJECT_S3_REGION: "garage",
@@ -164,9 +163,11 @@ test.concurrent("default local chart configuration, security, images, probes, an
     KABIRO_FORGEJO_PUBLIC_URL: "https://git.example.com",
     KABIRO_INTERNAL_URL: "http://portable-internal.kabiro-proof.svc:3000",
     KABIRO_FORGEJO_API_URL: "http://portable-forgejo.kabiro-proof.svc:3000/api/v1/",
+    KABIRO_DEVELOPER_IDE_URL: "http://portable-developer-ide.kabiro-proof.svc:3000",
     KUBECONFIG: "/tmp/kabiro-kubernetes/config.json",
     KABIRO_KUBERNETES_CONTEXT: "kabiro",
   });
+  expect(cfg["KABIRO_PULUMI_RUNNER_IMAGE"]).toBeUndefined();
   expect(cfg["KABIRO_ZERO_CACHE_URL"]).toBeUndefined();
   expect(cfg["KABIRO_ZERO_CACHE_PUBLIC_URL"]).toBeUndefined();
   expect(cfg["KABIRO_STARTER_IMAGES"]).toBeUndefined();
@@ -194,12 +195,35 @@ test.concurrent("default local chart configuration, security, images, probes, an
   expect(values).not.toHaveProperty("developmentZeroURL");
   expect(values.stateSize).toBe("8Gi");
   expect(values.openbao).not.toHaveProperty("recovery");
+  expect(values.deployRunner.enabled).toBe(false);
+  expect(values.backup.openbao.excludeUnsealKey).toBe(false);
 
   expect(at(find(all, "Service", "portable-internal"), "spec.publishNotReadyAddresses")).toBe(true);
   expect(at(find(all, "Service", "portable-kabiro"), "spec.publishNotReadyAddresses")).not.toBe(
     true,
   );
   expect(at(find(all, "Service", "portable-objects"), "spec.type")).toBe("ClusterIP");
+  expect(at(find(all, "Service", "portable-developer-ide"), "spec")).toMatchObject({
+    type: "ClusterIP",
+    ports: [{ name: "http", port: 3000, targetPort: "http" }],
+  });
+  const ide = find(all, "Deployment", "portable-developer-ide");
+  expect(at(podOf(ide), "automountServiceAccountToken")).toBe(false);
+  expect(at(podOf(ide), "enableServiceLinks")).toBe(false);
+  expect(c0(ide)).toMatchObject({
+    name: "developer-ide",
+    securityContext: {
+      runAsUser: 1000,
+      runAsGroup: 1000,
+      runAsNonRoot: true,
+      readOnlyRootFilesystem: true,
+      allowPrivilegeEscalation: false,
+      capabilities: { drop: ["ALL"] },
+      seccompProfile: { type: "RuntimeDefault" },
+    },
+    readinessProbe: { httpGet: { path: "/", port: "http" } },
+    livenessProbe: { httpGet: { path: "/", port: "http" } },
+  });
 
   // Application Deployment: Recreate, unprivileged, own-state, probes, secrets, Router mTLS
   const app = find(all, "Deployment", "portable");
@@ -423,7 +447,7 @@ test.concurrent("default local chart configuration, security, images, probes, an
 test.concurrent("workload security contexts, root init allowlist, and non-root image UIDs", async () => {
   const found = workloads(await allOf("maintenance.fenceOnUpgrade=true"));
   const expectedNames = split(
-    "portable portable-backup portable-backup-store portable-forgejo portable-maintenance portable-objects portable-openbao portable-postgres portable-preflight portable-voice",
+    "portable portable-backup portable-backup-store portable-developer-ide portable-forgejo portable-maintenance portable-objects portable-openbao portable-postgres portable-preflight portable-voice",
   );
   expect(found.map(nameOf).sort()).toEqual(expectedNames);
   const roots: string[] = [];
@@ -468,8 +492,17 @@ test.concurrent("RBAC grants for application, preflight test hook, and backup ar
         ),
     );
   const appSa = at<string>(podOf(find(all, "Deployment", "portable")), "serviceAccountName");
-  const role = find(all, "ClusterRole", at<string>(bindingFor(appSa), "roleRef.name"));
-  expect(nameOf(role)).toBe("kabiro-proof-portable");
+  // By default (deployRunner.enabled=false), Kabiro receives ZERO ClusterRole / ClusterRoleBinding —
+  // only a pure least-privilege namespace-scoped Role inside the release Namespace.
+  expect(bindingFor(appSa)).toBeUndefined();
+  expect(find(all, "ClusterRole", "kabiro-proof-portable")).toBeUndefined();
+  expect(find(all, "ClusterRoleBinding", "kabiro-proof-portable")).toBeUndefined();
+  const appRoleBinding = find(all, "RoleBinding", "portable");
+  expect(at(appRoleBinding, "subjects")).toEqual([
+    { kind: "ServiceAccount", name: appSa, namespace: "kabiro-proof" },
+  ]);
+  const role = find(all, "Role", at<string>(appRoleBinding, "roleRef.name"));
+  expect(nameOf(role)).toBe("portable");
   const rules = at<Rule[]>(role, "rules");
   expect(rules.length).toBeGreaterThan(0);
   const granted = (g: string, res: string) =>
@@ -478,13 +511,14 @@ test.concurrent("RBAC grants for application, preflight test hook, and backup ar
       .flatMap((r) => r.verbs ?? [])
       .sort();
   expect(rules.filter((r) => r.apiGroups?.includes("ate.dev"))).toEqual([]);
-  expect(granted("", "namespaces")).toEqual(["create", "delete", "get"]);
+  expect(granted("", "namespaces")).toEqual([]);
   expect(granted("", "namespaces/finalize")).toEqual([]);
-  expect(granted("", "pods")).toEqual(["create", "delete", "get"]);
+  expect(granted("", "pods")).toEqual(["delete", "get"]);
   expect(granted("", "secrets")).toEqual(["create", "get", "patch"]);
   expect(granted("", "pods/exec")).toEqual(["create", "get"]);
-  expect(granted("", "pods/portforward")).toEqual(["create", "get"]);
-  expect(granted("", "pods/log")).toEqual(["get"]);
+  expect(granted("", "pods/portforward")).toEqual([]);
+  expect(granted("", "pods/log")).toEqual([]);
+  expect(granted("", "serviceaccounts")).toEqual(["get"]);
   expect(granted("", "nodes")).toEqual([]);
   expect(granted("ate.dev", "workerpools")).toEqual([]);
   expect(granted("ate.dev", "sandboxconfigs")).toEqual([]);
@@ -495,7 +529,6 @@ test.concurrent("RBAC grants for application, preflight test hook, and backup ar
     ["", "persistentvolumeclaims"],
     ["", "persistentvolumes"],
     ["", "services"],
-    ["", "serviceaccounts"],
     ["", "configmaps"],
     ["", "replicationcontrollers"],
     ["apps", "deployments"],
@@ -579,9 +612,7 @@ test.concurrent("default backup schedule, store, scripts, image pins, AppRole lo
   expect(inits.map((c) => c["name"])).toEqual(["own-backup", "stage-kubectl", "stage-bao"]);
   expect(at<Doc[]>(pod, "containers").map((c) => c["name"])).toEqual(["backup"]);
   expect(at(runner, "command")).toEqual(["sh", "/scripts/run.sh"]);
-  expect(at(inits[1], "command")).toEqual(
-    split("cp /usr/local/bin/kubectl /usr/local/bin/kabiro-sqlite /tools/"),
-  );
+  expect(at(inits[1], "command")).toEqual(split("cp /usr/local/bin/kubectl /tools/kubectl"));
   expect(at(inits[2], "command")).toEqual(split("cp /usr/bin/bao /tools/bao"));
   for (const c of inits.slice(1))
     expect(c["volumeMounts"]).toEqual([{ name: "tools", mountPath: "/tools" }]);
@@ -687,7 +718,12 @@ test.concurrent("default backup schedule, store, scripts, image pins, AppRole lo
       "postgres.orphans",
     ],
     "foreign-keys.sql": ["contype = 'f'"],
-    "forgejo.sh": ["forgejo dump"],
+    "forgejo.sh": [
+      "forgejo dump",
+      "pg_dump --format=custom",
+      "--dbname=forgejo",
+      "pg_restore --list",
+    ],
     "openbao.sh": [
       "bao operator raft snapshot save",
       "auth/approle/login",
@@ -699,6 +735,7 @@ test.concurrent("default backup schedule, store, scripts, image pins, AppRole lo
     "finalize.sh": ["exit 1"],
   };
   for (const [file, parts] of Object.entries(snippets)) hasAll(scripts[file] ?? "", parts);
+  hasNone(scripts["forgejo.sh"] ?? "", ["kabiro-sqlite", "dd if="]);
   for (const step of split("postgres forgejo objects openbao"))
     expect(scripts[`${step}.sh`]).toMatch(/step \w+ retry \d+/);
 
@@ -743,7 +780,7 @@ test.concurrent("chart overrides: starterImages, maintenance fence, CPU right-si
     requests: { cpu: "50m", memory: "64Mi" },
     limits: { cpu: "1", memory: "256Mi" },
   });
-  expect(tplAnn(find(fenceDef, "Deployment"), "kabiro.dev/upgrade-revision")).toBe("1");
+  expect(tplAnn(find(fenceDef, "Deployment", "portable"), "kabiro.dev/upgrade-revision")).toBe("1");
   expect(await readFile(`${chart}/templates/kabiro.yaml`, "utf8")).toContain(
     "kabiro.dev/upgrade-revision: {{ .Release.Revision | quote }}",
   );
@@ -758,7 +795,9 @@ test.concurrent("chart overrides: starterImages, maintenance fence, CPU right-si
   });
   expect(annOf(fenceJob, "helm.sh/hook")).toBe("pre-upgrade");
   expect(at(podOf(fenceJob), "automountServiceAccountToken")).toBe(false);
-  expect(at(c0(find(fenceCustom, "Deployment")), "resources.requests.cpu")).toBe("200m");
+  expect(at(c0(find(fenceCustom, "Deployment", "portable")), "resources.requests.cpu")).toBe(
+    "200m",
+  );
 
   const cpuSpec = split("postgres forgejo openbao objectStorage")
     .map((n) => `${n}.resources.requests.cpu=25m`)
@@ -781,6 +820,14 @@ test.concurrent("chart overrides: starterImages, maintenance fence, CPU right-si
   );
   const forgeEnv = envMap(sts0(mirror, "forgejo"));
   expect(forgeEnv).toMatchObject({
+    FORGEJO__database__DB_TYPE: "postgres",
+    FORGEJO__database__HOST: "portable-postgres.default.svc:5432",
+    FORGEJO__database__NAME: "forgejo",
+    FORGEJO__database__USER: "kabiro",
+    FORGEJO__database__PASSWD: {
+      secretKeyRef: { name: "portable-credentials", key: "database-password" },
+    },
+    FORGEJO__database__SSL_MODE: "disable",
     FORGEJO__migrations__ALLOWED_DOMAINS: "github.com,gitlab.com,codeberg.org,git.example.com",
     FORGEJO__migrations__ALLOW_UNENCRYPTED: "false",
     FORGEJO__repository__DISABLED_REPO_UNITS:
@@ -790,6 +837,12 @@ test.concurrent("chart overrides: starterImages, maintenance fence, CPU right-si
     FORGEJO__repository__DISABLE_FORKS: "true",
     FORGEJO__server__LFS_START_SERVER: "false",
   });
+  const forgeInit = at<Doc[] | undefined>(
+    podOf(find(mirror, "StatefulSet", "portable-forgejo")),
+    "initContainers",
+  );
+  expect(forgeInit?.map((c) => c["name"])).toEqual(["ensure-database"]);
+  expect(forgeInit?.[0]?.["image"]).toBe(imagePins.postgres);
   const blocked = String(forgeEnv["FORGEJO__migrations__BLOCKED_DOMAINS"] ?? "");
   hasAll(blocked, ["169.254.*", "172.1[6-9].*", "fe[89ab]*:*"]);
   expect(blocked).not.toContain("/");
@@ -805,6 +858,13 @@ test.concurrent("chart overrides: starterImages, maintenance fence, CPU right-si
   ).all;
   expect(find(ext, "StatefulSet", "portable-postgres")).toBeUndefined();
   expect(find(ext, "StatefulSet", "portable-objects")).toBeUndefined();
+  expect(envMap(sts0(ext, "forgejo"))).toMatchObject({
+    FORGEJO__database__DB_TYPE: "sqlite3",
+    FORGEJO__database__PATH: "/var/lib/gitea/data/forgejo.db",
+  });
+  expect(
+    at<Doc[] | undefined>(podOf(find(ext, "StatefulSet", "portable-forgejo")), "initContainers"),
+  ).toBeUndefined();
   // Single-replica workloads must never get minAvailable: 1 PDBs (blocks kubectl drain).
   expect(find(ext, "PodDisruptionBudget")).toBeUndefined();
   expect(find(ext, "ServiceMonitor")).toBeDefined();
@@ -831,15 +891,19 @@ test.concurrent("chart overrides: starterImages, maintenance fence, CPU right-si
     },
   ]);
 
-  // Multi-replica edge receives a PDB when replicas > 1, while single-replica services still do not.
+  // Multi-replica edge and developer-ide receive PDBs when replicas > 1, while single-replica services still do not.
   const multiEdge = (
     await render([
       ...extPgS3,
-      ...set(`${edgeSpec} edge.replicas=2 podDisruptionBudget.enabled=true`),
+      ...set(
+        `${edgeSpec} edge.replicas=2 developerIDE.replicas=2 podDisruptionBudget.enabled=true`,
+      ),
       ...setStr("tls.mode=secret tls.secretName=prod-tls"),
     ])
   ).all;
   expect(find(multiEdge, "PodDisruptionBudget", "portable-edge")).toBeDefined();
+  expect(find(multiEdge, "PodDisruptionBudget", "portable-developer-ide")).toBeDefined();
+  expect(at(find(multiEdge, "Deployment", "portable-developer-ide"), "spec.replicas")).toBe(2);
   expect(find(multiEdge, "PodDisruptionBudget", "portable-kabiro")).toBeUndefined();
   expect(find(multiEdge, "PodDisruptionBudget", "portable-openbao")).toBeUndefined();
 
@@ -1037,10 +1101,12 @@ test.concurrent("NetworkPolicies enforce default-deny, exact component flows, bu
         peer.podSelector?.matchLabels["app.kubernetes.io/component"] ??
         `namespace:${peer.namespaceSelector?.matchLabels?.["app.kubernetes.io/managed-by"]}`,
     );
-  expect(sources("kabiro")).toEqual(["kabiro", "forgejo", "namespace:kabiro"]);
+  expect(sources("kabiro")).toEqual(["kabiro", "forgejo"]);
+  expect(sources("developer-ide")).toEqual(["kabiro"]);
   expect(sources("forgejo")).toEqual(["kabiro"]);
   expect(byName.get("portable-allow-zero")).toBeUndefined();
-  expect(sources("postgres")).toEqual(["kabiro", "maintenance", "backup"]);
+  expect(byName.get("portable-restrict-developer-ide-egress")).toBeDefined();
+  expect(sources("postgres")).toEqual(["kabiro", "forgejo", "maintenance", "backup"]);
   expect(sources("openbao")).toEqual(["kabiro", "openbao", "backup"]);
   expect(sources("objects")).toEqual(["kabiro", "backup"]);
   const selfPeer = peersOf(byName.get("portable-allow-kabiro")).find(
@@ -1098,6 +1164,27 @@ test.concurrent("NetworkPolicies enforce default-deny, exact component flows, bu
       "spec.ingress",
     ),
   ).toHaveLength(1);
+
+  // Opt-in deployRunner grants ClusterRole RBAC and opens forgejo:3000 & objects:3900 to pulumi runners only.
+  const runnerAll = await allOf("deployRunner.enabled=true");
+  expect(cfgOf(runnerAll)["KABIRO_PULUMI_RUNNER_IMAGE"]).toBe(imagePins.deployRunner);
+  const runnerRole = find(runnerAll, "ClusterRole", "default-portable");
+  expect(runnerRole).toBeDefined();
+  expect(find(runnerAll, "ClusterRoleBinding", "default-portable")).toBeDefined();
+  expect(at<Rule[]>(runnerRole, "rules")).toContainEqual({
+    apiGroups: ["networking.k8s.io"],
+    resources: ["networkpolicies"],
+    verbs: ["get", "create", "delete"],
+  });
+  expect(JSON.stringify(at<Rule[]>(runnerRole, "rules"))).not.toContain("pods/portforward");
+  const runnerPols = new Map(policies(runnerAll).map((p) => [nameOf(p), p]));
+  const runnerPeer: PolicyPeer = {
+    namespaceSelector: { matchLabels: { "kabiro.dev/ephemeral-runner": "pulumi" } },
+  };
+  for (const allowed of ["forgejo", "objects"])
+    expect(peersOf(runnerPols.get(`portable-allow-${allowed}`))).toContainEqual(runnerPeer);
+  for (const denied of ["kabiro", "developer-ide", "postgres", "openbao", "voice"])
+    expect(peersOf(runnerPols.get(`portable-allow-${denied}`))).not.toContainEqual(runnerPeer);
 });
 
 test.each<[string, string[]]>([
@@ -1125,6 +1212,7 @@ test.each<[string, string[]]>([
     ),
   ],
   ["external PostgreSQL & S3 with backups", extPgS3],
+  ["opt-in deploy runner enabled", set("deployRunner.enabled=true")],
   [
     "SSH LoadBalancer with edge disabled",
     set(
@@ -1162,7 +1250,7 @@ test.each([
   "Router commissioning uses rendered installation identity for release %s",
   async (release, namespace, account) => {
     const { all } = await render([], { release, namespace });
-    const sa = at<string>(podOf(find(all, "Deployment")), "serviceAccountName");
+    const sa = at<string>(podOf(find(all, "Deployment", account)), "serviceAccountName");
     expect(sa).toBe(account);
     expect(find(all, "ServiceAccount", sa)).toBeDefined();
     const routerArgs = split(

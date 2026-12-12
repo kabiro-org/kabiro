@@ -4,7 +4,6 @@ import type { workspaceEn } from "../en/workspace";
 export const workspaceDe: MatchingTranslations<typeof workspaceEn> = {
   // Developer IDE Workspace
   ideTitle: "Kabiro IDE",
-  ideRefreshingAccess: "Editor-Zugriff wird automatisch aktualisiert…",
   ideOpeningYourWorkspace: "Dein Workspace wird geöffnet…",
   ideOpeningWorkspace: "Workspace wird geöffnet…",
   ideWaitInStep: "{{ detail }}, {{ elapsed }} in diesem Schritt.",

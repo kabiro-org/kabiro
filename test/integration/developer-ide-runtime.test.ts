@@ -97,7 +97,6 @@ test(
       expect(await (await call(writerPath))?.json()).toEqual({
         state: "human",
         canWrite: true,
-        yours: true,
       });
       expect((await call(writerPath, "POST"))?.status).toBe(405);
       expect(await call(`${writerPath}/activity`, "POST")).toBeUndefined();
@@ -112,7 +111,6 @@ test(
       expect(await (await call(writerPath))?.json()).toEqual({
         state: "agent",
         canWrite: false,
-        yours: false,
       });
       await expect(runtime.socketData(language, auth)).rejects.toThrow("Coding agent is working");
       await expect(runtime.socketData(terminal, auth)).rejects.toThrow("Coding agent is working");
@@ -200,7 +198,6 @@ test(
       expect(await (await call(writerPath))?.json()).toEqual({
         state: "unavailable",
         canWrite: false,
-        yours: false,
       });
       await sql`UPDATE kabiro.change SET state='active',cancelled_at=NULL WHERE id=${owned.changeID}`;
       await sql`UPDATE kabiro.project_membership SET role='product-contributor' WHERE project_id=${owned.projectID} AND user_id=${owned.userID}`;

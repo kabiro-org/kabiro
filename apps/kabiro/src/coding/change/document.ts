@@ -324,7 +324,7 @@ async function persistSavedDocumentIn(
       description: params.input.description,
       state: params.completeSuccess
         ? query`CASE WHEN ${inArray(ticketTable.state, ["inbox", "backlog"])}
-            THEN 'ready'::kabiro.ticket_state ELSE ${ticketTable.state} END`
+            THEN 'ready'::text ELSE ${ticketTable.state} END`
         : ticketTable.state,
       version: query`${ticketTable.version} + 1`,
       updatedAt: query`now()`,

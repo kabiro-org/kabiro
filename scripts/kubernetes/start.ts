@@ -100,11 +100,11 @@ async function execute(args: readonly string[], input?: string) {
 
 const useInClusterAPI = isInClusterKubernetes();
 
-async function getNamespaceUID(namespace: string): Promise<string> {
+async function getServiceAccountUID(namespace: string, serviceAccount: string): Promise<string> {
   if (useInClusterAPI) {
     const res = await inClusterKubernetesRequest(
       "GET",
-      `/api/v1/namespaces/${encodeURIComponent(namespace)}`,
+      `/api/v1/namespaces/${encodeURIComponent(namespace)}/serviceaccounts/${encodeURIComponent(serviceAccount)}`,
     );
     if (res.status >= 200 && res.status < 300) {
       return z.object({ metadata: z.object({ uid: z.uuid() }) }).parse(JSON.parse(res.body))
@@ -113,7 +113,17 @@ async function getNamespaceUID(namespace: string): Promise<string> {
   }
   return z
     .uuid()
-    .parse(await execute(["get", "namespace", namespace, "-o", "jsonpath={.metadata.uid}"]));
+    .parse(
+      await execute([
+        "get",
+        "serviceaccount",
+        serviceAccount,
+        "-n",
+        namespace,
+        "-o",
+        "jsonpath={.metadata.uid}",
+      ]),
+    );
 }
 
 async function applySecret(namespace: string, name: string, manifest: Record<string, unknown>) {
@@ -226,9 +236,14 @@ async function startKubernetesInstallation() {
   runtimeVolumeClaimSpec();
 
   const namespace = required("KABIRO_NAMESPACE");
+  const serviceAccount = required("KABIRO_SERVICE_ACCOUNT");
   const release = required("KABIRO_HELM_RELEASE");
   const forgePod = required("KABIRO_FORGEJO_POD");
-  if (![namespace, release, forgePod].every((value) => /^[a-z0-9][a-z0-9-]{0,62}$/.test(value)))
+  if (
+    ![namespace, serviceAccount, release, forgePod].every((value) =>
+      /^[a-z0-9][a-z0-9-]{0,62}$/.test(value),
+    )
+  )
     throw new Error("Invalid Kubernetes installation identity");
   const kabiroURL = required("KABIRO_BASE_URL");
   const internalURL = required("KABIRO_INTERNAL_URL");
@@ -429,7 +444,7 @@ printf '%s\n%s\n' "$MUTATION_TOKEN" "$ADMIN_TOKEN"`);
 
   console.log("Preparing encrypted secrets and retained data services");
   const [planningCacheEpoch, openbao, forgeTokens] = await Promise.all([
-    getNamespaceUID(namespace),
+    getServiceAccountUID(namespace, serviceAccount),
     openbaoTask,
     forgeTokensTask,
     databaseTask,

@@ -135,7 +135,6 @@ export type RuntimeSocketData =
       readonly attemptID: string;
       readonly channel: string;
       readonly path: string;
-      readonly theiaConnectionToken?: string;
       readonly accessToken?: string;
       readonly headers?: Record<string, string>;
       readonly protocol?: string;
@@ -165,7 +164,6 @@ export type ConnectorMessage = {
   data?: string;
   messageType?: number;
   protocol?: string;
-  theiaConnectionToken?: string;
   operationId?: string;
   action?: string;
   commitSha?: string;

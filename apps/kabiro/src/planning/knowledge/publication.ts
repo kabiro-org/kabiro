@@ -370,7 +370,7 @@ async function publishGeneratedPage(params: {
         id: expression<string>`${revisionID}::uuid`.as("id"),
         pageId: expression<string>`${pageID}::uuid`.as("page_id"),
         ordinal: expression<number>`coalesce(max(${knowledgeRevision.ordinal}),0)+1`.as("ordinal"),
-        kind: expression<"generated">`'generated'::kabiro.knowledge_revision_kind`.as("kind"),
+        kind: expression<"generated">`'generated'::text`.as("kind"),
         title: expression<string>`${generated.title}`.as("title"),
         body: expression<string>`${merged.body}`.as("body"),
         sourceCommitSha: expression<string>`${input.commitSha}`.as("source_commit_sha"),

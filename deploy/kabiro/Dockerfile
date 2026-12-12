@@ -18,13 +18,6 @@ COPY services/runtime-connector ./
 RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,id=kabiro-connector-go-build,target=/root/.cache/go-build \
   CGO_ENABLED=0 go build -mod=readonly -trimpath -ldflags="-s -w" -o /kabiro-runtime-connector ./cmd/kabiro-runtime-connector
 
-FROM docker.io/library/golang:1.27.4-alpine3.23@sha256:f70850ef6ce341e8b6427f677049145d63c0b7ce002d4d7e3d464828b1b96dcd AS sqlite-tools
-ARG SQLITE_SOURCE=https://www.sqlite.org/2026/sqlite-autoconf-3540100.tar.gz
-ARG SQLITE_SHA256=926ef8d3eab93fbf6e06011901273eec076b25594a4e1cdadd50c987f4f6d64e
-RUN apk add --no-cache build-base
-COPY scripts/kabiro/build-sqlite.sh /build-sqlite.sh
-RUN sh /build-sqlite.sh "$SQLITE_SOURCE" "$SQLITE_SHA256" /kabiro-sqlite
-
 FROM docker.io/library/debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS runtime-base
 COPY --from=bun /usr/local/bin/bun /usr/local/bin/bun
 RUN apt-get update && apt-get install --yes --no-install-recommends ca-certificates git openssl \
@@ -84,7 +77,6 @@ FROM runtime-base AS kabiro
 COPY --from=kubectl /bin/kubectl /usr/local/bin/kubectl
 COPY --from=substrate-control /kabiro-substrate-control /usr/local/bin/kabiro-substrate-control
 COPY --from=runtime-connector /kabiro-runtime-connector /usr/local/bin/kabiro-runtime-connector
-COPY --from=sqlite-tools /kabiro-sqlite /usr/local/bin/kabiro-sqlite
 WORKDIR /opt/kabiro
 COPY --from=dependencies /opt/kabiro/node_modules ./node_modules
 COPY package.json upstream.json LICENSE ./

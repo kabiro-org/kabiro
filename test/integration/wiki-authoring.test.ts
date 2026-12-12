@@ -65,7 +65,7 @@ describe("Wiki search and tree organization", () => {
         VALUES(${projectID},${`wiki-search-${projectID}`},'Wiki search',${`${cfg.KABIRO_FORGEJO_PUBLIC_URL}/${cfg.KABIRO_FORGEJO_OWNER}/wiki.git`},'main','.kabiro/actor-template.json',${userID})`;
       for (const state of ["active", "archived"] as const)
         await database.client`INSERT INTO kabiro.knowledge_page(id,project_id,slug,title,state,current_body,generated_body,source_commit_sha,created_by)
-          VALUES(${uid()},${projectID},${state},'Release overview',${state}::kabiro.knowledge_page_state,'Release safely with a rollback plan.','Release safely with a rollback plan.',${commit},${userID})`;
+          VALUES(${uid()},${projectID},${state},'Release overview',${state},'Release safely with a rollback plan.','Release safely with a rollback plan.',${commit},${userID})`;
       await database.client`INSERT INTO auth."user"(id,name,email,email_verified) VALUES(${contributor},'Wiki reader',${`wiki-reader-${projectID}@kabiro.local`},true)`;
       await database.client`INSERT INTO kabiro.project_membership(project_id,user_id,role,updated_by) VALUES(${projectID},${contributor},'product-contributor',${userID})`;
 
@@ -522,7 +522,7 @@ describe("Wiki revisions and human edits", () => {
           current_revision_id AS "revisionId",parent_id AS "parentId",state,citations
         FROM kabiro.knowledge_page WHERE id=${pageID}`;
       writer = database.client.begin(async (sql) => {
-        await sql`SELECT id FROM kabiro.project WHERE id=${projectID} FOR UPDATE`;
+        await sql`SELECT id FROM kabiro.project WHERE id=${projectID} FOR NO KEY UPDATE`;
         entered.resolve();
         await release.promise;
         return editKnowledgeIn(
@@ -562,7 +562,7 @@ describe("Wiki revisions and human edits", () => {
       for (let observation = 0; observation < 100; observation++) {
         const [lock] = await database.client<{ waiting: boolean }[]>`
           SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database()
-            AND wait_event_type='Lock' AND lower(query) LIKE '%for update%') AS waiting`;
+            AND wait_event_type='Lock' AND lower(query) LIKE '%for no key update%') AS waiting`;
         if (lock?.waiting) {
           contended = true;
           break;

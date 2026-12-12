@@ -66,6 +66,9 @@ export const accountAccess = kabiroSchema.table(
     index("account_access_administrator_idx")
       .using("btree", table.userId.asc().nullsLast())
       .where(sql`${table.administratorSince} IS NOT NULL`),
+    index("account_access_revocation_idx")
+      .on(table.userId)
+      .where(sql`${table.revocation} IS NOT NULL`),
     index("account_access_external_identities_gin_idx").using("gin", table.externalIdentities),
     foreignKey({
       columns: [table.disabledBy],

@@ -367,14 +367,17 @@ test("each live answer snapshot validates account access once through its durabl
     async (o) => {
       const first = Promise.withResolvers<void>();
       let reads = 0,
+        lockedReads = 0,
         firstReads = 0,
+        firstLockedReads = 0,
         secondReads = -1;
       o.db.client.options.debug = (_c, query, params) => {
         if (query.includes('from "auth"."user"')) {
           expect(query).toContain('from "auth"."user" inner join "kabiro"."account_access"');
-          expect(query).toContain('where "auth"."user"."id" = $1 for share');
+          expect(query).toContain('where "auth"."user"."id" = $1');
           expect(params).toEqual([o.u]);
           reads++;
+          if (query.includes('where "auth"."user"."id" = $1 for share')) lockedReads++;
         }
       };
       o.release();
@@ -385,6 +388,7 @@ test("each live answer snapshot validates account access once through its durabl
             answerText: (_t, text) => {
               if (text === "Hello") {
                 firstReads = reads;
+                firstLockedReads = lockedReads;
                 reads = 0;
                 first.resolve();
               } else if (text === "Hello world") secondReads = reads;
@@ -403,6 +407,7 @@ test("each live answer snapshot validates account access once through its durabl
       o.releaseTail();
       await pending;
       expect(firstReads).toBeGreaterThanOrEqual(1);
+      expect(firstLockedReads).toBeGreaterThanOrEqual(1);
       expect(secondReads).toBe(0);
       expect(o.requests()).toBe(1);
     },

@@ -419,7 +419,7 @@ async function readDecodedTextBlob(
   objects: PrivateObjects,
   cache: BlobLruCache = defaultBlobCache,
 ): Promise<string> {
-  const key = `${resolveBlobScopeKey(objects)}|${ref.key}|${ref.sha256}`;
+  const key = `${resolveBlobScopeKey(objects)}|${ref.key}|${ref.sha256}|${ref.bytes}`;
   const cached = cache.get(key);
   if (cached?.kind === "text") return cached.value;
   const raw = await readCompressedBlob(ref, objects);
@@ -433,7 +433,7 @@ async function readCachedBinaryBlob(
   objects: PrivateObjects,
   cache: BlobLruCache = defaultBlobCache,
 ): Promise<Uint8Array> {
-  const key = `${resolveBlobScopeKey(objects)}|${ref.key}|${ref.sha256}|binary`;
+  const key = `${resolveBlobScopeKey(objects)}|${ref.key}|${ref.sha256}|${ref.bytes}|binary`;
   const cached = cache.get(key);
   if (cached?.kind === "binary") return cached.value.slice();
   const raw = await readCompressedBlob(ref, objects);

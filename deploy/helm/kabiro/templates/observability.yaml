@@ -5,8 +5,10 @@
 {{- $edgeReplicas := ternary 1 (int (default 1 $edge.replicas)) $edgeUseRecreate }}
 {{- $voice := default (dict) .Values.voice }}
 {{- $voiceEnabled := or (not (hasKey $voice "enabled")) (ne (toString (get $voice "enabled")) "false") }}
+{{- $developerIDE := default (dict) .Values.developerIDE }}
 {{- $components := list
   (dict "name" "kabiro" "enabled" true "replicas" 1)
+  (dict "name" "developer-ide" "enabled" (ne (include "kabiro.developerIDEEnabled" .) "") "replicas" (int (default 1 $developerIDE.replicas)))
   (dict "name" "forgejo" "enabled" true "replicas" 1)
   (dict "name" "openbao" "enabled" true "replicas" 1)
   (dict "name" "postgres" "enabled" (ne (include "kabiro.postgresEnabled" .) "") "replicas" 1)

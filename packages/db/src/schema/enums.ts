@@ -1,6 +1,4 @@
-import { kabiroSchema } from "./namespaces";
-
-export const agentTurnState = kabiroSchema.enum("agent_turn_state", [
+export const agentTurnStates = [
   "pending",
   "dispatching",
   "running",
@@ -8,18 +6,20 @@ export const agentTurnState = kabiroSchema.enum("agent_turn_state", [
   "failed",
   "stopped",
   "uncertain",
-]);
+] as const;
+export type AgentTurnState = (typeof agentTurnStates)[number];
 
-export const changeAgentState = kabiroSchema.enum("change_agent_state", [
+export const changeAgentStates = [
   "starting",
   "working",
   "waiting",
   "stopped",
   "failed",
   "committed",
-]);
+] as const;
+export type ChangeAgentState = (typeof changeAgentStates)[number];
 
-export const changeState = kabiroSchema.enum("change_state", [
+export const changeStates = [
   "branch-pending",
   "starting",
   "active",
@@ -28,51 +28,40 @@ export const changeState = kabiroSchema.enum("change_state", [
   "failed",
   "delivering",
   "delivered",
-]);
+] as const;
+export type ChangeState = (typeof changeStates)[number];
 
-export const conversationActor = kabiroSchema.enum("conversation_actor", [
-  "user",
-  "project-agent",
-  "change-agent",
-  "system",
-]);
+export const conversationActors = ["user", "project-agent", "change-agent", "system"] as const;
+export type ConversationActor = (typeof conversationActors)[number];
 
-export const conversationEntryKind = kabiroSchema.enum("conversation_entry_kind", [
+export const conversationEntryKinds = [
   "user-message",
   "agent-message",
   "question",
   "answer",
   "requirement",
-]);
+] as const;
+export type ConversationEntryKind = (typeof conversationEntryKinds)[number];
 
-export const conversationMode = kabiroSchema.enum("conversation_mode", ["plan", "build"]);
+export const conversationModes = ["plan", "build"] as const;
+export type ConversationMode = (typeof conversationModes)[number];
 
-export const conversationSpace = kabiroSchema.enum("conversation_space", [
-  "project",
-  "system",
-  "agents",
-]);
+export const conversationSpaces = ["project", "system", "agents"] as const;
+export type ConversationSpace = (typeof conversationSpaces)[number];
 
-export const workspaceKind = kabiroSchema.enum("development_workspace_kind", [
-  "personal",
-  "ticket",
-]);
+export const workspaceKinds = ["personal", "ticket"] as const;
+export type WorkspaceKind = (typeof workspaceKinds)[number];
 
-export const isolatedRuntimeKind = kabiroSchema.enum("isolated_runtime_kind", [
-  "staging",
-  "verification",
-  "publication",
-]);
+export const isolatedRuntimeKinds = ["staging", "verification", "publication"] as const;
+export type IsolatedRuntimeKind = (typeof isolatedRuntimeKinds)[number];
 
-export const knowledgePageState = kabiroSchema.enum("knowledge_page_state", ["active", "archived"]);
+export const knowledgePageStates = ["active", "archived"] as const;
+export type KnowledgePageState = (typeof knowledgePageStates)[number];
 
-export const knowledgeRevisionKind = kabiroSchema.enum("knowledge_revision_kind", [
-  "generated",
-  "human",
-  "proposed",
-]);
+export const knowledgeRevisionKinds = ["generated", "human", "proposed"] as const;
+export type KnowledgeRevisionKind = (typeof knowledgeRevisionKinds)[number];
 
-export const runtimeAttemptState = kabiroSchema.enum("runtime_attempt_state", [
+export const runtimeAttemptStates = [
   "create-intended",
   "starting",
   "ready",
@@ -84,22 +73,25 @@ export const runtimeAttemptState = kabiroSchema.enum("runtime_attempt_state", [
   "pausing",
   "paused",
   "resuming",
-]);
+] as const;
+export type RuntimeAttemptState = (typeof runtimeAttemptStates)[number];
 
-export const ticketState = kabiroSchema.enum("ticket_state", [
+export const ticketStates = [
   "inbox",
   "backlog",
   "ready",
   "in-progress",
   "cancelled",
   "done",
-]);
+] as const;
+export type TicketState = (typeof ticketStates)[number];
 
-export const verificationState = kabiroSchema.enum("verification_state", [
+export const verificationStates = [
   "pending",
   "runner-starting",
   "running",
   "succeeded",
   "failed",
   "cancelled",
-]);
+] as const;
+export type VerificationState = (typeof verificationStates)[number];

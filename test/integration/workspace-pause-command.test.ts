@@ -161,7 +161,6 @@ test("ticket pause targets pinned Attempt, enforces role, and writer route refle
     expect(await (await f.callRoute(writerPath, "GET"))?.json()).toEqual({
       state: "human",
       canWrite: true,
-      yours: true,
     });
     expect((await f.callRoute(writerPath, "POST"))?.status).toBe(405);
     expect(await f.callRoute(`${writerPath}/activity`, "POST")).toBeUndefined();
@@ -174,7 +173,6 @@ test("ticket pause targets pinned Attempt, enforces role, and writer route refle
     expect(await (await f.callRoute(writerPath, "GET"))?.json()).toEqual({
       state: "agent",
       canWrite: false,
-      yours: false,
     });
     await expect(f.callRoute(pausePath, "POST", { requestID: uid() })).rejects.toThrow(
       "Coding agent is working",
@@ -195,7 +193,6 @@ test("ticket pause targets pinned Attempt, enforces role, and writer route refle
     expect(await (await f.callRoute(writerPath, "GET"))?.json()).toEqual({
       state: "unavailable",
       canWrite: false,
-      yours: false,
     });
     await f.sql`UPDATE kabiro.change SET state='active',cancelled_at=NULL WHERE id=${f.changeID}`;
 

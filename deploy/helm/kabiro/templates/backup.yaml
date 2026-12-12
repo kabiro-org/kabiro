@@ -220,7 +220,7 @@ spec:
             - name: stage-kubectl
               image: {{ include "kabiro.image" . }}
               imagePullPolicy: {{ .Values.imagePullPolicy }}
-              command: [cp, /usr/local/bin/kubectl, /usr/local/bin/kabiro-sqlite, /tools/]
+              command: [cp, /usr/local/bin/kubectl, /tools/kubectl]
               securityContext:
                 runAsNonRoot: true
                 {{- include "kabiro.containerSecurity" . | nindent 16 }}

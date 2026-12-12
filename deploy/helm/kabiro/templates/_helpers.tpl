@@ -139,6 +139,27 @@ tolerations:
 {{- if or (not (hasKey $ssh "enabled")) (ne (toString (get $ssh "enabled")) "false") -}}true{{- end -}}
 {{- end -}}
 
+{{- define "kabiro.developerIDEEnabled" -}}
+{{- $ide := default (dict) .Values.developerIDE -}}
+{{- if or (not (hasKey $ide "enabled")) (ne (toString (get $ide "enabled")) "false") -}}true{{- end -}}
+{{- end -}}
+
+{{- define "kabiro.developerIDEImage" -}}
+{{- $ide := default (dict) .Values.developerIDE -}}
+{{- $value := default "" (get $ide "image") -}}
+{{- if and (not $value) (.Files.Get "runtime-artifacts.json") -}}
+{{- $artifacts := mustFromJson (.Files.Get "runtime-artifacts.json") -}}
+{{- $value = default "" (get $artifacts "developer-ide") -}}
+{{- end -}}
+{{- if not $value -}}
+{{- $value = include "kabiro.image" . | trimAll "\"" -}}
+{{- end -}}
+{{- if and (not .Values.development) (not (regexMatch "^[a-zA-Z0-9.:/_-]+@sha256:[a-f0-9]{64}$" $value)) -}}
+{{- fail "Non-development Kabiro requires developerIDE.image pinned by @sha256 digest" -}}
+{{- end -}}
+{{- $value -}}
+{{- end -}}
+
 {{- define "kabiro.tlsMode" -}}
 {{- $tls := default (dict) .Values.tls -}}
 {{- $mode := default "local" (get $tls "mode") -}}

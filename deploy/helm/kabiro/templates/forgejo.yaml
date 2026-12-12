@@ -35,6 +35,36 @@ spec:
         runAsGroup: 1000
         fsGroup: 1000
         seccompProfile: {type: RuntimeDefault}
+      {{- if include "kabiro.postgresEnabled" . }}
+      initContainers:
+        - name: ensure-database
+          image: {{ include "kabiro.serviceImage" (dict "root" . "name" "postgres") | quote }}
+          command:
+            - sh
+            - -c
+            - |
+              set -eu
+              until pg_isready -h "$PGHOST" -p 5432 -U kabiro -d kabiro -t 3 >/dev/null 2>&1; do
+                sleep 2
+              done
+              if ! psql -h "$PGHOST" -p 5432 -U kabiro -d kabiro -XtAc "SELECT 1 FROM pg_database WHERE datname = 'forgejo'" | grep -qx 1; then
+                psql -h "$PGHOST" -p 5432 -U kabiro -d kabiro -v ON_ERROR_STOP=1 -c "CREATE DATABASE forgejo OWNER kabiro"
+              fi
+          securityContext:
+            runAsNonRoot: true
+            {{- include "kabiro.containerSecurity" . | nindent 12 }}
+          env:
+            - {name: HOME, value: /tmp}
+            - {name: PGHOST, value: "{{ include "kabiro.name" . }}-postgres.{{ .Release.Namespace }}.svc"}
+            - name: PGPASSWORD
+              valueFrom:
+                secretKeyRef: {name: {{ include "kabiro.credentialsSecret" . | quote }}, key: database-password}
+          resources:
+            requests: {cpu: 10m, memory: 32Mi}
+            limits: {cpu: 250m, memory: 128Mi}
+          volumeMounts:
+            - {name: temporary, mountPath: /tmp}
+      {{- end }}
       containers:
         - name: forgejo
           image: {{ include "kabiro.serviceImage" (dict "root" . "name" "forgejo") | quote }}
@@ -43,8 +73,19 @@ spec:
             {{- include "kabiro.containerSecurity" . | nindent 12 }}
           env:
             - {name: FORGEJO____APP_NAME, value: "Kabiro Git"}
+            {{- if include "kabiro.postgresEnabled" . }}
+            - {name: FORGEJO__database__DB_TYPE, value: postgres}
+            - {name: FORGEJO__database__HOST, value: "{{ include "kabiro.name" . }}-postgres.{{ .Release.Namespace }}.svc:5432"}
+            - {name: FORGEJO__database__NAME, value: forgejo}
+            - {name: FORGEJO__database__USER, value: kabiro}
+            - name: FORGEJO__database__PASSWD
+              valueFrom:
+                secretKeyRef: {name: {{ include "kabiro.credentialsSecret" . | quote }}, key: database-password}
+            - {name: FORGEJO__database__SSL_MODE, value: disable}
+            {{- else }}
             - {name: FORGEJO__database__DB_TYPE, value: sqlite3}
             - {name: FORGEJO__database__PATH, value: /var/lib/gitea/data/forgejo.db}
+            {{- end }}
             - {name: FORGEJO__security__INSTALL_LOCK, value: "true"}
             - {name: FORGEJO__service__DISABLE_REGISTRATION, value: "true"}
             - {name: FORGEJO__service__REQUIRE_SIGNIN_VIEW, value: "true"}

@@ -333,7 +333,12 @@ async function resolveModelConfigIn(
   return { modelID, modelConnection, codingReasoning };
 }
 
-function assertSessionReadyForAdmission(current: ChangeContext, input: ChangeAgentInput) {
+async function assertSessionReadyForAdmissionIn(
+  db: ReturnType<typeof drizzleTransaction>,
+  changeID: string,
+  current: ChangeContext,
+  input: ChangeAgentInput,
+) {
   if (current.stopPending)
     throw new CommandError(
       "conflict",
@@ -345,6 +350,22 @@ function assertSessionReadyForAdmission(current: ChangeContext, input: ChangeAge
     throw new CommandError("conflict", "Change Agent has not been started");
   if (input.kind === "change-repair" && current.sessionState !== "committed")
     throw new CommandError("conflict", "Automatic repair is paused. Resume Build manually.");
+  if (current.sessionState === null) {
+    // A missing Session cannot confirm that an OpenCode-assigned input was safely released.
+    const [assigned] = await db
+      .select({ id: agentTurn.id })
+      .from(agentTurn)
+      .where(
+        and(
+          eq(agentTurn.changeId, changeID),
+          isNotNull(agentTurn.codingPromptId),
+          isNotNull(agentTurn.codingRuntimeAttemptId),
+        ),
+      )
+      .limit(1);
+    if (assigned)
+      throw new CommandError("conflict", "The previous Agent writer has not been safely released");
+  }
 }
 
 async function resolveAdmissionPolicyIn(
@@ -441,7 +462,7 @@ async function resolveAdmissionPolicyIn(
         personal: !monitoringIncidentID,
       });
   const admittedSkills = await skills.load(assignedSkills.revisionIds, sql);
-  assertSessionReadyForAdmission(current, input);
+  await assertSessionReadyForAdmissionIn(db, changeID, current, input);
   return {
     budget,
     monitoringIncidentID,

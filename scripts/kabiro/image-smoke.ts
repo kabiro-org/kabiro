@@ -47,21 +47,4 @@ if (!(bundle === null && process.env["KABIRO_SMOKE_ARTIFACTS"] === "optional"))
   runtimeArtifactsSchema.parse(bundle);
 const kubectl = Bun.spawnSync(["kubectl", "version", "--client"], { stderr: "inherit" });
 if (kubectl.exitCode !== 0) throw new Error("kubectl does not start in Kabiro image");
-const upstream = await Bun.file(resolve(root, "upstream.json")).json();
-const sqlite = Bun.spawnSync(
-  [
-    "kabiro-sqlite",
-    "-init",
-    "/dev/null",
-    "-batch",
-    "-bail",
-    ":memory:",
-    "SELECT sqlite_version();",
-  ],
-  {
-    stderr: "inherit",
-  },
-);
-if (sqlite.exitCode !== 0 || sqlite.stdout.toString().trim() !== upstream.sqlite.version)
-  throw new Error("The pinned static SQLite backup tool does not start in Kabiro image");
 console.log(JSON.stringify({ kabiroImageSmoke: "ok" }));

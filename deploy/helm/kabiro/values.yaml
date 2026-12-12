@@ -109,6 +109,9 @@ backup:
     # a Secret with a `token` key: `read` on sys/storage/raft/snapshot, `update` on
     # auth/token/renew-self. Each run renews that token.
     tokenSecret: ""
+    # Exclude openbao/bootstrap.json (the unseal key) from state.tar.gz so the unseal key is not
+    # uploaded alongside openbao.snap to the same remote. Back up the unseal key separately.
+    excludeUnsealKey: false
   remote:
     # Secret with an `rclone.conf` key that defines the remote named in `path`.
     existingSecret: ""
@@ -167,10 +170,10 @@ tls:
 nodeSelector: {}
 tolerations: []
 
-# Ephemeral isolated Pulumi TypeScript deploy runner (zero-privilege Pod per Plan/Apply).
+# Opt-in ephemeral isolated Pulumi TypeScript deploy runner (zero-privilege Pod per Plan/Apply).
 # Uses the digest-pinned multi-arch (arm64 + amd64) image from image-pins.json by default.
 deployRunner:
-  enabled: true
+  enabled: false
   # Optional digest-pinned image override; empty uses image-pins.json.
   image: ""
 
@@ -235,6 +238,19 @@ voice:
   resources:
     requests: {cpu: 250m, memory: 768Mi}
     limits: {cpu: "2", memory: 2Gi}
+
+# Shared stateless browser-only Theia IDE frontend served via Kabiro's authenticated edge proxy
+# (KABIRO_DEVELOPER_IDE_URL). All file, git, terminal, LSP, and runtime operations proxy directly
+# to each user's Substrate Actor.
+developerIDE:
+  enabled: true
+  # Optional digest-pinned developer-ide image override. Packaged release charts resolve
+  # the pinned developer-ide image automatically from runtime-artifacts.json.
+  image: ""
+  replicas: 1
+  resources:
+    requests: {cpu: 100m, memory: 256Mi}
+    limits: {cpu: "1", memory: 768Mi}
 
 # Native TCP SSH gateway for direct OpenSSH / Remote-SSH IDE access into Substrate Workspaces
 # using SSH public keys stored in user settings (no CLI). Fronted automatically on port 2222 by

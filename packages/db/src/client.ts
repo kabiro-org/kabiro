@@ -71,6 +71,8 @@ const MIN_MAX_CONNECTIONS = 1;
 const MAX_MAX_CONNECTIONS = 200;
 const DEFAULT_IDLE_TIMEOUT_SECONDS = 30;
 const DEFAULT_MAX_LIFETIME_SECONDS = 1800;
+const DEFAULT_CONNECT_TIMEOUT_SECONDS = 10;
+const DEFAULT_LOCK_TIMEOUT_MS = 10_000;
 
 function resolveMaxConnections(options?: number | { max?: number | undefined }): number {
   const explicit = typeof options === "number" ? options : options?.max;
@@ -89,6 +91,10 @@ export function createDatabase(options?: number | { max?: number | undefined }) 
     max: resolveMaxConnections(options),
     idle_timeout: DEFAULT_IDLE_TIMEOUT_SECONDS,
     max_lifetime: DEFAULT_MAX_LIFETIME_SECONDS,
+    connect_timeout: DEFAULT_CONNECT_TIMEOUT_SECONDS,
+    connection: {
+      lock_timeout: DEFAULT_LOCK_TIMEOUT_MS,
+    },
   });
   const coordination = () => {
     const connection = postgres(url, { max: 1, idle_timeout: 0 });

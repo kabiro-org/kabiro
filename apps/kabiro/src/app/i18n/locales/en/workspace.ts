@@ -1,7 +1,6 @@
 export const workspaceEn = {
   // Developer IDE Workspace
   ideTitle: "Kabiro IDE",
-  ideRefreshingAccess: "Refreshing editor access automatically…",
   ideOpeningYourWorkspace: "Opening your workspace…",
   ideOpeningWorkspace: "Opening Workspace…",
   ideWaitInStep: "{{ detail }}, {{ elapsed }} in this step.",

@@ -253,7 +253,6 @@ test("lane classification, database/build requirements, sharding, workers, batch
     ["native-skill-loading", "native"],
     ["substrate-adapter.native", "native", false, false],
     ["substrate-workspaces.native", "native", false, true],
-    ["developer-ide-kubernetes.native", "native", false],
     ["substrate-workspaces", "controllers", false, false],
     ["substrate-verification", "controllers", false],
     ["substrate-adapter", "controllers", false],

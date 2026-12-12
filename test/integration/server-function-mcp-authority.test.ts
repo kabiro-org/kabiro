@@ -193,7 +193,10 @@ test("compiled MCP and Input commands enforce current SQL authority, exact revis
     const created = z
       .object({ url: z.url() })
       .parse(await ok(manager, "saveProjectMonitoring", [project, save]));
-    expect(await ok(manager, "saveProjectMonitoring", [project, save])).toEqual(created);
+    expect(await call(manager, "saveProjectMonitoring", [project, save])).toMatchObject({
+      ok: false,
+      status: 409,
+    });
     expect(
       await call(manager, "saveProjectMonitoring", [project, { ...save, name: "Changed command" }]),
     ).toMatchObject({ ok: false, status: 409 });
@@ -203,15 +206,17 @@ test("compiled MCP and Input commands enforce current SQL authority, exact revis
     });
     const disable = { commandId: uid(), expectedVersion: 1 };
     await ok(manager, "disableProjectMonitoring", [project, inputID, disable]);
-    await ok(manager, "disableProjectMonitoring", [project, inputID, disable]);
+    expect(
+      await call(manager, "disableProjectMonitoring", [project, inputID, disable]),
+    ).toMatchObject({ ok: false, status: 409 });
     const rotation = { commandId: uid(), expectedVersion: 2 };
     const rotated = z
       .object({ url: z.url() })
       .parse(await ok(manager, "rotateProjectMonitoring", [project, inputID, rotation]));
     expect(rotated.url).not.toBe(created.url);
-    expect(await ok(manager, "rotateProjectMonitoring", [project, inputID, rotation])).toEqual(
-      rotated,
-    );
+    expect(
+      await call(manager, "rotateProjectMonitoring", [project, inputID, rotation]),
+    ).toMatchObject({ ok: false, status: 409 });
     const view = monitoringView.parse(await ok(manager, "getProjectMonitoring", [project]));
     expect(view.hooks).toMatchObject([{ id: inputID, enabled: false, version: 3 }]);
     expect(JSON.stringify(view)).not.toContain(new URL(rotated.url).pathname.split("/").at(-1));
@@ -227,9 +232,8 @@ test("compiled MCP and Input commands enforce current SQL authority, exact revis
       status: 403,
     });
     const [counts] = await sql`SELECT
-      (SELECT count(*)::int FROM kabiro.audit_event WHERE kind='monitoring.command' AND payload->>'hookId'=${inputID}) AS commands,
       (SELECT count(*)::int FROM kabiro.agent_turn WHERE project_id=${project}) AS turns`;
-    expect(counts).toMatchObject({ commands: 3, turns: 0 });
+    expect(counts).toMatchObject({ turns: 0 });
     expect(wake).toEqual([]);
   } finally {
     await sql.end();

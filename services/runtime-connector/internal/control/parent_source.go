@@ -84,9 +84,7 @@ func (streams *ParentSourceStreams) Start(ctx context.Context, control *Connecti
 			fail()
 			return
 		}
-		// Only Kabiro's current writer authority crosses this boundary. In
-		// particular, no browser cookies, Authorization or arbitrary headers.
-		request.Header.Set("X-Kabiro-Writer-Epoch", message.Headers["x-kabiro-writer-epoch"])
+		// No browser cookies, Authorization or arbitrary headers cross this boundary.
 		writer := &sourceControlWriter{control: control, streamID: message.StreamID, header: make(http.Header), ctx: ctx}
 		streams.handler.ServeHTTP(writer, request)
 		if !writer.started {

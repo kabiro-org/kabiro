@@ -18,6 +18,7 @@ import { projectAuthorityIn, projectDevelopmentAuthorityIn } from "../../platfor
 import { createTypedOpenBaoStore, type OpenBaoOptions } from "../../platform/secrets/openbao";
 import { reportFailure } from "../../platform/server/failure-log";
 import { CommandError } from "../../shared/command-error";
+import { createKeyedQueue } from "../../shared/singleflight";
 
 const credential = z
   .object({ username: z.string(), password: z.string(), token: z.string().optional() })
@@ -152,7 +153,7 @@ function nullableString(value: unknown): string | null {
   return typeof value === "string" ? value : null;
 }
 
-const releaseLocks = new Map<string, Promise<void>>();
+const releaseLocks = createKeyedQueue();
 
 export function createReleaseAccessGrants(options: ReleaseControllerOptions) {
   const { database, forge, publication, secrets, runtime } = options;
@@ -176,22 +177,8 @@ export function createReleaseAccessGrants(options: ReleaseControllerOptions) {
     return { ...row, repository: repository(row.repositoryURL) };
   }
 
-  async function lock<T>(key: string, execute: (sql: ReleaseSQL) => Promise<T>): Promise<T> {
-    const lockKey = `release:${key}`;
-    const previous = releaseLocks.get(lockKey) ?? Promise.resolve();
-    let release!: () => void;
-    const gate = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    const tail = previous.then(() => gate);
-    releaseLocks.set(lockKey, tail);
-    await previous;
-    try {
-      return await execute(database.client);
-    } finally {
-      release();
-      if (releaseLocks.get(lockKey) === tail) releaseLocks.delete(lockKey);
-    }
+  function lock<T>(key: string, execute: (sql: ReleaseSQL) => Promise<T>): Promise<T> {
+    return releaseLocks.run(`release:${key}`, () => execute(database.client));
   }
 
   async function authorize(sql: ReleaseSQL, userID: string, projectID: string, manage = false) {

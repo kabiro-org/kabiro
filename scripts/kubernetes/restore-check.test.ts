@@ -96,10 +96,10 @@ test("pg_dump archive, full backup set completeness, and raft snapshot validatio
     await mkdir(set);
     await writeFile(join(set, "postgres.dump"), "PGDMP-archive");
     await tar(set, "forgejo.tar.gz", {
-      "forgejo.sqlite3": "snapshot presence only; rehearsal validates the database",
-      "forgejo-db.sql": "select 1;",
+      "app.ini": "[database]\nDB_TYPE = postgres\n",
       "data/git": "",
     });
+    await writeFile(join(set, "forgejo.dump"), "PGDMP-archive");
     await tar(set, "state.tar.gz", { "openbao/bootstrap.json": "{}" });
     await tar(set, "openbao.snap", snapshotFiles());
     const failed = async () =>
@@ -114,9 +114,9 @@ test("pg_dump archive, full backup set completeness, and raft snapshot validatio
     });
     await tar(set, "forgejo.tar.gz", { "forgejo-db.sql": "select 1;", "data/git": "" });
     expect((await checkSet(set, pgRestore)).find((r) => r.name === "forgejo.tar.gz")).toMatchObject(
-      { ok: false, detail: expect.stringContaining("forgejo.sqlite3") },
+      { ok: false, detail: expect.stringContaining("app.ini") },
     );
-    await tar(set, "forgejo.tar.gz", { "forgejo.sqlite3": "snapshot presence only" });
+    await tar(set, "forgejo.tar.gz", { "app.ini": "[database]\nDB_TYPE = postgres\n" });
     for (const [removed, skipped] of [
       ["openbao.snap", "openbao.skipped"],
       ["postgres.dump", "postgres.skipped"],

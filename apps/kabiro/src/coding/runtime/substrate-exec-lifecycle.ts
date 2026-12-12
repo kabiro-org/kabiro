@@ -1,4 +1,3 @@
-import { isDeepStrictEqual } from "node:util";
 import { and, eq, exists, sql as expression, inArray, isNotNull, isNull, or } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
@@ -15,28 +14,19 @@ import { reportFailure } from "../../platform/server/failure-log";
 import { CommandError } from "../../shared/command-error";
 import { removeRuntimeRepository } from "./git-http";
 import {
-  type ActorRPC,
-  actorRPCIn,
-  actorRPCOrigin,
   allow,
-  assertUnchangedPauseSnapshot,
   type Binding,
   binding,
   currentGrant,
   type Database,
-  dispatchActorRPCIn,
   egress,
   getActor,
   insertAttemptIntentIn,
-  intendActorRPCIn,
   observe,
-  observeActorRPCIn,
   profile,
-  type RecordedPauseSnapshot,
   remember,
   requireDurableROOTFS,
   requireRecordedPause,
-  requireResumeContinuity,
   requireSubstrateActor,
   retainedBootstrap,
   retainedPauseProgress,
@@ -190,146 +180,6 @@ export async function createIsolatedStartIntentIn(
   }
 }
 
-async function isUnassignedResumeRPC(
-  ctx: SubstrateExecContext,
-  sql: DatabaseTransaction,
-  saved: Binding,
-  actor: NativeActor,
-  operation: ActorRPC,
-  origin: string,
-) {
-  return (
-    !saved.deleting &&
-    !saved.deleted &&
-    operation.action === "resume" &&
-    operation.attempted &&
-    !operation.outcome &&
-    operation.originKey === origin &&
-    isDeepStrictEqual(operation.originCheckpoint, saved.checkpoint) &&
-    operation.actorUID === saved.actorUID &&
-    actor.metadata.uid === operation.actorUID &&
-    actor.metadata.version === operation.nativeVersion &&
-    actor.status.state === "ACTOR_STATE_SUSPENDED" &&
-    !actor.status.workerAssignment &&
-    actor.sourceTag === undefined &&
-    !(await actorRPCIn(sql, ctx.attemptID, "suspend", origin))
-  );
-}
-
-async function requireResumeContinuationIn(
-  ctx: SubstrateExecContext,
-  sql: DatabaseTransaction,
-  saved: Binding,
-  actor: NativeActor,
-  operation: ActorRPC,
-  userID: string,
-  waiting: boolean,
-  sourceOnly: boolean | "start",
-) {
-  const db = drizzleTransaction(sql);
-  if (ctx.workspaceID) {
-    const origin = actorRPCOrigin(saved.checkpoint);
-    if (!(await isUnassignedResumeRPC(ctx, sql, saved, actor, operation, origin)))
-      throw new CommandError(
-        "unavailable",
-        "Native capacity continuation differs from its original unassigned Workspace",
-      );
-    if (saved.checkpoint)
-      requireDurableROOTFS(actor, saved, nativeSnapshot.parse(saved.checkpoint));
-    else if (actor.status.lastAssignedGeneration || actor.status.snapshots?.length)
-      throw new CommandError("unavailable", "Initial Workspace acquired an unrecorded checkpoint");
-    const [current] = await db
-      .select({ id: runtimeAttempt.id })
-      .from(runtimeAttempt)
-      .where(
-        and(
-          eq(runtimeAttempt.id, ctx.attemptID),
-          eq(runtimeAttempt.workspaceId, ctx.workspaceID),
-          eq(runtimeAttempt.projectId, ctx.config.projectID),
-          eq(runtimeAttempt.generation, ctx.config.generation),
-          eq(runtimeAttempt.state, "starting"),
-          isNull(runtimeAttempt.stopIntendedAt),
-          or(expression`${saved.checkpoint !== null}`, isNull(runtimeAttempt.readyAt)),
-          latestWorkspaceAttemptWhere(),
-          or(
-            expression`NOT ${waiting}`,
-            expression`${runtimeAttempt.meta}->>'computeWaitReason' = 'compute-capacity'`,
-          ),
-        ),
-      );
-    if (!current)
-      throw new CommandError(
-        "unavailable",
-        "Recorded native Resume remains unconfirmed; its RPC was not repeated",
-      );
-    if (sourceOnly) await currentGrant(ctx, sql, userID, true, sourceOnly);
-    else await substrateWorkspaceGrantIn(ctx.database, sql, ctx.workspaceID, userID, true);
-    return;
-  }
-  if (
-    !ctx.verificationID ||
-    saved.checkpoint !== null ||
-    actor.status.lastAssignedGeneration ||
-    actor.status.snapshots?.length ||
-    !(await isUnassignedResumeRPC(ctx, sql, saved, actor, operation, "initial"))
-  )
-    throw new CommandError(
-      "unavailable",
-      "Initial native Verification Resume differs from its original unassigned Actor",
-    );
-  await substrateVerificationGrantIn(
-    sql,
-    ctx.config.projectID,
-    ctx.verificationID,
-    ctx.attemptID,
-    userID,
-  );
-  const [current] = await db
-    .select({ id: runtimeAttempt.id })
-    .from(runtimeAttempt)
-    .innerJoin(verification, eq(verification.id, runtimeAttempt.verificationId))
-    .innerJoin(change, eq(change.id, verification.changeId))
-    .where(
-      and(
-        eq(runtimeAttempt.id, ctx.attemptID),
-        eq(runtimeAttempt.projectId, ctx.config.projectID),
-        eq(runtimeAttempt.verificationId, ctx.verificationID),
-        eq(runtimeAttempt.isolatedKind, "verification"),
-        isNull(runtimeAttempt.workspaceId),
-        isNull(runtimeAttempt.changeId),
-        eq(runtimeAttempt.generation, ctx.config.generation),
-        eq(runtimeAttempt.revision, verification.commitSha),
-        eq(runtimeAttempt.state, "starting"),
-        isNull(runtimeAttempt.readyAt),
-        isNull(runtimeAttempt.stopIntendedAt),
-        inArray(verification.state, ["pending", "runner-starting"]),
-        eq(verification.runtimeAttemptId, runtimeAttempt.id),
-        eq(verification.commitSha, change.headSha),
-      ),
-    );
-  if (!current)
-    throw new CommandError(
-      "conflict",
-      "Current never-started exact-commit Verification is required for native continuation",
-    );
-}
-
-async function requireCurrentStartAttemptIn(ctx: SubstrateExecContext, sql: Database["client"]) {
-  const db = drizzleTransaction(sql);
-  const [current] = await db
-    .select({ id: runtimeAttempt.id })
-    .from(runtimeAttempt)
-    .where(
-      and(
-        eq(runtimeAttempt.id, ctx.attemptID),
-        eq(runtimeAttempt.state, "starting"),
-        isNull(runtimeAttempt.stopIntendedAt),
-        latestWorkspaceAttemptWhere(),
-      ),
-    );
-  if (!current) throw new CommandError("conflict", "Original native startup is no longer current");
-}
-
 async function recordCapacityWaitOnExhausted(
   ctx: SubstrateExecContext,
   sql: Database["client"],
@@ -338,27 +188,81 @@ async function recordCapacityWaitOnExhausted(
 ) {
   let waiting = false;
   try {
-    const currentBinding = await binding(ctx, sql);
-    const actor = await observe(ctx, sql, currentBinding);
+    const saved = await binding(ctx, sql);
+    const actor = await observe(ctx, sql, saved);
+    if (
+      saved.deleting ||
+      saved.deleted ||
+      actor.status.state !== "ACTOR_STATE_SUSPENDED" ||
+      actor.status.workerAssignment ||
+      actor.sourceTag !== undefined
+    )
+      return false;
     await sql.begin(async (tx) => {
-      const dispatched = await actorRPCIn(
-        tx,
-        ctx.attemptID,
-        "resume",
-        actorRPCOrigin(currentBinding.checkpoint),
-      );
-      if (!dispatched) return;
-      await requireResumeContinuationIn(
-        ctx,
-        tx,
-        currentBinding,
-        actor,
-        dispatched,
-        userID,
-        false,
-        sourceOnly,
-      );
       const db = drizzleTransaction(tx);
+      if (ctx.workspaceID) {
+        if (saved.checkpoint)
+          requireDurableROOTFS(actor, saved, nativeSnapshot.parse(saved.checkpoint));
+        else if (actor.status.lastAssignedGeneration || actor.status.snapshots?.length) return;
+        const [current] = await db
+          .select({ id: runtimeAttempt.id })
+          .from(runtimeAttempt)
+          .where(
+            and(
+              eq(runtimeAttempt.id, ctx.attemptID),
+              eq(runtimeAttempt.workspaceId, ctx.workspaceID),
+              eq(runtimeAttempt.projectId, ctx.config.projectID),
+              eq(runtimeAttempt.generation, ctx.config.generation),
+              eq(runtimeAttempt.state, "starting"),
+              isNull(runtimeAttempt.stopIntendedAt),
+              or(expression`${saved.checkpoint !== null}`, isNull(runtimeAttempt.readyAt)),
+              latestWorkspaceAttemptWhere(),
+            ),
+          );
+        if (!current) return;
+        if (sourceOnly) await currentGrant(ctx, tx, userID, true, sourceOnly);
+        else await substrateWorkspaceGrantIn(ctx.database, tx, ctx.workspaceID, userID, true);
+      } else if (ctx.verificationID) {
+        if (
+          saved.checkpoint !== null ||
+          actor.status.lastAssignedGeneration ||
+          actor.status.snapshots?.length
+        )
+          return;
+        await substrateVerificationGrantIn(
+          tx,
+          ctx.config.projectID,
+          ctx.verificationID,
+          ctx.attemptID,
+          userID,
+        );
+        const [current] = await db
+          .select({ id: runtimeAttempt.id })
+          .from(runtimeAttempt)
+          .innerJoin(verification, eq(verification.id, runtimeAttempt.verificationId))
+          .innerJoin(change, eq(change.id, verification.changeId))
+          .where(
+            and(
+              eq(runtimeAttempt.id, ctx.attemptID),
+              eq(runtimeAttempt.projectId, ctx.config.projectID),
+              eq(runtimeAttempt.verificationId, ctx.verificationID),
+              eq(runtimeAttempt.isolatedKind, "verification"),
+              isNull(runtimeAttempt.workspaceId),
+              isNull(runtimeAttempt.changeId),
+              eq(runtimeAttempt.generation, ctx.config.generation),
+              eq(runtimeAttempt.revision, verification.commitSha),
+              eq(runtimeAttempt.state, "starting"),
+              isNull(runtimeAttempt.readyAt),
+              isNull(runtimeAttempt.stopIntendedAt),
+              inArray(verification.state, ["pending", "runner-starting"]),
+              eq(verification.runtimeAttemptId, runtimeAttempt.id),
+              eq(verification.commitSha, change.headSha),
+            ),
+          );
+        if (!current) return;
+      } else {
+        return;
+      }
       await db
         .update(runtimeAttempt)
         .set({
@@ -395,51 +299,11 @@ async function reconcileUnfinishedPauseBeforeResume(
     saved.checkpoint || before.status.lastAssignedGeneration
       ? requireDurableROOTFS(before, saved)
       : null;
-  if (!actual || actual.uuid === actorRPCOrigin(saved.checkpoint)) return { saved, before };
-  const pausing = await actorRPCIn(sql, ctx.attemptID, "suspend", actorRPCOrigin(saved.checkpoint));
-  if (!pausing?.attempted)
-    throw new CommandError(
-      "unavailable",
-      "Native checkpoint has no recorded Pause; no Resume was dispatched",
-    );
+  const savedCheckpointUUID = saved.checkpoint ? nativeSnapshot.parse(saved.checkpoint).uuid : null;
+  if (!actual || actual.uuid === savedCheckpointUUID) return { saved, before };
   await suspendIn(ctx, sql);
   const nextSaved = await binding(ctx, sql);
   return { saved: nextSaved, before: await observe(ctx, sql, nextSaved) };
-}
-
-async function resumeAlreadyActiveActor(
-  ctx: SubstrateExecContext,
-  sql: Database["client"],
-  saved: Binding,
-  before: NativeActor,
-  userID: string | null,
-  sourceOnly: boolean | "start",
-) {
-  const origin = actorRPCOrigin(saved.checkpoint);
-  if (await actorRPCIn(sql, ctx.attemptID, "suspend", origin))
-    throw new CommandError(
-      "unavailable",
-      "Recorded native Pause remains unconfirmed; its RPC was not repeated",
-    );
-  const recorded = await actorRPCIn(sql, ctx.attemptID, "resume", origin);
-  if (!recorded?.attempted)
-    throw new CommandError(
-      "unavailable",
-      "Native allocation has no recorded Resume; no operation was repeated",
-    );
-  if (before.status.state === "ACTOR_STATE_RESUMING" && userID) {
-    requireResumeContinuity(before, saved, recorded);
-    await requireCurrentStartAttemptIn(ctx, sql);
-    await currentGrant(ctx, sql, userID, true, sourceOnly);
-    await egress(ctx);
-    await currentGrant(ctx, sql, userID, true, sourceOnly);
-    await requireCurrentStartAttemptIn(ctx, sql);
-    allow(ctx, before.metadata.uid);
-    await ctx.call("ResumeActor", { actor: ctx.ref });
-    return observe(ctx, sql, await binding(ctx, sql));
-  }
-  if (saved.actorUID) allow(ctx, saved.actorUID);
-  return before;
 }
 
 export async function recordCrashedAttemptIn(
@@ -512,112 +376,48 @@ export async function resumeActorIn(
   userID: string | null,
   sourceOnly: boolean | "start" = false,
 ) {
-  const reconciled = await reconcileUnfinishedPauseBeforeResume(
+  const { saved, before } = await reconcileUnfinishedPauseBeforeResume(
     ctx,
     sql,
     initialSaved,
     initialBefore,
   );
-  const saved = reconciled.saved;
-  const before = reconciled.before;
-  if (["ACTOR_STATE_RUNNING", "ACTOR_STATE_RESUMING"].includes(before.status.state))
-    return resumeAlreadyActiveActor(ctx, sql, saved, before, userID, sourceOnly);
+  if (before.status.state === "ACTOR_STATE_RUNNING") {
+    allow(ctx, before.metadata.uid);
+    return before;
+  }
+  if (before.status.state === "ACTOR_STATE_RESUMING") {
+    if (userID) {
+      await currentGrant(ctx, sql, userID, true, sourceOnly);
+      await egress(ctx);
+      allow(ctx, before.metadata.uid);
+      await ctx.call("ResumeActor", { actor: ctx.ref });
+      return observe(ctx, sql, await binding(ctx, sql));
+    }
+    allow(ctx, before.metadata.uid);
+    return before;
+  }
   if (before.status.state === "ACTOR_STATE_CRASHED") {
     await recordCrashedAttemptIn(ctx, sql, before);
   }
   if (before.status.state !== "ACTOR_STATE_SUSPENDED")
-    throw new CommandError(
-      "unavailable",
-      "Native Resume outcome is unsettled; its RPC was not repeated",
-    );
-  const operation = await intendActorRPCIn(sql, ctx.attemptID, "resume", saved.checkpoint, before);
-  if (operation.attempted) {
-    if (!userID)
-      throw new CommandError("conflict", "Current native execution authority is required");
-    await sql.begin((tx) =>
-      requireResumeContinuationIn(ctx, tx, saved, before, operation, userID, true, sourceOnly),
-    );
+    throw new CommandError("unavailable", "Native Actor is not suspended; cannot resume right now");
+  if (saved.checkpoint) {
+    requireDurableROOTFS(before, saved, nativeSnapshot.parse(saved.checkpoint));
   }
   if (userID) await currentGrant(ctx, sql, userID, true, sourceOnly);
   await egress(ctx);
-  if (userID) await currentGrant(ctx, sql, userID, true, sourceOnly);
-  await sql.begin(async (tx) => {
-    if (operation.attempted) {
-      if (!userID)
-        throw new CommandError("conflict", "Current native execution authority is required");
-      await requireResumeContinuationIn(
-        ctx,
-        tx,
-        saved,
-        before,
-        operation,
-        userID,
-        true,
-        sourceOnly,
-      );
-      if (ctx.workspaceID)
-        await drizzleTransaction(tx)
-          .update(runtimeAttempt)
-          .set({
-            meta: expression`${runtimeAttempt.meta} - 'computeWaitReason'`,
-            updatedAt: expression`now()`,
-          })
-          .where(
-            and(
-              eq(runtimeAttempt.id, ctx.attemptID),
-              expression`${runtimeAttempt.meta}->>'computeWaitReason' = 'compute-capacity'`,
-            ),
-          );
-    } else await dispatchActorRPCIn(tx, ctx.attemptID, operation);
-    await drizzleTransaction(tx)
-      .update(runtimeAttempt)
-      .set({ state: "starting", failure: null, updatedAt: expression`now()` })
-      .where(and(eq(runtimeAttempt.id, ctx.attemptID), isNull(runtimeAttempt.stopIntendedAt)));
-  });
+  await drizzleTransaction(sql)
+    .update(runtimeAttempt)
+    .set({
+      state: "starting",
+      failure: null,
+      meta: expression`${runtimeAttempt.meta} - 'computeWaitReason'`,
+      updatedAt: expression`now()`,
+    })
+    .where(and(eq(runtimeAttempt.id, ctx.attemptID), isNull(runtimeAttempt.stopIntendedAt)));
   allow(ctx, before.metadata.uid);
   return dispatchResumeRPC(ctx, sql, userID, sourceOnly);
-}
-
-async function resolveSuspendOperation(
-  ctx: SubstrateExecContext,
-  sql: Database["client"],
-  saved: Binding,
-  before: NativeActor,
-  flags: { reentering: boolean; completing: boolean },
-  continuation: RecordedPauseSnapshot | undefined,
-  retainedProgress: RecordedPauseSnapshot | undefined,
-) {
-  const origin = actorRPCOrigin(saved.checkpoint);
-  let operation = await actorRPCIn(sql, ctx.attemptID, "suspend", origin);
-  if (flags.reentering) {
-    if (
-      !continuation ||
-      !operation?.attempted ||
-      operation.outcome ||
-      operation.actorUID !== before.metadata.uid ||
-      BigInt(before.metadata.version) <= BigInt(operation.nativeVersion)
-    )
-      throw new CommandError(
-        "unavailable",
-        "Native pause continuation requires its original dispatched Actor and checkpoint",
-      );
-    if (retainedProgress) assertUnchangedPauseSnapshot(retainedProgress, continuation);
-  } else if (!flags.completing) {
-    if (operation?.attempted)
-      throw new CommandError(
-        "unavailable",
-        "Recorded native Pause remains unconfirmed; its RPC was not repeated",
-      );
-    const resumed = await actorRPCIn(sql, ctx.attemptID, "resume", origin);
-    if (!resumed?.attempted || !resumed.outcome)
-      throw new CommandError("unavailable", "Native Pause requires its recorded original Resume");
-    operation = await intendActorRPCIn(sql, ctx.attemptID, "suspend", saved.checkpoint, before);
-  }
-  if (flags.completing && !operation?.attempted)
-    requireDurableROOTFS(before, saved, nativeSnapshot.parse(saved.checkpoint));
-  if (flags.completing && operation?.attempted && !operation.outcome)
-    requireRecordedPause(before, saved);
-  return operation;
 }
 
 async function assertFreshPauseAllowed(ctx: SubstrateExecContext, sql: Database["client"]) {
@@ -665,35 +465,18 @@ export async function suspendIn(ctx: SubstrateExecContext, sql: Database["client
       "unavailable",
       "Native pause outcome is unsettled; no operation was repeated",
     );
-  const completing =
-    before.status.state === "ACTOR_STATE_SUSPENDED" &&
-    (recorded?.state === "pausing" || recorded?.state === "paused");
-  const retainedProgress = reentering || completing ? retainedPauseProgress(saved) : undefined;
+  const alreadySuspended = before.status.state === "ACTOR_STATE_SUSPENDED";
+  const retainedProgress =
+    reentering || alreadySuspended ? retainedPauseProgress(saved) : undefined;
   const continuation = reentering ? requireRecordedPause(before, saved) : retainedProgress;
-  const freshPause = !completing && !reentering;
-  if (freshPause) await assertFreshPauseAllowed(ctx, sql);
-  let operation = await resolveSuspendOperation(
-    ctx,
-    sql,
-    saved,
-    before,
-    { reentering, completing },
-    continuation,
-    retainedProgress,
-  );
+  if (!alreadySuspended && !reentering) await assertFreshPauseAllowed(ctx, sql);
   await drizzleTransaction(sql)
     .update(runtimeAttempt)
     .set({ state: "pausing", updatedAt: expression`now()` })
     .where(and(eq(runtimeAttempt.id, ctx.attemptID), isNull(runtimeAttempt.stopIntendedAt)));
   ctx.hub.revoke(ctx.attemptID);
-  if (freshPause) {
-    if (!operation) throw new Error("Native Pause dispatch intent is unavailable");
-    const pendingOperation = operation;
-    await sql.begin((tx) => dispatchActorRPCIn(tx, ctx.attemptID, pendingOperation));
-    operation = { ...pendingOperation, attempted: true };
-  }
   const boundActor = { ...saved, actorUID: before.metadata.uid };
-  const returned = completing
+  const returned = alreadySuspended
     ? before
     : requireSubstrateActor(
         z.object({ actor: nativeActor }).parse(
@@ -705,8 +488,6 @@ export async function suspendIn(ctx: SubstrateExecContext, sql: Database["client
         boundActor,
       );
   const returnedSnapshot = requireDurableROOTFS(returned, boundActor, continuation);
-  if (operation?.attempted && completing && returnedSnapshot.uuid === operation.originKey)
-    throw new Error("Native Pause did not produce its next ROOTFS checkpoint");
   const actor = await observe(ctx, sql, await binding(ctx, sql));
   const checkpoint = requireDurableROOTFS(actor, boundActor, returnedSnapshot);
   if (
@@ -730,8 +511,6 @@ export async function suspendIn(ctx: SubstrateExecContext, sql: Database["client
         updatedAt: expression`now()`,
       })
       .where(and(eq(runtimeAttempt.id, ctx.attemptID), isNull(runtimeAttempt.stopIntendedAt)));
-    if (operation?.attempted && !operation.outcome)
-      await observeActorRPCIn(tx, ctx.attemptID, operation, actor, checkpoint);
   });
 }
 

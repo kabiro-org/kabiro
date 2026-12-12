@@ -171,23 +171,7 @@ export async function substrateTicketSourcePauseIn(sql: DatabaseTransaction, att
         AND original.state IN ('failed','completed','stopped')
         AND original.coding_prompt_id IS NOT NULL
         AND original.coding_runtime_attempt_id=a.id AND original.coding_session_id=c.opencode_session_id
-      CROSS JOIN LATERAL (
-        SELECT
-          a.meta->'actorRpcs'->('suspend:'||COALESCE(a.meta#>>'{checkpoint,uuid}','initial')) AS pause,
-          a.meta->'actorRpcs'->('resume:'||COALESCE(a.meta#>>'{checkpoint,uuid}','initial')) AS resumed
-      ) rpc
       WHERE a.id=${attemptID} AND a.state='pausing'
-        AND rpc.pause IS NOT NULL AND rpc.resumed IS NOT NULL
-        AND rpc.pause->>'action'='suspend'
-        AND (rpc.pause->>'actorUid')::uuid=a.actor_uid
-        AND (rpc.pause->>'attemptedAt') IS NULL
-        AND rpc.pause->>'originKey'=COALESCE(a.meta#>>'{checkpoint,uuid}','initial')
-        AND NULLIF(rpc.pause->'originCheckpoint','null'::jsonb) IS NOT DISTINCT FROM NULLIF(a.meta->'checkpoint','null'::jsonb)
-        AND rpc.pause->>'nativeVersion'=a.observation#>>'{metadata,version}'
-        AND rpc.resumed->>'action'='resume'
-        AND rpc.resumed->>'originKey'=rpc.pause->>'originKey'
-        AND (rpc.resumed->>'actorUid')::uuid=a.actor_uid
-        AND (rpc.resumed->>'attemptedAt') IS NOT NULL AND rpc.resumed->'outcome'->>'state'='ACTOR_STATE_RUNNING'
         AND a.stop_intended_at IS NULL
         AND ${liveNativeActorWhere(attemptAlias)}
         AND a.observation#>>'{status,state}'='ACTOR_STATE_RUNNING'

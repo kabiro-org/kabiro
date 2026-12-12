@@ -273,7 +273,7 @@ async function observedDelivery(f: Fixture, promotion: "succeeded" | "failed" = 
   await seedApprovalAndMerge(sql, f, "succeeded", "owned-merge");
   const now = new Date().toISOString();
   await sql`UPDATE kabiro.change
-    SET state=${promotion === "succeeded" ? "delivered" : "delivering"}::kabiro.change_state,
+    SET state=${promotion === "succeeded" ? "delivered" : "delivering"},
       staging_promotions = staging_promotions || ${JSON.stringify([
         {
           id: uid(),

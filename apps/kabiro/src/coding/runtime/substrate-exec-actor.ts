@@ -1,5 +1,4 @@
 import { createHash, createHmac } from "node:crypto";
-import { isDeepStrictEqual } from "node:util";
 import { and, eq, sql as expression, inArray, isNotNull, isNull, or } from "drizzle-orm";
 import { z } from "zod";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
@@ -255,6 +254,40 @@ function compatibleSandboxRuntime(
   return !actualArch || !expectedArch || actualArch === expectedArch;
 }
 
+function sameStringRecord(
+  actual: Record<string, string> | undefined,
+  expected: Record<string, string> | undefined,
+) {
+  if (!actual || !expected) return false;
+  const actualKeys = Object.keys(actual);
+  const expectedKeys = Object.keys(expected);
+  return (
+    actualKeys.length === expectedKeys.length && actualKeys.every((k) => actual[k] === expected[k])
+  );
+}
+
+const egressRuleSchema = z.object({
+  tlsPassthrough: z.object({
+    hostnames: z.array(z.string()),
+    ports: z.object({ numbers: z.array(z.number()) }),
+  }),
+});
+
+function sameEgressRules(actual: unknown, expected: SubstrateExecContext["egressRules"]) {
+  const parsed = z.array(egressRuleSchema).safeParse(actual);
+  if (!parsed.success || parsed.data.length !== expected.length) return false;
+  return parsed.data.every((rule, i) => {
+    const exp = expected[i];
+    return (
+      exp !== undefined &&
+      rule.tlsPassthrough.hostnames.length === exp.tlsPassthrough.hostnames.length &&
+      rule.tlsPassthrough.hostnames.every((h, j) => h === exp.tlsPassthrough.hostnames[j]) &&
+      rule.tlsPassthrough.ports.numbers.length === exp.tlsPassthrough.ports.numbers.length &&
+      rule.tlsPassthrough.ports.numbers.every((p, j) => p === exp.tlsPassthrough.ports.numbers[j])
+    );
+  });
+}
+
 export function requireSubstrateActor(
   value: unknown,
   binding: Pick<Binding, "atespace" | "actorName" | "actorUID" | "attemptedAt" | "intent">,
@@ -267,9 +300,8 @@ export function requireSubstrateActor(
     actor.actorTemplate.atespace !== binding.atespace ||
     actor.actorTemplate.name !== (binding.intent.templateName ?? "runtime") ||
     actor.sourceTag ||
-    !isDeepStrictEqual(actor.workerSelector?.matchLabels, binding.intent.actorSelector) ||
-    !binding.attemptedAt ||
-    Date.parse(actor.metadata.createTime) < Date.parse(binding.attemptedAt) - 30_000
+    !sameStringRecord(actor.workerSelector?.matchLabels, binding.intent.actorSelector) ||
+    !binding.attemptedAt
   )
     throw new Error("Native Actor differs from its immutable create binding");
   if (
@@ -337,7 +369,7 @@ export function requireDurableROOTFS(
   return requireROOTFSSnapshot(actor, binding, expected);
 }
 
-function requireROOTFSSnapshot(
+export function requireROOTFSSnapshot(
   actor: NativeActor,
   binding: Pick<Binding, "intent" | "atespace" | "actorUID">,
   expected?: ExpectedSnapshot,
@@ -361,28 +393,6 @@ function requireROOTFSSnapshot(
       "Durable ROOTFS snapshot identity differs from the original Actor/template/runtime/generation",
     );
   return { actorUID: actor.metadata.uid, templateUID: binding.intent.templateUID, ...snapshot };
-}
-
-export function requireResumeContinuity(actor: NativeActor, saved: Binding, operation: ActorRPC) {
-  if (
-    !["ACTOR_STATE_RESUMING", "ACTOR_STATE_RUNNING"].includes(actor.status.state) ||
-    !actor.status.workerAssignment ||
-    operation.action !== "resume" ||
-    !operation.attempted ||
-    operation.outcome ||
-    operation.actorUID !== saved.actorUID ||
-    operation.actorUID !== actor.metadata.uid ||
-    operation.originKey !== actorRPCOrigin(saved.checkpoint) ||
-    !isDeepStrictEqual(operation.originCheckpoint, saved.checkpoint) ||
-    BigInt(actor.metadata.version) <= BigInt(operation.nativeVersion)
-  )
-    throw new Error("Native Resume continuation differs from its original dispatched allocation");
-  if (saved.checkpoint === null) {
-    if (actor.status.lastAssignedGeneration || actor.status.snapshots?.length)
-      throw new Error("Initial native Resume acquired an unrecorded checkpoint");
-  } else {
-    requireROOTFSSnapshot(actor, saved, nativeSnapshot.parse(saved.checkpoint));
-  }
 }
 
 const recordedPauseSnapshot = nativeSnapshot.extend({
@@ -425,7 +435,7 @@ export function retainedPauseProgress(saved: Binding) {
   return requireRecordedPause(observed.data, saved);
 }
 
-export function assertUnchangedPauseSnapshot(
+function assertUnchangedPauseSnapshot(
   retained: RecordedPauseSnapshot,
   current: RecordedPauseSnapshot,
 ) {
@@ -505,10 +515,17 @@ export async function egress(ctx: SubstrateExecContext) {
   if (
     policy.metadata.atespace !== ctx.atespace ||
     policy.metadata.name !== "default" ||
-    !isDeepStrictEqual(policy.rules, ctx.egressRules)
+    !sameEgressRules(policy.rules, ctx.egressRules)
   )
     throw new Error("Native Connector egress differs from its pinned restricted policy");
 }
+
+const bindingIdentitySchema = z.object({
+  projectID: z.string(),
+  generation: z.number(),
+  atespaceUID: z.string(),
+  templateUID: z.string(),
+});
 
 export async function binding(
   ctx: SubstrateExecContext,
@@ -530,7 +547,18 @@ export async function binding(
     })
     .from(runtimeAttempt)
     .where(and(eq(runtimeAttempt.id, ctx.attemptID), isNotNull(runtimeAttempt.atespace)));
-  if (!row?.atespace || !row.actorName || !isDeepStrictEqual(row.intent, ctx.retainedIntent))
+  const identity = bindingIdentitySchema.safeParse(row?.intent);
+  if (
+    !row?.atespace ||
+    !row.actorName ||
+    row.atespace !== ctx.atespace ||
+    row.actorName !== ctx.actorName ||
+    !identity.success ||
+    identity.data.projectID !== ctx.config.projectID ||
+    identity.data.generation !== ctx.config.generation ||
+    identity.data.atespaceUID !== ctx.config.atespaceUID ||
+    identity.data.templateUID !== ctx.config.templateUID
+  )
     throw new Error("Native current configuration differs from immutable binding");
   return { ...row, atespace: row.atespace, actorName: row.actorName, intent: ctx.retainedIntent };
 }
@@ -590,12 +618,7 @@ export async function getActor(ctx: SubstrateExecContext) {
   }
 }
 
-export async function validateObservation(
-  ctx: SubstrateExecContext,
-  sql: Database["client"] | DatabaseTransaction,
-  saved: Binding,
-  value: unknown,
-) {
+export function validateObservation(saved: Binding, value: unknown) {
   const actor = requireSubstrateActor(value, saved);
   const old = saved.observation ? nativeActor.parse(saved.observation) : null;
   if (old && BigInt(actor.metadata.version) < BigInt(old.metadata.version))
@@ -603,15 +626,6 @@ export async function validateObservation(
   // Validate before replacing the retained observation. A rejected native
   // substitution must not become the next read's trusted progress.
   requirePauseContinuity(actor, saved);
-  if (["ACTOR_STATE_RESUMING", "ACTOR_STATE_RUNNING"].includes(actor.status.state)) {
-    const resumed = await actorRPCIn(
-      sql,
-      ctx.attemptID,
-      "resume",
-      actorRPCOrigin(saved.checkpoint),
-    );
-    if (resumed?.attempted && !resumed.outcome) requireResumeContinuity(actor, saved, resumed);
-  }
   return actor;
 }
 
@@ -621,7 +635,7 @@ export async function remember(
   saved: Binding,
   value: unknown,
 ) {
-  const actor = await validateObservation(ctx, sql, saved, value);
+  const actor = validateObservation(saved, value);
   const result = await drizzleTransaction(sql)
     .update(runtimeAttempt)
     .set({
@@ -661,16 +675,6 @@ export async function observe(
   const value = await getActor(ctx);
   if (!value) throw new Error("Original native Actor not observed; create is never replayed");
   const actor = await remember(ctx, sql, saved, value);
-  if (actor.status.state === "ACTOR_STATE_RUNNING") {
-    const resumed = await actorRPCIn(
-      sql,
-      ctx.attemptID,
-      "resume",
-      actorRPCOrigin(saved.checkpoint),
-    );
-    if (resumed?.attempted && !resumed.outcome)
-      await observeActorRPCIn(sql, ctx.attemptID, resumed, actor);
-  }
   if (
     (ctx.verificationID || ctx.workspaceID) &&
     ["ACTOR_STATE_RESUMING", "ACTOR_STATE_RUNNING"].includes(actor.status.state)
@@ -766,189 +770,4 @@ export async function requireSettledBootstrap(
         (await substrateUnsettledBootstrapIn(sql, ctx.workspaceID, ctx.attemptID))))
   )
     throw new CommandError("conflict", substrateBootstrapContinuationBlocked);
-}
-
-type ActorRPCSQL = Database["client"] | DatabaseTransaction;
-export type ActorRPC = {
-  action: "resume" | "suspend";
-  originKey: string;
-  originCheckpoint: unknown;
-  actorUID: string;
-  nativeVersion: string;
-  attempted: boolean;
-  outcome: unknown;
-};
-
-type StoredActorRPC = {
-  action: ActorRPC["action"];
-  originKey: string;
-  originCheckpoint: unknown;
-  actorUid: string;
-  nativeVersion: string;
-  state: "intended" | "attempted" | "completed";
-  intendedAt: string;
-  attemptedAt: string | null;
-  outcome: unknown;
-  completedAt: string | null;
-  updatedAt: string;
-};
-type ActorRPCMap = Record<string, StoredActorRPC>;
-
-const actorRPCKey = (action: ActorRPC["action"], originKey: string) => `${action}:${originKey}`;
-const toActorRPC = (entry: StoredActorRPC): ActorRPC => ({
-  action: entry.action,
-  originKey: entry.originKey,
-  originCheckpoint: entry.originCheckpoint ?? null,
-  actorUID: entry.actorUid,
-  nativeVersion: entry.nativeVersion,
-  attempted: entry.attemptedAt !== null,
-  outcome: entry.outcome ?? null,
-});
-
-async function mutateActorRPCsIn<T>(
-  sql: ActorRPCSQL,
-  attemptID: string,
-  mutate: (actorRpcs: ActorRPCMap, found: boolean) => { next?: ActorRPCMap; result: T },
-): Promise<T> {
-  const run = async (tx: ActorRPCSQL) => {
-    const db = drizzleTransaction(tx);
-    const [row] = await db
-      .select({
-        actorRpcs: expression<ActorRPCMap | null>`NULLIF(${runtimeAttempt.meta}->'actorRpcs', 'null'::jsonb)`,
-      })
-      .from(runtimeAttempt)
-      .where(eq(runtimeAttempt.id, attemptID))
-      .for("no key update");
-    const current = row?.actorRpcs && typeof row.actorRpcs === "object" ? row.actorRpcs : {};
-    const outcome = mutate(current, Boolean(row));
-    if (outcome.next !== undefined && row)
-      await db
-        .update(runtimeAttempt)
-        .set({
-          meta: expression`jsonb_set(${runtimeAttempt.meta}, '{actorRpcs}', ${JSON.stringify(outcome.next)}::jsonb, true)`,
-          updatedAt: expression`now()`,
-        })
-        .where(eq(runtimeAttempt.id, attemptID));
-    return outcome.result;
-  };
-  return "options" in sql ? sql.begin((tx) => run(tx)) : run(sql);
-}
-
-export function actorRPCOrigin(checkpoint: unknown) {
-  return checkpoint === null ? "initial" : z.object({ uuid: z.uuid() }).parse(checkpoint).uuid;
-}
-
-export async function actorRPCIn(
-  sql: ActorRPCSQL,
-  attemptID: string,
-  action: ActorRPC["action"],
-  originKey: string,
-): Promise<ActorRPC | null> {
-  const key = actorRPCKey(action, originKey);
-  const [row] = await drizzleTransaction(sql)
-    .select({
-      entry: expression<StoredActorRPC | null>`NULLIF(${runtimeAttempt.meta}->'actorRpcs'->${key}, 'null'::jsonb)`,
-    })
-    .from(runtimeAttempt)
-    .where(eq(runtimeAttempt.id, attemptID));
-  return row?.entry ? toActorRPC(row.entry) : null;
-}
-
-// These are dispatch/outcome facts under the existing runtime lock. Substrate
-// still owns every Actor transition; no scheduler or second state machine.
-export async function intendActorRPCIn(
-  sql: ActorRPCSQL,
-  attemptID: string,
-  action: ActorRPC["action"],
-  checkpoint: unknown,
-  actor: NativeActor,
-) {
-  const originKey = actorRPCOrigin(checkpoint);
-  const key = actorRPCKey(action, originKey);
-  const row = await mutateActorRPCsIn(sql, attemptID, (actorRpcs, found) => {
-    if (!found) throw new Error("Native lifecycle intent differs from the original Actor");
-    const existing = actorRpcs[key];
-    if (existing) return { result: toActorRPC(existing) };
-    const nowIso = new Date().toISOString();
-    const created: StoredActorRPC = {
-      action,
-      originKey,
-      originCheckpoint: checkpoint ?? null,
-      actorUid: actor.metadata.uid,
-      nativeVersion: actor.metadata.version,
-      state: "intended",
-      intendedAt: nowIso,
-      attemptedAt: null,
-      outcome: null,
-      completedAt: null,
-      updatedAt: nowIso,
-    };
-    const next: ActorRPCMap = Object.fromEntries(
-      Object.entries(actorRpcs).filter(
-        ([, entry]) =>
-          !(entry.action === action && entry.originKey !== originKey && entry.outcome != null),
-      ),
-    );
-    next[key] = created;
-    return { next, result: toActorRPC(created) };
-  });
-  if (row.actorUID !== actor.metadata.uid)
-    throw new Error("Native lifecycle intent differs from the original Actor");
-  return row;
-}
-
-export async function dispatchActorRPCIn(sql: ActorRPCSQL, attemptID: string, operation: ActorRPC) {
-  const key = actorRPCKey(operation.action, operation.originKey);
-  const dispatched = await mutateActorRPCsIn(sql, attemptID, (actorRpcs, found) => {
-    const existing = found ? actorRpcs[key] : undefined;
-    if (!existing || existing.actorUid !== operation.actorUID || existing.attemptedAt !== null)
-      return { result: false };
-    const nowIso = new Date().toISOString();
-    return {
-      next: {
-        ...actorRpcs,
-        [key]: { ...existing, state: "attempted", attemptedAt: nowIso, updatedAt: nowIso },
-      },
-      result: true,
-    };
-  });
-  if (!dispatched)
-    throw new CommandError(
-      "unavailable",
-      `Recorded native ${operation.action} remains unconfirmed; its RPC was not repeated`,
-    );
-}
-
-export async function observeActorRPCIn(
-  sql: ActorRPCSQL,
-  attemptID: string,
-  operation: ActorRPC,
-  actor: NativeActor,
-  checkpoint?: unknown,
-) {
-  const key = actorRPCKey(operation.action, operation.originKey);
-  const outcome = {
-    actorUID: actor.metadata.uid,
-    version: actor.metadata.version,
-    state: actor.status.state,
-    ...(checkpoint ? { checkpoint } : {}),
-  };
-  await mutateActorRPCsIn(sql, attemptID, (actorRpcs, found) => {
-    const existing = found ? actorRpcs[key] : undefined;
-    if (
-      !existing ||
-      existing.actorUid !== operation.actorUID ||
-      existing.attemptedAt === null ||
-      existing.outcome !== null
-    )
-      return { result: undefined };
-    const nowIso = new Date().toISOString();
-    return {
-      next: {
-        ...actorRpcs,
-        [key]: { ...existing, state: "completed", outcome, completedAt: nowIso, updatedAt: nowIso },
-      },
-      result: undefined,
-    };
-  });
 }

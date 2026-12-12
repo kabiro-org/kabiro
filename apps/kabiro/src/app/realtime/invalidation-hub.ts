@@ -8,6 +8,7 @@ import { json } from "../../platform/server/http";
 const CHANNEL = "kabiro_read_invalidation";
 const KEEPALIVE_MS = 25_000;
 const DEFAULT_COALESCE_MS = 15;
+const EVENT_BUFFER_SIZE = 256;
 export const SYSTEM_SCOPE_PROJECT_ID = "00000000-0000-0000-0000-000000000000";
 
 const readInvalidationScope = z.enum([
@@ -82,14 +83,26 @@ export type ReadInvalidationHubOptions = {
   readonly loadAuthority?: (userID: string) => Promise<UserAuthority>;
 };
 
+type ReadNotification = Extract<RawInvalidationPayload, { projectId: string }>;
+
+type BufferedEvent = {
+  readonly seq: number;
+  readonly event: ReadNotification;
+};
+
+type QueuedInvalidation = {
+  readonly seq: number;
+  readonly payload: ReadInvalidationEvent;
+};
+
 type RawSubscriber = {
   send(event: "invalidate" | "resync", data: unknown, eventId: number): void;
   close(): void;
 };
 
 type ManagedSubscriber = {
-  enqueueInvalidate(payload: ReadInvalidationEvent): void;
-  sendResync(): void;
+  enqueueInvalidate(payload: ReadInvalidationEvent, seq: number): void;
+  sendResync(seq: number): void;
   flush(): void;
   discardPending(): void;
   close(): void;
@@ -109,11 +122,7 @@ function parseNotification(raw: string): RawInvalidationPayload | null {
   return read.success ? read.data : null;
 }
 
-function isAuthorized(
-  userID: string,
-  authority: UserAuthority,
-  event: Extract<RawInvalidationPayload, { projectId: string }>,
-): boolean {
+function isAuthorized(userID: string, authority: UserAuthority, event: ReadNotification): boolean {
   if (!authority.active) return false;
   if (event.projectId === SYSTEM_SCOPE_PROJECT_ID) {
     if (event.audience === "shared") return true;
@@ -163,13 +172,6 @@ async function loadUserAuthority(
   };
 }
 
-function isStaleLastEventId(lastEventId: string | null, currentSeq: number): boolean {
-  const trimmed = lastEventId?.trim();
-  if (!trimmed) return false;
-  const parsed = Number(trimmed);
-  return !Number.isSafeInteger(parsed) || parsed <= 0 || parsed !== currentSeq;
-}
-
 /**
  * Lock-free PostgreSQL LISTEN/NOTIFY fan-out hub for server-computed read
  * invalidation. Replaces the legacy `kabiro.read_version` table and its
@@ -186,10 +188,69 @@ export function createReadInvalidationHub(
   const projectUsers = new Map<string, Set<string>>();
   const systemManagers = new Set<string>();
   const pendingUsers = new Set<string>();
+  const ring: (BufferedEvent | undefined)[] = new Array(EVENT_BUFFER_SIZE);
+  let ringStart = 0;
+  let ringLength = 0;
+  let resyncBarrierSeq = 0;
   let listenMeta: Pick<postgres.ListenMeta, "unlisten"> | undefined;
   let starting: Promise<void> | undefined;
   let eventSeq = 0;
   let closed = false;
+
+  function recordEvent(event: ReadNotification): number {
+    const seq = ++eventSeq;
+    const entry: BufferedEvent = { seq, event };
+    if (ringLength < EVENT_BUFFER_SIZE) {
+      ring[(ringStart + ringLength) % EVENT_BUFFER_SIZE] = entry;
+      ringLength++;
+    } else {
+      ring[ringStart] = entry;
+      ringStart = (ringStart + 1) % EVENT_BUFFER_SIZE;
+    }
+    return seq;
+  }
+
+  function clearEventBuffer() {
+    ring.fill(undefined);
+    ringStart = 0;
+    ringLength = 0;
+  }
+
+  function planReconnect(
+    lastEventId: string | null,
+    userID: string,
+    authority: UserAuthority,
+  ):
+    | { readonly kind: "none" }
+    | { readonly kind: "resync" }
+    | { readonly kind: "replay"; readonly events: readonly QueuedInvalidation[] } {
+    const trimmed = lastEventId?.trim();
+    if (!trimmed) return { kind: "none" };
+    const parsed = Number(trimmed);
+    if (!Number.isSafeInteger(parsed) || parsed <= 0 || parsed > eventSeq) {
+      return { kind: "resync" };
+    }
+    if (parsed === eventSeq) return { kind: "none" };
+    const oldest = ringLength > 0 ? ring[ringStart] : undefined;
+    if (parsed < resyncBarrierSeq || !oldest || parsed < oldest.seq - 1) {
+      return { kind: "resync" };
+    }
+    const missed = new Map<string, QueuedInvalidation>();
+    for (let i = 0; i < ringLength; i++) {
+      const entry = ring[(ringStart + i) % EVENT_BUFFER_SIZE];
+      if (!entry || entry.seq <= parsed) continue;
+      if (!isAuthorized(userID, authority, entry.event)) continue;
+      const payload: ReadInvalidationEvent = {
+        projectId: entry.event.projectId,
+        scope: entry.event.scope,
+        resourceId: entry.event.resourceId,
+      };
+      const key = `${payload.scope}:${payload.projectId}:${payload.resourceId}`;
+      missed.delete(key);
+      missed.set(key, { seq: entry.seq, payload });
+    }
+    return { kind: "replay", events: [...missed.values()] };
+  }
 
   function unindexUser(userID: string) {
     const previous = indexedAuthority.get(userID);
@@ -264,7 +325,7 @@ export function createReadInvalidationHub(
   }
 
   function createManagedSubscriber(raw: RawSubscriber): ManagedSubscriber {
-    const pending = new Map<string, ReadInvalidationEvent>();
+    const pending = new Map<string, QueuedInvalidation>();
     let flushTimer: ReturnType<typeof setTimeout> | undefined;
     let subscriberClosed = false;
 
@@ -285,27 +346,29 @@ export function createReadInvalidationHub(
       pending.clear();
       for (const item of batch) {
         if (subscriberClosed) return;
-        raw.send("invalidate", item, ++eventSeq);
+        raw.send("invalidate", item.payload, item.seq);
       }
     };
 
     return {
-      enqueueInvalidate(payload) {
+      enqueueInvalidate(payload, seq) {
         if (subscriberClosed) return;
         if (coalesceMs <= 0) {
-          raw.send("invalidate", payload, ++eventSeq);
+          raw.send("invalidate", payload, seq);
           return;
         }
-        pending.set(`${payload.scope}:${payload.projectId}:${payload.resourceId}`, payload);
+        const key = `${payload.scope}:${payload.projectId}:${payload.resourceId}`;
+        pending.delete(key);
+        pending.set(key, { payload, seq });
         if (flushTimer === undefined) {
           flushTimer = setTimeout(flush, coalesceMs);
         }
       },
-      sendResync() {
+      sendResync(seq) {
         if (subscriberClosed) return;
         clearTimer();
         pending.clear();
-        raw.send("resync", {}, ++eventSeq);
+        raw.send("resync", {}, seq);
       },
       flush,
       discardPending() {
@@ -374,10 +437,7 @@ export function createReadInvalidationHub(
     }
   }
 
-  async function deliverToUser(
-    userID: string,
-    event: Extract<RawInvalidationPayload, { projectId: string }>,
-  ) {
+  async function deliverToUser(userID: string, event: ReadNotification, seq: number) {
     if (closed || !subscribers.get(userID)?.size) return;
     let authority: UserAuthority;
     try {
@@ -399,33 +459,26 @@ export function createReadInvalidationHub(
       scope: event.scope,
       resourceId: event.resourceId,
     };
-    for (const subscriber of [...activeSet]) subscriber.enqueueInvalidate(payload);
+    for (const subscriber of [...activeSet]) subscriber.enqueueInvalidate(payload, seq);
   }
 
-  function deliverToProjectAudience(
-    event: Extract<RawInvalidationPayload, { projectId: string }>,
-  ): number {
-    let dispatched = 0;
+  function deliverToProjectAudience(event: ReadNotification, seq: number) {
     const members = projectUsers.get(event.projectId);
     if (members) {
       for (const userID of members) {
-        dispatched++;
-        void deliverToUser(userID, event);
+        void deliverToUser(userID, event, seq);
       }
     }
     for (const userID of systemManagers) {
       if (!members?.has(userID)) {
-        dispatched++;
-        void deliverToUser(userID, event);
+        void deliverToUser(userID, event, seq);
       }
     }
     for (const userID of pendingUsers) {
       if (!members?.has(userID) && !systemManagers.has(userID)) {
-        dispatched++;
-        void deliverToUser(userID, event);
+        void deliverToUser(userID, event, seq);
       }
     }
-    return dispatched;
   }
 
   function handleNotification(raw: string) {
@@ -436,20 +489,16 @@ export function createReadInvalidationHub(
       void refreshUserAuthority(parsed.userId);
       return;
     }
+    const seq = recordEvent(parsed);
     if (parsed.audience !== "shared" && parsed.audience !== "developer") {
-      if (subscribers.has(parsed.audience)) void deliverToUser(parsed.audience, parsed);
-      else eventSeq++;
+      if (subscribers.has(parsed.audience)) void deliverToUser(parsed.audience, parsed, seq);
       return;
     }
     if (parsed.projectId === SYSTEM_SCOPE_PROJECT_ID) {
-      if (subscribers.size === 0) {
-        eventSeq++;
-        return;
-      }
-      for (const userID of [...subscribers.keys()]) void deliverToUser(userID, parsed);
+      for (const userID of [...subscribers.keys()]) void deliverToUser(userID, parsed, seq);
       return;
     }
-    if (deliverToProjectAudience(parsed) === 0) eventSeq++;
+    deliverToProjectAudience(parsed, seq);
   }
 
   function handleListenReconnect() {
@@ -462,12 +511,11 @@ export function createReadInvalidationHub(
     for (const userID of subscribers.keys()) {
       pendingUsers.add(userID);
     }
-    if (subscribers.size === 0) {
-      eventSeq++;
-      return;
-    }
+    const seq = ++eventSeq;
+    resyncBarrierSeq = seq;
+    clearEventBuffer();
     for (const set of subscribers.values()) {
-      for (const subscriber of [...set]) subscriber.sendResync();
+      for (const subscriber of [...set]) subscriber.sendResync(seq);
     }
   }
 
@@ -540,7 +588,7 @@ export function createReadInvalidationHub(
       return json({ error: "Account access is disabled" }, 403);
     }
 
-    const needsResync = isStaleLastEventId(request.headers.get("last-event-id"), eventSeq);
+    const lastEventId = request.headers.get("last-event-id");
     const encoder = new TextEncoder();
     let cleanup: (() => void) | undefined;
     const stream = new ReadableStream<Uint8Array>({
@@ -574,6 +622,7 @@ export function createReadInvalidationHub(
           finish();
           return;
         }
+        const reconnectPlan = planReconnect(lastEventId, userID, authority);
         removeSubscriber = addSubscriber(
           userID,
           {
@@ -598,8 +647,20 @@ export function createReadInvalidationHub(
         request.signal.addEventListener("abort", finish, { once: true });
         try {
           controller.enqueue(encoder.encode("event: ready\ndata: {}\n\n"));
-          if (needsResync) {
-            controller.enqueue(encoder.encode(`id: ${++eventSeq}\nevent: resync\ndata: {}\n\n`));
+          if (reconnectPlan.kind === "resync") {
+            if (eventSeq === 0) {
+              eventSeq = 1;
+              resyncBarrierSeq = 1;
+            }
+            controller.enqueue(encoder.encode(`id: ${eventSeq}\nevent: resync\ndata: {}\n\n`));
+          } else if (reconnectPlan.kind === "replay") {
+            for (const item of reconnectPlan.events) {
+              controller.enqueue(
+                encoder.encode(
+                  `id: ${item.seq}\nevent: invalidate\ndata: ${JSON.stringify(item.payload)}\n\n`,
+                ),
+              );
+            }
           }
         } catch {
           // Stream closed immediately.
@@ -635,6 +696,7 @@ export function createReadInvalidationHub(
     projectUsers.clear();
     systemManagers.clear();
     pendingUsers.clear();
+    clearEventBuffer();
     const meta = listenMeta;
     listenMeta = undefined;
     starting = undefined;

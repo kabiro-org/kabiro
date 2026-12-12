@@ -40,7 +40,6 @@ const serverFunctionDatabaseExceptions = new Set(["server-function-mcp-authority
 // `substrate-adapter*.test.ts`, `substrate-workspace*.test.ts`, and `server-function-*.test.ts`
 // (outside `serverFunctionDatabaseExceptions`) match structurally.
 const noSharedDatabaseExceptions = new Set([
-  "developer-ide-kubernetes.native.test.ts",
   "native-project-releases.test.ts",
   "runtime-declared-apps.test.ts",
   "substrate-coding-stop.test.ts",

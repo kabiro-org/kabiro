@@ -90,10 +90,12 @@ test("monitoring binds a shared source and Project, deduplicates occurrences and
         })
       )?.status,
     ).toBe(202);
-    expect(await controller.save(project, manager, input)).toEqual(created);
+    await expect(controller.save(project, manager, input)).rejects.toMatchObject({
+      code: "conflict",
+    });
     await expect(
       controller.save(project, manager, { ...input, name: "Changed command" }),
-    ).rejects.toThrow("identity");
+    ).rejects.toMatchObject({ code: "conflict" });
 
     const key = fixtureValue(url.split("/").at(-1), "key");
     expect((await post(url.replace(key, "x".repeat(43)), alert))?.status).toBe(404);

@@ -39,7 +39,6 @@ type LifecycleServices = Pick<
       KabiroApplication,
       | "workspaceSources"
       | "workspaceSSHGateway"
-      | "developerEditors"
       | "deployTargetsController"
       | "readInvalidationHub"
       | "sweepDesktopVnc"
@@ -136,10 +135,6 @@ export function startKabiroLifecycle(
     [
       { failure: "Editor access refresh failed", run: () => developerIDEEdge.sweep() },
       {
-        failure: "Editor recovery observation is unavailable",
-        run: async () => application.developerEditors?.recover(),
-      },
-      {
         failure: "Project preparation recovery is unavailable",
         run: async () => application.setupReadiness.recover?.(),
       },
@@ -234,7 +229,6 @@ export function startKabiroLifecycle(
         application.readInvalidationHub?.close(),
         application.accessRevocation.close(),
         application.workspaceSources?.close(),
-        application.developerEditors?.close(),
         agentController?.shutdown(),
         shutdownMastraRuntime(),
       ]);
