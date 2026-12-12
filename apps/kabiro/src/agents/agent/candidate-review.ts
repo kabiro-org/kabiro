@@ -243,15 +243,15 @@ async function settlePrimaryReviewIn(
     if (!current.evidence.some(isCandidateSourceObservation)) {
       throw new CommandError("conflict", "Review needs observed source evidence");
     }
+    if (result.ui === "checked" && !current.evidence.some((item) => item["screenshotSHA256"])) {
+      throw new CommandError("conflict", "App review needs an exact-candidate screenshot");
+    }
     if (
       result.verdict === "passed" &&
       uiRequired &&
       (result.ui !== "checked" || !current.evidence.some(actualAppObservation))
     ) {
       throw new CommandError("conflict", "User-facing changes need actual App review");
-    }
-    if (result.ui === "checked" && !current.evidence.some((item) => item["screenshotSHA256"])) {
-      throw new CommandError("conflict", "App review needs an exact-candidate screenshot");
     }
   }
   await db

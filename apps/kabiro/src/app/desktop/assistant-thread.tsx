@@ -725,7 +725,10 @@ function ToolProgressDisclosure(props: { tools: PersonalCodingMessage["tools"] }
   const hasError = () => props.tools.some((tool) => tool.status === "error");
   const latestTool = () => activeTool() ?? props.tools[props.tools.length - 1];
   const latestLabel = () => latestTool()?.title || latestTool()?.name || "";
-  const stepsLabel = () => (count() === 1 ? "1 step" : `${count()} steps`);
+  const stepsLabel = () =>
+    count() === 1
+      ? t("desktop.codingToolStepsOne")
+      : t("desktop.codingToolStepsOther", { count: count() });
   const isActive = () => Boolean(activeTool());
 
   return (

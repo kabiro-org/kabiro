@@ -143,7 +143,6 @@ mock.module("../../apps/kabiro/src/platform/server-functions/conversations", () 
 const { createConversationCommands } = await import(
   "../../apps/kabiro/src/app/desktop/conversation-commands"
 );
-const stored = new Map<string, string>();
 const commands = createConversationCommands({
   assistantContextLoading: () => false,
   assistantPending: () => pending.has(key),
@@ -182,18 +181,7 @@ const commands = createConversationCommands({
       key = `assistant:${projectID}:${ticketID}:${value.contextId ?? "original"}`;
     }
   },
-  agentCommandIds: createAgentCommandIds({
-    userId: "isolated-first-planning",
-    storage: {
-      getItem: (name) => stored.get(name) ?? null,
-      setItem: (name, value) => {
-        stored.set(name, value);
-      },
-      removeItem: (name) => {
-        stored.delete(name);
-      },
-    },
-  }),
+  agentCommandIds: createAgentCommandIds(),
   trackConversationStream: () => () => {},
   refreshConversation: async () => {
     refreshes++;

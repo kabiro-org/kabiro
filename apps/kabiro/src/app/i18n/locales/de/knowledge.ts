@@ -341,7 +341,8 @@ export const knowledgeDe: MatchingTranslations<typeof knowledgeEn> = {
     "Keine abgeschlossene Arbeit in den letzten 28 Tagen. Diagramme füllen sich, sobald Arbeit abgeschlossen wird.",
   learningDetailScopeOwnHint:
     "Kosten und Vorgangszahlen sind deine eigenen; die Prüfabdeckung spiegelt die gemeinsame Arbeit wider.",
-  learningMethodSubtitle: "Beobachtungen, Bewertungs-Kalibrierung und verglichene Skill-Updates.",
+  learningMethodSubtitle:
+    "Beobachtungen, gebündelte Arbeitsprüfungen und verglichene Skill-Updates.",
   learningMethodCadence:
     "Eine gebündelte Prüfung läuft nach 6 ausgewählten Fällen oder 24 Stunden und berücksichtigt fehlgeschlagene Arbeit mit gespeicherten Belegen sowie 1 von 5 abgeschlossenen Vorgängen. Das Öffnen dieser Seite startet niemals einen KI-Aufruf.",
   learningMethodAuthorityPersonal:

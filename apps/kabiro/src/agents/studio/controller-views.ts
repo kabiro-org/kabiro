@@ -155,7 +155,7 @@ export type ProjectAgentsContext = {
 };
 
 export function toAgentView(row: AgentRow): ProjectAgentView {
-  const { createdBy: _, mcpConnectionIds: _mcp, ...rest } = row;
+  const { createdBy: _, ...rest } = row;
   return {
     ...rest,
     subAgentIds: row.subAgentIds ?? [],

@@ -141,13 +141,12 @@ test("Project Agents Studio controller supports CRUD, knowledge conversion, eval
     expect(withKnow.knowledgeDocs).toHaveLength(1);
     expect(withKnow.knowledgeDocs[0]?.content).toContain("30 days");
 
-    await expect(
-      ctrl.createEval(contrib, pid, created.id, {
-        name: "Unauthorized eval",
-        prompt: "Test",
-        expected: "Test",
-      }),
-    ).rejects.toMatchObject({ code: "forbidden", status: 403 });
+    const contribEval = await ctrl.createEval(contrib, pid, created.id, {
+      name: "Contributor eval",
+      prompt: "Test refund policy",
+      expected: "Mentions 30 days",
+    });
+    expect(contribEval.lastStatus).toBe("pending");
 
     const evalCase = await ctrl.createEval(devOnly, pid, created.id, {
       name: "Refund window check",
@@ -156,16 +155,16 @@ test("Project Agents Studio controller supports CRUD, knowledge conversion, eval
     });
     expect(evalCase.lastStatus).toBe("pending");
     await expect(ctrl.runEvals(contrib, pid, created.id, evalCase.id)).rejects.toMatchObject({
-      code: "forbidden",
-      status: 403,
+      code: "conflict",
+      status: 409,
     });
     await expect(ctrl.chat(contrib, pid, created.id, { message: "Hello" })).rejects.toMatchObject({
-      code: "forbidden",
-      status: 403,
+      code: "conflict",
+      status: 409,
     });
 
     const snap = await ctrl.snapshot(contrib, pid);
-    expect([snap.agents.length, snap.evals.length, snap.canPublishToRepo]).toEqual([2, 1, false]);
+    expect([snap.agents.length, snap.evals.length, snap.canPublishToRepo]).toEqual([2, 2, false]);
     await expect(ctrl.publishToRepo(contrib, pid, created.id)).rejects.toMatchObject({
       code: "forbidden",
       status: 403,
@@ -184,6 +183,10 @@ test("Project Agents Studio controller supports CRUD, knowledge conversion, eval
       code: "forbidden",
       status: 403,
     });
+    await expect(ctrl.deleteEval(contrib, pid, contribEval.id)).rejects.toMatchObject({
+      code: "forbidden",
+      status: 403,
+    });
     await expect(ctrl.deleteAgent(contrib, pid, created.id)).rejects.toMatchObject({
       code: "forbidden",
       status: 403,
@@ -191,6 +194,7 @@ test("Project Agents Studio controller supports CRUD, knowledge conversion, eval
     expect(
       (await ctrl.deleteKnowledge(devOnly, pid, created.id, docId)).knowledgeDocs,
     ).toHaveLength(0);
+    await ctrl.deleteEval(devOnly, pid, contribEval.id);
     await ctrl.deleteEval(devOnly, pid, evalCase.id);
     await ctrl.deleteAgent(devOnly, pid, created.id);
     await ctrl.deleteAgent(mgr, pid, dup.id);

@@ -86,9 +86,24 @@ function defaultMultiDraft(
   return { kind: "multi", selected, customText: extras.join(", ") };
 }
 
+function splitCustomValues(raw: string): string[] {
+  return raw
+    .split(",")
+    .map((entry) => entry.trim())
+    .filter(Boolean);
+}
+
 function defaultScalarDraft(field: PersonalCodingFormField): FieldDraft {
   if (field.type === "boolean") {
     return { kind: "boolean", checked: typeof field.default === "boolean" ? field.default : false };
+  }
+  if (field.type === "multiselect") {
+    const values = Array.isArray(field.default)
+      ? field.default
+          .filter((entry): entry is string => typeof entry === "string" && entry.trim().length > 0)
+          .map((entry) => entry.trim())
+      : [];
+    return { kind: "text", value: values.join(", ") };
   }
   if (field.type === "number" || field.type === "integer") {
     if (typeof field.default === "number" && Number.isFinite(field.default)) {
@@ -114,11 +129,6 @@ function buildInitialDrafts(fields: readonly PersonalCodingFormField[]): FormDra
   return drafts;
 }
 
-function fieldHasRecommendation(field: PersonalCodingFormField): boolean {
-  if (field.default !== undefined) return true;
-  return Boolean(field.options?.some((opt) => isRecommendedLabel(opt.label)));
-}
-
 function isNumericValid(type: "number" | "integer", raw: string, required: boolean): boolean {
   if (!raw) return !required;
   const parsed = Number(raw);
@@ -136,10 +146,14 @@ function isFieldValid(field: PersonalCodingFormField, draft: FieldDraft | undefi
   if (draft.kind === "multi") {
     if (!field.required) return true;
     return (
-      draft.selected.length > 0 || (Boolean(field.custom) && draft.customText.trim().length > 0)
+      draft.selected.length > 0 ||
+      (Boolean(field.custom) && splitCustomValues(draft.customText).length > 0)
     );
   }
   const trimmed = draft.value.trim();
+  if (field.type === "multiselect") {
+    return !field.required || splitCustomValues(draft.value).length > 0;
+  }
   if (field.type === "number" || field.type === "integer") {
     return isNumericValid(field.type, trimmed, Boolean(field.required));
   }
@@ -161,7 +175,11 @@ function serializeTextDraft(
     return field.type === "integer" ? Math.trunc(parsed) : parsed;
   }
   if (field.type === "multiselect") {
-    return trimmed ? [trimmed] : [];
+    const out: string[] = [];
+    for (const item of splitCustomValues(raw)) {
+      if (!out.includes(item)) out.push(item);
+    }
+    return out;
   }
   return trimmed || field.required ? trimmed : undefined;
 }
@@ -176,10 +194,13 @@ function serializeFieldDraft(
     return value || field.required ? value : undefined;
   }
   if (draft.kind === "multi") {
-    const custom = field.custom ? draft.customText.trim() : "";
-    return custom && !draft.selected.includes(custom)
-      ? [...draft.selected, custom]
-      : [...draft.selected];
+    const out = [...draft.selected];
+    if (field.custom) {
+      for (const item of splitCustomValues(draft.customText)) {
+        if (!out.includes(item)) out.push(item);
+      }
+    }
+    return out;
   }
   return serializeTextDraft(field, draft.value);
 }
@@ -199,6 +220,62 @@ function buildAnswerPayload(
 const TEXT_INPUT_CLASS =
   "w-full h-8 min-h-8 px-2.5 py-0 border border-line-subtle rounded-xs bg-input text-xs text-ink placeholder:text-ink-faint transition-[border-color,background-color] duration-[var(--duration-fast)] ease-standard focus-visible:outline-2 focus-visible:outline-focus focus-visible:-outline-offset-1 focus-visible:border-line-accent disabled:cursor-not-allowed disabled:opacity-50";
 
+function FormBooleanField(props: {
+  field: PersonalCodingFormField;
+  draft: FieldDraft;
+  labelText: string;
+  disabled: boolean;
+  onUpdate: (next: FieldDraft) => void;
+}) {
+  return (
+    <label class="flex items-start gap-2 px-2.5 py-2 rounded-xs border border-line-subtle bg-input cursor-pointer transition-[border-color] duration-[var(--duration-fast)] ease-standard hover:border-line-strong">
+      <Checkbox
+        class="mt-0.5"
+        disabled={props.disabled}
+        checked={props.draft.kind === "boolean" ? props.draft.checked : false}
+        onCheckedChange={(nextChecked) =>
+          props.onUpdate({ kind: "boolean", checked: nextChecked === true })
+        }
+      />
+      <span class="flex min-w-0 flex-1 flex-col gap-0.5">
+        <span class="text-xs font-medium leading-tight text-ink">{props.labelText}</span>
+        <Show when={props.field.description}>
+          {(desc) => <span class="text-[11px] leading-snug text-ink-muted">{desc()}</span>}
+        </Show>
+      </span>
+    </label>
+  );
+}
+
+function FormScalarInput(props: {
+  field: PersonalCodingFormField;
+  draft: FieldDraft;
+  labelText: string;
+  disabled: boolean;
+  onUpdate: (next: FieldDraft) => void;
+}) {
+  const inputType = () =>
+    props.field.type === "number" || props.field.type === "integer" ? "number" : "text";
+  const step = () =>
+    props.field.type === "integer" ? "1" : props.field.type === "number" ? "any" : undefined;
+  const placeholder = () =>
+    props.field.placeholder ||
+    (props.field.type === "multiselect" ? t("desktop.formCustomMultiPlaceholder") : undefined);
+
+  return (
+    <Input
+      type={inputType()}
+      step={step()}
+      disabled={props.disabled}
+      class={TEXT_INPUT_CLASS}
+      aria-label={props.labelText}
+      placeholder={placeholder()}
+      value={props.draft.kind === "text" ? props.draft.value : ""}
+      onValueChange={(value) => props.onUpdate({ kind: "text", value })}
+    />
+  );
+}
+
 export type PersonalCodingFormCardProps = {
   form: PersonalCodingPendingForm;
   submitting?: boolean | undefined;
@@ -216,16 +293,6 @@ export function PersonalCodingFormCard(props: PersonalCodingFormCardProps) {
     },
   );
 
-  const recommendedDrafts = createMemo(() => buildInitialDrafts(props.form.fields));
-
-  const canUseRecommended = createMemo(() => {
-    const fields = props.form.fields;
-    if (fields.length === 0) return false;
-    const defaults = recommendedDrafts();
-    if (!fields.some(fieldHasRecommendation)) return false;
-    return fields.every((field) => isFieldValid(field, defaults[field.key]));
-  });
-
   const isValid = createMemo(() => {
     const current = drafts();
     return props.form.fields.every((field) => isFieldValid(field, current[field.key]));
@@ -240,11 +307,6 @@ export function PersonalCodingFormCard(props: PersonalCodingFormCardProps) {
   function submitCurrent() {
     if (isSubmitting() || !isValid()) return;
     props.onReply(buildAnswerPayload(props.form.fields, drafts()));
-  }
-
-  function submitRecommended() {
-    if (isSubmitting() || !canUseRecommended()) return;
-    props.onReply(buildAnswerPayload(props.form.fields, recommendedDrafts()));
   }
 
   return (
@@ -272,17 +334,6 @@ export function PersonalCodingFormCard(props: PersonalCodingFormCardProps) {
           </span>
           <h4 class="m-0 min-w-0 truncate text-xs font-semibold text-ink">{props.form.title}</h4>
         </div>
-        <Show when={canUseRecommended()}>
-          <Button
-            variant="pill"
-            size="xs"
-            disabled={isSubmitting()}
-            class="flex-none border-line-accent bg-river-soft/70 text-[11px] font-medium text-river-deep hover:not-disabled:bg-river-soft"
-            onClick={submitRecommended}
-          >
-            Use recommended
-          </Button>
-        </Show>
       </div>
 
       <div class="flex max-h-[42vh] flex-col gap-3 overflow-y-auto px-3.5 py-2.5 [scrollbar-width:thin] [scrollbar-color:var(--line-strong)_transparent]">
@@ -388,8 +439,10 @@ export function PersonalCodingFormCard(props: PersonalCodingFormCardProps) {
                               ? "border-line-accent"
                               : ""
                           }`}
-                          aria-label={`${labelText()} custom value`}
-                          placeholder={field.placeholder || "Or type a custom option…"}
+                          aria-label={t("desktop.formCustomValueAria", { label: labelText() })}
+                          placeholder={
+                            field.placeholder || t("desktop.formCustomSinglePlaceholder")
+                          }
                           value={
                             fieldDraft().kind === "single"
                               ? (fieldDraft() as Extract<FieldDraft, { kind: "single" }>).customText
@@ -474,8 +527,8 @@ export function PersonalCodingFormCard(props: PersonalCodingFormCardProps) {
                           type="text"
                           disabled={isSubmitting()}
                           class={TEXT_INPUT_CLASS}
-                          aria-label={`${labelText()} custom value`}
-                          placeholder={field.placeholder || "Add custom option…"}
+                          aria-label={t("desktop.formCustomValueAria", { label: labelText() })}
+                          placeholder={field.placeholder || t("desktop.formCustomMultiPlaceholder")}
                           value={
                             fieldDraft().kind === "multi"
                               ? (fieldDraft() as Extract<FieldDraft, { kind: "multi" }>).customText
@@ -496,31 +549,13 @@ export function PersonalCodingFormCard(props: PersonalCodingFormCardProps) {
                 </Show>
 
                 <Show when={field.type === "boolean"}>
-                  <label class="flex items-start gap-2 px-2.5 py-2 rounded-xs border border-line-subtle bg-input cursor-pointer transition-[border-color] duration-[var(--duration-fast)] ease-standard hover:border-line-strong">
-                    <Checkbox
-                      class="mt-0.5"
-                      disabled={isSubmitting()}
-                      checked={
-                        fieldDraft().kind === "boolean"
-                          ? (fieldDraft() as Extract<FieldDraft, { kind: "boolean" }>).checked
-                          : false
-                      }
-                      onCheckedChange={(nextChecked) =>
-                        updateField(field.key, {
-                          kind: "boolean",
-                          checked: nextChecked === true,
-                        })
-                      }
-                    />
-                    <span class="flex min-w-0 flex-1 flex-col gap-0.5">
-                      <span class="text-xs font-medium leading-tight text-ink">{labelText()}</span>
-                      <Show when={field.description}>
-                        {(desc) => (
-                          <span class="text-[11px] leading-snug text-ink-muted">{desc()}</span>
-                        )}
-                      </Show>
-                    </span>
-                  </label>
+                  <FormBooleanField
+                    field={field}
+                    draft={fieldDraft()}
+                    labelText={labelText()}
+                    disabled={isSubmitting()}
+                    onUpdate={(next) => updateField(field.key, next)}
+                  />
                 </Show>
 
                 <Show
@@ -530,21 +565,12 @@ export function PersonalCodingFormCard(props: PersonalCodingFormCardProps) {
                     field.type !== "boolean"
                   }
                 >
-                  <Input
-                    type={field.type === "number" || field.type === "integer" ? "number" : "text"}
-                    step={
-                      field.type === "integer" ? "1" : field.type === "number" ? "any" : undefined
-                    }
+                  <FormScalarInput
+                    field={field}
+                    draft={fieldDraft()}
+                    labelText={labelText()}
                     disabled={isSubmitting()}
-                    class={TEXT_INPUT_CLASS}
-                    aria-label={labelText()}
-                    placeholder={field.placeholder}
-                    value={
-                      fieldDraft().kind === "text"
-                        ? (fieldDraft() as Extract<FieldDraft, { kind: "text" }>).value
-                        : ""
-                    }
-                    onValueChange={(value) => updateField(field.key, { kind: "text", value })}
+                    onUpdate={(next) => updateField(field.key, next)}
                   />
                 </Show>
               </div>
@@ -562,7 +588,7 @@ export function PersonalCodingFormCard(props: PersonalCodingFormCardProps) {
             disabled={isSubmitting()}
             onClick={() => props.onCancel()}
           >
-            Skip
+            {t("desktop.formSkip")}
           </Button>
           <Button
             type="submit"
@@ -590,8 +616,11 @@ function queuedPromptLabel(item: QueuedCodingPromptItem): string {
       .split("\n")
       .find((line) => line.trim())
       ?.trim() ?? item.text.trim();
-  if (item.focus?.label) return item.focus.label;
-  return firstLine.length > 48 ? `${firstLine.slice(0, 47)}…` : firstLine;
+  const combined =
+    item.focus?.label && firstLine
+      ? `${item.focus.label}: ${firstLine}`
+      : firstLine || item.focus?.label || "";
+  return combined.length > 56 ? `${combined.slice(0, 55)}…` : combined;
 }
 
 function dirtyFileMarker(status: PersonalCodingDirtyFile["status"]): string {
@@ -605,15 +634,17 @@ export function PersonalCodingQueuedStrip(props: {
   isAvailable: boolean;
   onRemove: (id: string) => void;
 }) {
+  const queuedLabel = () => t("desktop.formQueuedCount", { count: props.items.length });
+
   return (
     <div
       class="flex flex-col gap-1.5 rounded-sm border border-line-subtle bg-[color-mix(in_srgb,var(--material-accent)_45%,var(--material-card))] px-2.5 py-1.5"
       role="status"
-      aria-label={`Queued (${props.items.length})`}
+      aria-label={queuedLabel()}
     >
       <div class="flex items-center justify-between gap-2">
         <span class="font-mono text-[10.5px] font-semibold tracking-[0.04em] uppercase text-river-deep">
-          Queued ({props.items.length})
+          {queuedLabel()}
         </span>
         <Show when={!props.isAvailable}>
           <span class="font-mono text-[10.5px] text-ink-faint">{t("desktop.workspaceWaking")}</span>

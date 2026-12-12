@@ -1,7 +1,6 @@
 import { expect, test } from "bun:test";
 import type { SessionTransferData } from "@opencode/client";
 import { memoryPrivateObjects } from "../../../../../test/fixtures/private-objects";
-import upstream from "../../../../../upstream.json";
 import { agentViewSchema } from "./contracts";
 import { createOpenCodeClient } from "./opencode-adapter";
 import {
@@ -18,6 +17,7 @@ const cp = {
   sessionID,
   promptID,
 };
+
 const payload = (): SessionTransferData => ({
   info: {
     id: sessionID,
@@ -43,7 +43,7 @@ const payload = (): SessionTransferData => ({
   ],
 });
 
-function mkClient(native = payload(), version = upstream.openCode.version) {
+function mkClient(native = payload(), version = "2.3.2") {
   const calls: { path: string; method: string; body: unknown }[] = [];
   const api = createOpenCodeClient(async (req, path) => {
     calls.push({ path, method: req.method, body: req.method === "POST" ? await req.json() : null });
@@ -59,7 +59,7 @@ function mkClient(native = payload(), version = upstream.openCode.version) {
   return { api, calls };
 }
 
-test("save/read chunks transcripts, trims later turns, checks checksums, rejects unfinished/unpinned, and strips grants on import", async () => {
+test("save/read stores single gzipped archive, trims later turns, checks checksums, rejects unfinished, and strips grants on import", async () => {
   const big = payload();
   big.messages[0] = {
     id: promptID,
@@ -67,15 +67,17 @@ test("save/read chunks transcripts, trims later turns, checks checksums, rejects
     text: "x".repeat(2 * 1024 ** 2),
     time: { created: 1 },
   };
-  const c1 = mkClient(big);
+  const c1 = mkClient(big, "2.9.0-any");
   const o1 = memoryPrivateObjects();
   const s1 = await saveNativeSessionArchive(c1.api, o1, cp, { revision: "a".repeat(40) });
   expect([
-    s1.manifest.chunks.length,
+    o1.blobs.size,
+    s1.key.endsWith(".json.gz"),
+    s1.manifest.producer.version,
     "text" in s1.summary,
     s1.summary.messages,
     c1.calls[1]?.path.includes("sanitize=false"),
-  ]).toEqual([3, false, 2, true]);
+  ]).toEqual([1, true, "2.9.0-any", false, 2, true]);
   expect((await readNativeSessionArchive(o1, s1.key, s1.manifestSHA256)).native).toEqual(big);
 
   const extra = payload();
@@ -87,9 +89,7 @@ test("save/read chunks transcripts, trims later turns, checks checksums, rejects
     [promptID, "msg_owned_result"],
     "msg_owned_result",
   ]);
-  const chunk = s2.manifest.chunks[0];
-  if (!chunk) throw new Error("Missing chunk");
-  o2.blobs.set(chunk.key, new TextEncoder().encode("corrupt"));
+  o2.blobs.set(s2.key, new TextEncoder().encode("corrupt"));
   await expect(readNativeSessionArchive(o2, s2.key, s2.manifestSHA256)).rejects.toThrow("checksum");
 
   const unfinished = payload();
@@ -98,20 +98,16 @@ test("save/read chunks transcripts, trims later turns, checks checksums, rejects
   await expect(saveNativeSessionArchive(mkClient(unfinished).api, o3, cp, {})).rejects.toThrow(
     "no completed turn",
   );
-  await expect(
-    saveNativeSessionArchive(mkClient(payload(), "2.0.28").api, o3, cp, {}),
-  ).rejects.toThrow("pinned");
   expect(o3.blobs.size).toBe(0);
 
   const imp = mkClient();
   await importNativeSessionArchive(imp.api, payload());
   expect(imp.calls.map((c) => [c.method, c.path])).toEqual([
-    ["GET", "/api/info"],
     ["GET", "/api/location"],
     ["POST", "/api/experimental/session/import"],
   ]);
-  const impJson = JSON.stringify(imp.calls[2]?.body);
-  expect(imp.calls[2]?.body).toMatchObject({
+  const impJson = JSON.stringify(imp.calls[1]?.body);
+  expect(imp.calls[1]?.body).toMatchObject({
     info: { id: sessionID, location: { directory: "/workspaces/replacement" } },
   });
   expect([impJson.includes("privateGrant"), impJson.includes("permissions")]).toEqual([

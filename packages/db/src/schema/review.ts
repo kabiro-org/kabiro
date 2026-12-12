@@ -10,7 +10,6 @@ import {
   text,
   timestamp,
   unique,
-  uniqueIndex,
   uuid,
 } from "drizzle-orm/pg-core";
 import { authUser } from "./auth";
@@ -26,9 +25,7 @@ export const candidateReview = kabiroSchema.table(
     verificationId: uuid("verification_id").notNull(),
     ordinal: integer("ordinal").default(1).notNull(),
     supersedesId: uuid("supersedes_id"),
-    findingSourceId: uuid("finding_source_id"),
     focusReviewId: uuid("focus_review_id"),
-    findingChecks: jsonb("finding_checks"),
     changeId: uuid("change_id").notNull(),
     commitSha: text("commit_sha").notNull(),
     baseSha: text("base_sha").notNull(),
@@ -49,9 +46,6 @@ export const candidateReview = kabiroSchema.table(
   },
   (table): PgTableExtraConfigValue[] => [
     index("candidate_review_change_idx").using("btree", table.changeId.asc().nullsLast()),
-    uniqueIndex("candidate_review_finding_source_idx")
-      .using("btree", table.findingSourceId.asc().nullsLast())
-      .where(sql`((${table.findingSourceId} IS NOT NULL) AND (${table.supersedesId} IS NULL))`),
     foreignKey({
       columns: [table.changeId],
       foreignColumns: [change.id],
@@ -61,16 +55,6 @@ export const candidateReview = kabiroSchema.table(
       columns: [table.createdBy],
       foreignColumns: [authUser.id],
       name: "candidate_review_created_by_fkey",
-    }),
-    foreignKey({
-      columns: [table.findingSourceId, table.changeId, table.verificationId, table.commitSha],
-      foreignColumns: [
-        candidateReview.id,
-        candidateReview.changeId,
-        candidateReview.verificationId,
-        candidateReview.commitSha,
-      ],
-      name: "candidate_review_finding_source_fkey",
     }),
     foreignKey({
       columns: [table.focusReviewId],
@@ -107,10 +91,6 @@ export const candidateReview = kabiroSchema.table(
     check(
       "candidate_review_check",
       sql`(${table.state} <> ALL (ARRAY['passed'::text, 'changes-requested'::text])) OR (${table.result} IS NOT NULL)`,
-    ),
-    check(
-      "candidate_review_finding_checks_check",
-      sql`(${table.findingChecks} IS NULL) OR (${table.findingSourceId} IS NOT NULL)`,
     ),
     check("candidate_review_ordinal_check", sql`${table.ordinal} > 0`),
     check(

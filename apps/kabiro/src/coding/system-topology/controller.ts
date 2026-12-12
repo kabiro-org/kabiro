@@ -219,7 +219,6 @@ export function createSystemTopologyController(dependencies: {
               slug: projectAgent.slug,
               name: projectAgent.name,
               description: projectAgent.description,
-              mcpConnectionIds: projectAgent.mcpConnectionIds,
               subAgentIds: projectAgent.subAgentIds,
             })
             .from(projectAgent)
@@ -321,7 +320,6 @@ export function createSystemTopologyController(dependencies: {
           slug: a.slug,
           name: a.name,
           description: a.description,
-          mcpConnectionIds: a.mcpConnectionIds ?? [],
           subAgentIds: a.subAgentIds ?? [],
         })),
         productionRuns: prodRuns,

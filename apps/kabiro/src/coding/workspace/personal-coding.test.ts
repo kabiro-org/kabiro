@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { FormInfo } from "@opencode/client";
 import type { createDatabase } from "#db/client";
+import { requirementContentInput } from "#domain/requirement";
 import type { createOpenCodeClient } from "../../agents/agent/api";
 import { CommandError } from "../../shared/command-error";
 import {
@@ -13,8 +14,11 @@ import {
   ensureOpenCodeSession,
   mapPendingForm,
   readPendingForm,
+  type ShippedWorkspaceRecord,
+  shipWorkspaceToReview,
   type WatcherScope,
 } from "./personal-coding-sessions";
+import type { createPersonalGit } from "./personal-git";
 import { createWorkspaceService } from "./service";
 
 type OpenCodeClient = ReturnType<typeof createOpenCodeClient>;
@@ -344,6 +348,28 @@ describe("watcher form and filesystem live invalidation", () => {
       timestamps: [1_000, 1_100],
       expectedPersonalCodingCount: 0,
       expectedStudioCount: 2,
+    },
+    {
+      name: "mid-turn progress events throttle personal-coding invalidations to once per 1.2s",
+      events: [
+        { type: "session.tool.called", data: { sessionID: OC_SESSION_ID, tool: "read" } },
+        { type: "message.part.updated", data: { part: { sessionID: OC_SESSION_ID } } },
+        { type: "session.tool.completed", data: { sessionID: OC_SESSION_ID, tool: "read" } },
+        { type: "message.part.updated", data: { part: { sessionID: OC_SESSION_ID } } },
+      ],
+      timestamps: [1_000, 1_500, 2_199, 2_200],
+      expectedPersonalCodingCount: 2,
+      expectedStudioCount: 0,
+    },
+    {
+      name: "mid-turn progress events for another session are ignored",
+      events: [
+        { type: "session.tool.called", data: { sessionID: "ses_other_session", tool: "read" } },
+        { type: "message.part.updated", data: { part: { sessionID: "ses_other_session" } } },
+      ],
+      timestamps: [1_000, 3_000],
+      expectedPersonalCodingCount: 0,
+      expectedStudioCount: 0,
     },
   ])("$name", async ({ events, timestamps, expectedPersonalCodingCount, expectedStudioCount }) => {
     const { database, notifications } = createFakeDatabase();
@@ -687,6 +713,103 @@ describe("replyPersonalCodingForm, cancelPersonalCodingForm, and view hydration"
     } catch (error) {
       expect(error).toBeInstanceOf(CommandError);
       expect((error as CommandError).code).toBe(expectedKind);
+    }
+  });
+});
+
+describe("shipWorkspaceToReview branch contract and canonical requirement JSON", () => {
+  const CHANGE_BRANCH_RE = /^kabiro\/change-[0-9a-f]{12}$/;
+  const HEAD_SHA = "a".repeat(40);
+  const COMMIT_SHA = "b".repeat(40);
+
+  test.each([
+    {
+      name: "creates kabiro/change-<12hex> branch when starting on default main branch",
+      initialBranch: "main",
+      expectBranchCreate: true,
+      space: "system" as const,
+      files: [
+        { path: ".kabiro/actor-template.json", status: "M" },
+        { path: "src/index.ts", status: "??" },
+      ],
+    },
+    {
+      name: "creates kabiro/change-<12hex> branch when starting on non-matching feature branch",
+      initialBranch: "studio/agents-abc123",
+      expectBranchCreate: true,
+      space: "agents" as const,
+      files: [{ path: "src/mastra/agents/support.ts", status: "A" }],
+    },
+    {
+      name: "reuses existing valid kabiro/change-<12hex> branch without creating another",
+      initialBranch: "kabiro/change-0123456789ab",
+      expectBranchCreate: false,
+      space: "ide" as const,
+      files: [{ path: "README.md", status: "M" }],
+    },
+  ])("$name", async ({ initialBranch, expectBranchCreate, space, files }) => {
+    const mutations: Array<{ action: string; payload: Record<string, unknown> }> = [];
+    const persisted: ShippedWorkspaceRecord[] = [];
+    let currentBranch: string = initialBranch;
+    let currentHead: string = HEAD_SHA;
+
+    const database = {} as unknown as Database;
+
+    const git = {
+      read: async () => ({
+        branch: currentBranch,
+        head: currentHead,
+        files,
+        commits: [{ sha: currentHead, message: "init" }],
+      }),
+      mutate: async (
+        _workspaceID: string,
+        _userID: string,
+        action: string,
+        payload: Record<string, unknown>,
+      ) => {
+        mutations.push({ action, payload });
+        if (action === "branch-create" && typeof payload["targetBranch"] === "string") {
+          currentBranch = payload["targetBranch"];
+        }
+        if (action === "commit") {
+          currentHead = COMMIT_SHA;
+        }
+      },
+    } as unknown as ReturnType<typeof createPersonalGit>;
+
+    const result = await shipWorkspaceToReview(
+      database,
+      git,
+      {
+        userID: USER_ID,
+        workspaceID: WORKSPACE_ID,
+        projectID: PROJECT_ID,
+        space,
+        requestedTitle: "Ship studio update",
+      },
+      async (record) => {
+        persisted.push(record);
+      },
+    );
+
+    expect(result.branch).toMatch(CHANGE_BRANCH_RE);
+    const branchCreates = mutations.filter((m) => m.action === "branch-create");
+    expect(branchCreates).toHaveLength(expectBranchCreate ? 1 : 0);
+    if (!expectBranchCreate) expect(result.branch).toBe(initialBranch);
+
+    expect(persisted).toHaveLength(1);
+    const record = persisted[0];
+    expect(record?.branch).toBe(result.branch);
+    expect(record?.branch).toMatch(CHANGE_BRANCH_RE);
+
+    const parsedCanonical = requirementContentInput.safeParse(
+      JSON.parse(record?.canonicalSpec ?? ""),
+    );
+    expect(parsedCanonical.success).toBe(true);
+    if (parsedCanonical.success) {
+      expect(parsedCanonical.data.acceptanceCriteria.length).toBeGreaterThanOrEqual(1);
+      expect(parsedCanonical.data.summary).toContain(result.branch);
     }
   });
 });

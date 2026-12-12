@@ -20,14 +20,23 @@ import { AGENT_STARTER_PRESETS } from "./agents-workspace-catalog";
 import { CodeSnippetBlock } from "./code-snippet-block";
 import { ModelCombobox } from "./model-combobox";
 
+const REASONING_OPTIONS = [
+  { value: "", key: "desktop.agentsReasoningAuto" },
+  { value: "low", key: "desktop.agentsReasoningLow" },
+  { value: "medium", key: "desktop.agentsReasoningMedium" },
+  { value: "high", key: "desktop.agentsReasoningHigh" },
+] as const;
+
 export function AgentCoreSection(props: {
   detail: AgentStudioDetailProps;
   draft: AgentDraftState;
   isBrandNew?: boolean | undefined;
+  readOnly?: boolean | undefined;
   revisions: readonly ProjectAgentRevision[];
 }) {
   const dp = () => props.detail;
   const draft = () => props.draft;
+  const isReadOnly = () => Boolean(props.readOnly);
   const updateField = (set: (v: string) => void) => (value: string) => {
     set(value);
     draft().scheduleAutosave();
@@ -36,126 +45,178 @@ export function AgentCoreSection(props: {
     dp().defaultModelId
       ? t("desktop.agentsFieldModelDefault", { model: dp().defaultModelId ?? "" })
       : t("desktop.agentsFieldModelFallback");
+  const reasoningLabel = () =>
+    t(
+      (
+        REASONING_OPTIONS.find((opt) => opt.value === draft().reasoningEffort()) ??
+        REASONING_OPTIONS[0]
+      ).key,
+    );
+  const readOnlyMeta = () => [
+    {
+      label: t("desktop.agentsFieldModel"),
+      value: draft().modelId() || defaultModelLabel(),
+      mono: true,
+    },
+    { label: t("desktop.agentsFieldReasoningEffort"), value: reasoningLabel(), mono: false },
+    {
+      label: t("desktop.agentsFieldMemory"),
+      value: t(draft().memoryEnabled() ? "common.enabled" : "common.disabled"),
+      mono: false,
+    },
+    ...(dp().mastraRoots.length > 1
+      ? [
+          {
+            label: t("desktop.agentsPublishTargetRoot"),
+            value: draft().selectedMastraRoot(),
+            mono: true,
+          },
+        ]
+      : []),
+  ];
   const latestVersion = () => props.revisions.at(-1)?.version ?? 1;
 
   return (
     <div id="agent-section-core" class="grid gap-5">
-      <div class="grid min-w-0 gap-1">
-        <Input
-          type="text"
-          autofocus={props.isBrandNew}
-          class="w-full rounded-sm border-0! bg-transparent! px-0! py-0.5! font-sans text-2xl font-semibold tracking-tight text-ink shadow-none! focus:bg-card! focus:px-2! focus:outline-none focus:ring-1 focus:ring-line-accent"
-          aria-label={t("desktop.agentsFieldName")}
-          placeholder={t("desktop.agentsUntitled")}
-          value={draft().name()}
-          onValueChange={updateField(draft().setName)}
-        />
-        <Textarea
-          rows={2}
-          class="w-full resize-none rounded-sm border-0! bg-transparent! px-0! py-0.5! text-sm leading-snug text-ink-muted shadow-none! focus:bg-card! focus:px-2! focus:text-ink focus:outline-none focus:ring-1 focus:ring-line-accent"
-          aria-label={t("desktop.agentsFieldDescription")}
-          placeholder={t("desktop.agentsCreateDescriptionPlaceholder")}
-          value={draft().description()}
-          onValueChange={updateField(draft().setDescription)}
-        />
-      </div>
-
-      <Show when={props.isBrandNew && !draft().instructions().trim()}>
-        <div class="flex flex-wrap items-center gap-1.5">
-          <For each={AGENT_STARTER_PRESETS}>
-            {(preset) => (
-              <button
-                type="button"
-                class="inline-flex cursor-pointer items-center gap-1.5 rounded-pill border border-line-subtle bg-card px-2.5 py-1 text-xs font-medium text-ink-soft transition-colors hover:border-line-accent hover:text-ink"
-                onClick={() => {
-                  const name = t(preset.nameKey);
-                  const description = t(preset.descKey);
-                  const instructions = t(preset.instrKey);
-                  draft().setName(name);
-                  draft().setDescription(description);
-                  draft().setInstructions(instructions);
-                  void draft().persistNow(false, { instructions });
-                }}
-              >
-                <AgentOrb seed={preset.seed} size={14} />
-                <span>{t(preset.nameKey)}</span>
-              </button>
-            )}
-          </For>
+      <Show
+        when={!isReadOnly()}
+        fallback={
+          <>
+            <div class="grid min-w-0 gap-1">
+              <h2 class="m-0 font-sans text-2xl font-semibold tracking-tight text-ink">
+                {draft().name() || t("desktop.agentsUntitled")}
+              </h2>
+              <Show when={draft().description().trim()}>
+                <p class="m-0 whitespace-pre-wrap text-sm leading-snug text-ink-muted">
+                  {draft().description()}
+                </p>
+              </Show>
+            </div>
+            <div class="flex flex-wrap items-center gap-x-5 gap-y-2 border-y border-line-subtle py-2.5 text-xs">
+              <For each={readOnlyMeta()}>
+                {(item) => (
+                  <span class="inline-flex min-w-0 items-center gap-2">
+                    <span class="text-[11px] font-medium text-ink-faint">{item.label}</span>
+                    <span class={item.mono ? "truncate font-mono text-ink" : "text-ink"}>
+                      {item.value}
+                    </span>
+                  </span>
+                )}
+              </For>
+            </div>
+          </>
+        }
+      >
+        <div class="grid min-w-0 gap-1">
+          <Input
+            type="text"
+            autofocus={props.isBrandNew}
+            class="w-full rounded-sm border-0! bg-transparent! px-0! py-0.5! font-sans text-2xl font-semibold tracking-tight text-ink shadow-none! focus:bg-card! focus:px-2! focus:outline-none focus:ring-1 focus:ring-line-accent"
+            aria-label={t("desktop.agentsFieldName")}
+            placeholder={t("desktop.agentsUntitled")}
+            value={draft().name()}
+            onValueChange={updateField(draft().setName)}
+          />
+          <Textarea
+            rows={2}
+            class="w-full resize-none rounded-sm border-0! bg-transparent! px-0! py-0.5! text-sm leading-snug text-ink-muted shadow-none! focus:bg-card! focus:px-2! focus:text-ink focus:outline-none focus:ring-1 focus:ring-line-accent"
+            aria-label={t("desktop.agentsFieldDescription")}
+            placeholder={t("desktop.agentsCreateDescriptionPlaceholder")}
+            value={draft().description()}
+            onValueChange={updateField(draft().setDescription)}
+          />
         </div>
-      </Show>
 
-      <div class="flex flex-wrap items-center gap-x-5 gap-y-2.5 border-y border-line-subtle py-2.5">
-        <div class="flex min-w-[200px] flex-1 items-center gap-2">
-          <span class="flex-none text-[11px] font-medium text-ink-faint">
-            {t("desktop.agentsFieldModel")}
-          </span>
-          <div class="min-w-0 flex-1">
-            <ModelCombobox
-              ariaLabel={t("desktop.agentsFieldModel")}
-              value={draft().modelId()}
-              defaultModelId={dp().defaultModelId}
-              availableModels={dp().availableModels}
-              configuredEnvKeys={dp().configuredEnvKeys}
-              defaultLabel={defaultModelLabel()}
-              onOpenSettings={dp().onOpenSettings}
-              onChange={(next) => {
-                draft().setModelId(next);
-                void draft().persistNow(false, { modelId: next.trim() || null });
-              }}
-            />
+        <Show when={props.isBrandNew && !draft().instructions().trim()}>
+          <div class="flex flex-wrap items-center gap-1.5">
+            <For each={AGENT_STARTER_PRESETS}>
+              {(preset) => (
+                <button
+                  type="button"
+                  class="inline-flex cursor-pointer items-center gap-1.5 rounded-pill border border-line-subtle bg-card px-2.5 py-1 text-xs font-medium text-ink-soft transition-colors hover:border-line-accent hover:text-ink"
+                  onClick={() => {
+                    const instructions = t(preset.instrKey);
+                    draft().setName(t(preset.nameKey));
+                    draft().setDescription(t(preset.descKey));
+                    draft().setInstructions(instructions);
+                    void draft().persistNow(false, { instructions });
+                  }}
+                >
+                  <AgentOrb seed={preset.seed} size={14} />
+                  <span>{t(preset.nameKey)}</span>
+                </button>
+              )}
+            </For>
           </div>
-        </div>
+        </Show>
 
-        <label class="flex items-center gap-2">
-          <span class="flex-none text-[11px] font-medium text-ink-faint">
-            {t("desktop.agentsFieldReasoningEffort")}
-          </span>
-          <ChoiceSelect
-            aria-label={t("desktop.agentsFieldReasoningEffort")}
-            class="min-h-7 py-0.5 text-xs"
-            value={draft().reasoningEffort()}
-            options={[
-              { value: "", label: t("desktop.agentsReasoningAuto") },
-              { value: "low", label: t("desktop.agentsReasoningLow") },
-              { value: "medium", label: t("desktop.agentsReasoningMedium") },
-              { value: "high", label: t("desktop.agentsReasoningHigh") },
-            ]}
-            onChange={(next) => {
-              const effort = next === "low" || next === "medium" || next === "high" ? next : "";
-              draft().setReasoningEffort(effort);
-              void draft().persistNow(false, { reasoningEffort: effort || null });
-            }}
-          />
-        </label>
+        <div class="flex flex-wrap items-center gap-x-5 gap-y-2.5 border-y border-line-subtle py-2.5">
+          <div class="flex min-w-[200px] flex-1 items-center gap-2">
+            <span class="flex-none text-[11px] font-medium text-ink-faint">
+              {t("desktop.agentsFieldModel")}
+            </span>
+            <div class="min-w-0 flex-1">
+              <ModelCombobox
+                ariaLabel={t("desktop.agentsFieldModel")}
+                value={draft().modelId()}
+                defaultModelId={dp().defaultModelId}
+                availableModels={dp().availableModels}
+                configuredEnvKeys={dp().configuredEnvKeys}
+                defaultLabel={defaultModelLabel()}
+                onOpenSettings={dp().onOpenSettings}
+                onChange={(next) => {
+                  draft().setModelId(next);
+                  void draft().persistNow(false, { modelId: next.trim() || null });
+                }}
+              />
+            </div>
+          </div>
 
-        <label class="inline-flex cursor-pointer items-center gap-2 text-xs text-ink-soft">
-          <Checkbox
-            checked={draft().memoryEnabled()}
-            onCheckedChange={(checked) => {
-              const next = Boolean(checked);
-              draft().setMemoryEnabled(next);
-              void draft().persistNow(false, { memoryEnabled: next });
-            }}
-          />
-          <span>{t("desktop.agentsFieldMemory")}</span>
-        </label>
-
-        <Show when={dp().mastraRoots.length > 1}>
           <label class="flex items-center gap-2">
             <span class="flex-none text-[11px] font-medium text-ink-faint">
-              {t("desktop.agentsPublishTargetRoot")}
+              {t("desktop.agentsFieldReasoningEffort")}
             </span>
             <ChoiceSelect
-              aria-label={t("desktop.agentsPublishTargetRoot")}
-              class="min-h-7 max-w-[170px] py-0.5 font-mono text-[11px]"
-              value={draft().selectedMastraRoot()}
-              options={dp().mastraRoots.map((root) => ({ value: root, label: root }))}
-              onChange={(next) => draft().setSelectedMastraRoot(next)}
+              aria-label={t("desktop.agentsFieldReasoningEffort")}
+              class="min-h-7 py-0.5 text-xs"
+              value={draft().reasoningEffort()}
+              options={REASONING_OPTIONS.map((opt) => ({ value: opt.value, label: t(opt.key) }))}
+              onChange={(next) => {
+                const effort = next === "low" || next === "medium" || next === "high" ? next : "";
+                draft().setReasoningEffort(effort);
+                void draft().persistNow(false, { reasoningEffort: effort || null });
+              }}
             />
           </label>
-        </Show>
-      </div>
+
+          <label class="inline-flex cursor-pointer items-center gap-2 text-xs text-ink-soft">
+            <Checkbox
+              checked={draft().memoryEnabled()}
+              onCheckedChange={(checked) => {
+                const next = Boolean(checked);
+                draft().setMemoryEnabled(next);
+                void draft().persistNow(false, { memoryEnabled: next });
+              }}
+            />
+            <span>{t("desktop.agentsFieldMemory")}</span>
+          </label>
+
+          <Show when={dp().mastraRoots.length > 1}>
+            <label class="flex items-center gap-2">
+              <span class="flex-none text-[11px] font-medium text-ink-faint">
+                {t("desktop.agentsPublishTargetRoot")}
+              </span>
+              <ChoiceSelect
+                aria-label={t("desktop.agentsPublishTargetRoot")}
+                class="min-h-7 max-w-[170px] py-0.5 font-mono text-[11px]"
+                value={draft().selectedMastraRoot()}
+                options={dp().mastraRoots.map((root) => ({ value: root, label: root }))}
+                onChange={(next) => draft().setSelectedMastraRoot(next)}
+              />
+            </label>
+          </Show>
+        </div>
+      </Show>
 
       <section class="grid gap-2">
         <div class="flex items-center justify-between gap-2">
@@ -178,14 +239,23 @@ export function AgentCoreSection(props: {
           </Show>
         </div>
 
-        <Textarea
-          id="agent-instructions-input"
-          rows={11}
-          class="min-h-[240px] w-full resize-y rounded-sm border border-line-subtle bg-[color-mix(in_srgb,var(--material-panel)_42%,transparent)] p-3.5 font-sans text-sm leading-relaxed text-ink focus:border-line-accent focus:outline-none"
-          placeholder={t("desktop.agentsCreateInstructionsPlaceholder")}
-          value={draft().instructions()}
-          onValueChange={updateField(draft().setInstructions)}
-        />
+        <Show
+          when={!isReadOnly()}
+          fallback={
+            <div class="min-h-[120px] whitespace-pre-wrap break-words rounded-sm border border-line-subtle bg-[color-mix(in_srgb,var(--material-panel)_42%,transparent)] p-3.5 font-sans text-sm leading-relaxed text-ink">
+              {draft().instructions() || t("desktop.agentsCreateInstructionsPlaceholder")}
+            </div>
+          }
+        >
+          <Textarea
+            id="agent-instructions-input"
+            rows={11}
+            class="min-h-[240px] w-full resize-y rounded-sm border border-line-subtle bg-[color-mix(in_srgb,var(--material-panel)_42%,transparent)] p-3.5 font-sans text-sm leading-relaxed text-ink focus:border-line-accent focus:outline-none"
+            placeholder={t("desktop.agentsCreateInstructionsPlaceholder")}
+            value={draft().instructions()}
+            onValueChange={updateField(draft().setInstructions)}
+          />
+        </Show>
 
         <Show when={draft().historyOpen() && props.revisions.length > 0}>
           <div class="grid gap-1 border-y border-line-subtle py-2.5">
@@ -196,7 +266,7 @@ export function AgentCoreSection(props: {
               <Button
                 variant="icon"
                 size="xs"
-                aria-label="Close prompt history"
+                aria-label={t("desktop.agentsClosePromptHistoryAria")}
                 onClick={() => draft().setHistoryOpen(false)}
               >
                 <Icon name="close" />
@@ -252,23 +322,26 @@ export function AgentCoreSection(props: {
                                 : t("desktop.agentsRevisionsDiffShow")}
                             </Button>
                           </Show>
-                          <Button
-                            variant="link"
-                            size="xs"
-                            class="text-[11px]"
-                            onClick={() => {
-                              draft().setInstructions(rev.instructions);
-                              if (rev.modelId !== undefined) draft().setModelId(rev.modelId ?? "");
-                              void draft().persistNow(false, {
-                                instructions: rev.instructions,
-                                ...(rev.modelId !== undefined
-                                  ? { modelId: rev.modelId ?? null }
-                                  : {}),
-                              });
-                            }}
-                          >
-                            {t("desktop.agentsRevisionsRestore")}
-                          </Button>
+                          <Show when={!isReadOnly()}>
+                            <Button
+                              variant="link"
+                              size="xs"
+                              class="text-[11px]"
+                              onClick={() => {
+                                draft().setInstructions(rev.instructions);
+                                if (rev.modelId !== undefined)
+                                  draft().setModelId(rev.modelId ?? "");
+                                void draft().persistNow(false, {
+                                  instructions: rev.instructions,
+                                  ...(rev.modelId !== undefined
+                                    ? { modelId: rev.modelId ?? null }
+                                    : {}),
+                                });
+                              }}
+                            >
+                              {t("desktop.agentsRevisionsRestore")}
+                            </Button>
+                          </Show>
                         </div>
                       </div>
                       <Show when={isShowingDiff() && diffMeta()}>
@@ -317,7 +390,6 @@ type CapabilityCardId =
   | "knowledge"
   | "channels"
   | "workflows";
-
 type CapabilityPill = {
   key: string;
   label: string;
@@ -326,7 +398,6 @@ type CapabilityPill = {
   sourceCode?: string | undefined;
   docId?: string | undefined;
 };
-
 type CapabilityCardModel = {
   id: CapabilityCardId;
   title: string;
@@ -368,7 +439,7 @@ function CapabilityItemPill(props: {
             <button
               type="button"
               class="cursor-pointer border-0 bg-transparent p-0 text-xs leading-none text-ink-faint hover:text-ink"
-              aria-label={`Remove ${props.pill.label}`}
+              aria-label={t("desktop.agentsRemoveItemAria", { name: props.pill.label })}
               onClick={() => props.pill.docId && props.onRemoveDoc(props.pill.docId)}
             >
               ×
@@ -424,11 +495,9 @@ export function AgentRepoInventorySection(props: {
   const agentName = () => draft().name() || t("desktop.agentsUntitled");
   const agentSlug = () => dp().agent?.slug ?? slugifyAgentName(agentName());
   const agentPath = () => dp().repoAgent?.path || `${mastraRoot()}/agents/${agentSlug()}`;
-
   const filterRoot = <T extends { mastraRoot: string }>(items: readonly T[]): readonly T[] => {
     if (dp().mastraRoots.length <= 1) return items;
-    const root = mastraRoot();
-    const scoped = items.filter((item) => item.mastraRoot === root);
+    const scoped = items.filter((item) => item.mastraRoot === mastraRoot());
     return scoped.length > 0 ? scoped : items;
   };
 
@@ -436,127 +505,48 @@ export function AgentRepoInventorySection(props: {
   const repoProcessors = createMemo(() => filterRoot(dp().repoProcessors));
   const repoScorers = createMemo(() => filterRoot(dp().repoScorers));
   const repoWorkflows = createMemo(() => filterRoot(dp().repoWorkflows));
-  const voicePackages = createMemo(() =>
-    dp().installedMastraPackages.filter((pkg) => pkg.startsWith("@mastra/voice-")),
-  );
-  const memoryPackages = createMemo(() =>
-    dp().installedMastraPackages.filter(
-      (pkg) =>
-        pkg === "@mastra/memory" ||
-        pkg === "@mastra/pg" ||
-        pkg === "@mastra/libsql" ||
-        pkg.startsWith("@mastra/memory-"),
-    ),
-  );
-  const mcpServers = createMemo(() => caps().mcpServers);
-  const hasMcpPackage = () => dp().installedMastraPackages.includes("@mastra/mcp");
-
-  const voiceSummary = () => {
-    const v = caps().voice;
-    if (!v || v.mode === "off") return "";
-    return [v.mode, v.provider || v.inputProvider, v.speaker, v.language]
-      .filter(Boolean)
-      .join(" · ");
-  };
+  const mapRepoPill = (
+    prefix: string,
+    item: { id: string; name: string; description?: string; path: string; sourceCode?: string },
+  ): CapabilityPill => ({
+    key: `${prefix}:${item.id}`,
+    label: item.name,
+    detail: item.description || item.path,
+    path: item.path,
+    sourceCode: item.sourceCode,
+  });
 
   const capabilityCards = createMemo<CapabilityCardModel[]>(() => {
     const root = mastraRoot();
+    const pkgs = dp().installedMastraPackages;
     const toolNames = new Set(repoTools().flatMap((item) => [item.id, item.name]));
-    const toolItems: CapabilityPill[] = [
-      ...repoTools().map((item) => ({
-        key: `tool:${item.id}`,
-        label: item.name,
-        detail: item.description || item.path,
-        path: item.path,
-        sourceCode: item.sourceCode,
-      })),
-      ...mcpServers().map((srv) => ({
-        key: `mcp:${srv.id}`,
-        label: srv.name,
-        detail: srv.authEnvVar ? `${srv.url} · ${srv.authEnvVar}` : srv.url,
-      })),
-      ...(mcpServers().length === 0 && hasMcpPackage()
-        ? [{ key: "mcp:pkg", label: "@mastra/mcp" }]
-        : []),
-      ...caps()
-        .tools.filter((id) => !toolNames.has(id))
-        .map((id) => ({ key: `cap-tool:${id}`, label: id })),
-    ];
-
-    const memoryItems: CapabilityPill[] = [
-      ...memoryPackages().map((pkg) => ({ key: `mem-pkg:${pkg}`, label: pkg })),
-      ...(draft().memoryEnabled()
-        ? [{ key: "mem:thread", label: t("desktop.agentsCapCardMemoryThreadPill") }]
-        : []),
-    ];
-
     const procNames = new Set(repoProcessors().flatMap((item) => [item.id, item.name]));
-    const guardrailItems: CapabilityPill[] = [
-      ...repoProcessors().map((item) => ({
-        key: `proc:${item.id}`,
-        label: item.name,
-        detail: item.description || item.path,
-        path: item.path,
-        sourceCode: item.sourceCode,
-      })),
-      ...repoScorers().map((item) => ({
-        key: `scorer:${item.id}`,
-        label: item.name,
-        detail: item.description || item.path,
-        path: item.path,
-        sourceCode: item.sourceCode,
-      })),
-      ...caps().guardrails.pii.map((rule) => ({ key: `pii:${rule}`, label: `PII: ${rule}` })),
-      ...(caps().guardrails.promptInjection
-        ? [{ key: "guard:pi", label: t("desktop.agentsCapCardGuardrailsPromptInjection") }]
-        : []),
-      ...caps()
-        .guardrails.customProcessors.filter((name) => !procNames.has(name))
-        .map((name) => ({ key: `proc-cap:${name}`, label: name })),
-    ];
-
-    const voiceItems: CapabilityPill[] = [
-      ...(voiceSummary() ? [{ key: "voice:cfg", label: voiceSummary() }] : []),
-      ...voicePackages().map((pkg) => ({ key: `voice-pkg:${pkg}`, label: pkg })),
-    ];
-
-    const knowledgeItems: CapabilityPill[] = props.knowledgeDocs.map((doc) => ({
-      key: `doc:${doc.id}`,
-      label: doc.name,
-      detail: formatBytes(doc.bytes),
-      docId: doc.id,
-    }));
-
-    const channelItems: CapabilityPill[] = [
-      ...caps()
-        .channels.filter((ch) => ch.enabled)
-        .map((ch) => ({ key: `ch:${ch.kind}`, label: ch.kind })),
-      ...caps()
-        .schedules.filter((sched) => sched.enabled)
-        .map((sched) => ({
-          key: `cron:${sched.id}`,
-          label: sched.cron,
-          detail: sched.prompt,
-        })),
-      ...(caps().a2a.enabled ? [{ key: "ch:a2a", label: "A2A" }] : []),
-    ];
-
-    const workflowItems: CapabilityPill[] = repoWorkflows().map((wf) => {
-      const steps = wf.nodes.filter((n) => n.kind !== "start" && n.kind !== "end").length;
-      return {
-        key: `wf:${wf.id}`,
-        label: wf.name,
-        detail: `${t("desktop.agentsCapStepsCount", { count: steps })} · ${wf.path}`,
-        path: wf.path,
-      };
-    });
-
+    const v = caps().voice;
+    const voiceSummary =
+      !v || v.mode === "off"
+        ? ""
+        : [v.mode, v.provider || v.inputProvider, v.speaker, v.language]
+            .filter(Boolean)
+            .join(" · ");
     return [
       {
         id: "tools",
         title: t("desktop.agentsCapCardToolsTitle"),
         description: t("desktop.agentsCapCardToolsDesc"),
-        items: toolItems,
+        items: [
+          ...repoTools().map((item) => mapRepoPill("tool", item)),
+          ...caps().mcpServers.map((srv) => ({
+            key: `mcp:${srv.id}`,
+            label: srv.name,
+            detail: srv.authEnvVar ? `${srv.url} · ${srv.authEnvVar}` : srv.url,
+          })),
+          ...(caps().mcpServers.length === 0 && pkgs.includes("@mastra/mcp")
+            ? [{ key: "mcp:pkg", label: "@mastra/mcp" }]
+            : []),
+          ...caps()
+            .tools.filter((id) => !toolNames.has(id))
+            .map((id) => ({ key: `cap-tool:${id}`, label: id })),
+        ],
         buildGuidance: `Add or update typed Mastra tools in \`${root}/tools/\` or an \`@mastra/mcp\` client in \`${root}/mcp.ts\`, wire them into \`${root}/index.ts\`, and read any auth secrets strictly from Project Environment variables.`,
         requestSummary: "tools or external integrations",
       },
@@ -564,7 +554,14 @@ export function AgentRepoInventorySection(props: {
         id: "memory",
         title: t("desktop.agentsCapCardMemoryTitle"),
         description: t("desktop.agentsCapCardMemoryDesc"),
-        items: memoryItems,
+        items: [
+          ...pkgs
+            .filter((pkg) => /^@mastra\/(?:memory(?:$|[-])|pg$|libsql$)/.test(pkg))
+            .map((pkg) => ({ key: `mem-pkg:${pkg}`, label: pkg })),
+          ...(draft().memoryEnabled()
+            ? [{ key: "mem:thread", label: t("desktop.agentsCapCardMemoryThreadPill") }]
+            : []),
+        ],
         buildGuidance: `Configure \`@mastra/memory\` (and \`@mastra/pg\` if persistent storage is needed — wiring PostgreSQL into \`.kabiro/actor-template.json\` and reading \`DATABASE_URL\` from Project Environment) for this agent.`,
         requestSummary: "persistent conversation memory and recall",
       },
@@ -572,7 +569,17 @@ export function AgentRepoInventorySection(props: {
         id: "guardrails",
         title: t("desktop.agentsCapCardGuardrailsTitle"),
         description: t("desktop.agentsCapCardGuardrailsDesc"),
-        items: guardrailItems,
+        items: [
+          ...repoProcessors().map((item) => mapRepoPill("proc", item)),
+          ...repoScorers().map((item) => mapRepoPill("scorer", item)),
+          ...caps().guardrails.pii.map((rule) => ({ key: `pii:${rule}`, label: `PII: ${rule}` })),
+          ...(caps().guardrails.promptInjection
+            ? [{ key: "guard:pi", label: t("desktop.agentsCapCardGuardrailsPromptInjection") }]
+            : []),
+          ...caps()
+            .guardrails.customProcessors.filter((name) => !procNames.has(name))
+            .map((name) => ({ key: `proc-cap:${name}`, label: name })),
+        ],
         buildGuidance: `Add or update Mastra input/output processors in \`${root}/processors/\` (e.g. PII redaction, prompt-injection defense, or domain policy guardrails), wire them in \`${root}/index.ts\`, and add unit tests.`,
         requestSummary: "safety guardrails, PII redaction, or policy checks",
       },
@@ -580,7 +587,12 @@ export function AgentRepoInventorySection(props: {
         id: "voice",
         title: t("desktop.agentsCapCardVoiceTitle"),
         description: t("desktop.agentsCapCardVoiceDesc"),
-        items: voiceItems,
+        items: [
+          ...(voiceSummary ? [{ key: "voice:cfg", label: voiceSummary }] : []),
+          ...pkgs
+            .filter((pkg) => pkg.startsWith("@mastra/voice-"))
+            .map((pkg) => ({ key: `voice-pkg:${pkg}`, label: pkg })),
+        ],
         buildGuidance: `Configure Voice Mode using \`@mastra/core/voice\` (Gemini Live or OpenAI Realtime) and update \`capabilities.json\` so Live Voice connects cleanly using credentials from Project Environment.`,
         requestSummary: "live voice or speech capabilities",
       },
@@ -588,7 +600,12 @@ export function AgentRepoInventorySection(props: {
         id: "knowledge",
         title: t("desktop.agentsCapCardKnowledgeTitle"),
         description: t("desktop.agentsCapCardKnowledgeDesc"),
-        items: knowledgeItems,
+        items: props.knowledgeDocs.map((doc) => ({
+          key: `doc:${doc.id}`,
+          label: doc.name,
+          detail: formatBytes(doc.bytes),
+          docId: doc.id,
+        })),
         buildGuidance: `Wire structured knowledge retrieval (RAG / vector store or knowledge MCP server) cleanly for this agent in \`${root}/\` with env-based configuration and tests.`,
         requestSummary: "knowledge sources or document retrieval",
       },
@@ -596,7 +613,15 @@ export function AgentRepoInventorySection(props: {
         id: "channels",
         title: t("desktop.agentsCapCardChannelsTitle"),
         description: t("desktop.agentsCapCardChannelsDesc"),
-        items: channelItems,
+        items: [
+          ...caps()
+            .channels.filter((ch) => ch.enabled)
+            .map((ch) => ({ key: `ch:${ch.kind}`, label: ch.kind })),
+          ...caps()
+            .schedules.filter((s) => s.enabled)
+            .map((s) => ({ key: `cron:${s.id}`, label: s.cron, detail: s.prompt })),
+          ...(caps().a2a.enabled ? [{ key: "ch:a2a", label: "A2A" }] : []),
+        ],
         buildGuidance: `Connect a messaging channel or trigger (Slack, Microsoft Teams, Webhook, or Cron schedule), read credentials strictly from Project Environment variables, and emit OTLP traces to \`KABIRO_OTEL_ENDPOINT\`.`,
         requestSummary: "messaging channels or scheduled triggers (Slack, Teams, webhook, cron)",
       },
@@ -604,39 +629,41 @@ export function AgentRepoInventorySection(props: {
         id: "workflows",
         title: t("desktop.agentsCapCardWorkflowsTitle"),
         description: t("desktop.agentsCapCardWorkflowsDesc"),
-        items: workflowItems,
+        items: repoWorkflows().map((wf) => ({
+          key: `wf:${wf.id}`,
+          label: wf.name,
+          detail: `${t("desktop.agentsCapStepsCount", { count: wf.nodes.filter((n) => n.kind !== "start" && n.kind !== "end").length })} · ${wf.path}`,
+          path: wf.path,
+        })),
         buildGuidance: `Create or update a typed Mastra workflow in \`${root}/workflows/\`, wire it into \`${root}/index.ts\`, emit OTLP traces to \`KABIRO_OTEL_ENDPOINT\`, and add unit tests.`,
         requestSummary: "multi-step automated workflows",
       },
     ];
   });
 
-  const expandedPill = createMemo<CapabilityPill | undefined>(() => {
+  const expandedPill = createMemo(() => {
     const key = expandedPillKey();
-    if (!key) return undefined;
-    for (const card of capabilityCards()) {
-      const match = card.items.find((item) => item.key === key && item.sourceCode);
-      if (match) return match;
-    }
-    return undefined;
+    return key
+      ? capabilityCards()
+          .flatMap((card) => card.items)
+          .find((item) => item.key === key && item.sourceCode)
+      : undefined;
   });
-
   const activeCapabilityCount = createMemo(
     () => capabilityCards().filter((card) => card.items.length > 0).length,
   );
 
   function buildRepoContext(): string {
-    const pkgs =
-      dp().installedMastraPackages.length > 0
-        ? dp().installedMastraPackages.join(", ")
-        : "none detected";
+    const pkgs = dp().installedMastraPackages.join(", ") || "none detected";
     const existingFiles = [
-      ...repoTools().map((item) => item.path),
-      ...repoProcessors().map((item) => item.path),
-      ...repoScorers().map((item) => item.path),
-      ...repoWorkflows().map((item) => item.path),
-    ].filter(Boolean);
-    const lines = [
+      ...repoTools(),
+      ...repoProcessors(),
+      ...repoScorers(),
+      ...repoWorkflows(),
+    ]
+      .map((item) => item.path)
+      .filter(Boolean);
+    return [
       `- Agent: **${agentName()}** (slug: \`${agentSlug()}\`, path: \`${agentPath()}\`)`,
       `- Mastra root: \`${mastraRoot()}\``,
       `- Installed Mastra packages: ${pkgs}`,
@@ -648,8 +675,7 @@ export function AgentRepoInventorySection(props: {
               .join(", ")}`,
           ]
         : []),
-    ];
-    return lines.join("\n");
+    ].join("\n");
   }
 
   function dispatchPrompt(input: {
@@ -659,12 +685,7 @@ export function AgentRepoInventorySection(props: {
     mode: "build" | "plan";
   }) {
     if (dp().onAskOrchestrator) {
-      dp().onAskOrchestrator?.({
-        focus: input.focus,
-        message: input.message,
-        autoSend: true,
-        mode: input.mode,
-      });
+      dp().onAskOrchestrator?.({ ...input, autoSend: true });
       return;
     }
     dp().onIntegrateWithAI({ title: input.title, prompt: input.message });
@@ -736,11 +757,10 @@ export function AgentRepoInventorySection(props: {
     setSelectedIds([]);
   }
 
-  function toggleCardSelection(id: CapabilityCardId) {
+  const toggleCardSelection = (id: CapabilityCardId) =>
     setSelectedIds((prev) =>
       prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id],
     );
-  }
 
   return (
     <section
@@ -800,13 +820,12 @@ export function AgentRepoInventorySection(props: {
                 <div class="flex min-w-0 items-start justify-between gap-2">
                   <div class="flex min-w-0 items-start gap-2">
                     <Show when={isDeveloper()}>
-                      <span class="pt-0.5">
-                        <Checkbox
-                          aria-label={card.title}
-                          checked={selected()}
-                          onCheckedChange={() => toggleCardSelection(card.id)}
-                        />
-                      </span>
+                      <Checkbox
+                        class="mt-0.5"
+                        aria-label={card.title}
+                        checked={selected()}
+                        onCheckedChange={() => toggleCardSelection(card.id)}
+                      />
                     </Show>
                     <div class="grid min-w-0 gap-0.5">
                       <span class="truncate text-xs font-semibold text-ink">{card.title}</span>

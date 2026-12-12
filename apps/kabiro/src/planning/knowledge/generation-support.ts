@@ -3,26 +3,18 @@ import { Marked } from "marked";
 const footer = /^(?:#{1,6}\s+)?sources\s*:?\s*$/im;
 const fence = /(```[\s\S]*?```|~~~[\s\S]*?~~~)/;
 
-/** Removes a closing "Sources" section. Kabiro supplies provenance, so a repair round is wasted on it. */
 export function stripSourcesFooter(body: string) {
   const match = footer.exec(body);
   if (!match) return body;
   const rest = body.slice(match.index + match[0].length);
-  // A later heading means the section is not a footer; leave it to the writer to repair.
-  if (/^#{1,6}\s+\S/m.test(rest)) return body;
-  return body.slice(0, match.index).trimEnd();
+  return /^#{1,6}\s+\S/m.test(rest) ? body : body.slice(0, match.index).trimEnd();
 }
 
-/**
- * Turns a link to a guide that is not published (planned for later, or a slug the writer got
- * wrong) into plain text. The words survive; a writer round to say so costs two sequential
- * model calls.
- */
 export function unlinkUnavailableGuides(body: string, published: ReadonlySet<string>) {
   return body
     .split(fence)
-    .map((part, index) =>
-      index % 2
+    .map((part, i) =>
+      i % 2
         ? part
         : part.replace(
             /\[([^\]\n]+)\]\(#wiki\/([a-z0-9]+(?:-[a-z0-9]+)*)\)/g,
@@ -36,24 +28,16 @@ const code = /`([^`\n]+)`/g;
 const identifier =
   /[A-Za-z_][A-Za-z0-9_]*(?:[./:-][A-Za-z0-9_]+)+|[a-z]+[A-Z][A-Za-z0-9]*|[A-Z][A-Z0-9_]{2,}/g;
 
-/** Facts a reader can check: numbers, code spans, paths, identifiers, URLs and wiki links. */
 export function factTokens(body: string): Set<string> {
   const tokens = new Set<string>();
-  for (const match of body.matchAll(code)) {
-    const value = match[1];
-    if (value) tokens.add(value.trim().toLowerCase());
-  }
-  for (const match of body.matchAll(/\d+(?:[.,:]\d+)*/g)) tokens.add(match[0]);
-  for (const match of body.matchAll(/https?:\/\/[^\s)>\]]+|#wiki\/[a-z0-9-]+/g))
-    tokens.add(match[0].toLowerCase());
-  for (const match of body.matchAll(identifier)) tokens.add(match[0].toLowerCase());
+  for (const m of body.matchAll(code)) if (m[1]) tokens.add(m[1].trim().toLowerCase());
+  for (const m of body.matchAll(/\d+(?:[.,:]\d+)*/g)) tokens.add(m[0]);
+  for (const m of body.matchAll(/https?:\/\/[^\s)>\]]+|#wiki\/[a-z0-9-]+/g))
+    tokens.add(m[0].toLowerCase());
+  for (const m of body.matchAll(identifier)) tokens.add(m[0].toLowerCase());
   return tokens;
 }
 
-/**
- * True when the draft only rewords the checked page: it adds no fact token, grows by at most a
- * fifth and none of its cited files changed. The independent page check is for new facts.
- */
 export function wordingOnlyChange(input: {
   current: string;
   draft: string;
@@ -67,20 +51,10 @@ export function wordingOnlyChange(input: {
   return true;
 }
 
-const SKIPPED_TOKEN_TYPES = new Set(["code", "codespan", "html", "image"]);
-const CHILD_TOKEN_KEYS = ["tokens", "items", "header", "rows"] as const;
+const SKIPPED_TOKENS = new Set(["code", "codespan", "html", "image"]);
+const CHILD_KEYS = ["tokens", "items", "header", "rows"] as const;
 
-function inspectLinkToken(
-  token: Record<string, unknown>,
-  titles: ReadonlyMap<string, string>,
-  issues: Set<string>,
-) {
-  const href = token["href"];
-  const slug = typeof href === "string" && /^#wiki\/([a-z0-9-]+)$/.exec(href)?.[1];
-  if (slug && !titles.has(slug)) issues.add(`Unavailable internal link ${slug}`);
-}
-
-function inspectBareWikiText(
+function collectBareWikiIssues(
   text: string,
   titles: ReadonlyMap<string, string>,
   issues: Set<string>,
@@ -97,38 +71,28 @@ function inspectBareWikiText(
   }
 }
 
-function inspectMarkdownToken(
-  value: unknown,
-  titles: ReadonlyMap<string, string>,
-  issues: Set<string>,
-) {
-  if (Array.isArray(value)) {
-    for (const child of value) inspectMarkdownToken(child, titles, issues);
-    return;
-  }
-  if (!value || typeof value !== "object") return;
-  const token = value as Record<string, unknown>;
-  if (token["type"] === "link") {
-    inspectLinkToken(token, titles, issues);
-    return;
-  }
-  if (SKIPPED_TOKEN_TYPES.has(String(token["type"]))) return;
-  if (token["type"] === "text" && !token["tokens"] && typeof token["text"] === "string") {
-    inspectBareWikiText(token["text"], titles, issues);
-  }
-  for (const key of CHILD_TOKEN_KEYS) inspectMarkdownToken(token[key], titles, issues);
-}
-
-// Inspect Markdown tokens, not code examples or text inside an authored link.
 export function wikiLinkIssues(
   body: string,
   pages: readonly { slug: string; title: string; state: string }[],
 ): string[] {
-  const titles = new Map(
-    pages.filter((page) => page.state === "active").map((page) => [page.slug, page.title]),
-  );
+  const titles = new Map(pages.filter((p) => p.state === "active").map((p) => [p.slug, p.title]));
   const issues = new Set<string>();
-  inspectMarkdownToken(new Marked().lexer(body), titles, issues);
+  const walk = (value: unknown) => {
+    if (Array.isArray(value)) return value.forEach(walk);
+    if (!value || typeof value !== "object") return;
+    const token = value as Record<string, unknown>;
+    if (token["type"] === "link") {
+      const slug =
+        typeof token["href"] === "string" && /^#wiki\/([a-z0-9-]+)$/.exec(token["href"])?.[1];
+      if (slug && !titles.has(slug)) issues.add(`Unavailable internal link ${slug}`);
+      return;
+    }
+    if (SKIPPED_TOKENS.has(String(token["type"]))) return;
+    if (token["type"] === "text" && !token["tokens"] && typeof token["text"] === "string")
+      collectBareWikiIssues(token["text"], titles, issues);
+    for (const key of CHILD_KEYS) walk(token[key]);
+  };
+  walk(new Marked().lexer(body));
   return [...issues];
 }
 
@@ -141,33 +105,29 @@ type SourceExcerpt = {
   nextStartLine?: number;
 };
 
-/**
- * A bounded view of one file. The whole text stays in the Topic's read set for citation checks;
- * agents receive at most maxChars and a 1-based nextStartLine to continue with readSource.
- */
 export function sourceExcerpt(file: SourceFile, maxChars: number, startLine = 1): SourceExcerpt {
   if (startLine <= 1 && file.content.length <= maxChars) return file;
+  const lines = file.content.split("\n");
   if (maxChars <= 0)
     return {
       path: file.path,
       content: "",
       truncated: true,
       nextStartLine: Math.max(startLine, 1),
-      totalLines: file.content.split("\n").length,
+      totalLines: lines.length,
     };
-  const lines = file.content.split("\n");
   const selected: string[] = [];
   let length = 0;
   let index = Math.min(Math.max(startLine, 1) - 1, lines.length);
   for (; index < lines.length; index++) {
-    const size = (lines[index]?.length ?? 0) + (selected.length ? 1 : 0);
+    const line = lines[index] ?? "";
+    const size = line.length + (selected.length ? 1 : 0);
     if (length + size > maxChars) break;
-    selected.push(lines[index] ?? "");
+    selected.push(line);
     length += size;
   }
-  // One line longer than the whole budget is cut rather than hidden.
   if (!selected.length && index < lines.length) {
-    selected.push((lines[index] ?? "").slice(0, Math.max(maxChars, 0)));
+    selected.push((lines[index] ?? "").slice(0, maxChars));
     index++;
   }
   const more = index < lines.length;
@@ -179,7 +139,6 @@ export function sourceExcerpt(file: SourceFile, maxChars: number, startLine = 1)
   };
 }
 
-/** Excerpts for a prompt. Files past the shared budget keep only their path and a truncated flag. */
 export function promptSources(
   files: Iterable<SourceFile>,
   limits: { perFile: number; total: number },
@@ -221,7 +180,6 @@ const documentationPattern = /^(?:docs?|documentation|dokumentation)\/.+\.mdx?$/
 const skippedDocPattern =
   /(^|\/)(?:readme|index|changelog|license|licence|contributing|security)\.mdx?$/i;
 
-/** README sections and documentation paths to investigate, not required Wiki pages. */
 export function documentedReaderAreas(
   inventory: ReadonlyArray<{ path: string }>,
   sources: ReadonlyArray<{ path: string; content: string }>,
@@ -250,104 +208,73 @@ export function documentedReaderAreas(
 }
 
 type InventoryFile = { path: string; size: number };
-type Directory = { files: number; bytes: number; children: Map<string, Directory> };
+type Directory = { files: number; children: Map<string, Directory> };
 
 const manifestPattern =
   /(^|\/)(package\.json|go\.mod|pyproject\.toml|cargo\.toml|pom\.xml|build\.gradle(?:\.kts)?|composer\.json|gemfile|dockerfile|docker-compose\.ya?ml|astro\.config\.[mc]?[jt]s|vite\.config\.[mc]?[jt]s|next\.config\.[mc]?[jt]s|actor-template\.json|system\.json)$/i;
 const documentPattern = /(?:\.mdx?|(?:^|\/)readme)$/i;
 
-function buildDirectoryTree(files: readonly InventoryFile[]) {
-  const root: Directory = { files: 0, bytes: 0, children: new Map() };
-  for (const file of files) {
-    const parts = file.path.split("/");
-    let node = root;
-    node.files += 1;
-    node.bytes += file.size;
-    for (const part of parts.slice(0, -1)) {
-      let child = node.children.get(part);
-      if (!child) {
-        child = { files: 0, bytes: 0, children: new Map() };
-        node.children.set(part, child);
-      }
-      child.files += 1;
-      child.bytes += file.size;
-      node = child;
-    }
-  }
-  return root;
-}
-
-function walkDirectoryTree(
-  node: Directory,
-  depth: number,
-  prefix: string,
-  lines: string[],
-  budget: number,
-) {
-  const children = [...node.children.entries()].sort(
-    (a, b) => b[1].files - a[1].files || a[0].localeCompare(b[0]),
-  );
-  for (const [name, child] of children) {
-    if (lines.length >= budget) return;
-    lines.push(`${prefix}${name}/ (${child.files} files)`);
-    if (depth > 1) walkDirectoryTree(child, depth - 1, `${prefix}  `, lines, budget);
-  }
-}
-
-/**
- * A compact, deterministic orientation for Wiki agents. It replaces the complete file list:
- * agents discover paths with the directory and search tools and read only what they need.
- */
 export function repositoryMap(
   files: readonly InventoryFile[],
   actorTemplatePath = ".kabiro/actor-template.json",
 ) {
-  const root = buildDirectoryTree(files);
+  const root: Directory = { files: 0, children: new Map() };
+  for (const file of files) {
+    let node = root;
+    node.files++;
+    for (const part of file.path.split("/").slice(0, -1)) {
+      let child = node.children.get(part);
+      if (!child) {
+        child = { files: 0, children: new Map() };
+        node.children.set(part, child);
+      }
+      child.files++;
+      node = child;
+    }
+  }
   const tree: string[] = [];
-  walkDirectoryTree(root, 3, "", tree, 120);
-  const nativePaths = [actorTemplatePath, ".kabiro/system.json"];
-  const manifestRank = (path: string) => {
-    const rank = nativePaths.indexOf(path);
-    return rank < 0 ? nativePaths.length : rank;
+  const walk = (node: Directory, depth: number, prefix: string) => {
+    const children = [...node.children.entries()].sort(
+      (a, b) => b[1].files - a[1].files || a[0].localeCompare(b[0]),
+    );
+    for (const [name, child] of children) {
+      if (tree.length >= 120) return;
+      tree.push(`${prefix}${name}/ (${child.files} files)`);
+      if (depth > 1) walk(child, depth - 1, `${prefix}  `);
+    }
   };
-  const manifests = files
-    .filter((file) => nativePaths.includes(file.path) || manifestPattern.test(file.path))
-    .sort(
-      (a, b) =>
-        manifestRank(a.path) - manifestRank(b.path) ||
-        a.path.split("/").length - b.path.split("/").length ||
-        a.path.localeCompare(b.path),
-    )
-    .slice(0, 40)
-    .map((file) => file.path);
-  const documents = files
-    .filter((file) => documentPattern.test(file.path))
-    .sort(
-      (a, b) => a.path.split("/").length - b.path.split("/").length || a.path.localeCompare(b.path),
-    )
-    .slice(0, 30)
-    .map((file) => file.path);
+  walk(root, 3, "");
+  const nativePaths = [actorTemplatePath, ".kabiro/system.json"];
+  const rank = (path: string) => {
+    const idx = nativePaths.indexOf(path);
+    return idx < 0 ? nativePaths.length : idx;
+  };
+  const byDepth = (a: InventoryFile, b: InventoryFile) =>
+    a.path.split("/").length - b.path.split("/").length || a.path.localeCompare(b.path);
   return {
     files: root.files,
     note: "This is a map, not the file list. Use listDirectory and findFiles to discover paths, then readSource for the few files you need.",
     directories: tree,
-    manifests,
-    documents,
+    manifests: files
+      .filter((f) => nativePaths.includes(f.path) || manifestPattern.test(f.path))
+      .sort((a, b) => rank(a.path) - rank(b.path) || byDepth(a, b))
+      .slice(0, 40)
+      .map((f) => f.path),
+    documents: files
+      .filter((f) => documentPattern.test(f.path))
+      .sort(byDepth)
+      .slice(0, 30)
+      .map((f) => f.path),
   };
 }
 
-function normalizeDirectoryPath(path: string) {
-  return path.replace(/^\/+|\/+$/g, "");
-}
-
-/** One level of a directory: child directories with counts, then files, paged. */
 export function listDirectory(
   files: readonly InventoryFile[],
   path: string,
   offset = 0,
   limit = 60,
 ) {
-  const base = normalizeDirectoryPath(path);
+  const base = path.replace(/^\/+|\/+$/g, "");
   const prefix = base ? `${base}/` : "";
   const directories = new Map<string, number>();
   const direct: InventoryFile[] = [];

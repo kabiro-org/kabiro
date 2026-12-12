@@ -6,7 +6,6 @@ import {
   SYSTEM_SCOPE_PROJECT_ID,
   type UserAuthority,
 } from "./invalidation-hub";
-import { createPlanningLocalCache } from "./planning-cache-idb";
 import { matchesSource, nextReconnectDelayMs, type ReadScope } from "./reads";
 
 test("invalidated-read coalesces in-flight refreshes, respects visibility, reports failures once, and aborts on stop", async () => {
@@ -925,210 +924,8 @@ test.each<{
   expect(matchesSource(current, payload)).toBe(expected);
 });
 
-type FakeIDBRequest<T = unknown> = {
-  result?: T;
-  onsuccess?: () => void;
-};
-
-type FakeIDBOpenRequest = {
-  result?: unknown;
-  onupgradeneeded?: () => void;
-  onsuccess?: () => void;
-};
-
-type FakeIDBTransaction = {
-  oncomplete?: () => void;
-  objectStore?: () => unknown;
-};
-
-function createFakeIndexedDB(options: { failOpen?: boolean; failTx?: boolean } = {}) {
-  const stores = new Map<string, Map<string, unknown>>();
-  const makeRequest = <T>(executor: (req: FakeIDBRequest<T>) => void) => {
-    const req: FakeIDBRequest<T> = {};
-    queueMicrotask(() => executor(req));
-    return req as unknown as IDBRequest<T>;
-  };
-
-  const factory = {
-    open(_name: string, _version?: number) {
-      if (options.failOpen) throw new Error("SecurityError: IndexedDB disabled");
-      const openReq: FakeIDBOpenRequest = {};
-      const db = {
-        objectStoreNames: {
-          contains: (storeName: string) => stores.has(storeName),
-        },
-        createObjectStore(storeName: string) {
-          if (!stores.has(storeName)) stores.set(storeName, new Map());
-          return {};
-        },
-        close() {},
-        transaction(storeName: string, _mode: IDBTransactionMode) {
-          if (options.failTx) throw new Error("QuotaExceededError");
-          const map = stores.get(storeName) ?? new Map<string, unknown>();
-          stores.set(storeName, map);
-          const tx: FakeIDBTransaction = {};
-          let pendingOps = 0;
-          let scheduled = false;
-          const finishCheck = () => {
-            if (scheduled) return;
-            scheduled = true;
-            queueMicrotask(() => {
-              scheduled = false;
-              if (pendingOps === 0) tx.oncomplete?.();
-            });
-          };
-          const store = {
-            get(key: string) {
-              pendingOps += 1;
-              return makeRequest((req) => {
-                req.result = map.get(key);
-                req.onsuccess?.();
-                pendingOps -= 1;
-                finishCheck();
-              });
-            },
-            put(value: { storageKey: string }) {
-              pendingOps += 1;
-              return makeRequest((req) => {
-                map.set(value.storageKey, structuredClone(value));
-                req.onsuccess?.();
-                pendingOps -= 1;
-                finishCheck();
-              });
-            },
-            delete(key: string) {
-              pendingOps += 1;
-              return makeRequest((req) => {
-                map.delete(key);
-                req.onsuccess?.();
-                pendingOps -= 1;
-                finishCheck();
-              });
-            },
-            openCursor() {
-              pendingOps += 1;
-              const req: FakeIDBRequest = {};
-              const entries = [...map.entries()];
-              let index = 0;
-              const emit = () => {
-                if (index >= entries.length) {
-                  req.result = null;
-                  req.onsuccess?.();
-                  pendingOps -= 1;
-                  finishCheck();
-                  return;
-                }
-                const [key, value] = entries[index++] ?? [];
-                req.result = {
-                  key,
-                  value,
-                  delete() {
-                    if (key !== undefined) map.delete(key);
-                  },
-                  continue() {
-                    queueMicrotask(emit);
-                  },
-                };
-                req.onsuccess?.();
-              };
-              queueMicrotask(emit);
-              return req as unknown as IDBRequest<IDBCursorWithValue | null>;
-            },
-          };
-          tx.objectStore = () => store;
-          return tx as unknown as IDBTransaction;
-        },
-      };
-      queueMicrotask(() => {
-        openReq.result = db;
-        openReq.onupgradeneeded?.();
-        openReq.onsuccess?.();
-      });
-      return openReq as unknown as IDBOpenDBRequest;
-    },
-  } as unknown as IDBFactory;
-
-  return { factory, stores };
-}
-
-test("createPlanningLocalCache degrades gracefully when IndexedDB is unavailable or fails", async () => {
-  const noopCache = createPlanningLocalCache(
-    { userId: "u1", cacheScope: "epoch-1", schemaVersion: "v1" },
-    null,
-  );
-  await noopCache.write("projects", [{ id: "p1" }]);
-  expect(await noopCache.read("projects")).toBeUndefined();
-  await noopCache.remove("projects");
-  await noopCache.clearScope();
-
-  const openFail = createPlanningLocalCache(
-    { userId: "u1", cacheScope: "epoch-1", schemaVersion: "v1" },
-    createFakeIndexedDB({ failOpen: true }).factory,
-  );
-  await openFail.write("projects", [{ id: "p1" }]);
-  expect(await openFail.read("projects")).toBeUndefined();
-
-  const txFail = createPlanningLocalCache(
-    { userId: "u1", cacheScope: "epoch-1", schemaVersion: "v1" },
-    createFakeIndexedDB({ failTx: true }).factory,
-  );
-  await txFail.write("projects", [{ id: "p1" }]);
-  expect(await txFail.read("projects")).toBeUndefined();
-  await txFail.remove("projects");
-  await txFail.clearScope();
-});
-
-test.each([
-  {
-    label: "different userId",
-    other: { userId: "user-b", cacheScope: "epoch-1", schemaVersion: "v1" },
-  },
-  {
-    label: "different cacheScope (backup restore epoch)",
-    other: { userId: "user-a", cacheScope: "epoch-2", schemaVersion: "v1" },
-  },
-  {
-    label: "different schemaVersion",
-    other: { userId: "user-a", cacheScope: "epoch-1", schemaVersion: "v2" },
-  },
-])(
-  "createPlanningLocalCache isolates snapshots across $label and evicts stale scopes on write",
-  async ({ other }) => {
-    const fake = createFakeIndexedDB();
-    const cacheA = createPlanningLocalCache(
-      { userId: "user-a", cacheScope: "epoch-1", schemaVersion: "v1" },
-      fake.factory,
-    );
-    const cacheB = createPlanningLocalCache(other, fake.factory);
-
-    await cacheA.write("projects", [{ id: "p1" }]);
-    await cacheA.write("board:p1", { tickets: ["t1"] });
-
-    // Strict read isolation across scopes without colliding or leaking.
-    expect(await cacheA.read("projects")).toEqual([{ id: "p1" }]);
-    expect(await cacheB.read("projects")).toBeUndefined();
-    expect(await cacheB.read("board:p1")).toBeUndefined();
-
-    // First write from new scope stores its own data and evicts stale entries from old scope.
-    await cacheB.write("projects", [{ id: "p2" }]);
-    expect(await cacheB.read("projects")).toEqual([{ id: "p2" }]);
-    expect(await cacheA.read("projects")).toBeUndefined();
-    expect(await cacheA.read("board:p1")).toBeUndefined();
-
-    // remove() and clearScope() only remove targeted entries cleanly.
-    await cacheB.write("knowledge-outline:p2", { pages: 3 });
-    await cacheB.remove("projects");
-    expect(await cacheB.read("projects")).toBeUndefined();
-    expect(await cacheB.read("knowledge-outline:p2")).toEqual({ pages: 3 });
-
-    await cacheB.clearScope();
-    expect(await cacheB.read("knowledge-outline:p2")).toBeUndefined();
-  },
-);
-
-test("PlanningProvider hydrates scoped IDB cache, isolates optimistic background/board/knowledge mutations with rollback, and clears on 401", async () => {
+test("PlanningProvider isolates optimistic background/board/knowledge mutations with rollback, and clears on 401", async () => {
   const planningStorePath = new URL("./planning-state.tsx", import.meta.url).pathname;
-  const cachePath = new URL("./planning-cache-idb.ts", import.meta.url).pathname;
   const commandErrorPath = new URL("../../shared/command-error.ts", import.meta.url).pathname;
   const child = Bun.spawn(
     [
@@ -1140,7 +937,6 @@ test("PlanningProvider hydrates scoped IDB cache, isolates optimistic background
       import assert from "node:assert/strict";
       import { createRoot, createSignal, flush, untrack } from "solid-js";
       import { PlanningProvider, usePlanning } from ${JSON.stringify(planningStorePath)};
-      import { createPlanningLocalCache } from ${JSON.stringify(cachePath)};
       import { CommandError } from ${JSON.stringify(commandErrorPath)};
 
       const USER = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
@@ -1171,17 +967,8 @@ test("PlanningProvider hydrates scoped IDB cache, isolates optimistic background
         parentId: null, sortOrder, icon, metadataVersion: 1,
       });
 
-      const memCache = new Map();
-      const cache = {
-        async read(key) { return memCache.has(key) ? structuredClone(memCache.get(key)) : undefined; },
-        async write(key, value) { memCache.set(key, structuredClone(value)); },
-        async remove(key) { memCache.delete(key); },
-        async clearScope() { memCache.clear(); },
-      };
-
       const projectA = makeProject(PROJ_A, "coastal-studio", "seaport-at-sunrise");
       const projectB = makeProject(PROJ_B, "harvest-studio", "the-harvesters");
-      await cache.write("projects", { projects: [projectA, projectB], memberships: [] });
 
       const projectsGate = Promise.withResolvers();
       const bgGate = Promise.withResolvers();
@@ -1226,7 +1013,6 @@ test("PlanningProvider hydrates scoped IDB cache, isolates optimistic background
           cacheScope: "a".repeat(64),
           systemManager: true,
           transport,
-          cache,
           get children() {
             const client = usePlanning();
             const [projectId] = createSignal(PROJ_A);
@@ -1244,16 +1030,17 @@ test("PlanningProvider hydrates scoped IDB cache, isolates optimistic background
       flush();
 
       try {
-        // 1. IDB hydration paints immediately with completeness "unknown".
+        // 1. Before server confirmation, projects stay unhydrated with completeness "unknown".
         await Bun.sleep(15);
         flush();
-        assert.deepEqual(untrack(ctx.projects.data)?.map((p) => p.id), [PROJ_A, PROJ_B]);
+        assert.equal(untrack(ctx.projects.data), undefined);
         assert.equal(untrack(ctx.projects.completeness), "unknown");
 
-        // 2. Server confirmation flips completeness to "complete".
+        // 2. Server confirmation hydrates in-memory store and flips completeness to "complete".
         projectsGate.resolve({ projects: [projectA, projectB], memberships: [] });
         await Bun.sleep(15);
         flush();
+        assert.deepEqual(untrack(ctx.projects.data)?.map((p) => p.id), [PROJ_A, PROJ_B]);
         assert.equal(untrack(ctx.projects.completeness), "complete");
         assert.equal(untrack(ctx.board.tickets.completeness), "complete");
 

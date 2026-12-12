@@ -53,7 +53,6 @@ import type {
   PlanningQueryError,
 } from "./planning-state";
 
-export const PLANNING_CACHE_SCHEMA_VERSION = "v1";
 export const PRELOAD_FRESH_MS = 30_000;
 
 export interface PlanningQueryResult<T> {

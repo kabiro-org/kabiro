@@ -915,17 +915,16 @@ test("pending Review now requests preserve exact visibility, strict timestamps a
       expect(
         await pendingReviewRequests(sql, { projectId: o.projectID, ownerId: o.userID }),
       ).toEqual([personal]);
-      const addRev = (scope: typeof shared, kind: "work" | "calibration", eq = false) =>
+      const addRev = (scope: typeof shared, eq = false) =>
         sql`INSERT INTO kabiro.learning_review(id,project_id,owner_id,developer_only,reviewer_id,kind,rubric,model_id,judge_key,state,input,input_digest,owner_token,owner_expires_at,created_at)
-          VALUES(${uid()},${scope.projectId},${scope.ownerId},${scope.developerOnly},${o.userID},${kind},'work-review/v1','owned','owned-request-selector','uncertain','[]'::jsonb,${"a".repeat(64)},${uid()},now(),
+          VALUES(${uid()},${scope.projectId},${scope.ownerId},${scope.developerOnly},${o.userID},'work','work-review/v1','owned','owned-request-selector','uncertain','[]'::jsonb,${"a".repeat(64)},${uid()},now(),
             CASE WHEN ${eq} THEN (SELECT created_at FROM kabiro.audit_event WHERE id=${scope.id}) ELSE now()-interval '1 second' END)`;
-      await addRev(shared, "calibration");
-      await addRev(shared, "work", true);
-      await addRev(dev, "work");
-      await addRev(otherPersonal, "work");
-      await addRev(otherProject, "work");
+      await addRev(shared, true);
+      await addRev(dev);
+      await addRev(otherPersonal);
+      await addRev(otherProject);
       expect(await pendingReviewRequests(sql)).toEqual([shared, personal]);
-      await addRev(shared, "work");
+      await addRev(shared);
       expect(await pendingReviewRequests(sql)).toEqual([personal]);
       const fresh = [];
       for (let i = 0; i < 10; i++) fresh.push(await req(o.projectID, null, false, 0.9 - i / 100));

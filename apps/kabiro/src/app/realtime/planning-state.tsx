@@ -23,7 +23,6 @@ import type {
   PlanningTicket,
 } from "../../planning/board/contracts";
 import { plainErrorFor } from "../../shared/command-error";
-import { createPlanningLocalCache, type PlanningLocalCache } from "./planning-cache-idb";
 import { createPlanningMutators } from "./planning-mutators";
 import {
   createKnowledgeSlices,
@@ -36,7 +35,6 @@ import {
   EMPTY_PROJECTS,
   isAbortError,
   isUnauthenticated,
-  PLANNING_CACHE_SCHEMA_VERSION,
   PRELOAD_FRESH_MS,
   type PendingBackgroundEntry,
   type PlanningBoardQueryParams,
@@ -96,7 +94,6 @@ interface PlanningProviderProps extends ParentProps {
   readonly cacheScope: string;
   readonly systemManager: boolean;
   readonly transport?: PlanningTransport;
-  readonly cache?: PlanningLocalCache;
 }
 
 const PlanningContext = createContext<PlanningClient | null>(null);
@@ -104,13 +101,6 @@ const PlanningContext = createContext<PlanningClient | null>(null);
 export function PlanningProvider(props: PlanningProviderProps) {
   const readConnection = useKabiroReadConnection();
   const transport = () => props.transport ?? defaultPlanningTransport;
-  let localCache: PlanningLocalCache =
-    props.cache ??
-    createPlanningLocalCache({
-      userId: props.userId,
-      cacheScope: props.cacheScope,
-      schemaVersion: PLANNING_CACHE_SCHEMA_VERSION,
-    });
 
   let disposed = false;
   let identityEpoch = 0;
@@ -175,7 +165,6 @@ export function PlanningProvider(props: PlanningProviderProps) {
   // ---------------------------------------------------------------------------
   const runtime: PlanningSliceRuntime = {
     transport,
-    localCache: () => localCache,
     isDisposed: () => disposed,
     identityEpoch: () => identityEpoch,
     authFailed,
@@ -241,16 +230,10 @@ export function PlanningProvider(props: PlanningProviderProps) {
     });
   }
 
-  function persistCurrentProjectsSnapshot() {
-    const data = structuredClone(snapshot(projectsStore));
-    void localCache.write("projects", data);
-  }
-
   function persistCurrentBoardSnapshot(projectId: string) {
     if (activeBoardProjectId !== projectId) return;
     const data = structuredClone(snapshot(boardStore));
     boardCache.set(projectId, { snapshot: data, updatedAt: Date.now() });
-    void localCache.write(`board:${projectId}`, data);
   }
 
   // ---------------------------------------------------------------------------
@@ -273,7 +256,6 @@ export function PlanningProvider(props: PlanningProviderProps) {
       setProjectsHydrated(true);
       setProjectsCompleteness("complete");
       setProjectsError(undefined);
-      void localCache.write("projects", pendingBackgrounds.size === 0 ? data : next);
     } catch (cause) {
       if (isAbortError(cause, signal) || disposed || epoch !== identityEpoch) return;
       if (isUnauthenticated(cause)) {
@@ -326,7 +308,6 @@ export function PlanningProvider(props: PlanningProviderProps) {
       setBoardCompleteness("complete");
       setBoardError(undefined);
       boardCache.set(target.projectId, { snapshot: data, updatedAt: Date.now() });
-      void localCache.write(`board:${target.projectId}`, data);
     } catch (cause) {
       if (isAbortError(cause, controller.signal) || disposed || epoch !== identityEpoch) return;
       if (isUnauthenticated(cause)) {
@@ -348,34 +329,9 @@ export function PlanningProvider(props: PlanningProviderProps) {
   }
 
   // ---------------------------------------------------------------------------
-  // Scoped IDB Hydration + Identity Reset Effect
+  // Identity Reset Effect
   // ---------------------------------------------------------------------------
-  function hydrateProjectsFromCache(epoch: number) {
-    void localCache.read<PlanningProjectsSnapshot>("projects").then((cached) => {
-      if (
-        disposed ||
-        epoch !== identityEpoch ||
-        untrack(authFailed) ||
-        untrack(projectsCompleteness) === "complete"
-      ) {
-        return;
-      }
-      if (!cached) return;
-      setProjectsStore(
-        reconcile(
-          {
-            projects: applyPendingBackgrounds(cached.projects),
-            memberships: cached.memberships,
-          },
-          planningRowKey,
-        ),
-      );
-      setProjectsHydrated(true);
-    });
-  }
-
   let lastIdentityKey = `${props.userId}\0${props.cacheScope}`;
-  hydrateProjectsFromCache(identityEpoch);
 
   createEffect(
     () => `${props.userId}\0${props.cacheScope}`,
@@ -384,14 +340,6 @@ export function PlanningProvider(props: PlanningProviderProps) {
       lastIdentityKey = nextKey;
       setAuthFailed(false);
       clearAllState();
-      localCache =
-        props.cache ??
-        createPlanningLocalCache({
-          userId: props.userId,
-          cacheScope: props.cacheScope,
-          schemaVersion: PLANNING_CACHE_SCHEMA_VERSION,
-        });
-      hydrateProjectsFromCache(identityEpoch);
       void refreshProjects().catch(() => {});
       if (untrack(activeBoardParams)) void refreshBoard().catch(() => {});
       trashSlice.refreshIfActive();
@@ -401,9 +349,9 @@ export function PlanningProvider(props: PlanningProviderProps) {
   );
 
   // ---------------------------------------------------------------------------
-  // Board Parameter Change & Local Cache Hydration Effect
-  // Registered BEFORE observeKabiroRead so project resets/IDB hydration never
-  // abort a fresh fetch just started by observeKabiroRead for the same project.
+  // Board Parameter Change & In-Memory Cache Effect
+  // Registered BEFORE observeKabiroRead so project resets never abort a fresh
+  // fetch just started by observeKabiroRead for the same project.
   // ---------------------------------------------------------------------------
   let boardObserved = false;
   let prevBoardParams: PlanningBoardQueryParams | null = null;
@@ -440,24 +388,6 @@ export function PlanningProvider(props: PlanningProviderProps) {
       } else {
         setBoardStore(reconcile(EMPTY_BOARD, planningRowKey));
         setBoardHydrated(false);
-        const epoch = identityEpoch;
-        const requestedProjectId = target.projectId;
-        void localCache
-          .read<PlanningProjectBoardSnapshot>(`board:${requestedProjectId}`)
-          .then((stored) => {
-            if (
-              disposed ||
-              epoch !== identityEpoch ||
-              untrack(authFailed) ||
-              activeBoardProjectId !== requestedProjectId ||
-              untrack(boardCompleteness) === "complete"
-            ) {
-              return;
-            }
-            if (!stored) return;
-            setBoardStore(reconcile(stored, planningRowKey));
-            setBoardHydrated(true);
-          });
       }
       if (!boardObserved) void refreshBoard().catch(() => {});
       return;
@@ -529,7 +459,6 @@ export function PlanningProvider(props: PlanningProviderProps) {
       setStore: setProjectsStore,
       pendingBackgrounds,
       nextBackgroundSeq: () => ++backgroundSeq,
-      persistSnapshot: persistCurrentProjectsSnapshot,
     },
     board: {
       store: boardStore,
@@ -557,7 +486,6 @@ export function PlanningProvider(props: PlanningProviderProps) {
       .then((data) => {
         if (disposed || epoch !== identityEpoch || untrack(authFailed)) return;
         boardCache.set(projectId, { snapshot: data, updatedAt: Date.now() });
-        void localCache.write(`board:${projectId}`, data);
       })
       .catch(() => {
         // Preloads are speculative and stay silent on failure.

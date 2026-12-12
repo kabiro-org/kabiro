@@ -352,9 +352,7 @@ test.each([false, true])(
         );
         expect(o.requests()).toBe(2);
         for (const body of o.requestedBodies)
-          expect(body.includes("This explicit Interview clarifies one selected Ticket:")).toBe(
-            singleTicket,
-          );
+          expect(body.includes("Explicit Interview for the selected Ticket:")).toBe(singleTicket);
       },
     );
   },

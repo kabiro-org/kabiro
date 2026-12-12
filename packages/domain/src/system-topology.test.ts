@@ -79,7 +79,6 @@ test("topology synthesis, OTLP health, delivery artifacts, and agent ownership",
         slug: "refund-agent",
         name: "Refund Agent",
         description: "R",
-        mcpConnectionIds: ["mcp-1"],
         subAgentIds: [],
       },
     ],
@@ -121,9 +120,6 @@ test("topology synthesis, OTLP health, delivery artifacts, and agent ownership",
     "unknown",
     true,
   ]);
-  expect(
-    snap.edges.find((e) => e.from === "agent:refund-agent" && e.to === "mcp:mcp-1")?.inferred,
-  ).toBeUndefined();
   expect(snap.edges.find((e) => e.to === "datastore:postgres")?.inferred).toBe(true);
   expect(snap.deliveryArtifacts.map((a) => `${a.kind}:${a.tool}:${a.path}`)).toEqual([
     "iac:Terraform / OpenTofu:terraform/",
@@ -132,9 +128,7 @@ test("topology synthesis, OTLP health, delivery artifacts, and agent ownership",
   ]);
   expect(SYSTEM_COMPONENT_CATALOG.length).toBeGreaterThanOrEqual(6);
 
-  const hAgent = [
-    { id: "a1", slug: "helper", name: "H", description: "", mcpConnectionIds: [], subAgentIds: [] },
-  ];
+  const hAgent = [{ id: "a1", slug: "helper", name: "H", description: "", subAgentIds: [] }];
   const hCases: [ReturnType<typeof mkRun>[], SystemNodeHealth][] = [
     [[mkRun("error", null, 0), mkRun("ok", null, 1)], "error"],
     [[mkRun("ok", 0.3)], "error"],

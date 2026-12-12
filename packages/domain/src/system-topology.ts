@@ -313,8 +313,6 @@ function wireTopologyEdges(builder: TopologyGraphBuilder, input: SystemTopologyI
   for (const agent of input.studioAgents) {
     const fromId = builder.agentNodeById.get(agent.id);
     if (!fromId) continue;
-    for (const mcpId of agent.mcpConnectionIds)
-      builder.addEdge(fromId, `mcp:${mcpId}`, "uses", "MCP", false);
     for (const subId of agent.subAgentIds) {
       const subNodeId = builder.agentNodeById.get(subId);
       if (subNodeId) builder.addEdge(fromId, subNodeId, "calls", "sub-agent", false);

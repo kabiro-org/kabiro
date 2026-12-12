@@ -61,6 +61,7 @@ export function AgentSessionAction(props: AgentSessionActionProps) {
   });
 
   const isWorking = () => codingQuery.data()?.state === "working";
+  const hasPendingForm = () => Boolean(codingQuery.data()?.pendingForm);
   const hasCodingError = () => Boolean(codingQuery.error());
   const dirtyFiles = () => codingQuery.data()?.dirtyFiles ?? [];
 
@@ -92,163 +93,190 @@ export function AgentSessionAction(props: AgentSessionActionProps) {
 
   return (
     <Show
-      when={!isWorking()}
+      when={!hasPendingForm()}
       fallback={
         <button
           type="button"
-          class="inline-flex h-7.5 cursor-pointer items-center gap-2 rounded-sm border border-river-deep/45 bg-accent px-3 text-xs font-medium text-river-deep transition-colors hover:border-river-deep"
+          class="inline-flex h-7.5 cursor-pointer items-center gap-1.5 rounded-sm border border-[color-mix(in_srgb,var(--color-warning)_50%,transparent)] bg-[color-mix(in_srgb,var(--color-warning)_14%,transparent)] px-3 text-xs font-medium text-ink transition-colors hover:border-[var(--color-warning)]"
           onClick={() => props.onViewOrchestrator?.()}
         >
-          <span class="size-1.5 animate-pulse rounded-full bg-river-deep" />
-          <span>Building… · View</span>
+          <span class="size-1.5 animate-pulse rounded-full bg-warning" />
+          <span>{t("desktop.studioSessionNeedsInput")}</span>
         </button>
       }
     >
       <Show
-        when={!hasCodingError()}
+        when={!isWorking()}
         fallback={
           <button
             type="button"
-            class="inline-flex h-7.5 cursor-pointer items-center gap-1.5 rounded-sm border border-danger/45 bg-[color-mix(in_srgb,var(--color-danger)_12%,transparent)] px-3 text-xs font-medium text-danger transition-colors hover:border-danger"
+            class="inline-flex h-7.5 cursor-pointer items-center gap-2 rounded-sm border border-river-deep/45 bg-accent px-3 text-xs font-medium text-river-deep transition-colors hover:border-river-deep"
             onClick={() => props.onViewOrchestrator?.()}
           >
-            <span class="size-1.5 rounded-full bg-danger" />
-            <span>Needs input · View</span>
+            <span class="size-1.5 animate-pulse rounded-full bg-river-deep" />
+            <span>{t("desktop.studioSessionBuilding")}</span>
           </button>
         }
       >
         <Show
-          when={!shipped()}
+          when={!hasCodingError()}
           fallback={
             <button
               type="button"
-              class="inline-flex h-7.5 cursor-pointer items-center gap-1.5 rounded-sm border border-[color-mix(in_srgb,var(--color-success)_45%,transparent)] bg-[color-mix(in_srgb,var(--color-success)_14%,transparent)] px-3 text-xs font-medium text-ink transition-colors hover:border-[var(--color-success)]"
-              onClick={() => {
-                const id = shipped()?.ticketId;
-                setShipped(null);
-                if (id) props.onOpenTicket?.(id);
-              }}
+              class="inline-flex h-7.5 cursor-pointer items-center gap-1.5 rounded-sm border border-danger/45 bg-[color-mix(in_srgb,var(--color-danger)_12%,transparent)] px-3 text-xs font-medium text-danger transition-colors hover:border-danger"
+              onClick={() => props.onViewOrchestrator?.()}
             >
-              <span class="size-1.5 rounded-full bg-[var(--color-success)]" />
-              <span>In review · Open ticket →</span>
+              <span class="size-1.5 rounded-full bg-danger" />
+              <span>{t("desktop.studioSessionNeedsInput")}</span>
             </button>
           }
         >
           <Show
-            when={dirtyFiles().length > 0 && Boolean(props.personalWorkspaceID)}
+            when={!shipped()}
             fallback={
-              <Show
-                when={props.hasMastraInRepo}
-                fallback={
-                  <Button
-                    type="button"
-                    class="primary-button h-7.5 px-3 text-xs"
-                    onClick={props.onOpenIntegrate}
-                  >
-                    <Icon name="agent" />
-                    <span>{t("desktop.agentsIntegrateButton")}</span>
-                  </Button>
-                }
+              <button
+                type="button"
+                class="inline-flex h-7.5 cursor-pointer items-center gap-1.5 rounded-sm border border-[color-mix(in_srgb,var(--color-success)_45%,transparent)] bg-[color-mix(in_srgb,var(--color-success)_14%,transparent)] px-3 text-xs font-medium text-ink transition-colors hover:border-[var(--color-success)]"
+                onClick={() => {
+                  const id = shipped()?.ticketId;
+                  setShipped(null);
+                  if (id) props.onOpenTicket?.(id);
+                }}
               >
-                <Show when={props.canPublishToRepo && showDraftPublish()}>
-                  <Button
-                    type="button"
-                    class="primary-button h-7.5 px-3 text-xs"
-                    disabled={props.publishing}
-                    onClick={() => void props.onPublishFastPath()}
-                  >
-                    <Icon name="external" />
-                    <span>
-                      {props.publishing
-                        ? t("desktop.agentsPublishing")
-                        : t("desktop.agentsPublishToRepo")}
-                    </span>
-                  </Button>
-                </Show>
-              </Show>
+                <span class="size-1.5 rounded-full bg-[var(--color-success)]" />
+                <span>{t("desktop.studioSessionInReview")}</span>
+              </button>
             }
           >
-            <Popover open={popoverOpen()} onOpenChange={setPopoverOpen}>
-              <PopoverTrigger
-                type="button"
-                class="primary-button inline-flex h-7.5 cursor-pointer items-center gap-1.5 rounded-sm px-3 text-xs font-medium"
-              >
-                <span class="size-1.5 rounded-full bg-current opacity-80" />
-                <span>
-                  {dirtyFiles().length} {dirtyFiles().length === 1 ? "change" : "changes"} · Submit
-                </span>
-              </PopoverTrigger>
-              <PopoverContent
-                align="end"
-                class="z-50 grid w-80 gap-2.5 rounded-xl border border-line-subtle bg-card p-3.5 shadow-float"
-              >
-                <div class="grid gap-0.5">
-                  <strong class="text-xs font-semibold text-ink">Studio session changes</strong>
-                  <span class="text-[11px] text-ink-muted">
-                    Bundles all workspace edits into one verified Ticket & PR for code review.
-                  </span>
-                </div>
-
+            <Show
+              when={dirtyFiles().length > 0 && Boolean(props.personalWorkspaceID)}
+              fallback={
                 <Show
-                  when={
-                    props.evalSummary && props.evalSummary.total > 0 ? props.evalSummary : undefined
+                  when={props.hasMastraInRepo}
+                  fallback={
+                    <Button
+                      type="button"
+                      class="primary-button h-7.5 px-3 text-xs"
+                      onClick={props.onOpenIntegrate}
+                    >
+                      <Icon name="agent" />
+                      <span>{t("desktop.agentsIntegrateButton")}</span>
+                    </Button>
                   }
                 >
-                  {(summary) => (
-                    <div class="flex items-center justify-between rounded-md border border-line-subtle bg-window/60 px-2.5 py-1.5 text-[11px]">
-                      <span class="text-ink-muted">Agent tests</span>
-                      <span
-                        class={`font-mono font-medium ${
-                          summary().passed === summary().total
-                            ? "text-[var(--color-success)]"
-                            : "text-ink"
-                        }`}
-                      >
-                        {summary().passed}/{summary().total} passed
+                  <Show when={props.canPublishToRepo && showDraftPublish()}>
+                    <Button
+                      type="button"
+                      class="primary-button h-7.5 px-3 text-xs"
+                      disabled={props.publishing}
+                      onClick={() => void props.onPublishFastPath()}
+                    >
+                      <Icon name="external" />
+                      <span>
+                        {props.publishing
+                          ? t("desktop.agentsPublishing")
+                          : t("desktop.agentsPublishToRepo")}
                       </span>
-                    </div>
-                  )}
+                    </Button>
+                  </Show>
                 </Show>
+              }
+            >
+              <Popover open={popoverOpen()} onOpenChange={setPopoverOpen}>
+                <PopoverTrigger
+                  type="button"
+                  class="primary-button inline-flex h-7.5 cursor-pointer items-center gap-1.5 rounded-sm px-3 text-xs font-medium"
+                >
+                  <span class="size-1.5 rounded-full bg-current opacity-80" />
+                  <span>
+                    {dirtyFiles().length === 1
+                      ? t("desktop.studioSessionChangesOne")
+                      : t("desktop.studioSessionChangesOther", { count: dirtyFiles().length })}
+                  </span>
+                </PopoverTrigger>
+                <PopoverContent
+                  align="end"
+                  class="z-50 grid w-80 gap-2.5 rounded-xl border border-line-subtle bg-card p-3.5 shadow-float"
+                >
+                  <div class="grid gap-0.5">
+                    <strong class="text-xs font-semibold text-ink">
+                      {t("desktop.studioSessionChangesTitle")}
+                    </strong>
+                    <span class="text-[11px] text-ink-muted">
+                      {t("desktop.studioSessionChangesDesc")}
+                    </span>
+                  </div>
 
-                <div class="max-h-44 divide-y divide-line-subtle overflow-y-auto rounded-md border border-line-subtle bg-window/60">
-                  <For each={dirtyFiles()}>
-                    {(file) => (
-                      <div class="flex items-center justify-between gap-2 px-2.5 py-1.5 font-mono text-[11px]">
-                        <span class="truncate text-ink">{file.path}</span>
-                        <span class="flex-none text-[10px] text-ink-faint">{file.status}</span>
+                  <Show
+                    when={
+                      props.evalSummary && props.evalSummary.total > 0
+                        ? props.evalSummary
+                        : undefined
+                    }
+                  >
+                    {(summary) => (
+                      <div class="flex items-center justify-between rounded-md border border-line-subtle bg-window/60 px-2.5 py-1.5 text-[11px]">
+                        <span class="text-ink-muted">{t("desktop.studioSessionAgentTests")}</span>
+                        <span
+                          class={`font-mono font-medium ${
+                            summary().passed === summary().total
+                              ? "text-[var(--color-success)]"
+                              : "text-ink"
+                          }`}
+                        >
+                          {t("desktop.studioSessionTestsPassed", {
+                            passed: summary().passed,
+                            total: summary().total,
+                          })}
+                        </span>
                       </div>
                     )}
-                  </For>
-                </div>
-
-                <Show when={shipError()}>
-                  {(err) => <p class="m-0 text-[11px] text-danger">{err()}</p>}
-                </Show>
-
-                <div class="flex items-center justify-between gap-2 pt-0.5">
-                  <Show when={props.onViewOrchestrator} fallback={<span />}>
-                    <button
-                      type="button"
-                      class="cursor-pointer border-0 bg-transparent p-0 text-[11px] font-medium text-ink-muted hover:text-ink"
-                      onClick={() => {
-                        setPopoverOpen(false);
-                        props.onViewOrchestrator?.();
-                      }}
-                    >
-                      View thread
-                    </button>
                   </Show>
-                  <Button
-                    type="button"
-                    class="primary-button h-7.5 px-3 text-xs"
-                    disabled={shipping()}
-                    onClick={() => void handleSubmitForReview()}
-                  >
-                    <span>{shipping() ? "Submitting…" : "Submit for review"}</span>
-                  </Button>
-                </div>
-              </PopoverContent>
-            </Popover>
+
+                  <div class="max-h-44 divide-y divide-line-subtle overflow-y-auto rounded-md border border-line-subtle bg-window/60">
+                    <For each={dirtyFiles()}>
+                      {(file) => (
+                        <div class="flex items-center justify-between gap-2 px-2.5 py-1.5 font-mono text-[11px]">
+                          <span class="truncate text-ink">{file.path}</span>
+                          <span class="flex-none text-[10px] text-ink-faint">{file.status}</span>
+                        </div>
+                      )}
+                    </For>
+                  </div>
+
+                  <Show when={shipError()}>
+                    {(err) => <p class="m-0 text-[11px] text-danger">{err()}</p>}
+                  </Show>
+
+                  <div class="flex items-center justify-between gap-2 pt-0.5">
+                    <Show when={props.onViewOrchestrator} fallback={<span />}>
+                      <button
+                        type="button"
+                        class="cursor-pointer border-0 bg-transparent p-0 text-[11px] font-medium text-ink-muted hover:text-ink"
+                        onClick={() => {
+                          setPopoverOpen(false);
+                          props.onViewOrchestrator?.();
+                        }}
+                      >
+                        {t("desktop.studioSessionViewThread")}
+                      </button>
+                    </Show>
+                    <Button
+                      type="button"
+                      class="primary-button h-7.5 px-3 text-xs"
+                      disabled={shipping()}
+                      onClick={() => void handleSubmitForReview()}
+                    >
+                      <span>
+                        {shipping()
+                          ? t("desktop.studioSessionSubmitting")
+                          : t("desktop.studioSessionSubmitForReview")}
+                      </span>
+                    </Button>
+                  </div>
+                </PopoverContent>
+              </Popover>
+            </Show>
           </Show>
         </Show>
       </Show>

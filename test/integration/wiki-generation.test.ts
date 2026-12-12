@@ -303,7 +303,7 @@ test.each(["README", "README.md"])(
               };
             } else if (system.includes("Review the whole proposed Wiki topic plan"))
               output = { findings: [] };
-            else if (system.includes("Write only this topic"))
+            else if (system.includes("Investigate the topic's seed files"))
               output = { pages: [{ body: "The repository says Hello World!", sources: [path] }] };
             else output = { issues: [], advisory: [] };
             return Response.json({

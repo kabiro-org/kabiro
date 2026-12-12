@@ -117,11 +117,11 @@ run(
 );
 
 run(
-  "review projections keep native microsecond ordering, finding lineage and recording scenario bounds",
+  "review projections keep native microsecond ordering and recording scenario bounds",
   async (f) => {
     const sql = f.database.client;
     const review = createVisualReviewController(f.database);
-    const [sourceID, retryID, findingID, recordingID] = [uid(), uid(), uid(), uid()];
+    const [sourceID, retryID, laterID, recordingID] = [uid(), uid(), uid(), uid()];
     await sql`INSERT INTO kabiro.candidate_review(id,verification_id,change_id,commit_sha,base_sha,created_by,ordinal,created_at) VALUES
       (${sourceID},${f.verificationID},${f.changeID},${f.commit},${"a".repeat(40)},${f.userID},2,'2050-01-01 00:00:00.000002+00'),
       (${retryID},${f.verificationID},${f.changeID},${f.commit},${"a".repeat(40)},${f.userID},3,'2050-01-01 00:00:00.000001+00')`;
@@ -198,11 +198,8 @@ run(
     const fallback = await review.get(f.changeID, f.userID);
     expect(fallback.scenarios.map((i) => i.id)).toEqual(["z-first", "source-case", "a-next"]);
     expect(fallback.scenarios.every((i) => i.startedMs === 0 && i.endedMs === null)).toBe(true);
-    await sql`INSERT INTO kabiro.candidate_review(id,verification_id,change_id,commit_sha,base_sha,created_by,ordinal,finding_source_id,created_at)
-      VALUES(${findingID},${f.verificationID},${f.changeID},${f.commit},${"a".repeat(40)},${f.userID},4,${sourceID},'2050-01-01 00:00:00.000003+00')`;
     await sql`INSERT INTO kabiro.review_media(id,change_id,review_id,created_by,kind,commit_sha,state,byte_length,sha256,duration_ms,created_at) VALUES
-      (${recordingID},${f.changeID},${sourceID},${f.userID},'recording',${f.commit},'complete',1,${"a".repeat(64)},100,'2050-01-01 00:00:00.000001+00'),
-      (${uid()},${f.changeID},${findingID},${f.userID},'recording',${f.commit},'unavailable',NULL,NULL,NULL,'2050-01-01 00:00:00.000003+00')`;
+      (${recordingID},${f.changeID},${sourceID},${f.userID},'recording',${f.commit},'complete',1,${"a".repeat(64)},100,'2050-01-01 00:00:00.000001+00')`;
     const playback = await review.get(f.changeID, f.userID);
     expect(playback).toMatchObject({
       recording: { id: recordingID, commitSha: f.commit, durationMs: 100 },
@@ -214,6 +211,15 @@ run(
       { id: "source-case", startedMs: 30, endedMs: 80, hasRecordingPosition: true },
       { id: "a-next", startedMs: 80, endedMs: 100, hasRecordingPosition: true },
     ]);
+    await sql`INSERT INTO kabiro.candidate_review(id,verification_id,change_id,commit_sha,base_sha,created_by,ordinal,created_at)
+      VALUES(${laterID},${f.verificationID},${f.changeID},${f.commit},${"a".repeat(40)},${f.userID},4,'2050-01-01 00:00:00.000003+00')`;
+    await sql`INSERT INTO kabiro.review_media(id,change_id,review_id,created_by,kind,commit_sha,state,byte_length,sha256,duration_ms,created_at) VALUES
+      (${uid()},${f.changeID},${laterID},${f.userID},'recording',${f.commit},'unavailable',NULL,NULL,NULL,'2050-01-01 00:00:00.000003+00')`;
+    expect(await review.get(f.changeID, f.userID)).toMatchObject({
+      recording: { id: recordingID, commitSha: f.commit, durationMs: 100 },
+      recordingCurrent: false,
+      currentCommitSha: f.commit,
+    });
     expect(f.requests()).toBe(0);
   },
   30_000,

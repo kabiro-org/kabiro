@@ -37,7 +37,6 @@ interface PlanningProjectMutatorDeps {
   readonly setStore: StoreSetter<PlanningProjectsSnapshot>;
   readonly pendingBackgrounds: Map<string, PendingBackgroundEntry>;
   readonly nextBackgroundSeq: () => number;
-  readonly persistSnapshot: () => void;
 }
 
 interface PlanningBoardMutatorDeps {
@@ -111,7 +110,6 @@ export function createPlanningMutators(deps: PlanningMutatorDeps): PlanningMutat
                 const index = draft.projects.findIndex((item) => item.id === updated.id);
                 if (index >= 0) draft.projects[index] = updated;
               });
-              projects.persistSnapshot();
             }
             return updated;
           } catch (cause) {

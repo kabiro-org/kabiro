@@ -36,16 +36,6 @@ export type LearningApplicationRecord = {
   revertedAt: string | null;
 };
 
-export type LearningTrialStepRecord = {
-  stage: number;
-  input: unknown;
-  inputDigest: string;
-  state: "running" | "completed" | "uncertain";
-  result: unknown;
-  createdAt: string;
-  completedAt: string | null;
-};
-
 export const learningCase = kabiroSchema.table(
   "learning_case",
   {
@@ -124,10 +114,8 @@ export const learningProposal = kabiroSchema.table(
     decidedAt: timestamp("decided_at", { withTimezone: true }),
     ticketId: uuid("ticket_id"),
     application: jsonb("application").$type<LearningApplicationRecord | null>(),
-    trial: jsonb("trial").$type<Record<string, unknown> | null>(),
   },
   (table): PgTableExtraConfigValue[] => [
-    index("learning_proposal_trial_idx").on(table.id).where(sql`${table.trial} IS NOT NULL`),
     foreignKey({
       columns: [table.decidedBy],
       foreignColumns: [authUser.id],
@@ -161,7 +149,7 @@ export const learningReview = kabiroSchema.table(
     ownerId: uuid("owner_id"),
     developerOnly: boolean("developer_only").notNull(),
     reviewerId: uuid("reviewer_id").notNull(),
-    kind: text("kind").$type<"calibration" | "work">().notNull(),
+    kind: text("kind").$type<"work">().notNull(),
     rubric: text("rubric").notNull(),
     modelId: text("model_id").notNull(),
     modelConnection: jsonb("model_connection"),
@@ -170,7 +158,6 @@ export const learningReview = kabiroSchema.table(
     input: jsonb("input").notNull(),
     inputDigest: text("input_digest").notNull(),
     result: jsonb("result"),
-    calibrated: boolean("calibrated"),
     reason: text("reason"),
     ownerToken: uuid("owner_token").notNull(),
     ownerExpiresAt: timestamp("owner_expires_at", { withTimezone: true }).notNull(),
@@ -204,10 +191,7 @@ export const learningReview = kabiroSchema.table(
       foreignColumns: [authUser.id],
       name: "learning_review_reviewer_id_fkey",
     }),
-    check(
-      "learning_review_kind_check",
-      sql`${table.kind} = ANY (ARRAY['calibration'::text, 'work'::text])`,
-    ),
+    check("learning_review_kind_check", sql`${table.kind} = 'work'::text`),
     check(
       "learning_review_state_check",
       sql`${table.state} = ANY (ARRAY['running'::text, 'completed'::text, 'failed'::text, 'uncertain'::text])`,

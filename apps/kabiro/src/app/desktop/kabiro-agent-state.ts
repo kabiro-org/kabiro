@@ -16,84 +16,51 @@ import {
   restoreAttachmentContent,
 } from "../../planning/attachments/composer";
 import { ticketReference } from "../../planning/projects/contracts";
-import { plainErrorMessage } from "../../shared/command-error";
 import type { WorkspaceTab, WorkspaceView } from "../../shared/workspace-tabs";
 import { t } from "../i18n/client";
 import { createChangeEffect } from "../realtime/reads";
 import { type followConversation, resizeComposer } from "./assistant-interaction";
 import type { DesktopProject, TicketDetail } from "./contracts";
 
-const pendingCommandSchema = z.object({
-  scope: z.string().min(1).max(500),
-  input: z.string().max(80_000),
-  commandId: z.uuid(),
-  draft: z.string().max(12_000).optional(),
-});
-const journalSchema = z.array(pendingCommandSchema).max(50);
+type PendingCommand = {
+  readonly scope: string;
+  readonly input: string;
+  readonly commandId: string;
+  readonly draft?: string;
+};
 
-type RecoveryStorage = Pick<Storage, "getItem" | "setItem" | "removeItem">;
-type PendingCommand = z.infer<typeof pendingCommandSchema>;
-
-export function createAgentCommandIds(options: { userId: string; storage: RecoveryStorage }) {
-  const key = `kabiro:agent-commands:${encodeURIComponent(options.userId)}`;
-  function read(): PendingCommand[] {
-    let value: string | null;
-    try {
-      value = options.storage.getItem(key);
-    } catch {
-      throw new Error("Browser recovery storage is unavailable. No agent request was sent.");
-    }
-    if (value === null) return [];
-    try {
-      if (value.length > 4_000_000) throw new Error("Oversized journal");
-      return journalSchema.parse(JSON.parse(value));
-    } catch {
-      throw new Error("Browser recovery data is unreadable. New agent requests are blocked.");
-    }
-  }
-  function write(commands: PendingCommand[]) {
-    const encoded = JSON.stringify(commands);
-    if (encoded.length > 4_000_000)
-      throw new Error("Browser recovery data is full. Recover unconfirmed requests first.");
-    try {
-      if (commands.length) options.storage.setItem(key, encoded);
-      else options.storage.removeItem(key);
-    } catch {
-      throw new Error(
-        "Browser recovery storage is unavailable. Unconfirmed requests are retained.",
-      );
-    }
-  }
+export function createAgentCommandIds() {
+  const pending: PendingCommand[] = [];
   return {
     forInput(scope: string, input: string, draft?: string) {
-      const pending = read();
       const previous = pending.find(
         (command) => command.scope === scope && command.input === input,
       );
       if (previous) return previous.commandId;
-      if (pending.length >= 50)
-        throw new Error("Too many unconfirmed agent requests. Recover existing work first.");
-      const command = pendingCommandSchema.parse({
+      const command: PendingCommand = {
         scope,
         input,
         commandId: crypto.randomUUID(),
         ...(draft === undefined ? {} : { draft }),
-      });
-      write([...pending, command]);
+      };
+      pending.push(command);
+      if (pending.length > 50) pending.shift();
       return command.commandId;
     },
     latest(scope: string) {
-      return read().findLast((command) => command.scope === scope);
+      return pending.findLast((command) => command.scope === scope);
     },
     forget(scope: string, ...commandIds: string[]) {
-      const pending = read();
       const acknowledged = new Set(commandIds);
-      const remaining = pending.filter(
-        (command) => command.scope !== scope || !acknowledged.has(command.commandId),
-      );
-      if (remaining.length === pending.length) return false;
-      write(remaining);
-      return true;
+      let removed = false;
+      for (let index = pending.length - 1; index >= 0; index--) {
+        const entry = pending[index];
+        if (entry && entry.scope === scope && acknowledged.has(entry.commandId)) {
+          pending.splice(index, 1);
+          removed = true;
+        }
+      }
+      return removed;
     },
   };
 }
@@ -236,18 +203,29 @@ function createComposerState(input: {
   userID: string;
   commands: ReturnType<typeof createAgentCommandIds>;
   acknowledgements: Accessor<number>;
-  onError(message: string): void;
 }) {
   const [restoredMessageScope, setRestoredMessageScope] = createSignal<string>();
   const messageDrafts = new Map<string, string>();
   const draftKey = (scope: string) => `chat-draft:${input.userID}:${scope}`;
+  const readStoredDraft = (scope: string) => {
+    try {
+      return sessionStorage.getItem(draftKey(scope));
+    } catch {
+      return null;
+    }
+  };
 
   function acknowledgeDraft(scope: string, ...commandIds: string[]) {
     const pending = input.commands.latest(scope);
     if (!pending?.draft || !commandIds.includes(pending.commandId)) return;
     if (messageDrafts.get(scope) === pending.draft) messageDrafts.delete(scope);
     const storageKey = draftKey(scope);
-    if (sessionStorage.getItem(storageKey) === pending.draft) sessionStorage.removeItem(storageKey);
+    try {
+      if (sessionStorage.getItem(storageKey) === pending.draft)
+        sessionStorage.removeItem(storageKey);
+    } catch {
+      /* Ignore storage restrictions when clearing acknowledged drafts. */
+    }
   }
 
   function restoreMessageDraft(element: HTMLTextAreaElement, scope: () => string) {
@@ -298,10 +276,7 @@ function createComposerState(input: {
       restoredCommand = input.commands.latest(key);
       restoreAttachmentContent(
         element,
-        messageDrafts.get(key) ??
-          sessionStorage.getItem(draftKey(key)) ??
-          restoredCommand?.draft ??
-          "",
+        messageDrafts.get(key) ?? readStoredDraft(key) ?? restoredCommand?.draft ?? "",
       );
       queueMicrotask(() => resizeComposer(element));
       setRestoredMessageScope(restoredCommand?.draft ? key : undefined);
@@ -310,15 +285,7 @@ function createComposerState(input: {
     createChangeEffect(
       () => [scope(), input.acknowledgements()] as const,
       ([key]) => {
-        try {
-          syncDraftForScope(key);
-        } catch (cause) {
-          input.onError(
-            cause instanceof Error
-              ? plainErrorMessage(cause.message)
-              : t("desktop.errBrowserRecoveryUnavailable"),
-          );
-        }
+        syncDraftForScope(key);
       },
     );
   }
@@ -431,14 +398,7 @@ export function createKabiroAgentState(dependencies: KabiroAgentStateDependencie
   const agentReadFence = createAgentReadFence();
   const [agentActivityRevision, setAgentActivityRevision] = createSignal(0);
 
-  const agentCommandIds = createAgentCommandIds({
-    userId: dependencies.initialUserID,
-    storage: {
-      getItem: (key) => window.sessionStorage.getItem(key),
-      setItem: (key, value) => window.sessionStorage.setItem(key, value),
-      removeItem: (key) => window.sessionStorage.removeItem(key),
-    },
-  });
+  const agentCommandIds = createAgentCommandIds();
   const [commandAcknowledgements, setCommandAcknowledgements] = createSignal(0);
   const {
     drafts: messageDrafts,
@@ -449,7 +409,6 @@ export function createKabiroAgentState(dependencies: KabiroAgentStateDependencie
     userID: dependencies.initialUserID,
     commands: agentCommandIds,
     acknowledgements: commandAcknowledgements,
-    onError: dependencies.setError,
   });
 
   function agentCommandScope(
@@ -483,36 +442,28 @@ export function createKabiroAgentState(dependencies: KabiroAgentStateDependencie
       agentReadFence.commandPublished();
       setAgentActivityRevision((revision) => revision + 1);
     }
-    try {
-      if (view.turn) {
-        acknowledgeCommand(agentCommandScope("change-start", changeID), view.turn.commandId);
-        acknowledgeCommand(agentCommandScope("change-prompt", changeID), view.turn.commandId);
-        acknowledgeCommand(agentCommandScope("retry-review", changeID), view.turn.commandId);
-        const prepared = dependencies.implementationPreparation();
-        if (
-          prepared &&
-          prepared.projectID === dependencies.selectedProjectID() &&
-          prepared.ticketID === dependencies.selectedTicketID() &&
-          prepared.ticketID === dependencies.assistantTicketID() &&
-          prepared.revisionID === dependencies.runtime.detail()?.revisions[0]?.id &&
-          dependencies.runtime.selectedChange()?.id === changeID &&
-          dependencies.canDevelopProject() &&
-          view.turn.engine === "opencode"
-        ) {
-          const scope = `implement:${prepared.ticketID}`;
-          if (agentCommandIds.latest(scope)?.commandId === view.turn.commandId) {
-            acknowledgeCommand(scope, view.turn.commandId);
-            dependencies.setCorrectionTarget(changeID);
-            dependencies.setImplementationPreparation(undefined);
-          }
+    if (view.turn) {
+      acknowledgeCommand(agentCommandScope("change-start", changeID), view.turn.commandId);
+      acknowledgeCommand(agentCommandScope("change-prompt", changeID), view.turn.commandId);
+      acknowledgeCommand(agentCommandScope("retry-review", changeID), view.turn.commandId);
+      const prepared = dependencies.implementationPreparation();
+      if (
+        prepared &&
+        prepared.projectID === dependencies.selectedProjectID() &&
+        prepared.ticketID === dependencies.selectedTicketID() &&
+        prepared.ticketID === dependencies.assistantTicketID() &&
+        prepared.revisionID === dependencies.runtime.detail()?.revisions[0]?.id &&
+        dependencies.runtime.selectedChange()?.id === changeID &&
+        dependencies.canDevelopProject() &&
+        view.turn.engine === "opencode"
+      ) {
+        const scope = `implement:${prepared.ticketID}`;
+        if (agentCommandIds.latest(scope)?.commandId === view.turn.commandId) {
+          acknowledgeCommand(scope, view.turn.commandId);
+          dependencies.setCorrectionTarget(changeID);
+          dependencies.setImplementationPreparation(undefined);
         }
       }
-    } catch (cause) {
-      dependencies.setError(
-        cause instanceof Error
-          ? plainErrorMessage(cause.message)
-          : t("desktop.errBrowserRecoveryUnavailable"),
-      );
     }
     lastAgentSnapshot = retainAgentActivity(lastAgentSnapshot, changeID, view, historyRequested);
     setAgent(lastAgentSnapshot.view);
@@ -542,7 +493,6 @@ export function createKabiroAgentState(dependencies: KabiroAgentStateDependencie
         .safeParse(JSON.parse(pending.input));
       return saved.success ? saved.data.codingReasoning : undefined;
     } catch {
-      // Unreadable recovery storage still blocks admission in forInput.
       return undefined;
     }
   }

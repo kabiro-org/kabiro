@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import type { FormField, FormInfo, FormOption } from "@opencode/client";
 import { and, desc, eq, isNull, sql as query } from "drizzle-orm";
 import { z } from "zod";
@@ -15,6 +14,8 @@ import {
   workspaceCodingSession,
 } from "#db/schema";
 import { type StudioFocus, studioFocusInput } from "#domain/conversation";
+import { requirementDigest } from "#domain/digests";
+import { canonicalRequirementContent } from "#domain/requirement";
 import type { createOpenCodeClient } from "../../agents/agent/api";
 import type { createModelSettingsController } from "../../agents/models/api";
 import { projectDevelopmentAuthorityIn } from "../../platform/access/authority";
@@ -55,18 +56,11 @@ export const personalCodingShipInput = z.strictObject({
   space: personalCodingSpaceInput.optional(),
 });
 
-const personalCodingFormAnswerValue = z.union([
-  z.string(),
-  z.number(),
-  z.boolean(),
-  z.array(z.string()),
-]);
-
 export const personalCodingFormReplyInput = z.object({
   space: personalCodingSpaceInput.optional(),
   sessionId: z.string().min(1).optional(),
   formID: z.string().min(1),
-  answer: z.record(z.string(), personalCodingFormAnswerValue),
+  answer: z.record(z.string(), z.union([z.string(), z.number(), z.boolean(), z.array(z.string())])),
 });
 
 export const personalCodingFormCancelInput = z.object({
@@ -98,7 +92,14 @@ const TERMINAL_EVENT_TYPES = new Set([
 ]);
 
 const FORM_EVENT_TYPES = new Set(["form.created", "form.replied", "form.cancelled"]);
+const PROGRESS_EVENT_TYPES = new Set([
+  "message.part.updated",
+  "session.tool.called",
+  "session.tool.completed",
+]);
+const PROGRESS_NOTIFY_THROTTLE_MS = 1_200;
 const FILESYSTEM_NOTIFY_THROTTLE_MS = 1_500;
+const CHANGE_BRANCH_PATTERN = /^kabiro\/change-[0-9a-f]{12}$/;
 
 export type WatcherScope = {
   workspaceID: string;
@@ -118,57 +119,47 @@ function mapFormField(field: FormField): PersonalCodingFormField | null {
   if (field.type === "external" || field.hidden) return null;
   const base = {
     key: field.key,
-    ...(field.title !== undefined ? { title: field.title } : {}),
-    ...(field.description !== undefined ? { description: field.description } : {}),
-    ...(field.required !== undefined ? { required: field.required } : {}),
+    ...(field.title !== undefined && { title: field.title }),
+    ...(field.description !== undefined && { description: field.description }),
+    ...(field.required !== undefined && { required: field.required }),
   };
-  switch (field.type) {
-    case "string":
-      return {
-        ...base,
-        type: "string",
-        ...(field.options ? { options: mapFormOptions(field.options) } : {}),
-        ...(field.default !== undefined ? { default: field.default } : {}),
-        ...(field.placeholder !== undefined ? { placeholder: field.placeholder } : {}),
-        ...(field.custom !== undefined ? { custom: field.custom } : {}),
-      };
-    case "multiselect":
-      return {
-        ...base,
-        type: "multiselect",
-        options: mapFormOptions(field.options),
-        ...(field.default !== undefined ? { default: [...field.default] } : {}),
-        ...(field.custom !== undefined ? { custom: field.custom } : {}),
-      };
-    case "boolean":
-      return {
-        ...base,
-        type: "boolean",
-        ...(field.default !== undefined ? { default: field.default } : {}),
-      };
-    case "number":
-    case "integer":
-      return {
-        ...base,
-        type: field.type,
-        ...(typeof field.default === "number" && Number.isFinite(field.default)
-          ? { default: field.default }
-          : {}),
-      };
+  if (field.type === "string") {
+    return {
+      ...base,
+      type: "string",
+      ...(field.options && { options: mapFormOptions(field.options) }),
+      ...(field.default !== undefined && { default: field.default }),
+      ...(field.placeholder !== undefined && { placeholder: field.placeholder }),
+      ...(field.custom !== undefined && { custom: field.custom }),
+    };
   }
+  if (field.type === "multiselect") {
+    return {
+      ...base,
+      type: "multiselect",
+      options: mapFormOptions(field.options),
+      ...(field.default !== undefined && { default: [...field.default] }),
+      ...(field.custom !== undefined && { custom: field.custom }),
+    };
+  }
+  const hasFiniteNum = typeof field.default === "number" && Number.isFinite(field.default);
+  if (field.type === "boolean") {
+    return {
+      ...base,
+      type: "boolean",
+      ...(field.default !== undefined && { default: field.default }),
+    };
+  }
+  return { ...base, type: field.type, ...(hasFiniteNum && { default: field.default as number }) };
 }
 
 export function mapPendingForm(form: FormInfo): PersonalCodingPendingForm | null {
   const fields = form.fields
     .map(mapFormField)
-    .filter((item): item is PersonalCodingFormField => item !== null);
-  if (fields.length === 0) return null;
-  return {
-    id: form.id,
-    sessionId: form.sessionID,
-    title: form.title,
-    fields,
-  };
+    .filter((f): f is PersonalCodingFormField => f !== null);
+  return fields.length === 0
+    ? null
+    : { id: form.id, sessionId: form.sessionID, title: form.title, fields };
 }
 
 export async function readPendingForm(
@@ -180,11 +171,10 @@ export async function readPendingForm(
       { sessionID: opencodeSessionID },
       { signal: AbortSignal.timeout(3_000) },
     );
-    for (const form of forms) {
-      const mapped = mapPendingForm(form);
-      if (mapped) return mapped;
-    }
-    return null;
+    return (
+      forms.map(mapPendingForm).find((item): item is PersonalCodingPendingForm => item !== null) ??
+      null
+    );
   } catch {
     return null;
   }
@@ -192,28 +182,20 @@ export async function readPendingForm(
 
 function eventMatchesSession(event: unknown, opencodeSessionID: string): boolean {
   if (!event || typeof event !== "object") return true;
-  const data = (event as { data?: unknown }).data;
+  const data = (event as { data?: Record<string, unknown> }).data;
   if (!data || typeof data !== "object") return true;
-  const direct = (data as { sessionID?: unknown }).sessionID;
-  if (typeof direct === "string") return direct === opencodeSessionID;
-  const form = (data as { form?: unknown }).form;
-  if (form && typeof form === "object") {
-    const nested = (form as { sessionID?: unknown }).sessionID;
-    if (typeof nested === "string") return nested === opencodeSessionID;
+  for (const candidate of [data, data["form"], data["part"]]) {
+    if (candidate && typeof candidate === "object") {
+      const id = (candidate as { sessionID?: unknown }).sessionID;
+      if (typeof id === "string") return id === opencodeSessionID;
+    }
   }
   return true;
 }
 
 async function notifyPersonalCodingInvalidation(database: Database, scope: WatcherScope) {
   try {
-    await database.client`
-      SELECT kabiro.notify_read_invalidation(
-        ${scope.projectID}::uuid,
-        'personal-coding',
-        ${scope.workspaceID}::uuid,
-        ${scope.userID}::text
-      )
-    `;
+    await database.client`SELECT kabiro.notify_read_invalidation(${scope.projectID}::uuid, 'personal-coding', ${scope.workspaceID}::uuid, ${scope.userID}::text)`;
   } catch (cause) {
     console.warn("personal-coding: personal-coding read invalidation failed", cause);
   }
@@ -221,15 +203,7 @@ async function notifyPersonalCodingInvalidation(database: Database, scope: Watch
 
 async function notifyStudioInvalidation(database: Database, projectID: string) {
   try {
-    await database.client`
-      SELECT kabiro.notify_read_invalidation(
-        ${projectID}::uuid,
-        s,
-        ${projectID}::uuid,
-        'shared'
-      )
-      FROM unnest(ARRAY['agents', 'system']) AS s
-    `;
+    await database.client`SELECT kabiro.notify_read_invalidation(${projectID}::uuid, s, ${projectID}::uuid, 'shared') FROM unnest(ARRAY['agents', 'system']) AS s`;
   } catch (cause) {
     console.warn("personal-coding: studio read invalidation failed", cause);
   }
@@ -245,14 +219,12 @@ function extractToolCall(
         ? part["tool"]
         : undefined;
   if (!toolName) return null;
-  const stateObj =
-    part["state"] && typeof part["state"] === "object"
-      ? (part["state"] as Record<string, unknown>)
-      : undefined;
-  const inputObj =
-    stateObj?.["input"] && typeof stateObj["input"] === "object"
-      ? (stateObj["input"] as Record<string, unknown>)
-      : undefined;
+  const stateObj = (
+    part["state"] && typeof part["state"] === "object" ? part["state"] : undefined
+  ) as Record<string, unknown> | undefined;
+  const inputObj = (
+    stateObj?.["input"] && typeof stateObj["input"] === "object" ? stateObj["input"] : undefined
+  ) as Record<string, unknown> | undefined;
   const filePath =
     typeof inputObj?.["filePath"] === "string"
       ? inputObj["filePath"]
@@ -262,7 +234,7 @@ function extractToolCall(
   return {
     name: toolName,
     status: typeof stateObj?.["status"] === "string" ? stateObj["status"] : "completed",
-    ...(filePath ? { title: filePath, filePath } : {}),
+    ...(filePath && { title: filePath, filePath }),
   };
 }
 
@@ -309,26 +281,25 @@ function projectMessages(
   for (const prev of previousCached ?? [])
     if (prev.role === "user" && prev.studioFocus)
       focusByUserText.set(prev.text.trim(), prev.studioFocus);
-  const out: PersonalCodingMessage[] = [];
-  for (const item of raw) {
-    const projected = projectSingleMessage(item, focusByUserText);
-    if (projected) out.push(projected);
-  }
-  return out.sort((a, b) => (a.createdAt ?? 0) - (b.createdAt ?? 0)).slice(-50);
+  return raw
+    .map((item) => projectSingleMessage(item, focusByUserText))
+    .filter((m): m is PersonalCodingMessage => m !== null)
+    .sort((a, b) => (a.createdAt ?? 0) - (b.createdAt ?? 0))
+    .slice(-50);
 }
 
 function parseCachedMessages(raw: unknown): PersonalCodingMessage[] {
   if (!Array.isArray(raw)) return [];
   return raw
-    .filter(
-      (item): item is PersonalCodingMessage =>
-        Boolean(item) &&
-        typeof item === "object" &&
-        typeof (item as { id?: unknown }).id === "string" &&
-        ((item as { role?: unknown }).role === "user" ||
-          (item as { role?: unknown }).role === "assistant") &&
-        typeof (item as { text?: unknown }).text === "string",
-    )
+    .filter((item): item is PersonalCodingMessage => {
+      if (!item || typeof item !== "object") return false;
+      const m = item as Record<string, unknown>;
+      return (
+        typeof m["id"] === "string" &&
+        (m["role"] === "user" || m["role"] === "assistant") &&
+        typeof m["text"] === "string"
+      );
+    })
     .slice(-50);
 }
 
@@ -345,13 +316,13 @@ export function deriveSessionTitle(text: string, focus?: StudioFocus): string {
 export function parseDirtyFiles(
   files: ReadonlyArray<{ path: string; status: string }>,
 ): PersonalCodingDirtyFile[] {
-  return files.slice(0, 80).map((c) => ({
-    path: c.path,
-    status: c.status.includes("?")
+  return files.slice(0, 80).map(({ path, status: s }) => ({
+    path,
+    status: s.includes("?")
       ? "untracked"
-      : c.status.includes("A")
+      : s.includes("A")
         ? "added"
-        : c.status.includes("D")
+        : s.includes("D")
           ? "deleted"
           : "modified",
   }));
@@ -481,6 +452,15 @@ export async function resolveOpenCodeModelID(
   }
 }
 
+const PLAN_MODE_PERMISSIONS = [
+  ...["read", "glob", "grep", "list", "question"].map((action) => ({
+    action,
+    resource: "*",
+    effect: "allow" as const,
+  })),
+  { action: "*", resource: "*", effect: "deny" as const },
+];
+
 export async function ensureOpenCodeSession(
   client: OpenCodeClient,
   options: {
@@ -493,14 +473,7 @@ export async function ensureOpenCodeSession(
 ) {
   const permissions =
     options.mode === "plan"
-      ? [
-          { action: "read", resource: "*", effect: "allow" as const },
-          { action: "glob", resource: "*", effect: "allow" as const },
-          { action: "grep", resource: "*", effect: "allow" as const },
-          { action: "list", resource: "*", effect: "allow" as const },
-          { action: "question", resource: "*", effect: "allow" as const },
-          { action: "*", resource: "*", effect: "deny" as const },
-        ]
+      ? PLAN_MODE_PERMISSIONS
       : [{ action: "*", resource: "*", effect: "allow" as const }];
   try {
     await client.session.get(
@@ -609,55 +582,75 @@ export function createPersonalCodingStream(
       const active = await clientFor(attemptID).session.active({
         signal: AbortSignal.timeout(4_000),
       });
-      if (!active[opencodeSessionID]) {
-        await database.db
-          .update(workspaceCodingSession)
-          .set({ state: "idle", activePromptId: null, updatedAt: query`now()` })
-          .where(
-            and(
-              eq(workspaceCodingSession.id, sessionRowID),
-              eq(workspaceCodingSession.state, "working"),
-            ),
-          );
-        return "idle";
-      }
-      return "working";
+      if (active[opencodeSessionID]) return "working";
+      await database.db
+        .update(workspaceCodingSession)
+        .set({ state: "idle", activePromptId: null, updatedAt: query`now()` })
+        .where(
+          and(
+            eq(workspaceCodingSession.id, sessionRowID),
+            eq(workspaceCodingSession.state, "working"),
+          ),
+        );
+      return "idle";
     } catch {
       return "working";
     }
   }
 
+  type WatcherState = {
+    rowID: string;
+    opencodeSessionID: string;
+    client: OpenCodeClient;
+    cached: PersonalCodingMessage[];
+    lastProgressNotifyAt: number;
+    lastStudioNotifyAt: number;
+    scope: WatcherScope | undefined;
+  };
+
+  async function handleProgressEvent(event: { type?: unknown }, state: WatcherState) {
+    if (!state.scope || !eventMatchesSession(event, state.opencodeSessionID)) return;
+    const timestamp = now();
+    if (timestamp - state.lastProgressNotifyAt < PROGRESS_NOTIFY_THROTTLE_MS) return;
+    state.lastProgressNotifyAt = timestamp;
+    const synced = await syncSessionMessages(
+      database,
+      state.client,
+      state.rowID,
+      state.opencodeSessionID,
+      state.cached,
+      { persist: false, skipIfUnchanged: true },
+    );
+    state.cached = synced.messages;
+    await notifyPersonalCodingInvalidation(database, state.scope);
+  }
+
   async function handleWatcherEvent(
     event: { type?: unknown },
-    state: {
-      rowID: string;
-      opencodeSessionID: string;
-      client: OpenCodeClient;
-      cached: PersonalCodingMessage[];
-      lastStudioNotifyAt: number;
-      scope: WatcherScope | undefined;
-    },
+    state: WatcherState,
   ): Promise<boolean> {
     const type = typeof event.type === "string" ? event.type : "";
     if (FORM_EVENT_TYPES.has(type)) {
-      if (state.scope && eventMatchesSession(event, state.opencodeSessionID)) {
+      if (state.scope && eventMatchesSession(event, state.opencodeSessionID))
         await notifyPersonalCodingInvalidation(database, state.scope);
-      }
+      return false;
+    }
+    if (PROGRESS_EVENT_TYPES.has(type)) {
+      await handleProgressEvent(event, state);
       return false;
     }
     if (type === "filesystem.changed") {
       if (state.scope) {
-        const timestamp = now();
-        if (timestamp - state.lastStudioNotifyAt >= FILESYSTEM_NOTIFY_THROTTLE_MS) {
-          state.lastStudioNotifyAt = timestamp;
+        const ts = now();
+        if (ts - state.lastStudioNotifyAt >= FILESYSTEM_NOTIFY_THROTTLE_MS) {
+          state.lastStudioNotifyAt = ts;
           await notifyStudioInvalidation(database, state.scope.projectID);
         }
       }
       return false;
     }
-    if (!TERMINAL_EVENT_TYPES.has(type) || !eventMatchesSession(event, state.opencodeSessionID)) {
+    if (!TERMINAL_EVENT_TYPES.has(type) || !eventMatchesSession(event, state.opencodeSessionID))
       return false;
-    }
     state.cached = (
       await syncSessionMessages(
         database,
@@ -665,7 +658,9 @@ export function createPersonalCodingStream(
         state.rowID,
         state.opencodeSessionID,
         state.cached,
-        { markIdle: true },
+        {
+          markIdle: true,
+        },
       )
     ).messages;
     if (state.scope) await notifyStudioInvalidation(database, state.scope.projectID);
@@ -681,18 +676,18 @@ export function createPersonalCodingStream(
     previousCached: readonly PersonalCodingMessage[],
     scope?: WatcherScope,
   ) {
-    const state = {
+    const state: WatcherState = {
       rowID,
       opencodeSessionID,
       client: clientFor(attemptID),
       cached: [...previousCached],
+      lastProgressNotifyAt: Number.NEGATIVE_INFINITY,
       lastStudioNotifyAt: Number.NEGATIVE_INFINITY,
       scope,
     };
     try {
       for await (const event of state.client.event.subscribe({ signal: controller.signal })) {
-        if (controller.signal.aborted) break;
-        if (await handleWatcherEvent(event, state)) break;
+        if (controller.signal.aborted || (await handleWatcherEvent(event, state))) break;
       }
     } catch {
       if (!controller.signal.aborted) {
@@ -700,9 +695,8 @@ export function createPersonalCodingStream(
         await syncSessionMessages(database, state.client, rowID, opencodeSessionID, state.cached, {
           markIdle: finalState === "idle",
         });
-        if (finalState === "idle" && scope) {
+        if (finalState === "idle" && scope)
           await notifyStudioInvalidation(database, scope.projectID);
-        }
       }
     } finally {
       clearTimeout(deadline);
@@ -789,6 +783,117 @@ const SPACE_LABEL: Record<PersonalCodingSpace, string> = {
   ide: "Workspace",
 };
 
+export type ShippedWorkspaceRecord = {
+  projectID: string;
+  userID: string;
+  spaceLabel: string;
+  title: string;
+  branch: string;
+  baseSha: string;
+  ticketId: string;
+  revisionId: string;
+  approvalId: string;
+  changeId: string;
+  canonicalSpec: string;
+  contentDigest: string;
+};
+
+function resolveShipBranch(currentBranch: string): { branch: string; needsCreate: boolean } {
+  return CHANGE_BRANCH_PATTERN.test(currentBranch)
+    ? { branch: currentBranch, needsCreate: false }
+    : {
+        branch: `kabiro/change-${crypto.randomUUID().replaceAll("-", "").slice(0, 12)}`,
+        needsCreate: true,
+      };
+}
+
+function buildShippedRequirementSpec(input: {
+  title: string;
+  spaceLabel: string;
+  branch: string;
+  files: ReadonlyArray<{ path: string }>;
+}): { canonicalSpec: string; contentDigest: string } {
+  const changed = input.files.slice(0, 30).map((c) => c.path);
+  const summary = [
+    `${input.title} — shipped directly from ${input.spaceLabel} live workspace on branch \`${input.branch}\`.`,
+    ...(changed.length > 0 ? ["", "Changed files:", ...changed.map((f) => `- \`${f}\``)] : []),
+  ].join("\n");
+  const firstCriterion =
+    changed.length > 0
+      ? `All ${input.files.length} workspace file change(s) (${changed.slice(0, 3).join(", ")}${input.files.length > 3 ? ", …" : ""}) are committed on branch ${input.branch} and pass Verification checks.`
+      : `All commits on branch ${input.branch} pass Verification checks and Candidate Review.`;
+  const canonicalSpec = canonicalRequirementContent({
+    summary,
+    acceptanceCriteria: [
+      firstCriterion,
+      "Candidate Review confirms the changes match the intended workspace update without unintended regressions.",
+    ],
+    nonGoals: [],
+  });
+  return { canonicalSpec, contentDigest: requirementDigest(canonicalSpec) };
+}
+
+async function persistShippedWorkspace(database: Database, r: ShippedWorkspaceRecord) {
+  await database.client.begin(async (tx) => {
+    const db = drizzleTransaction(tx);
+    const [proj] = await db
+      .select({ slug: projectTable.slug })
+      .from(projectTable)
+      .where(eq(projectTable.id, r.projectID))
+      .limit(1);
+    const now = new Date();
+    const description = `Live ${r.spaceLabel} change on branch \`${r.branch}\` (${proj?.slug ?? "project"}).`;
+    const baseRow = { projectId: r.projectID, createdBy: r.userID, createdAt: now };
+    const bindRef = (kind: "ticket" | "requirement", referenceId: string, content: string) =>
+      bindAttachmentReferencesIn(db, {
+        projectId: r.projectID,
+        actorId: r.userID,
+        kind,
+        referenceId,
+        content,
+        shared: true,
+      });
+    await db.insert(ticket).values({
+      ...baseRow,
+      id: r.ticketId,
+      title: r.title,
+      description,
+      state: "ready",
+      updatedAt: now,
+    });
+    await bindRef("ticket", r.ticketId, description);
+    await db.insert(requirementRevision).values({
+      id: r.revisionId,
+      ticketId: r.ticketId,
+      ordinal: 1,
+      canonicalContent: r.canonicalSpec,
+      contentDigest: r.contentDigest,
+      createdBy: r.userID,
+      createdAt: now,
+    });
+    await bindRef("requirement", r.revisionId, r.canonicalSpec);
+    await db
+      .update(ticket)
+      .set({
+        requirementApprovalId: r.approvalId,
+        approvedRequirementRevisionId: r.revisionId,
+        requirementApprovedBy: r.userID,
+        requirementApprovedAt: now,
+      })
+      .where(eq(ticket.id, r.ticketId));
+    await db.insert(change).values({
+      ...baseRow,
+      id: r.changeId,
+      ticketId: r.ticketId,
+      requirementApprovalId: r.approvalId,
+      branchName: r.branch,
+      baseSha: r.baseSha,
+      state: "active",
+    });
+    await tx`SELECT kabiro.notify_read_invalidation(${r.projectID}::uuid, 'review', ${r.ticketId}::uuid)`;
+  });
+}
+
 export async function shipWorkspaceToReview(
   database: Database,
   git: PersonalGit,
@@ -799,6 +904,8 @@ export async function shipWorkspaceToReview(
     space: PersonalCodingSpace;
     requestedTitle?: string | undefined;
   },
+  persist: (record: ShippedWorkspaceRecord) => Promise<void> = (record) =>
+    persistShippedWorkspace(database, record),
 ): Promise<{ ticketId: string; changeId: string; branch: string; commitSha: string }> {
   const status = await readPersonalGitStatus(git, params.workspaceID, params.userID);
   if (!status) throw new CommandError("unavailable", "Could not read Git status from workspace.");
@@ -813,120 +920,40 @@ export async function shipWorkspaceToReview(
       .join(", ") || status.branch;
   const title =
     params.requestedTitle?.trim() || `${spaceLabel}: update ${fileSummary}`.slice(0, 180);
-
-  const expectedHead = status.head;
-  let branch = status.branch;
-  if (onDefaultBranch || branch.startsWith("kabiro/")) {
-    branch = `studio/${params.space}-${crypto.randomUUID().slice(0, 6)}`;
-    await git.mutate(params.workspaceID, params.userID, "branch-create", {
+  const headOpt = status.head ? { expectedHead: status.head } : {};
+  const mutateGit = (
+    action: Parameters<PersonalGit["mutate"]>[2],
+    payload: Record<string, unknown>,
+  ) =>
+    git.mutate(params.workspaceID, params.userID, action, {
       commandID: crypto.randomUUID(),
-      targetBranch: branch,
-      ...(expectedHead ? { expectedHead } : {}),
+      ...payload,
     });
-  }
+  const { branch, needsCreate } = resolveShipBranch(status.branch);
+  if (needsCreate) await mutateGit("branch-create", { targetBranch: branch, ...headOpt });
   if (status.files.length > 0) {
-    for (const item of status.files) {
-      await git.mutate(params.workspaceID, params.userID, "stage", {
-        commandID: crypto.randomUUID(),
-        path: item.path,
-        ...(expectedHead ? { expectedHead } : {}),
-      });
-    }
-    await git.mutate(params.workspaceID, params.userID, "commit", {
-      commandID: crypto.randomUUID(),
-      message: title,
-      ...(expectedHead ? { expectedHead } : {}),
-    });
+    for (const item of status.files) await mutateGit("stage", { path: item.path, ...headOpt });
+    await mutateGit("commit", { message: title, ...headOpt });
   }
   const postCommitStatus =
     (await readPersonalGitStatus(git, params.workspaceID, params.userID)) ?? status;
   const commitSha = postCommitStatus.head || status.head || "0".repeat(40);
-  const baseSha = status.head || commitSha;
-  await git.mutate(params.workspaceID, params.userID, "push", {
-    commandID: crypto.randomUUID(),
-    ...(postCommitStatus.head ? { expectedHead: postCommitStatus.head } : {}),
-  });
-
+  await mutateGit("push", postCommitStatus.head ? { expectedHead: postCommitStatus.head } : {});
   const ticketId = crypto.randomUUID();
-  const revisionId = crypto.randomUUID();
-  const approvalId = crypto.randomUUID();
   const changeId = crypto.randomUUID();
-  const canonicalSpec = [
-    `# ${title}`,
-    "",
-    `Shipped directly from ${spaceLabel} live workspace.`,
-    "",
-    "## Changed files",
-    ...status.files.slice(0, 30).map((c) => `- \`${c.path}\``),
-  ].join("\n");
-  const contentDigest = createHash("sha256").update(canonicalSpec, "utf8").digest("hex");
-
-  await database.client.begin(async (tx) => {
-    const db = drizzleTransaction(tx);
-    const [proj] = await db
-      .select({ slug: projectTable.slug })
-      .from(projectTable)
-      .where(eq(projectTable.id, params.projectID))
-      .limit(1);
-    const now = new Date();
-    const description = `Live ${spaceLabel} change on branch \`${branch}\` (${proj?.slug ?? "project"}).`;
-    await db.insert(ticket).values({
-      id: ticketId,
-      projectId: params.projectID,
-      title,
-      description,
-      state: "ready",
-      createdBy: params.userID,
-      createdAt: now,
-      updatedAt: now,
-    });
-    await bindAttachmentReferencesIn(db, {
-      projectId: params.projectID,
-      actorId: params.userID,
-      kind: "ticket",
-      referenceId: ticketId,
-      content: description,
-      shared: true,
-    });
-    await db.insert(requirementRevision).values({
-      id: revisionId,
-      ticketId,
-      ordinal: 1,
-      canonicalContent: canonicalSpec,
-      contentDigest,
-      createdBy: params.userID,
-      createdAt: now,
-    });
-    await bindAttachmentReferencesIn(db, {
-      projectId: params.projectID,
-      actorId: params.userID,
-      kind: "requirement",
-      referenceId: revisionId,
-      content: canonicalSpec,
-      shared: true,
-    });
-    await db
-      .update(ticket)
-      .set({
-        requirementApprovalId: approvalId,
-        approvedRequirementRevisionId: revisionId,
-        requirementApprovedBy: params.userID,
-        requirementApprovedAt: now,
-      })
-      .where(eq(ticket.id, ticketId));
-    await db.insert(change).values({
-      id: changeId,
-      projectId: params.projectID,
-      ticketId,
-      requirementApprovalId: approvalId,
-      branchName: branch,
-      baseSha,
-      state: "active",
-      createdBy: params.userID,
-      createdAt: now,
-    });
-    await tx`SELECT kabiro.notify_read_invalidation(${params.projectID}::uuid, 'review', ${ticketId}::uuid)`;
+  const spec = buildShippedRequirementSpec({ title, spaceLabel, branch, files: status.files });
+  await persist({
+    projectID: params.projectID,
+    userID: params.userID,
+    spaceLabel,
+    title,
+    branch,
+    baseSha: status.head || commitSha,
+    ticketId,
+    revisionId: crypto.randomUUID(),
+    approvalId: crypto.randomUUID(),
+    changeId,
+    ...spec,
   });
-
   return { ticketId, changeId, branch, commitSha };
 }

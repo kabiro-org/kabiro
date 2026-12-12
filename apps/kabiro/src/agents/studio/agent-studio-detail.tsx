@@ -235,7 +235,7 @@ function AgentDetailHeader(props: {
         </nav>
 
         <div class="flex flex-none items-center justify-end gap-1.5">
-          <Show when={props.hasRepoDrift && Boolean(dp().agent)}>
+          <Show when={dp().canPublishToRepo && props.hasRepoDrift && Boolean(dp().agent)}>
             <Button
               type="button"
               variant="ghost"
@@ -280,7 +280,7 @@ function AgentDetailHeader(props: {
           <Popover open={menuOpen()} onOpenChange={setMenuOpen}>
             <PopoverTrigger
               type="button"
-              aria-label="More agent actions"
+              aria-label={t("desktop.agentsMoreActionsAria")}
               class="inline-grid size-7 cursor-pointer place-items-center rounded-sm border border-transparent bg-transparent text-ink-muted transition-colors hover:bg-[color-mix(in_srgb,var(--color-ink)_6%,transparent)] hover:text-ink [&_svg]:size-4"
             >
               <Icon name="more" />
@@ -289,24 +289,26 @@ function AgentDetailHeader(props: {
               align="end"
               class="z-50 grid w-64 gap-0.5 rounded-xl border border-line-subtle bg-card p-1.5 shadow-float"
             >
-              <button
-                type="button"
-                class="flex w-full cursor-pointer items-start gap-2.5 rounded-lg border-0 bg-transparent px-2.5 py-1.5 text-left text-xs text-ink transition-colors hover:bg-code [&_svg]:mt-0.5 [&_svg]:size-3.5 [&_svg]:flex-none [&_svg]:text-ink-muted"
-                onClick={() => {
-                  setMenuOpen(false);
-                  void draft().persistNow(true);
-                }}
-              >
-                <Icon name="history" />
-                <span class="grid min-w-0 gap-0.5">
-                  <span class="font-medium leading-tight text-ink">
-                    {t("desktop.agentsSaveMilestone")}
+              <Show when={dp().canPublishToRepo}>
+                <button
+                  type="button"
+                  class="flex w-full cursor-pointer items-start gap-2.5 rounded-lg border-0 bg-transparent px-2.5 py-1.5 text-left text-xs text-ink transition-colors hover:bg-code [&_svg]:mt-0.5 [&_svg]:size-3.5 [&_svg]:flex-none [&_svg]:text-ink-muted"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    void draft().persistNow(true);
+                  }}
+                >
+                  <Icon name="history" />
+                  <span class="grid min-w-0 gap-0.5">
+                    <span class="font-medium leading-tight text-ink">
+                      {t("desktop.agentsSaveMilestone")}
+                    </span>
+                    <span class="text-[11px] leading-snug text-ink-muted">
+                      {t("desktop.agentsSaveMilestoneHint")}
+                    </span>
                   </span>
-                  <span class="text-[11px] leading-snug text-ink-muted">
-                    {t("desktop.agentsSaveMilestoneHint")}
-                  </span>
-                </span>
-              </button>
+                </button>
+              </Show>
               <Show when={(dp().agent?.revisions?.length ?? 0) > 0}>
                 <button
                   type="button"
@@ -382,7 +384,7 @@ function AgentDetailHeader(props: {
                   <span>{t("desktop.agentsOpenInSystem")}</span>
                 </button>
               </Show>
-              <Show when={Boolean(dp().agent)}>
+              <Show when={dp().canPublishToRepo && Boolean(dp().agent)}>
                 <hr class="my-1 border-0 border-t border-line-subtle" />
                 <button
                   type="button"
@@ -720,6 +722,7 @@ export function AgentStudioDetail(props: AgentStudioDetailProps) {
                   detail={props}
                   draft={draft}
                   isBrandNew={!props.agent && !props.repoAgent}
+                  readOnly={!props.canPublishToRepo}
                   revisions={props.agent?.revisions ?? []}
                 />
                 <AgentRepoInventorySection

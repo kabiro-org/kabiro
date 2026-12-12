@@ -94,10 +94,11 @@ test("calendar reset excludes expired unknowns and concurrent threshold requests
       rate: null,
     });
     await journal.settle("owned:unknown", "unknown");
-    expect((await read()).reason).toBe("accounting-incomplete");
+    expect((await read()).reason).toBe("coding-budget-used");
     await database.client`UPDATE kabiro.execution_policy SET policy=${JSON.stringify(defaultExecutionPolicy())}::jsonb WHERE scope='kabiro'`;
     const updated = await read();
     expect(updated.allowed).toBe(true);
+    expect(updated.reason).toBeNull();
     expect(updated.scopes[0]?.incomplete).toBe(true);
   });
 }, 60000);
@@ -183,7 +184,7 @@ test("policy commands serialize versions, replay exact intent and enforce Projec
       counters: { input: 50000, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0 },
       occurredAt: new Date().toISOString(),
     });
-    expect((await read(true)).reason).toBe("finish-reserve-used");
+    expect((await read(true)).reason).toBe("coding-budget-used");
 
     await journal.begin({
       id: "owned:research",
@@ -202,7 +203,7 @@ test("policy commands serialize versions, replay exact intent and enforce Projec
       counters: { input: null, output: null, cacheRead: null, cacheWrite: null, reasoning: null },
       occurredAt: new Date().toISOString(),
     });
-    expect((await read(true)).reason).toBe("finish-reserve-used");
+    expect((await read(true)).reason).toBe("coding-budget-used");
     expect((await read()).timezone).toBe("Europe/Berlin");
     expect((await policy.get(member, project)).scopes.map((s) => s.scope)).toEqual([project]);
     expect((await policy.get(manager, null)).scopes.map((s) => s.scope)).toEqual([null]);

@@ -382,7 +382,7 @@ export function createSystemCanvasState(props: SystemCanvasWorkspaceProps) {
         setPendingComponents((prev) =>
           prev.some((item) => item.id === entry.id) ? prev : [...prev, entry],
         );
-        openSystemChat({ ...handoff, autoSend: true, background: true });
+        openSystemChat({ ...handoff, autoSend: true });
         return;
       }
       openSystemChat(handoff);

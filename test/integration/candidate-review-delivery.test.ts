@@ -417,6 +417,7 @@ test("a settled Stop can resume submitted checks without repeating implementatio
       )[0]?.state,
     ).toBe("completed");
     const laterStopID = uid();
+    await f.sql`UPDATE kabiro.agent_turn SET state='stopped',updated_at=now() WHERE id=${fixtureValue(f.reviews[0], "review turn")}`;
     await f.sql`UPDATE kabiro.change SET session_state='stopped',meta=meta || jsonb_build_object('sessionStopId', ${laterStopID}::text),session_stop_pending=false WHERE id=${f.changeID}`;
     await f.native("resumeVerification", resumeArgs);
     const [session] = await f.sql<{ state: string; stopID: string }[]>`

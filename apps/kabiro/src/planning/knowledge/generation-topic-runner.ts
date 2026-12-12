@@ -12,7 +12,7 @@ import {
   WikiStructuredResultError,
   WikiTopicQualityError,
 } from "./generation-failure";
-import type { AskFn, FailureRecorder, SourceFile, SourceScope } from "./generation-planning";
+import type { AskFn, SourceFile, SourceScope } from "./generation-planning";
 import {
   maximumTopicConcurrency,
   overviewHardLimit,
@@ -32,35 +32,15 @@ import {
   wikiLinkIssues,
 } from "./generation-support";
 
-class ParentUnpublished extends Error {
-  constructor(readonly origin: unknown) {
-    super("The parent Wiki topic was not published");
-  }
-}
-
-function deferred() {
-  let resolve: () => void = () => undefined;
-  let reject: (cause: unknown) => void = () => undefined;
-  const promise = new Promise<void>((done, fail) => {
-    resolve = done;
-    reject = fail;
-  });
-  promise.catch(() => undefined);
-  return { promise, resolve, reject };
-}
-
-const topicFailure = (cause: unknown) =>
+const isTopicLocalFailure = (cause: unknown) =>
   cause instanceof WikiTopicQualityError ||
   cause instanceof WikiStructuredResultError ||
   cause instanceof WikiSourceEvidenceError;
 
 function createWritingSchema(topic: Topic) {
-  // A fresh object schema: picking from the strict output page would stay strict.
   const content = z.object(
     wikiGenerationOutput.shape.pages.element.pick({ body: true, sources: true }).shape,
   );
-  // An existing page keeps its Kabiro-owned identity, so any extra key is refused. A new
-  // topic's identity comes from the plan, so a stray title or slug is dropped, not fatal.
   return topic.pageIDs.length
     ? z
         .object({
@@ -84,18 +64,14 @@ function buildWriterOutput(
   topic: Topic,
   pages: readonly WikiPageSnapshot[],
 ): WikiGenerationOutput {
-  // Only published pages can be linked: a guide planned for later or a mistyped slug
-  // becomes plain text, and a stray footer is Kabiro's to supply.
-  const published = new Set(
-    pages.filter((page) => page.state === "active").map((page) => page.slug),
-  );
+  const published = new Set(pages.filter((p) => p.state === "active").map((p) => p.slug));
   const tidy = (body: string) => unlinkUnavailableGuides(stripSourcesFooter(body), published);
   return {
     pages: draftPages.map((page) => {
       if ("id" in page && "title" in page) {
         if (typeof page.id !== "string" || typeof page.title !== "string")
           throw new Error("Writer returned an invalid existing page");
-        const current = pages.find((candidate) => candidate.id === page.id);
+        const current = pages.find((c) => c.id === page.id);
         if (!current || !topic.pageIDs.includes(current.id))
           throw new Error("Writer referenced an unavailable topic page");
         return {
@@ -119,25 +95,14 @@ function buildWriterOutput(
   };
 }
 
-function writerEscapedTopic(output: WikiGenerationOutput, topic: Topic): boolean {
-  if (output.pages.length > 2) return true;
-  return output.pages.some((page) =>
-    page.id
-      ? !topic.pageIDs.includes(page.id)
-      : page.slug !== topic.slug || page.parentSlug !== topic.parentSlug,
-  );
-}
-
-function collectPublicationIssues(params: {
-  output: WikiGenerationOutput;
-  publication: WikiGenerationOutput;
-  topic: Topic;
-  pages: readonly WikiPageSnapshot[];
-  readPaths: ReadonlySet<string>;
-  emptyWiki: boolean;
-  plannedTopics: readonly Topic[];
-}): string[] {
-  const { output, publication, topic, pages, readPaths, emptyWiki, plannedTopics } = params;
+function collectPublicationIssues(
+  output: WikiGenerationOutput,
+  publication: WikiGenerationOutput,
+  topic: Topic,
+  pages: readonly WikiPageSnapshot[],
+  readPaths: ReadonlySet<string>,
+  isInitialRoot: boolean,
+): string[] {
   const issues: string[] = [];
   if (!topic.pageIDs.length && !output.pages.length)
     issues.push("A planned new topic must publish a useful checked page");
@@ -146,8 +111,14 @@ function collectPublicationIssues(params: {
   } catch (cause) {
     issues.push(cause instanceof Error ? cause.message : "Invalid Wiki output");
   }
-  if (writerEscapedTopic(output, topic)) issues.push("Writer escaped planned topic package");
-  const isInitialRoot = emptyWiki && topic.slug === plannedTopics[0]?.slug;
+  const escaped =
+    output.pages.length > 2 ||
+    output.pages.some((p) =>
+      p.id
+        ? !topic.pageIDs.includes(p.id)
+        : p.slug !== topic.slug || p.parentSlug !== topic.parentSlug,
+    );
+  if (escaped) issues.push("Writer escaped planned topic package");
   for (const page of publication.pages) {
     if (
       !page.id &&
@@ -165,41 +136,26 @@ function collectPublicationIssues(params: {
   return issues;
 }
 
-function logPreCheckRejections(params: {
-  topicSlug: string;
-  issues: readonly string[];
-  output: WikiGenerationOutput;
-  known: ReadonlySet<string>;
-  readSources: ReadonlyMap<string, SourceFile>;
-}) {
-  const { topicSlug, issues, output, known, readSources } = params;
-  // Count occurrences, including duplicates across pages; never log rejected strings.
-  const sourceRejections = {
-    emptySourceLists: 0,
-    knownUnreadCitations: 0,
-    unknownCitationPaths: 0,
-  };
+function logPreCheckRejections(
+  topicSlug: string,
+  issues: readonly string[],
+  output: WikiGenerationOutput,
+  known: ReadonlySet<string>,
+  readSources: ReadonlyMap<string, SourceFile>,
+) {
+  let emptySourceLists = 0;
+  let knownUnreadCitations = 0;
+  let unknownCitationPaths = 0;
   for (const page of output.pages) {
-    if (!page.sources.length) sourceRejections.emptySourceLists++;
+    if (!page.sources.length) emptySourceLists++;
     for (const path of page.sources) {
-      if (!known.has(path)) sourceRejections.unknownCitationPaths++;
-      else if (!readSources.has(path)) sourceRejections.knownUnreadCitations++;
+      if (!known.has(path)) unknownCitationPaths++;
+      else if (!readSources.has(path)) knownUnreadCitations++;
     }
   }
   console.error(
-    `[kabiro] Wiki topic ${topicSlug} rejected: ${[...new Set(issues)].join(" | ").slice(0, 600)} | sourceRejections emptySourceLists=${sourceRejections.emptySourceLists} knownUnreadCitations=${sourceRejections.knownUnreadCitations} unknownCitationPaths=${sourceRejections.unknownCitationPaths}`,
+    `[kabiro] Wiki topic ${topicSlug} rejected: ${[...new Set(issues)].join(" | ").slice(0, 600)} | sourceRejections emptySourceLists=${emptySourceLists} knownUnreadCitations=${knownUnreadCitations} unknownCitationPaths=${unknownCitationPaths}`,
   );
-}
-
-function parentWaiter(parent: ReturnType<typeof deferred> | undefined) {
-  if (!parent) return undefined;
-  return async () => {
-    try {
-      await parent.promise;
-    } catch (cause) {
-      throw new ParentUnpublished(cause);
-    }
-  };
 }
 
 export type TopicRunnerContext = {
@@ -212,7 +168,7 @@ export type TopicRunnerContext = {
   stop: AbortController;
   activeSignal: AbortSignal;
   metrics: WikiMetrics;
-  generationFailure: FailureRecorder;
+  onFailure: (cause: unknown) => void;
   getPages: () => readonly WikiPageSnapshot[];
   setPages: (pages: WikiPageSnapshot[]) => void;
   report: (patch: Partial<WikiGenerationProgress>) => void;
@@ -220,27 +176,16 @@ export type TopicRunnerContext = {
   ask: AskFn;
 };
 
-type PublishPackageFn = (topic: Topic, output: WikiGenerationOutput) => Promise<void>;
-
 async function runTopic(
   context: TopicRunnerContext,
-  publishPackage: PublishPackageFn,
+  publishPackage: (topic: Topic, output: WikiGenerationOutput) => Promise<void>,
   topic: Topic,
   plannedTopics: Topic[],
-  awaitParent?: () => Promise<void>,
+  waitParent?: () => Promise<void>,
 ) {
   const { input, repository, language, known, emptyWiki, metrics, getPages, openSourceScope, ask } =
     context;
   const sources = openSourceScope();
-  const ownPages = () => getPages().filter((page) => topic.pageIDs.includes(page.id));
-  const otherPages = () =>
-    getPages()
-      .filter((page) => page.state === "active" && !topic.pageIDs.includes(page.id))
-      .map((page) => ({
-        slug: page.slug,
-        title: page.title,
-        excerpt: pageExcerpt(page.body, 600),
-      }));
   const timed = async <T>(stage: string, work: () => Promise<T>) => {
     const began = performance.now();
     try {
@@ -255,20 +200,22 @@ async function runTopic(
       for (let offset = 0; offset < topic.paths.length; offset += 8)
         await sources.readFiles(topic.paths.slice(offset, offset + 8));
     });
-    await timed("wait-parent", async () => awaitParent?.());
-    const writingSchema = createWritingSchema(topic);
+    await timed("wait-parent", async () => waitParent?.());
     let validatedOutput: WikiGenerationOutput | undefined;
+    const isInitialRoot = emptyWiki && topic.slug === plannedTopics[0]?.slug;
     await timed("write", () =>
       ask(
         "writer",
-        writingSchema,
+        createWritingSchema(topic),
         {
           topic,
           plannedTopics,
           repository,
           ...(language ? { language } : {}),
-          currentPages: ownPages(),
-          otherPages: otherPages(),
+          currentPages: getPages().filter((p) => topic.pageIDs.includes(p.id)),
+          otherPages: getPages()
+            .filter((p) => p.state === "active" && !topic.pageIDs.includes(p.id))
+            .map((p) => ({ slug: p.slug, title: p.title, excerpt: pageExcerpt(p.body, 600) })),
           sources: promptSources(sources.read.values(), writerSources),
           readPaths: [...sources.read.keys()],
         },
@@ -277,26 +224,17 @@ async function runTopic(
         (draft) => {
           const pages = getPages();
           const output = buildWriterOutput(draft.pages, topic, pages);
-          // Validate the exact human-preserving publication body while keeping the
-          // generated output separate so publication merges human edits only once.
           const publication = input.preparePublication?.(output) ?? output;
-          const issues = collectPublicationIssues({
+          const issues = collectPublicationIssues(
             output,
             publication,
             topic,
             pages,
-            readPaths: new Set(sources.read.keys()),
-            emptyWiki,
-            plannedTopics,
-          });
+            new Set(sources.read.keys()),
+            isInitialRoot,
+          );
           if (issues.length) {
-            logPreCheckRejections({
-              topicSlug: topic.slug,
-              issues,
-              output,
-              known,
-              readSources: sources.read,
-            });
+            logPreCheckRejections(topic.slug, issues, output, known, sources.read);
             throw new WikiTopicQualityError(topic.slug, issues);
           }
           validatedOutput = output;
@@ -304,8 +242,7 @@ async function runTopic(
       ),
     );
     if (!validatedOutput) throw new Error("Wiki writer produced no output");
-    const readyOutput = validatedOutput;
-    await timed("publish", () => publishPackage(topic, readyOutput));
+    await timed("publish", () => publishPackage(topic, validatedOutput as WikiGenerationOutput));
     outcome = "published";
   } finally {
     console.info(`[kabiro] Wiki ${metrics.topicLine(topic.slug, outcome)}`);
@@ -313,11 +250,10 @@ async function runTopic(
 }
 
 export function createPackagesStep(context: TopicRunnerContext) {
-  const { input, publish, stop, activeSignal, generationFailure, setPages, report } = context;
+  const { input, publish, stop, activeSignal, onFailure, setPages, report } = context;
   const activeTopics: Topic[] = [];
   let publishQueue: Promise<unknown> = Promise.resolve();
-  // Publication is one ordered, atomic write at a time so page snapshots and
-  // database revision checks never race across sibling topics.
+  // Serialize publications so snapshot updates and DB revision checks never race across siblings.
   function publishPackage(topic: Topic, output: WikiGenerationOutput) {
     const run = publishQueue.then(async () => {
       activeSignal.throwIfAborted();
@@ -334,14 +270,15 @@ export function createPackagesStep(context: TopicRunnerContext) {
     inputSchema: planSchema,
     outputSchema: wikiGenerationOutput,
     execute: async ({ inputData }) => {
-      // A topic whose writing fails must not discard independent siblings. Children under
-      // an unpublished parent are skipped; the first failure is reported so a retry resumes
-      // with only the remaining topics.
       const topics = [...inputData.topics];
       const failed = new Map<string, unknown>();
       let fatal: { cause: unknown } | undefined;
-      const outcomes = new Map<string, ReturnType<typeof deferred>>(
-        topics.map((topic) => [topic.slug, deferred()]),
+      const gates = new Map(
+        topics.map((t) => {
+          const gate = Promise.withResolvers<void>();
+          gate.promise.catch(() => undefined);
+          return [t.slug, gate] as const;
+        }),
       );
       let settled = 0;
       report({
@@ -353,67 +290,67 @@ export function createPackagesStep(context: TopicRunnerContext) {
       const finish = (topic: Topic) => {
         const index = activeTopics.indexOf(topic);
         if (index >= 0) activeTopics.splice(index, 1);
-        settled++;
-        report({ topicsDone: settled, currentTopic: activeTopics[0]?.title ?? null });
+        report({ topicsDone: ++settled, currentTopic: activeTopics[0]?.title ?? null });
       };
-      const noteFatal = (cause: unknown) => {
-        if (fatal) return;
-        fatal = { cause };
-        stop.abort(cause);
+
+      const recordTopicError = (slug: string, cause: unknown, parentFailed: boolean) => {
+        if (activeSignal.aborted || !(parentFailed || isTopicLocalFailure(cause))) {
+          if (!fatal) {
+            fatal = { cause };
+            stop.abort(cause);
+          }
+        } else {
+          failed.set(slug, cause);
+        }
       };
-      async function settle(topic: Topic) {
-        const outcome = outcomes.get(topic.slug);
-        if (!outcome) throw new Error("Wiki topic outcome is missing");
+
+      async function runOne(topic: Topic) {
+        const gate = gates.get(topic.slug);
+        if (!gate) throw new Error("Wiki topic outcome is missing");
         if (topic.parentSlug && failed.has(topic.parentSlug)) {
           const parentFailure = failed.get(topic.parentSlug);
           failed.set(topic.slug, parentFailure);
-          outcome.reject(parentFailure);
+          gate.reject(parentFailure);
           finish(topic);
           return;
         }
         activeTopics.push(topic);
         report({ currentTopic: activeTopics[0]?.title ?? null });
-        const parent = topic.parentSlug ? outcomes.get(topic.parentSlug) : undefined;
+        const parentGate = topic.parentSlug ? gates.get(topic.parentSlug) : undefined;
+        let parentFailed = false;
+        const waitParent = parentGate
+          ? () =>
+              parentGate.promise.catch((cause) => {
+                parentFailed = true;
+                throw cause;
+              })
+          : undefined;
         try {
-          await runTopic(context, publishPackage, topic, topics, parentWaiter(parent));
-          outcome.resolve();
+          await runTopic(context, publishPackage, topic, topics, waitParent);
+          gate.resolve();
         } catch (cause) {
-          const origin = cause instanceof ParentUnpublished ? cause.origin : cause;
-          if (activeSignal.aborted || !(cause instanceof ParentUnpublished || topicFailure(cause)))
-            noteFatal(origin);
-          else failed.set(topic.slug, origin);
-          outcome.reject(origin);
+          recordTopicError(topic.slug, cause, parentFailed);
+          gate.reject(cause);
         }
         finish(topic);
       }
+
       let next = 0;
-      async function worker() {
-        while (!fatal) {
-          const topic = topics[next];
-          if (topic) {
-            next++;
-            await settle(topic);
-          } else return;
-        }
-      }
       await Promise.all(
-        Array.from(
-          {
-            length: Math.min(maximumTopicConcurrency, topics.length),
-          },
-          worker,
-        ),
+        Array.from({ length: Math.min(maximumTopicConcurrency, topics.length) }, async () => {
+          while (!fatal && next < topics.length) {
+            const topic = topics[next++];
+            if (topic) await runOne(topic);
+          }
+        }),
       );
+
       const [firstFailure] = failed.values();
-      if (fatal) {
+      if (fatal || failed.size) {
         const reported =
-          failed.size && !input.signal.aborted ? firstFailure : (fatal as { cause: unknown }).cause;
-        generationFailure.set(reported);
+          fatal && (input.signal.aborted || !failed.size) ? fatal.cause : firstFailure;
+        onFailure(reported);
         throw reported;
-      }
-      if (failed.size) {
-        generationFailure.set(firstFailure);
-        throw firstFailure;
       }
       report({ phase: "publishing", topicsDone: topics.length, currentTopic: null });
       return { pages: [] };

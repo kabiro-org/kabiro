@@ -17,14 +17,9 @@ import {
 import { insertInitialTicketIn } from "#db/ticket-authoring";
 import { confirmEpicProposalInput, epicProposalInput } from "#domain/conversation";
 import { canonicalRequirementContent } from "#domain/requirement";
-import { projectAuthorityIn } from "../../platform/access/authority";
+import { projectAuthorityIn, projectDevelopmentAuthorityIn } from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";
-import { lockConversation } from "../conversations/api";
 
-export function proposalIdentity(entryID: string, key: string) {
-  const hex = createHash("sha256").update(`epic-proposal:${entryID}:${key}`).digest("hex");
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-5${hex.slice(13, 16)}-a${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
-}
 const baseInput = z
   .object({
     id: z.uuid(),
@@ -33,70 +28,29 @@ const baseInput = z
     revisionId: z.uuid().nullable(),
   })
   .loose();
+
 type EpicDrizzle = ReturnType<typeof drizzleTransaction>;
 type ConfirmInput = z.output<typeof confirmEpicProposalInput>;
-type LockedTicketRow = {
+type LockedTicket = {
   id: string;
   version: number;
   epicID: string | null;
   converted: string | null;
   state: string;
-  title: string;
 };
 
-type EpicConfirmCtx = {
-  sql: DatabaseTransaction;
-  db: EpicDrizzle;
-  projectID: string;
-  entryID: string;
-  userID: string;
-  digest: string;
-  input: ConfirmInput;
-};
-
-async function checkEpicConfirmationReplay(
-  ctx: EpicConfirmCtx,
-  dedupeKey: string,
-): Promise<{ epicId: string; ticketIds: string[] } | null> {
-  const { db, projectID, entryID, digest, userID, input } = ctx;
-  const [replay] = await db
-    .select({
-      id: auditEvent.id,
-      kind: auditEvent.kind,
-      scopeType: auditEvent.scopeType,
-      scopeId: auditEvent.scopeId,
-      userID: auditEvent.actorId,
-      payload: auditEvent.payload,
-    })
-    .from(auditEvent)
-    .where(or(eq(auditEvent.id, input.commandId), eq(auditEvent.dedupeKey, dedupeKey)));
-  if (!replay) return null;
-  const payload = replay.payload;
-  if (
-    replay.id !== input.commandId ||
-    replay.kind !== "tickets.epic_confirmation" ||
-    replay.scopeType !== "project" ||
-    replay.scopeId !== projectID ||
-    payload["proposalEntryId"] !== entryID ||
-    payload["inputDigest"] !== digest ||
-    replay.userID !== userID
-  ) {
-    throw new CommandError("conflict", "This proposal was already confirmed with another decision");
-  }
-  return {
-    epicId: payload["epicId"] as string,
-    ticketIds: payload["members"] as string[],
-  };
-}
-
-async function loadAndValidateProposalEntry(ctx: EpicConfirmCtx) {
-  const { sql, db, projectID, entryID, userID } = ctx;
+async function loadProposalEntry(
+  sql: DatabaseTransaction,
+  db: EpicDrizzle,
+  projectID: string,
+  entryID: string,
+  userID: string,
+) {
   const [entry] = await db
     .select({
       payload: conversationEntry.payload,
       ticketID: ticketConversation.ticketId,
       conversationID: ticketConversation.id,
-      createdBy: ticketConversation.createdBy,
       ordinal: conversationEntry.ordinal,
     })
     .from(conversationEntry)
@@ -110,170 +64,113 @@ async function loadAndValidateProposalEntry(ctx: EpicConfirmCtx) {
       ),
     );
   if (!entry) throw new CommandError("not-found", "Epic proposal not found");
-  const boundary = entry.ticketID
-    ? `agent-turn:${projectID}:ticket:${entry.ticketID}`
-    : `agent-turn:${projectID}:draft:${entry.createdBy}`;
-  await sql`SELECT pg_advisory_xact_lock(hashtextextended(${boundary}, 0))`;
-  await lockConversation(sql, entry.conversationID);
-  const [active] = await db
-    .select({ id: agentTurn.id })
-    .from(agentTurn)
-    .where(
-      and(
-        eq(agentTurn.conversationId, entry.conversationID),
-        inArray(agentTurn.state, ["pending", "dispatching", "running"]),
-      ),
-    )
-    .limit(1);
+  if (!epicProposalInput.safeParse(entry.payload["epicProposal"]).success)
+    throw new CommandError("conflict", "This is not an Epic proposal");
+  if (entry.payload["visibility"] === "developer")
+    await projectDevelopmentAuthorityIn(sql, userID, projectID);
+  const [[active], [newer]] = await Promise.all([
+    db
+      .select({ id: agentTurn.id })
+      .from(agentTurn)
+      .where(
+        and(
+          eq(agentTurn.conversationId, entry.conversationID),
+          inArray(agentTurn.state, ["pending", "dispatching", "running"]),
+        ),
+      )
+      .limit(1),
+    db
+      .select({ id: conversationEntry.id })
+      .from(conversationEntry)
+      .where(
+        and(
+          eq(conversationEntry.conversationId, entry.conversationID),
+          eq(conversationEntry.kind, "requirement"),
+          gt(conversationEntry.ordinal, entry.ordinal),
+        ),
+      )
+      .limit(1),
+  ]);
   if (active)
     throw new CommandError("conflict", "Wait for the current clarification before confirming");
-  const original = epicProposalInput.safeParse(entry.payload["epicProposal"]);
-  if (!original.success) throw new CommandError("conflict", "This is not an Epic proposal");
-  if (entry.payload["visibility"] === "developer") {
-    const { projectDevelopmentAuthorityIn } = await import("../../platform/access/authority");
-    await projectDevelopmentAuthorityIn(sql, userID, projectID);
-  }
-  const [newer] = await db
-    .select({ id: conversationEntry.id })
-    .from(conversationEntry)
-    .where(
-      and(
-        eq(conversationEntry.conversationId, entry.conversationID),
-        eq(conversationEntry.kind, "requirement"),
-        gt(conversationEntry.ordinal, entry.ordinal),
-      ),
-    )
-    .limit(1);
   if (newer) throw new CommandError("conflict", "Review the latest proposal before confirming");
   return entry;
 }
 
-async function lockAndValidateReusedTickets(
-  ctx: EpicConfirmCtx,
-  originTicketID: string | null,
-): Promise<{ existing: Map<string, LockedTicketRow>; reused: string[] }> {
-  const { sql, db, projectID, input } = ctx;
-  const reused = input.proposal.members.flatMap((member) =>
-    member.existingTicketId ? [member.existingTicketId] : [],
-  );
-  const ticketIDs = [...new Set([...reused, ...(originTicketID ? [originTicketID] : [])])].sort();
-  for (const id of ticketIDs)
-    await sql`SELECT pg_advisory_xact_lock(hashtextextended(${`ticket:${id}`}, 0))`;
-  const tickets = await db
-    .select({
-      id: ticket.id,
-      version: ticket.version,
-      epicID: ticket.epicId,
-      converted: ticket.convertedToEpicId,
-      state: ticket.state,
-      title: ticket.title,
-    })
-    .from(ticket)
-    .where(
-      and(inArray(ticket.id, ticketIDs), eq(ticket.projectId, projectID), isNull(ticket.trashedAt)),
-    )
-    .orderBy(asc(ticket.id))
-    .for("update");
-  const existing = new Map(tickets.map((row) => [row.id, row]));
-  for (const member of input.proposal.members) {
-    if (!member.existingTicketId) continue;
-    const row = existing.get(member.existingTicketId);
-    if (
-      !row ||
-      row.state === "cancelled" ||
-      row.converted ||
-      row.version !== member.expectedVersion
-    )
-      throw new CommandError("conflict", "A reused Ticket changed. Review its current version");
-    if (row.epicID)
-      throw new CommandError("conflict", "A reused Ticket already belongs to an Epic");
-  }
-  return { existing, reused };
-}
-
-async function resolveOriginTicketConversion(
+async function validateOriginTicket(
   db: EpicDrizzle,
-  originTicketID: string | null,
-  entryPayload: Record<string, unknown>,
-  existing: ReadonlyMap<string, LockedTicketRow>,
+  originID: string,
+  payload: Record<string, unknown>,
+  origin: LockedTicket | undefined,
   reused: readonly string[],
-): Promise<boolean> {
-  if (!originTicketID) return false;
-  const base = baseInput.safeParse(entryPayload["base"]);
-  const origin = existing.get(originTicketID);
-  const [[document], [revision], [admitted], [relationships]] = await Promise.all([
+) {
+  const base = baseInput.safeParse(payload["base"]);
+  const [[doc], [rev], [admitted], [rel]] = await Promise.all([
     db
       .select({ id: ticketRevision.id })
       .from(ticketRevision)
-      .where(and(eq(ticketRevision.ticketId, originTicketID), eq(ticketRevision.kind, "document")))
+      .where(and(eq(ticketRevision.ticketId, originID), eq(ticketRevision.kind, "document")))
       .orderBy(desc(ticketRevision.ordinal))
       .limit(1),
     db
       .select({ id: requirementRevision.id })
       .from(requirementRevision)
-      .where(eq(requirementRevision.ticketId, originTicketID))
+      .where(eq(requirementRevision.ticketId, originID))
       .orderBy(desc(requirementRevision.ordinal))
       .limit(1),
-    db.select({ id: change.id }).from(change).where(eq(change.ticketId, originTicketID)),
+    db.select({ id: change.id }).from(change).where(eq(change.ticketId, originID)).limit(1),
     db
-      .select({ ticketID: ticketDependency.ticketId })
+      .select({ id: ticketDependency.ticketId })
       .from(ticketDependency)
       .where(
-        or(
-          eq(ticketDependency.ticketId, originTicketID),
-          eq(ticketDependency.prerequisiteId, originTicketID),
-        ),
+        or(eq(ticketDependency.ticketId, originID), eq(ticketDependency.prerequisiteId, originID)),
       )
       .limit(1),
   ]);
   if (
     !base.success ||
-    base.data.id !== originTicketID ||
+    base.data.id !== originID ||
     !origin ||
     origin.converted ||
     origin.state === "cancelled" ||
     origin.version !== base.data.version ||
-    (document?.id ?? null) !== base.data.documentId ||
-    (revision?.id ?? null) !== base.data.revisionId
+    (doc?.id ?? null) !== base.data.documentId ||
+    (rev?.id ?? null) !== base.data.revisionId
   )
     throw new CommandError(
       "conflict",
       "The originating Ticket changed. Clarify against its current text",
     );
-  const convertOrigin = !admitted;
-  if (convertOrigin && reused.includes(originTicketID))
+  const convert = !admitted;
+  if (convert && reused.includes(originID))
     throw new CommandError(
       "conflict",
       "The original intent becomes the Epic, not a duplicate aggregate Ticket",
     );
-  if (!convertOrigin && !reused.includes(originTicketID))
+  if (!convert && !reused.includes(originID))
     throw new CommandError("conflict", "Keep the implemented original as an existing member");
-  if (convertOrigin && (origin.epicID || relationships))
+  if (convert && (origin.epicID || rel))
     throw new CommandError(
       "conflict",
       "Remove the original intent's Epic and prerequisite links before converting it",
     );
-  return convertOrigin;
+  return convert;
 }
 
-async function persistEpicMembersAndDependencies(
-  ctx: EpicConfirmCtx,
+async function persistMembersAndDependencies(
+  db: EpicDrizzle,
+  projectID: string,
+  userID: string,
   epicID: string,
-): Promise<string[]> {
-  const { db, projectID, entryID, userID, digest, input } = ctx;
+  digest: string,
+  input: ConfirmInput,
+  reused: readonly string[],
+) {
   const identities = new Map(
-    input.proposal.members.map((member) => [
-      member.key,
-      member.existingTicketId ?? proposalIdentity(entryID, member.key),
-    ]),
+    input.proposal.members.map((m) => [m.key, m.existingTicketId ?? crypto.randomUUID()]),
   );
-  const memberIdentity = (key: string) => {
-    const id = identities.get(key);
-    if (!id) throw new Error("Proposal member identity is unavailable");
-    return id;
-  };
   for (const member of input.proposal.members) {
-    const id = memberIdentity(member.key);
+    const id = identities.get(member.key) as string;
     if (member.existingTicketId) {
       await db
         .update(ticket)
@@ -294,48 +191,96 @@ async function persistEpicMembersAndDependencies(
         createdBy: userID,
         authoring: {
           requirement: {
-            id: proposalIdentity(entryID, `${member.key}:revision`),
+            id: crypto.randomUUID(),
             canonicalContent: canonicalRequirementContent(member.requirement),
           },
-          document: {
-            id: proposalIdentity(entryID, `${member.key}:document`),
-            inputDigest: digest,
-            authorKind: "ai",
-          },
+          document: { id: crypto.randomUUID(), inputDigest: digest, authorKind: "ai" },
         },
       });
     }
   }
-  for (const member of input.proposal.members) {
-    const id = memberIdentity(member.key);
-    const [admitted] = await db
-      .select({ id: change.id })
-      .from(change)
-      .where(eq(change.ticketId, id));
-    for (const key of member.dependsOn) {
-      const prerequisite = memberIdentity(key);
-      const [edge] = await db
-        .select({ ticketID: ticketDependency.ticketId })
-        .from(ticketDependency)
-        .where(
-          and(
-            eq(ticketDependency.projectId, projectID),
-            eq(ticketDependency.ticketId, id),
-            eq(ticketDependency.prerequisiteId, prerequisite),
+  const [admittedRows, edgeRows] = reused.length
+    ? await Promise.all([
+        db
+          .select({ ticketId: change.ticketId })
+          .from(change)
+          .where(inArray(change.ticketId, reused)),
+        db
+          .select({
+            ticketId: ticketDependency.ticketId,
+            prerequisiteId: ticketDependency.prerequisiteId,
+          })
+          .from(ticketDependency)
+          .where(
+            and(
+              eq(ticketDependency.projectId, projectID),
+              inArray(ticketDependency.ticketId, reused),
+            ),
           ),
-        );
-      if (edge) continue;
-      if (admitted)
+      ])
+    : [[], []];
+  const admitted = new Set(admittedRows.map((r) => r.ticketId));
+  const existingEdges = new Set(edgeRows.map((r) => `${r.ticketId}:${r.prerequisiteId}`));
+  const newEdges: Array<typeof ticketDependency.$inferInsert> = [];
+  for (const member of input.proposal.members) {
+    const id = identities.get(member.key) as string;
+    for (const key of member.dependsOn) {
+      const prerequisiteId = identities.get(key) as string;
+      if (existingEdges.has(`${id}:${prerequisiteId}`)) continue;
+      if (admitted.has(id))
         throw new CommandError("conflict", "Do not change dependencies of admitted implementation");
-      await db.insert(ticketDependency).values({
-        projectId: projectID,
-        ticketId: id,
-        prerequisiteId: prerequisite,
-        createdBy: userID,
-      });
+      newEdges.push({ projectId: projectID, ticketId: id, prerequisiteId, createdBy: userID });
     }
   }
+  if (newEdges.length) await db.insert(ticketDependency).values(newEdges);
   return [...identities.values()];
+}
+
+async function lockTickets(
+  db: EpicDrizzle,
+  projectID: string,
+  input: ConfirmInput,
+  originTicketID: string | null,
+) {
+  const reused = input.proposal.members.flatMap((m) =>
+    m.existingTicketId ? [m.existingTicketId] : [],
+  );
+  const lockedIDs = [...new Set([...reused, ...(originTicketID ? [originTicketID] : [])])].sort();
+  const rows = lockedIDs.length
+    ? await db
+        .select({
+          id: ticket.id,
+          version: ticket.version,
+          epicID: ticket.epicId,
+          converted: ticket.convertedToEpicId,
+          state: ticket.state,
+        })
+        .from(ticket)
+        .where(
+          and(
+            inArray(ticket.id, lockedIDs),
+            eq(ticket.projectId, projectID),
+            isNull(ticket.trashedAt),
+          ),
+        )
+        .orderBy(asc(ticket.id))
+        .for("update")
+    : [];
+  const existing = new Map(rows.map((row) => [row.id, row]));
+  for (const member of input.proposal.members) {
+    if (!member.existingTicketId) continue;
+    const row = existing.get(member.existingTicketId);
+    if (
+      !row ||
+      row.state === "cancelled" ||
+      row.converted ||
+      row.version !== member.expectedVersion
+    )
+      throw new CommandError("conflict", "A reused Ticket changed. Review its current version");
+    if (row.epicID)
+      throw new CommandError("conflict", "A reused Ticket already belongs to an Epic");
+  }
+  return { existing, reused };
 }
 
 export function createEpicConfirmation(database: ReturnType<typeof createDatabase>) {
@@ -344,24 +289,48 @@ export function createEpicConfirmation(database: ReturnType<typeof createDatabas
     const digest = createHash("sha256").update(JSON.stringify(input.proposal)).digest("hex");
     return database.client.begin(async (sql) => {
       await projectAuthorityIn(sql, userID, projectID);
-      // Same order as dependency admission and Ticket decisions. Serialize before row locks.
-      await sql`SELECT pg_advisory_xact_lock(hashtextextended('ticket-dependencies:' || ${projectID},0))`;
-      await sql`SELECT pg_advisory_xact_lock(hashtextextended(${`epic-confirmation:${entryID}`}, 0))`;
+      await sql`SELECT pg_advisory_xact_lock(hashtextextended('ticket-dependencies:' || ${projectID}, 0))`;
       const db = drizzleTransaction(sql);
-      const ctx: EpicConfirmCtx = { sql, db, projectID, entryID, userID, digest, input };
       const dedupeKey = `tickets.epic_confirmation:${entryID}`;
-      const replayed = await checkEpicConfirmationReplay(ctx, dedupeKey);
-      if (replayed) return replayed;
-      const entry = await loadAndValidateProposalEntry(ctx);
-      const { existing, reused } = await lockAndValidateReusedTickets(ctx, entry.ticketID);
-      const convertOrigin = await resolveOriginTicketConversion(
-        db,
-        entry.ticketID,
-        entry.payload,
-        existing,
-        reused,
-      );
-      const epicID = proposalIdentity(entryID, "epic");
+      const [replay] = await db
+        .select({
+          id: auditEvent.id,
+          kind: auditEvent.kind,
+          scopeId: auditEvent.scopeId,
+          actorId: auditEvent.actorId,
+          payload: auditEvent.payload,
+        })
+        .from(auditEvent)
+        .where(or(eq(auditEvent.id, input.commandId), eq(auditEvent.dedupeKey, dedupeKey)));
+      if (replay) {
+        if (
+          replay.id !== input.commandId ||
+          replay.kind !== "tickets.epic_confirmation" ||
+          replay.scopeId !== projectID ||
+          replay.actorId !== userID ||
+          replay.payload["inputDigest"] !== digest
+        )
+          throw new CommandError(
+            "conflict",
+            "This proposal was already confirmed with another decision",
+          );
+        return {
+          epicId: replay.payload["epicId"] as string,
+          ticketIds: replay.payload["members"] as string[],
+        };
+      }
+      const entry = await loadProposalEntry(sql, db, projectID, entryID, userID);
+      const { existing, reused } = await lockTickets(db, projectID, input, entry.ticketID);
+      const convertOrigin = entry.ticketID
+        ? await validateOriginTicket(
+            db,
+            entry.ticketID,
+            entry.payload,
+            existing.get(entry.ticketID),
+            reused,
+          )
+        : false;
+      const epicID = crypto.randomUUID();
       await db.insert(epic).values({
         id: epicID,
         projectId: projectID,
@@ -369,7 +338,15 @@ export function createEpicConfirmation(database: ReturnType<typeof createDatabas
         description: input.proposal.epic.description,
         createdBy: userID,
       });
-      const members = await persistEpicMembersAndDependencies(ctx, epicID);
+      const members = await persistMembersAndDependencies(
+        db,
+        projectID,
+        userID,
+        epicID,
+        digest,
+        input,
+        reused,
+      );
       if (convertOrigin && entry.ticketID) {
         await db
           .update(ticket)
@@ -392,7 +369,6 @@ export function createEpicConfirmation(database: ReturnType<typeof createDatabas
           epicId: epicID,
           originTicketId: entry.ticketID,
           inputDigest: digest,
-          decision: input.proposal,
           members,
         },
       });

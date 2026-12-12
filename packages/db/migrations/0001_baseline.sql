@@ -160,7 +160,7 @@ BEGIN
       WHEN 'agent_turn' THEN IF (OLD.state,OLD.outcome_summary) IS NOT DISTINCT FROM (NEW.state,NEW.outcome_summary) THEN RETURN NULL; END IF;
       WHEN 'project_membership' THEN IF (OLD.role,OLD.manage_project) IS NOT DISTINCT FROM (NEW.role,NEW.manage_project) THEN RETURN NULL; END IF;
       WHEN 'conversation_context' THEN IF (OLD.conversation_id,OLD.kind,OLD.mode,OLD.ordinal,OLD.title,OLD.change_id,OLD.native_session_id,OLD.previous_context_id,OLD.original) IS NOT DISTINCT FROM (NEW.conversation_id,NEW.kind,NEW.mode,NEW.ordinal,NEW.title,NEW.change_id,NEW.native_session_id,NEW.previous_context_id,NEW.original) THEN RETURN NULL; END IF;
-      WHEN 'candidate_review' THEN IF (OLD.state,OLD.turn_id,OLD.ui_required,OLD.supersedes_id,OLD.repair_prompted_at,OLD.completed_at,OLD.result IS NOT NULL,OLD.finding_checks IS NOT NULL) IS NOT DISTINCT FROM (NEW.state,NEW.turn_id,NEW.ui_required,NEW.supersedes_id,NEW.repair_prompted_at,NEW.completed_at,NEW.result IS NOT NULL,NEW.finding_checks IS NOT NULL) THEN RETURN NULL; END IF;
+      WHEN 'candidate_review' THEN IF (OLD.state,OLD.turn_id,OLD.ui_required,OLD.supersedes_id,OLD.repair_prompted_at,OLD.completed_at,OLD.result IS NOT NULL) IS NOT DISTINCT FROM (NEW.state,NEW.turn_id,NEW.ui_required,NEW.supersedes_id,NEW.repair_prompted_at,NEW.completed_at,NEW.result IS NOT NULL) THEN RETURN NULL; END IF;
       WHEN 'inbox_receipt' THEN IF (OLD.user_id,OLD.item_id,OLD.seen_event_id,OLD.archived) IS NOT DISTINCT FROM (NEW.user_id,NEW.item_id,NEW.seen_event_id,NEW.archived) THEN RETURN NULL; END IF;
       WHEN 'ticket_follower' THEN IF (OLD.ticket_id,OLD.user_id,OLD.following) IS NOT DISTINCT FROM (NEW.ticket_id,NEW.user_id,NEW.following) THEN RETURN NULL; END IF;
       ELSE
@@ -241,7 +241,7 @@ BEGIN
   IF TG_OP = 'UPDATE' THEN
     CASE TG_TABLE_NAME
       WHEN 'monitoring_hook' THEN IF (OLD.project_id,OLD.name,OLD.version,OLD.enabled,OLD.secret_digest,OLD.policy_id,OLD.delegated_by,OLD.delegation,OLD.instructions,OLD.capture_otel_payloads,OLD.source_ids) IS NOT DISTINCT FROM (NEW.project_id,NEW.name,NEW.version,NEW.enabled,NEW.secret_digest,NEW.policy_id,NEW.delegated_by,NEW.delegation,NEW.instructions,NEW.capture_otel_payloads,NEW.source_ids) THEN RETURN NULL; END IF;
-      WHEN 'project_agent' THEN IF (OLD.slug,OLD.name,OLD.description,OLD.instructions,OLD.model_id,OLD.reasoning_effort,OLD.memory_enabled,OLD.mcp_connection_ids,OLD.sub_agent_ids,OLD.skills,OLD.knowledge_docs,OLD.capabilities,OLD.revisions,OLD.published_branch,OLD.published_pr_url,OLD.published_at) IS NOT DISTINCT FROM (NEW.slug,NEW.name,NEW.description,NEW.instructions,NEW.model_id,NEW.reasoning_effort,NEW.memory_enabled,NEW.mcp_connection_ids,NEW.sub_agent_ids,NEW.skills,NEW.knowledge_docs,NEW.capabilities,NEW.revisions,NEW.published_branch,NEW.published_pr_url,NEW.published_at) THEN RETURN NULL; END IF;
+      WHEN 'project_agent' THEN IF (OLD.slug,OLD.name,OLD.description,OLD.instructions,OLD.model_id,OLD.reasoning_effort,OLD.memory_enabled,OLD.sub_agent_ids,OLD.skills,OLD.knowledge_docs,OLD.capabilities,OLD.revisions,OLD.published_branch,OLD.published_pr_url,OLD.published_at) IS NOT DISTINCT FROM (NEW.slug,NEW.name,NEW.description,NEW.instructions,NEW.model_id,NEW.reasoning_effort,NEW.memory_enabled,NEW.sub_agent_ids,NEW.skills,NEW.knowledge_docs,NEW.capabilities,NEW.revisions,NEW.published_branch,NEW.published_pr_url,NEW.published_at) THEN RETURN NULL; END IF;
       WHEN 'project_agent_run' THEN IF (OLD.source,OLD.status,OLD.feedback_score,OLD.error_message,OLD.duration_ms,OLD.input_tokens,OLD.output_tokens,OLD.environment,OLD.prompt_version,OLD.model_id,OLD.entity_name,OLD.agent_id) IS NOT DISTINCT FROM (NEW.source,NEW.status,NEW.feedback_score,NEW.error_message,NEW.duration_ms,NEW.input_tokens,NEW.output_tokens,NEW.environment,NEW.prompt_version,NEW.model_id,NEW.entity_name,NEW.agent_id) THEN RETURN NULL; END IF;
       WHEN 'workspace_coding_session' THEN IF (OLD.workspace_id,OLD.space,OLD.title,OLD.runtime_attempt_id,OLD.opencode_session_id,OLD.state,OLD.active_prompt_id,OLD.model_id,OLD.coding_reasoning,OLD.last_error,OLD.last_checkpoint_tree) IS NOT DISTINCT FROM (NEW.workspace_id,NEW.space,NEW.title,NEW.runtime_attempt_id,NEW.opencode_session_id,NEW.state,NEW.active_prompt_id,NEW.model_id,NEW.coding_reasoning,NEW.last_error,NEW.last_checkpoint_tree) THEN RETURN NULL; END IF;
       ELSE IF (to_jsonb(OLD)-ARRAY['updated_at','owner_expires_at','owner_token','lease_owner','lease_expires_at']) = (to_jsonb(NEW)-ARRAY['updated_at','owner_expires_at','owner_token','lease_owner','lease_expires_at']) THEN RETURN NULL; END IF;
@@ -453,9 +453,7 @@ CREATE TABLE "kabiro"."candidate_review" (
 	"verification_id" uuid NOT NULL,
 	"ordinal" integer DEFAULT 1 NOT NULL,
 	"supersedes_id" uuid,
-	"finding_source_id" uuid,
 	"focus_review_id" uuid,
-	"finding_checks" jsonb,
 	"change_id" uuid NOT NULL,
 	"commit_sha" text NOT NULL,
 	"base_sha" text NOT NULL,
@@ -478,7 +476,6 @@ CREATE TABLE "kabiro"."candidate_review" (
 	CONSTRAINT "candidate_review_commit_sha_check" CHECK ("kabiro"."candidate_review"."commit_sha" ~ '^[a-f0-9]{40}$'::text),
 	CONSTRAINT "candidate_review_base_sha_check" CHECK ("kabiro"."candidate_review"."base_sha" ~ '^[a-f0-9]{40}$'::text),
 	CONSTRAINT "candidate_review_check" CHECK (("kabiro"."candidate_review"."state" <> ALL (ARRAY['passed'::text, 'changes-requested'::text])) OR ("kabiro"."candidate_review"."result" IS NOT NULL)),
-	CONSTRAINT "candidate_review_finding_checks_check" CHECK (("kabiro"."candidate_review"."finding_checks" IS NULL) OR ("kabiro"."candidate_review"."finding_source_id" IS NOT NULL)),
 	CONSTRAINT "candidate_review_ordinal_check" CHECK ("kabiro"."candidate_review"."ordinal" > 0),
 	CONSTRAINT "candidate_review_state_check" CHECK ("kabiro"."candidate_review"."state" = ANY (ARRAY['pending'::text, 'running'::text, 'passed'::text, 'changes-requested'::text, 'incomplete'::text]))
 );
@@ -744,7 +741,6 @@ CREATE TABLE "kabiro"."learning_proposal" (
 	"decided_at" timestamp with time zone,
 	"ticket_id" uuid,
 	"application" jsonb,
-	"trial" jsonb,
 	CONSTRAINT "learning_proposal_review_id_ordinal_key" UNIQUE("review_id","ordinal"),
 	CONSTRAINT "learning_proposal_decision_id_key" UNIQUE("decision_id"),
 	CONSTRAINT "learning_proposal_ordinal_check" CHECK ("kabiro"."learning_proposal"."ordinal" >= 0),
@@ -766,13 +762,12 @@ CREATE TABLE "kabiro"."learning_review" (
 	"input" jsonb NOT NULL,
 	"input_digest" text NOT NULL,
 	"result" jsonb,
-	"calibrated" boolean,
 	"reason" text,
 	"owner_token" uuid NOT NULL,
 	"owner_expires_at" timestamp with time zone NOT NULL,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
 	"completed_at" timestamp with time zone,
-	CONSTRAINT "learning_review_kind_check" CHECK ("kabiro"."learning_review"."kind" = ANY (ARRAY['calibration'::text, 'work'::text])),
+	CONSTRAINT "learning_review_kind_check" CHECK ("kabiro"."learning_review"."kind" = 'work'::text),
 	CONSTRAINT "learning_review_state_check" CHECK ("kabiro"."learning_review"."state" = ANY (ARRAY['running'::text, 'completed'::text, 'failed'::text, 'uncertain'::text]))
 );
 
@@ -1101,7 +1096,6 @@ CREATE TABLE "kabiro"."project_agent" (
 	"model_id" text,
 	"reasoning_effort" text,
 	"memory_enabled" boolean DEFAULT true NOT NULL,
-	"mcp_connection_ids" jsonb DEFAULT '[]'::jsonb NOT NULL,
 	"sub_agent_ids" jsonb DEFAULT '[]'::jsonb NOT NULL,
 	"skills" jsonb DEFAULT '[]'::jsonb NOT NULL,
 	"knowledge_docs" jsonb DEFAULT '[]'::jsonb NOT NULL,
@@ -1719,7 +1713,6 @@ ALTER TABLE "auth"."account" ADD CONSTRAINT "account_user_id_fkey" FOREIGN KEY (
 ALTER TABLE "auth"."session" ADD CONSTRAINT "session_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "auth"."user"("id") ON DELETE cascade ON UPDATE no action;
 ALTER TABLE "kabiro"."candidate_review" ADD CONSTRAINT "candidate_review_change_id_fkey" FOREIGN KEY ("change_id") REFERENCES "kabiro"."change"("id") ON DELETE no action ON UPDATE no action;
 ALTER TABLE "kabiro"."candidate_review" ADD CONSTRAINT "candidate_review_created_by_fkey" FOREIGN KEY ("created_by") REFERENCES "auth"."user"("id") ON DELETE no action ON UPDATE no action;
-ALTER TABLE "kabiro"."candidate_review" ADD CONSTRAINT "candidate_review_finding_source_fkey" FOREIGN KEY ("finding_source_id","change_id","verification_id","commit_sha") REFERENCES "kabiro"."candidate_review"("id","change_id","verification_id","commit_sha") ON DELETE no action ON UPDATE no action;
 ALTER TABLE "kabiro"."candidate_review" ADD CONSTRAINT "candidate_review_focus_fkey" FOREIGN KEY ("focus_review_id") REFERENCES "kabiro"."candidate_review"("id") ON DELETE no action ON UPDATE no action;
 ALTER TABLE "kabiro"."candidate_review" ADD CONSTRAINT "candidate_review_supersedes_id_fkey" FOREIGN KEY ("supersedes_id") REFERENCES "kabiro"."candidate_review"("id") ON DELETE no action ON UPDATE no action;
 ALTER TABLE "kabiro"."candidate_review" ADD CONSTRAINT "candidate_review_turn_id_fkey" FOREIGN KEY ("turn_id") REFERENCES "kabiro"."agent_turn"("id") ON DELETE no action ON UPDATE no action;
@@ -1907,7 +1900,6 @@ CREATE INDEX "auth_session_user_idx" ON "auth"."session" USING btree ("user_id")
 CREATE INDEX "session_expires_at_idx" ON "auth"."session" USING btree ("expires_at");
 CREATE INDEX "auth_verification_identifier_idx" ON "auth"."verification" USING btree ("identifier");
 CREATE INDEX "candidate_review_change_idx" ON "kabiro"."candidate_review" USING btree ("change_id");
-CREATE UNIQUE INDEX "candidate_review_finding_source_idx" ON "kabiro"."candidate_review" USING btree ("finding_source_id") WHERE (("kabiro"."candidate_review"."finding_source_id" IS NOT NULL) AND ("kabiro"."candidate_review"."supersedes_id" IS NULL));
 CREATE INDEX "change_project_created_idx" ON "kabiro"."change" USING btree ("project_id","created_at");
 CREATE INDEX "change_ticket_id_idx" ON "kabiro"."change" USING btree ("ticket_id");
 CREATE UNIQUE INDEX "change_one_active_per_ticket" ON "kabiro"."change" USING btree ("ticket_id") WHERE ("kabiro"."change"."state" = ANY (ARRAY['branch-pending'::text, 'starting'::text, 'active'::text, 'cancelling'::text]));
@@ -1925,7 +1917,6 @@ CREATE INDEX "knowledge_research_idx" ON "kabiro"."knowledge_page" USING gin (re
 CREATE INDEX "knowledge_title_trgm_idx" ON "kabiro"."knowledge_page" USING gin (lower(title) gin_trgm_ops);
 CREATE INDEX "learning_case_observed" ON "kabiro"."learning_case" USING btree ("project_id","owner_id","developer_only","settled_at") WHERE "kabiro"."learning_case"."selected";
 CREATE INDEX "learning_case_pending" ON "kabiro"."learning_case" USING btree ("project_id","owner_id","developer_only","settled_at") WHERE ("kabiro"."learning_case"."selected" AND ("kabiro"."learning_case"."batch_id" IS NULL));
-CREATE INDEX "learning_proposal_trial_idx" ON "kabiro"."learning_proposal" USING btree ("id") WHERE "kabiro"."learning_proposal"."trial" IS NOT NULL;
 CREATE INDEX "learning_review_project_owner_created_idx" ON "kabiro"."learning_review" USING btree ("project_id","owner_id","created_at");
 CREATE INDEX "learning_review_judge" ON "kabiro"."learning_review" USING btree ("judge_key","kind","state");
 CREATE INDEX "library_choice_kind_library_idx" ON "kabiro"."library_choice" USING btree ("kind","library_id");
@@ -2086,5 +2077,5 @@ INSERT INTO kabiro.installation_setting(key,state,payload) VALUES
   ('attachment_storage','ready',jsonb_build_object('id',gen_random_uuid()));
 
 -- Baseline registration.
-INSERT INTO kabiro.schema_migration(version,source_digest) VALUES(1,'77f9bd28740873bac40fa029f67b582811f6a8c5ef4aee6b9854fd8119def514');
+INSERT INTO kabiro.schema_migration(version,source_digest) VALUES(1,'ecdf8395d2fc0328504b969031d1ec7a3c5dae2da0e1abae71bd11aa3e8e1bce');
 COMMIT;

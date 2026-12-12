@@ -11,15 +11,7 @@ const implementationID = crypto.randomUUID();
 const replacementID = crypto.randomUUID();
 const promotionID = crypto.randomUUID();
 const scope = `retry-promotion:${changeID}`;
-const stored = new Map<string, string>();
-const ids = createAgentCommandIds({
-  userId: "isolated-promotion-retry",
-  storage: {
-    getItem: (key) => stored.get(key) ?? null,
-    setItem: (key, value) => void stored.set(key, value),
-    removeItem: (key) => void stored.delete(key),
-  },
-});
+const ids = createAgentCommandIds();
 const events: string[] = [];
 const errors: string[] = [];
 const acknowledgements: string[] = [];

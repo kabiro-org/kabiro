@@ -502,7 +502,7 @@ export function createVisualReviewController(
           .limit(1);
         const [review] = await db
           .select({
-            id: query<string>`COALESCE(${candidateReview.findingSourceId},${candidateReview.id})`,
+            id: candidateReview.id,
           })
           .from(candidateReview)
           .where(eq(candidateReview.changeId, changeID))

@@ -199,73 +199,35 @@ describe("agent-view-state", () => {
 });
 
 describe("agent-command-ids", () => {
-  function memoryStorage() {
-    const values = new Map<string, string>();
-    return {
-      getItem: (key: string) => values.get(key) ?? null,
-      setItem: (key: string, value: string) => void values.set(key, value),
-      removeItem: (key: string) => void values.delete(key),
-      values,
-    };
-  }
-
-  test("persists identities across reloads, isolates by user/context/kind, and handles forget/corrupt/quota/bounds", () => {
-    const storage = memoryStorage();
-    const commands = createAgentCommandIds({ storage, userId: "developer" });
+  test("tracks in-memory command IDs by scope/input, supports forget, and evicts oldest without blocking", () => {
+    const commands = createAgentCommandIds();
     const id = commands.forInput("project:ticket:message", "prompt", "My submitted text");
-    const restored = createAgentCommandIds({ storage, userId: "developer" });
-    expect(restored.forInput("project:ticket:message", "prompt")).toBe(id);
-    expect(restored.latest("project:ticket:message")?.draft).toBe("My submitted text");
+    expect(commands.forInput("project:ticket:message", "prompt")).toBe(id);
+    expect(commands.latest("project:ticket:message")?.draft).toBe("My submitted text");
 
     expect(commands.forInput("another-project:ticket:message", "prompt")).not.toBe(id);
     expect(commands.forInput("project:another-ticket:message", "prompt")).not.toBe(id);
     expect(commands.forInput("project:ticket:answer", "prompt")).not.toBe(id);
-    const otherUser = createAgentCommandIds({ storage, userId: "another-developer" });
-    expect(otherUser.latest("project:ticket:message")).toBeUndefined();
-    expect(otherUser.forInput("project:ticket:message", "prompt")).not.toBe(id);
 
-    const s2 = memoryStorage();
-    const c2 = createAgentCommandIds({ storage: s2, userId: "developer" });
+    const c2 = createAgentCommandIds();
     const first = c2.forInput("message", "first");
     const second = c2.forInput("message", "second");
     expect(c2.forInput("message", "first")).toBe(first);
-    c2.forget("another-message", first);
+    expect(c2.forget("another-message", first)).toBe(false);
     expect(c2.forInput("message", "first")).toBe(first);
-    c2.forget("message", first);
+    expect(c2.forget("message", first)).toBe(true);
     expect(c2.forInput("message", "second")).toBe(second);
-    c2.forget("message", second);
-    const r2 = createAgentCommandIds({ storage: s2, userId: "developer" });
-    expect(r2.latest("message")).toBeUndefined();
-    expect(r2.forInput("message", "first")).not.toBe(first);
+    expect(c2.forget("message", second)).toBe(true);
+    expect(c2.latest("message")).toBeUndefined();
+    expect(c2.forInput("message", "first")).not.toBe(first);
 
-    const s3 = memoryStorage();
-    const c3 = createAgentCommandIds({ storage: s3, userId: "developer" });
-    c3.forInput("message", "prompt");
-    const key = fixtureValue([...s3.values.keys()][0], "recovery key");
-    s3.setItem(key, "not json");
-    expect(() => c3.forInput("message", "prompt")).toThrow("recovery data");
-    expect(s3.getItem(key)).toBe("not json");
-
-    const failing = createAgentCommandIds({
-      userId: "developer",
-      storage: {
-        getItem: () => null,
-        setItem: () => {
-          throw new Error("Quota exceeded");
-        },
-        removeItem: () => {},
-      },
-    });
-    expect(() => failing.forInput("message", "prompt")).toThrow("recovery storage");
-
-    const s4 = memoryStorage();
-    const c4 = createAgentCommandIds({ storage: s4, userId: "developer" });
-    const p0 = c4.forInput("message", "prompt-0");
-    for (let i = 1; i < 50; i++) c4.forInput("message", `prompt-${i}`);
-    expect(() => c4.forInput("message", "prompt-50")).toThrow("unconfirmed");
-    expect(c4.forInput("message", "prompt-0")).toBe(p0);
-    c4.forget("message", p0);
-    expect(c4.forInput("message", "prompt-50")).toBeString();
+    const c3 = createAgentCommandIds();
+    const p0 = c3.forInput("message", "prompt-0");
+    for (let i = 1; i < 50; i++) c3.forInput("message", `prompt-${i}`);
+    // Exceeding the cap evicts oldest in-memory entry instead of blocking new requests.
+    const p50 = c3.forInput("message", "prompt-50");
+    expect(p50).toBeString();
+    expect(c3.forInput("message", "prompt-0")).not.toBe(p0);
   });
 });
 

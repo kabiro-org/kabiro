@@ -142,7 +142,6 @@ function projectStudioTools(
                 name: projectAgent.name,
                 description: projectAgent.description,
                 instructions: projectAgent.instructions,
-                mcpConnectionIds: projectAgent.mcpConnectionIds,
                 subAgentIds: projectAgent.subAgentIds,
                 capabilities: projectAgent.capabilities,
               })
@@ -177,15 +176,13 @@ function projectStudioTools(
             : agents;
 
           return {
-            agents: filteredAgents.map(
-              ({ instructions, mcpConnectionIds, subAgentIds, capabilities, ...a }) => ({
-                ...a,
-                instructionsExcerpt: instructions.slice(0, 400),
-                mcpCount: mcpConnectionIds?.length ?? 0,
-                subAgentCount: subAgentIds?.length ?? 0,
-                capabilities: capabilities ?? {},
-              }),
-            ),
+            agents: filteredAgents.map(({ instructions, subAgentIds, capabilities, ...a }) => ({
+              ...a,
+              instructionsExcerpt: instructions.slice(0, 400),
+              mcpCount: capabilities?.mcpServers?.filter((s) => s.enabled).length ?? 0,
+              subAgentCount: subAgentIds?.length ?? 0,
+              capabilities: capabilities ?? {},
+            })),
             recentProductionRuns: runs.slice(0, 12).map(({ errorMessage, createdAt, ...r }) => ({
               ...r,
               ...(errorMessage ? { errorMessage: errorMessage.slice(0, 200) } : {}),

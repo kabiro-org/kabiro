@@ -184,7 +184,6 @@ export type SystemTopologyInput = {
     slug: string;
     name: string;
     description: string;
-    mcpConnectionIds: readonly string[];
     subAgentIds: readonly string[];
   }>;
   productionRuns: ReadonlyArray<{

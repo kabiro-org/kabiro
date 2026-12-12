@@ -4,10 +4,7 @@ import { appendTicketAuthoringIn } from "#db/ticket-authoring";
 import type { EpicProposal } from "#domain/conversation";
 import { canonicalRequirementContent } from "#domain/requirement";
 import { createAgentTurnStore } from "../../apps/kabiro/src/agents/agent/turn-store";
-import {
-  createEpicConfirmation,
-  proposalIdentity,
-} from "../../apps/kabiro/src/agents/orchestrator/epic-confirmation";
+import { createEpicConfirmation } from "../../apps/kabiro/src/agents/orchestrator/epic-confirmation";
 import {
   readResearch,
   searchResearch,
@@ -468,24 +465,23 @@ test("Epic confirmation is atomic, versioned and replayable; converts intent and
       confirm(o.projectID, entryID, o.userID, input),
     ]);
     expect(a).toEqual(b);
-    expect(a).toEqual({
-      epicId: proposalIdentity(entryID, "epic"),
-      ticketIds: [o.ticketID, proposalIdentity(entryID, "export")],
-    });
+    const exportTicketID = must(a.ticketIds[1]);
+    expect(a.epicId).toMatch(/^[0-9a-f-]{36}$/);
+    expect(a.ticketIds).toEqual([o.ticketID, expect.stringMatching(/^[0-9a-f-]{36}$/)]);
     const [authored] = await db.client`
       SELECT revision.id AS "revisionID",revision.ordinal AS "revisionOrdinal",revision.canonical_content AS canonical,revision.content_digest AS "contentDigest",
         revision.created_by AS "revisionAuthor",document.id AS "documentID",document.ordinal AS "documentOrdinal",document.meta->>'title' AS title,document.meta->>'description' AS description,
         document.canonical_content AS "documentCanonical",document.content_digest AS "documentDigest",document.meta->>'inputDigest' AS "inputDigest",
         document.created_by AS "documentAuthor",document.author_kind AS "authorKind",document.proposal_entry_id AS "proposalEntryID"
-      FROM kabiro.requirement_revision revision JOIN kabiro.ticket_revision document ON document.requirement_revision_id=revision.id AND document.kind='document' WHERE revision.ticket_id=${proposalIdentity(entryID, "export")}`;
+      FROM kabiro.requirement_revision revision JOIN kabiro.ticket_revision document ON document.requirement_revision_id=revision.id AND document.kind='document' WHERE revision.ticket_id=${exportTicketID}`;
     const canonical = canonicalRequirementContent(req);
     expect(authored).toEqual({
-      revisionID: proposalIdentity(entryID, "export:revision"),
+      revisionID: expect.stringMatching(/^[0-9a-f-]{36}$/),
       revisionOrdinal: 1,
       canonical,
       contentDigest: sha256(canonical),
       revisionAuthor: o.userID,
-      documentID: proposalIdentity(entryID, "export:document"),
+      documentID: expect.stringMatching(/^[0-9a-f-]{36}$/),
       documentOrdinal: 1,
       title: "Export invoice",
       description: "Create export",
@@ -497,7 +493,7 @@ test("Epic confirmation is atomic, versioned and replayable; converts intent and
       proposalEntryID: null,
     });
     expect(
-      await db.client`SELECT requirement_approval_id AS id FROM kabiro.ticket WHERE id=${proposalIdentity(entryID, "export")} AND requirement_approval_id IS NOT NULL`,
+      await db.client`SELECT requirement_approval_id AS id FROM kabiro.ticket WHERE id=${exportTicketID} AND requirement_approval_id IS NOT NULL`,
     ).toHaveLength(0);
     expect(
       (await db.client`SELECT converted_to_epic_id FROM kabiro.ticket WHERE id=${origin}`)[0]?.[
@@ -621,10 +617,9 @@ test("draft Epic confirmation remains personal and handles an empty reused-Ticke
       code: "not-found",
     });
     const saved = await confirm(o.projectID, entryID, o.userID, input);
-    expect(saved).toEqual({
-      epicId: proposalIdentity(entryID, "epic"),
-      ticketIds: [proposalIdentity(entryID, "new"), proposalIdentity(entryID, "followup")],
-    });
+    expect(saved.epicId).toMatch(/^[0-9a-f-]{36}$/);
+    expect(saved.ticketIds).toHaveLength(2);
+    expect(new Set(saved.ticketIds).size).toBe(2);
     expect(await confirm(o.projectID, entryID, o.userID, input)).toEqual(saved);
     await expect(confirm(o.projectID, entryID, otherID, input)).rejects.toMatchObject({
       code: "conflict",

@@ -71,8 +71,6 @@ function pendingReviewColumns() {
   return {
     ...getTableColumns(candidateReview),
     supersedesId: query<null>`NULL::uuid`.as("supersedes_id"),
-    findingSourceId: query<null>`NULL::uuid`.as("finding_source_id"),
-    findingChecks: query<null>`NULL::jsonb`.as("finding_checks"),
     turnId: query<null>`NULL::uuid`.as("turn_id"),
     state: query<string>`'pending'::text`.as("state"),
     uiRequired: query<boolean>`false`.as("ui_required"),

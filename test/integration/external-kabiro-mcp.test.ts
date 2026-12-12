@@ -721,7 +721,6 @@ test("public Kabiro MCP uses explicit OAuth and current Workspace grants through
       "agents",
       "conversations",
       "delivery",
-      "deploy",
       "projects",
       "releases",
       "setup",

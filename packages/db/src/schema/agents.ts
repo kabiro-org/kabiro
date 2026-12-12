@@ -93,7 +93,6 @@ export const projectAgent = kabiroSchema.table(
     modelId: text("model_id"),
     reasoningEffort: text("reasoning_effort").$type<"low" | "medium" | "high">(),
     memoryEnabled: boolean("memory_enabled").default(true).notNull(),
-    mcpConnectionIds: jsonb("mcp_connection_ids").$type<string[]>().default([]).notNull(),
     subAgentIds: jsonb("sub_agent_ids").$type<string[]>().default([]).notNull(),
     skills: jsonb("skills").$type<ProjectAgentSkillRecord[]>().default([]).notNull(),
     knowledgeDocs: jsonb("knowledge_docs")

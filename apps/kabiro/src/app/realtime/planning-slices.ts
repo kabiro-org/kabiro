@@ -15,7 +15,6 @@ import type {
   PlanningTicket,
 } from "../../planning/board/contracts";
 import { plainErrorFor } from "../../shared/command-error";
-import type { PlanningLocalCache } from "./planning-cache-idb";
 import type { PlanningKnowledgeMutatorDeps } from "./planning-knowledge-mutators";
 import type { PlanningQueryCompleteness, PlanningQueryError } from "./planning-state";
 import {
@@ -31,7 +30,6 @@ import { observeKabiroRead, type ReadScope } from "./reads";
 
 export interface PlanningSliceRuntime {
   readonly transport: () => PlanningTransport;
-  readonly localCache: () => PlanningLocalCache;
   readonly isDisposed: () => boolean;
   readonly identityEpoch: () => number;
   readonly authFailed: Accessor<boolean>;
@@ -296,7 +294,6 @@ export function createKnowledgeSlices(runtime: PlanningSliceRuntime) {
       if (hasPendingMutation(projectId, startMutationEpoch)) return false;
       setOutlineStore(reconcile(data, planningRowKey));
       outlineCache.set(projectId, { snapshot: data, updatedAt: Date.now() });
-      void runtime.localCache().write(`knowledge-outline:${projectId}`, data);
       return true;
     },
     onClear: () => setOutlineStore(reconcile({ pages: [] }, planningRowKey)),
@@ -312,24 +309,6 @@ export function createKnowledgeSlices(runtime: PlanningSliceRuntime) {
       } else {
         setOutlineStore(reconcile({ pages: [] }, planningRowKey));
         controls.setHydrated(false);
-        const epoch = runtime.identityEpoch();
-        void runtime
-          .localCache()
-          .read<PlanningKnowledgeOutlineSnapshot>(`knowledge-outline:${projectId}`)
-          .then((stored) => {
-            if (
-              runtime.isDisposed() ||
-              epoch !== runtime.identityEpoch() ||
-              untrack(runtime.authFailed) ||
-              untrack(outlineSlice.activeParams) !== projectId ||
-              untrack(outlineSlice.completeness) === "complete"
-            ) {
-              return;
-            }
-            if (!stored) return;
-            setOutlineStore(reconcile(stored, planningRowKey));
-            controls.setHydrated(true);
-          });
       }
       if (!controls.observed) controls.refresh();
     },
@@ -393,7 +372,6 @@ export function createKnowledgeSlices(runtime: PlanningSliceRuntime) {
     if (untrack(outlineSlice.activeParams) !== projectId) return;
     const data = structuredClone(snapshot(outlineStore));
     outlineCache.set(projectId, { snapshot: data, updatedAt: Date.now() });
-    void runtime.localCache().write(`knowledge-outline:${projectId}`, data);
   }
 
   function beginKnowledgeMutation(projectId: string) {
@@ -430,7 +408,6 @@ export function createKnowledgeSlices(runtime: PlanningSliceRuntime) {
         )
           return;
         outlineCache.set(projectId, { snapshot: data, updatedAt: Date.now() });
-        void runtime.localCache().write(`knowledge-outline:${projectId}`, data);
       })
       .catch(() => {
         // Preloads are speculative and stay silent on failure.

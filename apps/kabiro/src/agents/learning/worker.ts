@@ -363,7 +363,6 @@ export function createLearningWorker(
           .set({
             state: "completed",
             result,
-            calibrated: null,
             completedAt: typedSQL`now()`,
           })
           .where(ownedWhere)

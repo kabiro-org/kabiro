@@ -317,7 +317,7 @@ export const knowledgeEn = {
   learningNoWork28Days: "No work settled in the last 28 days. Charts fill in as work settles.",
   learningDetailScopeOwnHint:
     "Costs and operation counts are yours; review coverage reflects shared work.",
-  learningMethodSubtitle: "Observations, judge calibration, and compared Skill updates.",
+  learningMethodSubtitle: "Observations, batched work reviews, and compared Skill updates.",
   learningMethodCadence:
     "One batched review runs after 6 selected cases or 24 hours, sampling failed work with retained evidence and 1 in 5 completed operations. Opening this page never starts an AI call.",
   learningMethodAuthorityPersonal:

@@ -140,6 +140,15 @@ export async function validateInputAssignmentsIn(
       projectId,
       userId,
     );
+    if (
+      current.credentialEpoch !== assignment.credentialEpoch ||
+      current.policyVersion !== assignment.policyVersion ||
+      current.revisionId !== assignment.revisionId
+    )
+      throw new CommandError(
+        "conflict",
+        "A connected source changed. Review and enable the Input again",
+      );
     validated.push({ ...current, required: assignment.required });
   }
   return validated;

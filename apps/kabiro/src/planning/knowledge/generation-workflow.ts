@@ -11,10 +11,8 @@ import { modelProviderOptions } from "../../agents/models/native";
 import { installationPlanningConnection } from "../../agents/models/resolver";
 import {
   createAsk,
-  createFailureRecorder,
   createFileCache,
   createPlanningStep,
-  rateLimitStateFor,
   type SourceFile,
   sourceScope,
 } from "./generation-planning";
@@ -26,17 +24,19 @@ export { maximumTopicConcurrency } from "./generation-prompts";
 
 export async function generateWiki(input: WikiGenerationInput): Promise<WikiGenerationOutput> {
   if (!input.publish) throw new Error("Wiki workflow requires checked publication");
-  const publish: NonNullable<WikiGenerationInput["publish"]> = input.publish;
+  const publish = input.publish;
   const connection = input.connection ?? installationPlanningConnection();
   const providerOptions = modelProviderOptions(connection, input.modelId);
-  const generationFailure = createFailureRecorder();
-  // A fatal failure in one topic stops the others at their next provider step.
+  let failure: unknown;
+  const onFailure = (cause: unknown) => {
+    failure = cause;
+  };
   const stop = new AbortController();
   const relayAbort = () => stop.abort(input.signal.reason);
   if (input.signal.aborted) relayAbort();
   else input.signal.addEventListener("abort", relayAbort, { once: true });
   const activeSignal = stop.signal;
-  const rateLimit = rateLimitStateFor(connection, input.modelId);
+  const rateLimit = { until: 0 };
   const progress = {
     phase: "planning",
     topicsTotal: 0,
@@ -68,51 +68,46 @@ export async function generateWiki(input: WikiGenerationInput): Promise<WikiGene
   const cachedFiles = createFileCache(input.readFiles);
   const openSourceScope = (seed?: SourceFile[]) =>
     sourceScope({ input, activeSignal, known, cachedFiles }, seed);
-  const ask = createAsk({
-    input,
-    connection,
-    providerOptions,
-    activeSignal,
-    rateLimit,
-    metrics,
-  });
-  const planning = createPlanningStep({
-    input,
-    repository,
-    getPages,
-    known,
-    completedPageIDs,
-    emptyWiki,
-    metrics,
-    recordFailure: generationFailure.record,
-    openSourceScope,
-    ask,
-  });
-  const packages = createPackagesStep({
-    input,
-    publish,
-    repository,
-    language,
-    known,
-    emptyWiki,
-    stop,
-    activeSignal,
-    metrics,
-    generationFailure,
-    getPages,
-    setPages,
-    report,
-    openSourceScope,
-    ask,
-  });
+  const ask = createAsk({ input, connection, providerOptions, activeSignal, rateLimit, metrics });
   const workflow = createWorkflow({
     id: "kabiro-wiki-generation",
     retryConfig: { attempts: 0 },
     inputSchema: z.object({}),
     outputSchema: wikiGenerationOutput,
   })
-    .then(planning)
-    .then(packages)
+    .then(
+      createPlanningStep({
+        input,
+        repository,
+        getPages,
+        known,
+        completedPageIDs,
+        emptyWiki,
+        metrics,
+        onFailure,
+        openSourceScope,
+        ask,
+      }),
+    )
+    .then(
+      createPackagesStep({
+        input,
+        publish,
+        repository,
+        language,
+        known,
+        emptyWiki,
+        stop,
+        activeSignal,
+        metrics,
+        onFailure,
+        getPages,
+        setPages,
+        report,
+        openSourceScope,
+        ask,
+      }),
+    )
     .commit();
   const runtime = getKabiroMastraRuntime();
   const storage = input.runId
@@ -133,8 +128,7 @@ export async function generateWiki(input: WikiGenerationInput): Promise<WikiGene
       .getWorkflow("generation")
       .createRun(input.runId ? { runId: input.runId } : undefined);
     const result = await run.start({ inputData: {} });
-    if (result.status !== "success")
-      throw generationFailure.error() ?? new Error("Wiki workflow did not complete");
+    if (result.status !== "success") throw failure ?? new Error("Wiki workflow did not complete");
     return result.result;
   } finally {
     input.signal.removeEventListener("abort", relayAbort);

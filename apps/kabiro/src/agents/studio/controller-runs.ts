@@ -502,7 +502,7 @@ export function createEvalOperations(ctx: ProjectAgentsContext) {
     },
 
     async deleteEval(userID: string, projectID: string, evalID: string) {
-      await requireContributorOrHigherAuthority(ctx.requireMember, userID, projectID);
+      await requireDeveloperOrManagerAuthority(ctx.requireMember, userID, projectID);
       await ctx.database.db
         .delete(projectAgentEval)
         .where(and(eq(projectAgentEval.id, evalID), eq(projectAgentEval.projectId, projectID)));

@@ -113,6 +113,8 @@ export function PersonalCodingPanel(props: PersonalCodingPanelProps) {
   const [queuedBySpace, setQueuedBySpace] = createSignal<
     Partial<Record<PersonalCodingSpace, QueuedCodingPrompt[]>>
   >({});
+  const [queueDrainPaused, setQueueDrainPaused] = createSignal(false);
+  const [freshScopeKey, setFreshScopeKey] = createSignal<string | null>(null);
   const [actionError, setActionError] = createSignal("");
   const [diffOpen, setDiffOpen] = createSignal(false);
   const [activeDiff, setActiveDiff] = createSignal<{ path: string; diff: string } | null>(null);
@@ -154,7 +156,16 @@ export function PersonalCodingPanel(props: PersonalCodingPanelProps) {
       setActiveDiff(null);
       setShippedResult(null);
       setActionError("");
+      setQueueDrainPaused(false);
     },
+  );
+
+  const currentScopeKey = createMemo(() => {
+    const workspaceID = effectiveWorkspaceID();
+    return workspaceID ? `${workspaceID}:${space()}` : null;
+  });
+  const isConnectionConfirmed = createMemo(
+    () => currentScopeKey() !== null && freshScopeKey() === currentScopeKey(),
   );
 
   // Scoped personal-coding SSE reactivity (never re-fetches on unrelated project lifecycle events).
@@ -180,9 +191,10 @@ export function PersonalCodingPanel(props: PersonalCodingPanelProps) {
     },
     fallbackError: "",
     formatError: errorText,
-    onSuccess: (next) => {
+    onSuccess: (next, scope) => {
+      setFreshScopeKey(`${scope.workspaceID}:${scope.space}`);
       if (next.sessionId && !untrack(selectedSessionId)) setSelectedSessionId(next.sessionId);
-      if (next.lastError) setActionError(next.lastError);
+      setActionError(next.lastError ?? "");
     },
   });
   const view = viewQuery.data;
@@ -197,95 +209,108 @@ export function PersonalCodingPanel(props: PersonalCodingPanelProps) {
     }
   }
 
-  async function runMutating(action: Exclude<BusyAction, "idle">, task: () => Promise<void>) {
-    if (busyAction() !== "idle") return;
+  async function runMutating(
+    action: Exclude<BusyAction, "idle">,
+    task: () => Promise<void>,
+    onFailure?: () => void,
+  ): Promise<boolean> {
+    if (busyAction() !== "idle") return false;
     setBusyAction(action);
     setActionError("");
     try {
       await task();
+      return true;
     } catch (cause) {
       setActionError(errorText(cause));
+      onFailure?.();
+      return false;
     } finally {
       setBusyAction("idle");
     }
   }
 
-  const sendPromptNow = (item: StudioQueuedPrompt) => {
-    const workspaceID = effectiveWorkspaceID();
-    if (!workspaceID) return Promise.resolve();
-    return runMutating("sending", async () => {
-      setShippedResult(null);
-      const next = await serverCall(
-        sendPersonalCodingPrompt({
-          data: [
-            workspaceID,
-            {
-              text: item.text,
-              mode: item.mode,
-              ...sessionOptions(),
-              ...(item.focus ? { studioFocus: item.focus } : {}),
-            },
-          ],
-        }),
-      );
-      viewQuery.mutate(next);
-      if (next.sessionId) setSelectedSessionId(next.sessionId);
-    });
+  const applyFreshView = (workspaceID: string, next: PersonalCodingView) => {
+    viewQuery.mutate(next);
+    setFreshScopeKey(`${workspaceID}:${space()}`);
+    if (next.sessionId) setSelectedSessionId(next.sessionId);
   };
 
-  const stop = () => {
+  const sendPromptNow = (item: StudioQueuedPrompt, onFailure?: () => void) => {
     const workspaceID = effectiveWorkspaceID();
-    if (!workspaceID) return Promise.resolve();
-    return runAction(async () => {
-      viewQuery.mutate(
-        await serverCall(stopPersonalCoding({ data: [workspaceID, sessionOptions()] })),
-      );
-    });
+    if (!workspaceID) return Promise.resolve(false);
+    return runMutating(
+      "sending",
+      async () => {
+        setShippedResult(null);
+        const payload = {
+          text: item.text,
+          mode: item.mode,
+          ...sessionOptions(),
+          ...(item.focus ? { studioFocus: item.focus } : {}),
+        };
+        applyFreshView(
+          workspaceID,
+          await serverCall(sendPersonalCodingPrompt({ data: [workspaceID, payload] })),
+        );
+      },
+      onFailure,
+    );
   };
 
-  const newSession = () => {
+  function withWorkspace<R>(fallback: R, task: (workspaceID: string) => Promise<R>): Promise<R> {
     const workspaceID = effectiveWorkspaceID();
-    if (!workspaceID) return Promise.resolve();
-    return runAction(async () => {
-      setShippedResult(null);
-      const next = await serverCall(
-        resetPersonalCoding({ data: [workspaceID, { space: space() }] }),
-      );
-      viewQuery.mutate(next);
-      setSelectedSessionId(next.sessionId ?? undefined);
-    }, true);
-  };
+    return workspaceID ? task(workspaceID) : Promise.resolve(fallback);
+  }
 
-  const undoLast = () => {
-    const workspaceID = effectiveWorkspaceID();
-    if (!workspaceID) return Promise.resolve();
-    return runMutating("undoing", async () => {
-      const next = await serverCall(undoPersonalCoding({ data: [workspaceID, sessionOptions()] }));
-      viewQuery.mutate(next);
-      setActiveDiff(null);
-    });
-  };
+  const stop = () =>
+    withWorkspace(undefined, (workspaceID) =>
+      runAction(async () => {
+        viewQuery.mutate(
+          await serverCall(stopPersonalCoding({ data: [workspaceID, sessionOptions()] })),
+        );
+      }),
+    );
 
-  const discard = (path?: string) => {
-    const workspaceID = effectiveWorkspaceID();
-    if (!workspaceID) return Promise.resolve();
-    return runMutating("discarding", async () => {
-      const next = await serverCall(
-        discardPersonalCoding({ data: [workspaceID, path, sessionOptions()] }),
-      );
-      viewQuery.mutate(next);
-      if (!path || activeDiff()?.path === path) setActiveDiff(null);
-      if ((next.dirtyFiles?.length ?? 0) === 0) setDiffOpen(false);
-    });
-  };
+  const newSession = () =>
+    withWorkspace(undefined, (workspaceID) =>
+      runAction(async () => {
+        setShippedResult(null);
+        setQueueDrainPaused(false);
+        const next = await serverCall(
+          resetPersonalCoding({ data: [workspaceID, { space: space() }] }),
+        );
+        viewQuery.mutate(next);
+        setFreshScopeKey(`${workspaceID}:${space()}`);
+        setSelectedSessionId(next.sessionId ?? undefined);
+      }, true),
+    );
+
+  const undoLast = () =>
+    withWorkspace(false, (workspaceID) =>
+      runMutating("undoing", async () => {
+        viewQuery.mutate(
+          await serverCall(undoPersonalCoding({ data: [workspaceID, sessionOptions()] })),
+        );
+        setActiveDiff(null);
+      }),
+    );
+
+  const discard = (path?: string) =>
+    withWorkspace(false, (workspaceID) =>
+      runMutating("discarding", async () => {
+        const next = await serverCall(
+          discardPersonalCoding({ data: [workspaceID, path, sessionOptions()] }),
+        );
+        viewQuery.mutate(next);
+        if (!path || activeDiff()?.path === path) setActiveDiff(null);
+        if ((next.dirtyFiles?.length ?? 0) === 0) setDiffOpen(false);
+      }),
+    );
 
   async function openFileDiff(path: string) {
     const workspaceID = effectiveWorkspaceID();
     if (!workspaceID) return;
-    if (activeDiff()?.path === path) {
-      setActiveDiff(null);
-      return;
-    }
+    if (activeDiff()?.path === path) return setActiveDiff(null);
     setDiffLoading(true);
     try {
       await runAction(async () => {
@@ -296,50 +321,43 @@ export function PersonalCodingPanel(props: PersonalCodingPanelProps) {
     }
   }
 
-  const shipToReview = () => {
-    const workspaceID = effectiveWorkspaceID();
-    if (!workspaceID || (view()?.dirtyFiles.length ?? 0) === 0) return Promise.resolve();
-    return runMutating("shipping", async () => {
-      const title = view()?.sessionTitle;
-      const res = await serverCall(
-        shipPersonalCoding({
-          data: [workspaceID, { space: space(), ...(title ? { title } : {}) }],
-        }),
-      );
-      setShippedResult({ ticketId: res.ticketId, branch: res.branch });
-      setDiffOpen(false);
-      setActiveDiff(null);
-      await viewQuery.reload();
+  const shipToReview = () =>
+    withWorkspace(false, (workspaceID) => {
+      if ((view()?.dirtyFiles.length ?? 0) === 0) return Promise.resolve(false);
+      return runMutating("shipping", async () => {
+        const title = view()?.sessionTitle;
+        const res = await serverCall(
+          shipPersonalCoding({
+            data: [workspaceID, { space: space(), ...(title ? { title } : {}) }],
+          }),
+        );
+        setShippedResult({ ticketId: res.ticketId, branch: res.branch });
+        setDiffOpen(false);
+        setActiveDiff(null);
+        await viewQuery.reload();
+      });
     });
-  };
 
-  const replyForm = (form: PersonalCodingPendingForm, answer: PersonalCodingFormAnswer) => {
-    const workspaceID = effectiveWorkspaceID();
-    if (!workspaceID) return Promise.resolve();
-    return runMutating("replying", async () => {
-      const next = await serverCall(
+  const submitForm = (run: (workspaceID: string) => Promise<PersonalCodingView>) =>
+    withWorkspace(false, (workspaceID) =>
+      runMutating("replying", async () => applyFreshView(workspaceID, await run(workspaceID))),
+    );
+
+  const replyForm = (form: PersonalCodingPendingForm, answer: PersonalCodingFormAnswer) =>
+    submitForm((workspaceID) =>
+      serverCall(
         replyPersonalCodingForm({
           data: [
             workspaceID,
-            {
-              space: space(),
-              sessionId: form.sessionId,
-              formID: form.id,
-              answer,
-            },
+            { space: space(), sessionId: form.sessionId, formID: form.id, answer },
           ],
         }),
-      );
-      viewQuery.mutate(next);
-      if (next.sessionId) setSelectedSessionId(next.sessionId);
-    });
-  };
+      ),
+    );
 
-  const cancelForm = (form: PersonalCodingPendingForm, message?: string) => {
-    const workspaceID = effectiveWorkspaceID();
-    if (!workspaceID) return Promise.resolve();
-    return runMutating("replying", async () => {
-      const next = await serverCall(
+  const cancelForm = (form: PersonalCodingPendingForm, message?: string) =>
+    submitForm((workspaceID) =>
+      serverCall(
         cancelPersonalCodingForm({
           data: [
             workspaceID,
@@ -351,57 +369,71 @@ export function PersonalCodingPanel(props: PersonalCodingPanelProps) {
             },
           ],
         }),
-      );
-      viewQuery.mutate(next);
-      if (next.sessionId) setSelectedSessionId(next.sessionId);
-    });
-  };
+      ),
+    );
 
-  const isWorking = createMemo(() => view()?.state === "working" || busyAction() === "sending");
-  const isAvailable = createMemo(() => Boolean(view()?.available));
-  const pendingForm = createMemo(() => view()?.pendingForm ?? null);
-  const messages = createMemo(() => view()?.messages ?? []);
-  const dirtyFiles = createMemo(() => view()?.dirtyFiles ?? []);
-  const sessions = createMemo(() => view()?.sessions ?? []);
-  const queuedPrompts = createMemo(() => queuedBySpace()[space()] ?? []);
+  const isWorking = () => view()?.state === "working" || busyAction() === "sending";
+  const isAvailable = () => Boolean(view()?.available);
+  const pendingForm = () => view()?.pendingForm ?? null;
+  const messages = () => view()?.messages ?? [];
+  const dirtyFiles = () => view()?.dirtyFiles ?? [];
+  const sessions = () => view()?.sessions ?? [];
+  const queuedPrompts = () => queuedBySpace()[space()] ?? [];
   const activeSessionTitle = createMemo(() => {
     const current = view();
-    if (!current) return undefined;
-    const direct = current.sessionTitle?.trim();
-    if (direct) return direct;
-    const match = current.sessions.find((s) => s.id === current.sessionId)?.title?.trim();
-    return match || undefined;
+    return (
+      current?.sessionTitle?.trim() ||
+      current?.sessions.find((s) => s.id === current.sessionId)?.title?.trim() ||
+      undefined
+    );
   });
 
   const removeQueuedPrompt = (id: string) => {
     const currentSpace = space();
+    setQueueDrainPaused(false);
     setQueuedBySpace((prev) => ({
       ...prev,
       [currentSpace]: (prev[currentSpace] ?? []).filter((item) => item.id !== id),
     }));
   };
 
-  const enqueuePrompt = (item: StudioQueuedPrompt) => {
+  const enqueuePrompt = (item: StudioQueuedPrompt, prepend = false) => {
     const currentSpace = space();
     const entry: QueuedCodingPrompt = { ...item, id: crypto.randomUUID() };
-    setQueuedBySpace((prev) => ({
-      ...prev,
-      [currentSpace]: [...(prev[currentSpace] ?? []), entry],
-    }));
+    setQueuedBySpace((prev) => {
+      const list = prev[currentSpace] ?? [];
+      return { ...prev, [currentSpace]: prepend ? [entry, ...list] : [...list, entry] };
+    });
   };
 
-  const dispatchOrQueue = (item: StudioQueuedPrompt) => {
-    const canSendNow =
+  const canDispatchLive = createMemo(
+    () =>
+      isConnectionConfirmed() &&
+      !viewQuery.loading() &&
       isAvailable() &&
       !isWorking() &&
       !pendingForm() &&
-      busyAction() === "idle" &&
-      queuedPrompts().length === 0;
-    if (canSendNow) {
-      return sendPromptNow(item);
+      busyAction() === "idle",
+  );
+
+  const dispatchOrQueue = (item: StudioQueuedPrompt, restoreToDraft = false) => {
+    setQueueDrainPaused(false);
+    if (canDispatchLive() && queuedPrompts().length === 0) {
+      return sendPromptNow(item, () => {
+        if (restoreToDraft && !untrack(draft).trim()) {
+          setDraft(item.text);
+          if (textareaRef) {
+            textareaRef.value = item.text;
+            resizeComposer(textareaRef);
+          }
+          return;
+        }
+        setQueueDrainPaused(true);
+        enqueuePrompt(item, true);
+      });
     }
     enqueuePrompt(item);
-    return Promise.resolve();
+    return Promise.resolve(true);
   };
 
   // Automatically start/wake the Personal Workspace whenever this panel is visible with no
@@ -452,14 +484,12 @@ export function PersonalCodingPanel(props: PersonalCodingPanelProps) {
   createChangeEffect(
     () => {
       const wsID = effectiveWorkspaceID();
-      const current = view();
-      return wsID && !isAvailable() && current?.workspaceState !== "failed" ? wsID : undefined;
+      return wsID && !isAvailable() && view()?.workspaceState !== "failed" ? wsID : undefined;
     },
     (wsID) => {
       if (!wsID) return;
       let canceled = false;
       let attempts = 0;
-      const maxAttempts = 60;
       let timer: ReturnType<typeof setTimeout> | undefined;
       const clearTimer = () => {
         if (timer !== undefined) {
@@ -467,42 +497,30 @@ export function PersonalCodingPanel(props: PersonalCodingPanelProps) {
           timer = undefined;
         }
       };
+      const isHidden = () =>
+        typeof document !== "undefined" && document.visibilityState === "hidden";
       const scheduleNext = () => {
-        if (canceled || attempts >= maxAttempts || untrack(isAvailable)) return;
-        if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+        if (canceled || attempts >= 60 || untrack(isAvailable) || isHidden()) return;
         clearTimer();
         timer = setTimeout(() => {
           timer = undefined;
-          if (canceled || attempts >= maxAttempts || untrack(isAvailable)) return;
-          if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+          if (canceled || attempts >= 60 || untrack(isAvailable) || isHidden()) return;
           attempts++;
-          void viewQuery.reload().finally(() => {
-            scheduleNext();
-          });
+          void viewQuery.reload().finally(scheduleNext);
         }, 3_000);
       };
       scheduleNext();
       const onVisibilityChange = () => {
-        if (typeof document === "undefined") return;
-        if (document.visibilityState === "hidden") {
-          clearTimer();
-          return;
-        }
-        if (document.visibilityState === "visible" && !canceled && !untrack(isAvailable)) {
-          void viewQuery.reload().finally(() => {
-            scheduleNext();
-          });
-        }
+        if (isHidden()) clearTimer();
+        else if (!canceled && !untrack(isAvailable)) void viewQuery.reload().finally(scheduleNext);
       };
-      if (typeof document !== "undefined") {
+      if (typeof document !== "undefined")
         document.addEventListener("visibilitychange", onVisibilityChange);
-      }
       return () => {
         canceled = true;
         clearTimer();
-        if (typeof document !== "undefined") {
+        if (typeof document !== "undefined")
           document.removeEventListener("visibilitychange", onVisibilityChange);
-        }
       };
     },
   );
@@ -516,6 +534,8 @@ export function PersonalCodingPanel(props: PersonalCodingPanelProps) {
         void newSession();
       } else {
         setSelectedSessionId(action.sessionId);
+        setActionError("");
+        setQueueDrainPaused(false);
         void viewQuery.reload();
       }
     },
@@ -531,23 +551,21 @@ export function PersonalCodingPanel(props: PersonalCodingPanelProps) {
     },
   );
   createChangeEffect(
-    () =>
-      [
-        space(),
-        isAvailable(),
-        isWorking(),
-        Boolean(pendingForm()),
-        busyAction(),
-        queuedPrompts().length,
-      ] as const,
-    ([currentSpace, available, working, hasForm, currentBusy, count]) => {
-      if (!available || working || hasForm || currentBusy !== "idle" || count === 0) return;
-      const list = untrack(() => queuedBySpace()[currentSpace] ?? []);
-      const [next, ...rest] = list;
+    () => [space(), canDispatchLive(), queueDrainPaused(), queuedPrompts().length] as const,
+    ([currentSpace, ready, paused, count]) => {
+      if (!ready || paused || count === 0) return;
+      const [next, ...rest] = untrack(() => queuedBySpace()[currentSpace] ?? []);
       if (!next) return;
       setQueuedBySpace((prev) => ({ ...prev, [currentSpace]: rest }));
       setMode(next.mode);
-      void sendPromptNow(next);
+      void sendPromptNow(next, () => {
+        setQueueDrainPaused(true);
+        setQueuedBySpace((prev) => {
+          const current = prev[currentSpace] ?? [];
+          if (current.some((item) => item.id === next.id)) return prev;
+          return { ...prev, [currentSpace]: [next, ...current] };
+        });
+      });
     },
   );
   createChangeEffect(
@@ -588,7 +606,10 @@ export function PersonalCodingPanel(props: PersonalCodingPanelProps) {
       textareaRef.value = "";
       resizeComposer(textareaRef);
     }
-    await dispatchOrQueue({ text, mode: mode(), ...(props.focus ? { focus: props.focus } : {}) });
+    await dispatchOrQueue(
+      { text, mode: mode(), ...(props.focus ? { focus: props.focus } : {}) },
+      true,
+    );
   }
 
   props.onHeaderControls?.({
@@ -601,6 +622,8 @@ export function PersonalCodingPanel(props: PersonalCodingPanelProps) {
     workspaceReady: () => Boolean(effectiveWorkspaceID()),
     onSelectSession: (id) => {
       setSelectedSessionId(id);
+      setActionError("");
+      setQueueDrainPaused(false);
       void viewQuery.reload();
     },
     onNewSession: () => void newSession(),
@@ -728,14 +751,14 @@ function PersonalCodingComposer(props: {
     const clean = transcript.trim();
     if (!clean) return;
     if (composerElement) {
-      const next = insertDictatedText(composerElement, clean);
-      props.onDraftInput(next);
+      props.onDraftInput(insertDictatedText(composerElement, clean));
       resizeComposer(composerElement);
       return;
     }
     const existing = props.draft;
-    const needsSpace = existing.length > 0 && !/[\s\n]$/.test(existing);
-    props.onDraftInput(`${existing}${needsSpace ? " " : ""}${clean}`);
+    props.onDraftInput(
+      `${existing}${existing.length > 0 && !/[\s\n]$/.test(existing) ? " " : ""}${clean}`,
+    );
   }
 
   return (
@@ -804,13 +827,12 @@ function PersonalCodingComposer(props: {
             placeholder={
               props.isWorking
                 ? t("desktop.queueNextMessagePlaceholder")
-                : props.mode === "plan"
-                  ? t("desktop.codingPlanPlaceholder", {
-                      space: spaceLabelFor(props.space).toLowerCase(),
-                    })
-                  : t("desktop.codingBuildPlaceholder", {
-                      space: spaceLabelFor(props.space).toLowerCase(),
-                    })
+                : t(
+                    props.mode === "plan"
+                      ? "desktop.codingPlanPlaceholder"
+                      : "desktop.codingBuildPlaceholder",
+                    { space: spaceLabelFor(props.space).toLowerCase() },
+                  )
             }
             value={props.draft}
             onValueChange={(value) => {
@@ -858,14 +880,18 @@ function PersonalCodingComposer(props: {
                     >
                       <span class="flex min-w-0 flex-1 flex-col gap-0.5">
                         <span class="text-xs font-medium leading-tight text-ink">
-                          {option === "build"
-                            ? t("desktop.codingModeBuild")
-                            : t("desktop.codingModePlan")}
+                          {t(
+                            option === "build"
+                              ? "desktop.codingModeBuild"
+                              : "desktop.codingModePlan",
+                          )}
                         </span>
                         <span class="text-[11px] font-normal leading-tight text-ink-faint">
-                          {option === "build"
-                            ? t("desktop.codingModeBuildHint")
-                            : t("desktop.codingModePlanHint")}
+                          {t(
+                            option === "build"
+                              ? "desktop.codingModeBuildHint"
+                              : "desktop.codingModePlanHint",
+                          )}
                         </span>
                       </span>
                       <Show when={props.mode === option}>
