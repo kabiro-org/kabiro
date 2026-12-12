@@ -199,6 +199,15 @@ export const skillScopeInput = z.enum(["system", "project", "personal"]);
 
 export type SkillScope = z.infer<typeof skillScopeInput>;
 
+export function libraryChoiceKey(
+  scope: "system" | "project" | "personal",
+  contextId: string,
+  userId: string,
+  role: "planning" | "build",
+) {
+  return `${scope}:${contextId}:${userId}:${role}`;
+}
+
 const choiceState = z.enum(["inherit", "enable", "disable", "required"]);
 
 export const skillLibrarySaveInput = z.strictObject({

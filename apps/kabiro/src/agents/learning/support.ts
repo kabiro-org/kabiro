@@ -23,7 +23,6 @@ import {
   learningCase as caseRecord,
   learningReview,
   libraryItem,
-  libraryRevision,
   project,
   projectMembership,
   learningProposal as proposalRecord,
@@ -324,17 +323,17 @@ export async function retainLearningArtifactsIn(
   const loadedIds = turnRow?.loadedIds ?? [];
   const [personal] = loadedIds.length
     ? await db
-        .select({ id: libraryRevision.id })
-        .from(libraryRevision)
+        .select({ id: typedSQL<string>`rev.value->>'id'` })
+        .from(libraryItem)
         .innerJoin(
-          libraryItem,
-          and(eq(libraryItem.id, libraryRevision.libraryId), eq(libraryItem.kind, "skill")),
+          typedSQL`LATERAL jsonb_array_elements(${libraryItem.revisions}) rev(value)`,
+          typedSQL`true`,
         )
         .where(
           and(
-            eq(libraryRevision.kind, "skill"),
-            inArray(libraryRevision.id, loadedIds),
+            eq(libraryItem.kind, "skill"),
             eq(libraryItem.scope, "personal"),
+            inArray(typedSQL<string>`rev.value->>'id'`, loadedIds),
           ),
         )
         .limit(1)

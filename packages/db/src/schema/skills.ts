@@ -1,17 +1,14 @@
 import { sql } from "drizzle-orm";
 import {
   bigint,
-  boolean,
   check,
   foreignKey,
   index,
-  integer,
   jsonb,
   type PgTableExtraConfigValue,
   text,
   timestamp,
   unique,
-  uniqueIndex,
   uuid,
 } from "drizzle-orm/pg-core";
 import { authUser } from "./auth";
@@ -22,6 +19,32 @@ export type MCPProjectGrantRecord = {
   credentialEpoch: string;
   grantedBy: string;
   grantedAt: string;
+};
+
+export type LibraryRevisionRecord = {
+  id: string;
+  revision: number;
+  content: Record<string, unknown>;
+  contentDigest: string;
+  published?: boolean;
+  publishedUpdatedBy?: string | null;
+  publishedUpdatedAt?: string | null;
+  copiedFrom?: string | null;
+  createdBy: string;
+  createdAt: string;
+};
+
+export type LibraryChoiceRecord = {
+  scope: "system" | "project" | "personal";
+  contextId: string;
+  userId: string;
+  role: "planning" | "build";
+  state: "inherit" | "enable" | "disable" | "required";
+  revisionId: string | null;
+  version: number;
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
 };
 
 export const libraryItem = kabiroSchema.table(
@@ -36,6 +59,9 @@ export const libraryItem = kabiroSchema.table(
     coverKey: text("cover_key"),
     coverVersion: bigint("cover_version", { mode: "number" }),
     coverUpdatedBy: uuid("cover_updated_by"),
+    latestRevision: bigint("latest_revision", { mode: "number" }).default(0).notNull(),
+    revisions: jsonb("revisions").$type<LibraryRevisionRecord[]>().default([]).notNull(),
+    choices: jsonb("choices").$type<Record<string, LibraryChoiceRecord>>().default({}).notNull(),
     connectionRevisionId: uuid("connection_revision_id"),
     connectionState: text("connection_state").$type<
       "disconnected" | "authorizing" | "review" | "ready" | "reconnect" | "revoked"
@@ -83,11 +109,6 @@ export const libraryItem = kabiroSchema.table(
       foreignColumns: [authUser.id],
       name: "library_item_authorized_by_fkey",
     }),
-    foreignKey({
-      columns: [table.connectionRevisionId],
-      foreignColumns: [libraryRevision.id],
-      name: "library_item_connection_revision_id_fkey",
-    }),
     unique("library_item_storage_key_key").on(table.storageKey),
     check("library_item_kind_check", sql`${table.kind} = ANY (ARRAY['skill'::text, 'mcp'::text])`),
     check(
@@ -101,131 +122,6 @@ export const libraryItem = kabiroSchema.table(
     check(
       "library_item_connection_state_check",
       sql`${table.connectionState} IS NULL OR ${table.connectionState} = ANY (ARRAY['disconnected'::text, 'authorizing'::text, 'review'::text, 'ready'::text, 'reconnect'::text, 'revoked'::text])`,
-    ),
-  ],
-);
-
-export const libraryRevision = kabiroSchema.table(
-  "library_revision",
-  {
-    id: uuid("id").primaryKey().notNull(),
-    kind: text("kind").$type<"skill" | "mcp">().notNull(),
-    libraryId: uuid("library_id"),
-    skillKey: text("skill_key"),
-    revision: bigint("revision", { mode: "number" }).notNull(),
-    content: jsonb("content").notNull(),
-    contentDigest: text("content_digest").notNull(),
-    copiedFrom: uuid("copied_from"),
-    published: boolean("published").default(false).notNull(),
-    publishedUpdatedBy: uuid("published_updated_by"),
-    publishedUpdatedAt: timestamp("published_updated_at", { withTimezone: true }),
-    createdBy: uuid("created_by").notNull(),
-    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
-  },
-  (table): PgTableExtraConfigValue[] => [
-    index("library_revision_library_idx").using("btree", table.libraryId.asc().nullsLast()),
-    uniqueIndex("library_revision_skill_key_revision_uidx")
-      .using("btree", table.skillKey.asc().nullsLast(), table.revision.asc().nullsLast())
-      .where(sql`(${table.kind} = 'skill'::text)`),
-    uniqueIndex("library_revision_mcp_library_revision_uidx")
-      .using("btree", table.libraryId.asc().nullsLast(), table.revision.asc().nullsLast())
-      .where(sql`(${table.kind} = 'mcp'::text)`),
-    foreignKey({
-      columns: [table.createdBy],
-      foreignColumns: [authUser.id],
-      name: "library_revision_created_by_fkey",
-    }),
-    foreignKey({
-      columns: [table.libraryId],
-      foreignColumns: [libraryItem.id],
-      name: "library_revision_library_id_fkey",
-    }),
-    foreignKey({
-      columns: [table.copiedFrom],
-      foreignColumns: [libraryRevision.id],
-      name: "library_revision_copied_from_fkey",
-    }),
-    foreignKey({
-      columns: [table.publishedUpdatedBy],
-      foreignColumns: [authUser.id],
-      name: "library_revision_published_updated_by_fkey",
-    }),
-    check(
-      "library_revision_kind_check",
-      sql`${table.kind} = ANY (ARRAY['skill'::text, 'mcp'::text])`,
-    ),
-  ],
-);
-
-export const libraryChoice = kabiroSchema.table(
-  "library_choice",
-  {
-    id: uuid("id").primaryKey().defaultRandom().notNull(),
-    kind: text("kind").$type<"mcp" | "skill">().notNull(),
-    libraryId: uuid("library_id").notNull(),
-    scope: text("scope").$type<"system" | "project" | "personal">().notNull(),
-    contextId: uuid("context_id").notNull(),
-    userId: uuid("user_id").notNull(),
-    role: text("role").$type<"planning" | "build">().notNull(),
-    state: text("state").$type<"inherit" | "enable" | "disable" | "required">().notNull(),
-    revisionId: uuid("revision_id").notNull(),
-    version: integer("version").default(1).notNull(),
-    createdBy: uuid("created_by"),
-    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
-    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
-  },
-  (table): PgTableExtraConfigValue[] => [
-    index("library_choice_kind_library_idx").using(
-      "btree",
-      table.kind.asc().nullsLast(),
-      table.libraryId.asc().nullsLast(),
-    ),
-    index("library_choice_revision_idx").using("btree", table.revisionId.asc().nullsLast()),
-    index("library_choice_created_by_idx").using("btree", table.createdBy.asc().nullsLast()),
-    index("library_choice_kind_scope_context_idx").using(
-      "btree",
-      table.kind.asc().nullsLast(),
-      table.scope.asc().nullsLast(),
-      table.contextId.asc().nullsLast(),
-    ),
-    foreignKey({
-      columns: [table.createdBy],
-      foreignColumns: [authUser.id],
-      name: "library_choice_created_by_fkey",
-    }).onDelete("set null"),
-    foreignKey({
-      columns: [table.libraryId],
-      foreignColumns: [libraryItem.id],
-      name: "library_choice_library_id_fkey",
-    }).onDelete("cascade"),
-    foreignKey({
-      columns: [table.revisionId],
-      foreignColumns: [libraryRevision.id],
-      name: "library_choice_revision_id_fkey",
-    }).onDelete("cascade"),
-    unique("library_choice_kind_library_scope_context_user_role_key").on(
-      table.kind,
-      table.libraryId,
-      table.scope,
-      table.contextId,
-      table.userId,
-      table.role,
-    ),
-    check(
-      "library_choice_kind_check",
-      sql`${table.kind} = ANY (ARRAY['mcp'::text, 'skill'::text])`,
-    ),
-    check(
-      "library_choice_scope_check",
-      sql`${table.scope} = ANY (ARRAY['system'::text, 'project'::text, 'personal'::text])`,
-    ),
-    check(
-      "library_choice_role_check",
-      sql`${table.role} = ANY (ARRAY['planning'::text, 'build'::text])`,
-    ),
-    check(
-      "library_choice_state_check",
-      sql`${table.state} = ANY (ARRAY['inherit'::text, 'enable'::text, 'disable'::text, 'required'::text])`,
     ),
   ],
 );

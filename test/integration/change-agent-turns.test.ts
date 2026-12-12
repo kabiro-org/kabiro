@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { sql as expression } from "drizzle-orm";
 import { createDatabase, type DatabaseTransaction } from "#db/client";
-import { agentTurn, libraryRevision } from "#db/schema";
+import { agentTurn, libraryItem } from "#db/schema";
 import { canonicalRequirementContent } from "#domain/requirement";
 import { createChangeAdmission } from "../../apps/kabiro/src/agents/agent/change-admission";
 import { createChangeAgentStop } from "../../apps/kabiro/src/agents/agent/stop";
@@ -232,15 +232,25 @@ ownedTest(
         apiKey: `private-model-${provider}`,
       });
     }
-    await owned.database.db.insert(libraryRevision).values(
+    await owned.database.db.insert(libraryItem).values(
       skills.map((id, i) => ({
-        id,
+        id: uid(),
         kind: "skill" as const,
-        skillKey: `owned-projection-${i}`,
-        revision: i + 1,
-        content: { name: `Public Skill ${i}`, instructions: "private-skill-body" },
-        contentDigest: "a".repeat(64),
-        createdBy: owned.userID,
+        storageKey: `owned-projection-${i}-${id}`,
+        scope: "personal" as const,
+        ownerId: owned.userID,
+        latestRevision: i + 1,
+        revisions: [
+          {
+            id,
+            revision: i + 1,
+            content: { name: `Public Skill ${i}`, instructions: "private-skill-body" },
+            contentDigest: "a".repeat(64),
+            published: true,
+            createdBy: owned.userID,
+            createdAt: new Date().toISOString(),
+          },
+        ],
       })),
     );
     const turnSpecs = [

@@ -226,12 +226,21 @@ test("personal guidance adoption changes only its Project activation and stays p
     const applied = (await svc.decide(first.userID, applyCmd(proposal.id, edit))) as {
       revisionId: string;
     };
-    const [own] =
-      await db.client`SELECT revision_id FROM kabiro.library_choice WHERE kind='skill' AND library_id=${libraryId} AND scope='personal' AND context_id=${first.projectID}`;
-    const [other] =
-      await db.client`SELECT revision_id,version FROM kabiro.library_choice WHERE kind='skill' AND library_id=${libraryId} AND scope='personal' AND context_id=${second.projectID}`;
-    expect(own?.["revision_id"]).toBe(applied.revisionId);
-    expect(other).toMatchObject({ revision_id: revisionId, version: 1 });
+    const [item] = await db.client<
+      Array<{
+        choices: Record<
+          string,
+          { scope: string; contextId: string; revisionId: string; version: number }
+        >;
+      }>
+    >`SELECT choices FROM kabiro.library_item WHERE kind='skill' AND id=${libraryId}`;
+    const choiceList = Object.values(item?.choices ?? {});
+    const own = choiceList.find((c) => c.scope === "personal" && c.contextId === first.projectID);
+    const other = choiceList.find(
+      (c) => c.scope === "personal" && c.contextId === second.projectID,
+    );
+    expect(own?.revisionId).toBe(applied.revisionId);
+    expect(other).toMatchObject({ revisionId, version: 1 });
     expect(
       (await skills.getLibrary(second.userID, second.projectID)).entries.some(
         (e) => e.id === libraryId,
@@ -421,8 +430,12 @@ test("contended Drizzle decisions replay one exact command without duplicating t
         await db.client`SELECT id FROM kabiro.learning_proposal WHERE id=${v.proposal.id} AND application IS NOT NULL`,
       ).toHaveLength(1);
       expect(
-        await db.client`SELECT id FROM kabiro.library_revision WHERE kind='skill' AND library_id=${v.libraryId}`,
-      ).toHaveLength(2);
+        (
+          await db.client<
+            { count: number }[]
+          >`SELECT jsonb_array_length(revisions)::int AS count FROM kabiro.library_item WHERE kind='skill' AND id=${v.libraryId}`
+        )[0]?.count,
+      ).toBe(2);
       expect(
         (
           await db.client<

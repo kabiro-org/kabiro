@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { and, asc, eq, sql as expression, inArray } from "drizzle-orm";
 import { z } from "zod";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
-import { agentTurn, change, libraryRevision } from "#db/schema";
+import { agentTurn, change, libraryItem } from "#db/schema";
 import { agentTurnAuthorityInput } from "#domain/agent-execution";
 import {
   type libraryCoverInput,
@@ -100,17 +100,36 @@ export function createSkillController(database: ReturnType<typeof createDatabase
     async setPublication(revisionID: string, published: boolean, userID: string) {
       return database.client.begin(async (sql) => {
         await requireSystemManagerIn(sql, userID);
-        const [changed] = await drizzleTransaction(sql)
-          .update(libraryRevision)
-          .set({
+        const db = drizzleTransaction(sql);
+        const [item] = await db
+          .select({ id: libraryItem.id, revisions: libraryItem.revisions })
+          .from(libraryItem)
+          .where(
+            and(
+              eq(libraryItem.kind, "skill"),
+              expression`${libraryItem.revisions} @> ${JSON.stringify([{ id: revisionID }])}::jsonb`,
+            ),
+          )
+          .for("update");
+        if (!item) throw new CommandError("not-found", "Skill revision not found");
+        const now = new Date().toISOString();
+        let found = false;
+        const nextRevisions = (item.revisions ?? []).map((rev) => {
+          if (rev.id !== revisionID) return rev;
+          found = true;
+          return {
+            ...rev,
             published,
             publishedUpdatedBy: userID,
-            publishedUpdatedAt: expression`now()`,
-          })
-          .where(and(eq(libraryRevision.kind, "skill"), eq(libraryRevision.id, revisionID)))
-          .returning({ revisionId: libraryRevision.id });
-        if (!changed) throw new CommandError("not-found", "Skill revision not found");
-        return { revisionId: changed.revisionId, published };
+            publishedUpdatedAt: now,
+          };
+        });
+        if (!found) throw new CommandError("not-found", "Skill revision not found");
+        await db
+          .update(libraryItem)
+          .set({ revisions: nextRevisions })
+          .where(eq(libraryItem.id, item.id));
+        return { revisionId: revisionID, published };
       });
     },
     async resolveAssignment(
@@ -150,8 +169,14 @@ export function createSkillController(database: ReturnType<typeof createDatabase
       if (!ids.length) return [];
       const rows = await drizzleTransaction(transaction ?? database.client)
         .select(skillRevisionColumns)
-        .from(libraryRevision)
-        .where(and(eq(libraryRevision.kind, "skill"), inArray(libraryRevision.id, ids)));
+        .from(libraryItem)
+        .innerJoin(
+          expression`LATERAL jsonb_array_elements(${libraryItem.revisions}) rev(value)`,
+          expression`true`,
+        )
+        .where(
+          and(eq(libraryItem.kind, "skill"), inArray(expression<string>`rev.value->>'id'`, ids)),
+        );
       const revisions = await Promise.all(rows.map((row) => parseSkillRevisionRow(row)));
       return ids.map((id) => {
         const revision = revisions.find((revision) => revision.id === id);

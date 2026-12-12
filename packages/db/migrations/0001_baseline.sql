@@ -235,7 +235,7 @@ END $$;
 CREATE FUNCTION kabiro.invalidate_settings_reads() RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE nil CONSTANT uuid := '00000000-0000-0000-0000-000000000000'; project uuid; resource uuid; audience text := 'shared'; item_scope text; item_owner uuid; grants jsonb; grant_project text; is_prod boolean := false; i int;
 BEGIN
-  IF TG_TABLE_NAME IN ('library_item','library_revision','library_choice') THEN
+  IF TG_TABLE_NAME = 'library_item' THEN
     IF (TG_OP = 'DELETE' AND OLD.kind <> 'mcp') OR (TG_OP <> 'DELETE' AND NEW.kind <> 'mcp') THEN RETURN NULL; END IF;
   END IF;
   IF TG_OP = 'UPDATE' THEN
@@ -254,16 +254,8 @@ BEGIN
     IF project IS NOT NULL AND audience IS NOT NULL THEN PERFORM kabiro.notify_read_invalidation(project,'personal-coding',resource,audience); END IF;
     RETURN NULL;
   END IF;
-  IF TG_TABLE_NAME = 'library_choice' THEN
-    IF TG_OP = 'DELETE' THEN item_scope := OLD.scope; project := CASE WHEN item_scope = 'system' THEN nil ELSE OLD.context_id END; audience := CASE WHEN item_scope = 'personal' THEN OLD.user_id::text ELSE 'shared' END;
-    ELSE item_scope := NEW.scope; project := CASE WHEN item_scope = 'system' THEN nil ELSE NEW.context_id END; audience := CASE WHEN item_scope = 'personal' THEN NEW.user_id::text ELSE 'shared' END; END IF;
-    PERFORM kabiro.notify_read_invalidation(project,'sources',project,audience); RETURN NULL;
-  END IF;
-  IF TG_TABLE_NAME IN ('library_item','library_revision') THEN
-    IF TG_TABLE_NAME = 'library_revision' THEN
-      IF TG_OP = 'DELETE' THEN SELECT scope,project_id,owner_id,project_grants INTO item_scope,project,item_owner,grants FROM kabiro.library_item WHERE id = OLD.library_id;
-      ELSE SELECT scope,project_id,owner_id,project_grants INTO item_scope,project,item_owner,grants FROM kabiro.library_item WHERE id = NEW.library_id; END IF;
-    ELSIF TG_OP = 'DELETE' THEN item_scope := OLD.scope; project := OLD.project_id; item_owner := OLD.owner_id; grants := COALESCE(OLD.project_grants,'{}'::jsonb);
+  IF TG_TABLE_NAME = 'library_item' THEN
+    IF TG_OP = 'DELETE' THEN item_scope := OLD.scope; project := OLD.project_id; item_owner := OLD.owner_id; grants := COALESCE(OLD.project_grants,'{}'::jsonb);
     ELSIF TG_OP = 'INSERT' THEN item_scope := NEW.scope; project := NEW.project_id; item_owner := NEW.owner_id; grants := COALESCE(NEW.project_grants,'{}'::jsonb);
     ELSE item_scope := NEW.scope; project := NEW.project_id; item_owner := NEW.owner_id; grants := COALESCE(OLD.project_grants,'{}'::jsonb) || COALESCE(NEW.project_grants,'{}'::jsonb); END IF;
     IF item_scope = 'system' THEN PERFORM kabiro.notify_read_invalidation(nil,'sources',nil,'shared');
@@ -668,27 +660,6 @@ CREATE TABLE "kabiro"."learning_review" (
 	CONSTRAINT "learning_review_state_check" CHECK ("kabiro"."learning_review"."state" = ANY (ARRAY['running'::text, 'completed'::text, 'failed'::text, 'uncertain'::text]))
 );
 
-CREATE TABLE "kabiro"."library_choice" (
-	"id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
-	"kind" text NOT NULL,
-	"library_id" uuid NOT NULL,
-	"scope" text NOT NULL,
-	"context_id" uuid NOT NULL,
-	"user_id" uuid NOT NULL,
-	"role" text NOT NULL,
-	"state" text NOT NULL,
-	"revision_id" uuid NOT NULL,
-	"version" integer DEFAULT 1 NOT NULL,
-	"created_by" uuid,
-	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
-	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
-	CONSTRAINT "library_choice_kind_library_scope_context_user_role_key" UNIQUE("kind","library_id","scope","context_id","user_id","role"),
-	CONSTRAINT "library_choice_kind_check" CHECK ("kabiro"."library_choice"."kind" = ANY (ARRAY['mcp'::text, 'skill'::text])),
-	CONSTRAINT "library_choice_scope_check" CHECK ("kabiro"."library_choice"."scope" = ANY (ARRAY['system'::text, 'project'::text, 'personal'::text])),
-	CONSTRAINT "library_choice_role_check" CHECK ("kabiro"."library_choice"."role" = ANY (ARRAY['planning'::text, 'build'::text])),
-	CONSTRAINT "library_choice_state_check" CHECK ("kabiro"."library_choice"."state" = ANY (ARRAY['inherit'::text, 'enable'::text, 'disable'::text, 'required'::text]))
-);
-
 CREATE TABLE "kabiro"."library_item" (
 	"id" uuid PRIMARY KEY NOT NULL,
 	"kind" text NOT NULL,
@@ -699,6 +670,9 @@ CREATE TABLE "kabiro"."library_item" (
 	"cover_key" text,
 	"cover_version" bigint,
 	"cover_updated_by" uuid,
+	"latest_revision" bigint DEFAULT 0 NOT NULL,
+	"revisions" jsonb DEFAULT '[]'::jsonb NOT NULL,
+	"choices" jsonb DEFAULT '{}'::jsonb NOT NULL,
 	"connection_revision_id" uuid,
 	"connection_state" text,
 	"connection_version" bigint DEFAULT 0 NOT NULL,
@@ -714,23 +688,6 @@ CREATE TABLE "kabiro"."library_item" (
 	CONSTRAINT "library_item_check" CHECK ((("kabiro"."library_item"."scope" = 'personal'::text) AND ("kabiro"."library_item"."owner_id" IS NOT NULL) AND ("kabiro"."library_item"."project_id" IS NULL)) OR (("kabiro"."library_item"."scope" = 'project'::text) AND ("kabiro"."library_item"."owner_id" IS NULL) AND ("kabiro"."library_item"."project_id" IS NOT NULL)) OR (("kabiro"."library_item"."scope" = 'system'::text) AND ("kabiro"."library_item"."owner_id" IS NULL) AND ("kabiro"."library_item"."project_id" IS NULL))),
 	CONSTRAINT "library_item_scope_check" CHECK ("kabiro"."library_item"."scope" = ANY (ARRAY['system'::text, 'project'::text, 'personal'::text])),
 	CONSTRAINT "library_item_connection_state_check" CHECK ("kabiro"."library_item"."connection_state" IS NULL OR "kabiro"."library_item"."connection_state" = ANY (ARRAY['disconnected'::text, 'authorizing'::text, 'review'::text, 'ready'::text, 'reconnect'::text, 'revoked'::text]))
-);
-
-CREATE TABLE "kabiro"."library_revision" (
-	"id" uuid PRIMARY KEY NOT NULL,
-	"kind" text NOT NULL,
-	"library_id" uuid,
-	"skill_key" text,
-	"revision" bigint NOT NULL,
-	"content" jsonb NOT NULL,
-	"content_digest" text NOT NULL,
-	"copied_from" uuid,
-	"published" boolean DEFAULT false NOT NULL,
-	"published_updated_by" uuid,
-	"published_updated_at" timestamp with time zone,
-	"created_by" uuid NOT NULL,
-	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
-	CONSTRAINT "library_revision_kind_check" CHECK ("kabiro"."library_revision"."kind" = ANY (ARRAY['skill'::text, 'mcp'::text]))
 );
 
 CREATE TABLE "kabiro"."model_settings" (
@@ -1507,18 +1464,10 @@ ALTER TABLE "kabiro"."learning_proposal" ADD CONSTRAINT "learning_proposal_ticke
 ALTER TABLE "kabiro"."learning_review" ADD CONSTRAINT "learning_review_owner_id_fkey" FOREIGN KEY ("owner_id") REFERENCES "auth"."user"("id") ON DELETE cascade ON UPDATE no action;
 ALTER TABLE "kabiro"."learning_review" ADD CONSTRAINT "learning_review_project_id_fkey" FOREIGN KEY ("project_id") REFERENCES "kabiro"."project"("id") ON DELETE cascade ON UPDATE no action;
 ALTER TABLE "kabiro"."learning_review" ADD CONSTRAINT "learning_review_reviewer_id_fkey" FOREIGN KEY ("reviewer_id") REFERENCES "auth"."user"("id") ON DELETE no action ON UPDATE no action;
-ALTER TABLE "kabiro"."library_choice" ADD CONSTRAINT "library_choice_created_by_fkey" FOREIGN KEY ("created_by") REFERENCES "auth"."user"("id") ON DELETE set null ON UPDATE no action;
-ALTER TABLE "kabiro"."library_choice" ADD CONSTRAINT "library_choice_library_id_fkey" FOREIGN KEY ("library_id") REFERENCES "kabiro"."library_item"("id") ON DELETE cascade ON UPDATE no action;
-ALTER TABLE "kabiro"."library_choice" ADD CONSTRAINT "library_choice_revision_id_fkey" FOREIGN KEY ("revision_id") REFERENCES "kabiro"."library_revision"("id") ON DELETE cascade ON UPDATE no action;
 ALTER TABLE "kabiro"."library_item" ADD CONSTRAINT "library_item_owner_id_fkey" FOREIGN KEY ("owner_id") REFERENCES "auth"."user"("id") ON DELETE no action ON UPDATE no action;
 ALTER TABLE "kabiro"."library_item" ADD CONSTRAINT "library_item_project_id_fkey" FOREIGN KEY ("project_id") REFERENCES "kabiro"."project"("id") ON DELETE no action ON UPDATE no action;
 ALTER TABLE "kabiro"."library_item" ADD CONSTRAINT "library_item_cover_updated_by_fkey" FOREIGN KEY ("cover_updated_by") REFERENCES "auth"."user"("id") ON DELETE no action ON UPDATE no action;
 ALTER TABLE "kabiro"."library_item" ADD CONSTRAINT "library_item_authorized_by_fkey" FOREIGN KEY ("authorized_by") REFERENCES "auth"."user"("id") ON DELETE no action ON UPDATE no action;
-ALTER TABLE "kabiro"."library_item" ADD CONSTRAINT "library_item_connection_revision_id_fkey" FOREIGN KEY ("connection_revision_id") REFERENCES "kabiro"."library_revision"("id") ON DELETE no action ON UPDATE no action;
-ALTER TABLE "kabiro"."library_revision" ADD CONSTRAINT "library_revision_created_by_fkey" FOREIGN KEY ("created_by") REFERENCES "auth"."user"("id") ON DELETE no action ON UPDATE no action;
-ALTER TABLE "kabiro"."library_revision" ADD CONSTRAINT "library_revision_library_id_fkey" FOREIGN KEY ("library_id") REFERENCES "kabiro"."library_item"("id") ON DELETE no action ON UPDATE no action;
-ALTER TABLE "kabiro"."library_revision" ADD CONSTRAINT "library_revision_copied_from_fkey" FOREIGN KEY ("copied_from") REFERENCES "kabiro"."library_revision"("id") ON DELETE no action ON UPDATE no action;
-ALTER TABLE "kabiro"."library_revision" ADD CONSTRAINT "library_revision_published_updated_by_fkey" FOREIGN KEY ("published_updated_by") REFERENCES "auth"."user"("id") ON DELETE no action ON UPDATE no action;
 ALTER TABLE "kabiro"."model_settings" ADD CONSTRAINT "model_settings_project_id_fkey" FOREIGN KEY ("project_id") REFERENCES "kabiro"."project"("id") ON DELETE cascade ON UPDATE no action;
 ALTER TABLE "kabiro"."model_settings" ADD CONSTRAINT "model_settings_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "auth"."user"("id") ON DELETE cascade ON UPDATE no action;
 ALTER TABLE "kabiro"."model_settings" ADD CONSTRAINT "model_settings_updated_by_fkey" FOREIGN KEY ("updated_by") REFERENCES "auth"."user"("id") ON DELETE no action ON UPDATE no action;
@@ -1650,15 +1599,8 @@ CREATE INDEX "learning_case_observed" ON "kabiro"."learning_case" USING btree ("
 CREATE INDEX "learning_case_pending" ON "kabiro"."learning_case" USING btree ("project_id","owner_id","developer_only","settled_at") WHERE ("kabiro"."learning_case"."selected" AND ("kabiro"."learning_case"."batch_id" IS NULL));
 CREATE INDEX "learning_review_project_owner_created_idx" ON "kabiro"."learning_review" USING btree ("project_id","owner_id","created_at");
 CREATE INDEX "learning_review_judge" ON "kabiro"."learning_review" USING btree ("judge_key","kind","state");
-CREATE INDEX "library_choice_kind_library_idx" ON "kabiro"."library_choice" USING btree ("kind","library_id");
-CREATE INDEX "library_choice_revision_idx" ON "kabiro"."library_choice" USING btree ("revision_id");
-CREATE INDEX "library_choice_created_by_idx" ON "kabiro"."library_choice" USING btree ("created_by");
-CREATE INDEX "library_choice_kind_scope_context_idx" ON "kabiro"."library_choice" USING btree ("kind","scope","context_id");
 CREATE INDEX "library_item_kind_project_idx" ON "kabiro"."library_item" USING btree ("kind","project_id");
 CREATE INDEX "library_item_kind_owner_idx" ON "kabiro"."library_item" USING btree ("kind","owner_id");
-CREATE INDEX "library_revision_library_idx" ON "kabiro"."library_revision" USING btree ("library_id");
-CREATE UNIQUE INDEX "library_revision_skill_key_revision_uidx" ON "kabiro"."library_revision" USING btree ("skill_key","revision") WHERE ("kabiro"."library_revision"."kind" = 'skill'::text);
-CREATE UNIQUE INDEX "library_revision_mcp_library_revision_uidx" ON "kabiro"."library_revision" USING btree ("library_id","revision") WHERE ("kabiro"."library_revision"."kind" = 'mcp'::text);
 CREATE UNIQUE INDEX "model_settings_connection_version_idx" ON "kabiro"."model_settings" USING btree ("connection_id","connection_version") WHERE "kabiro"."model_settings"."scope_type" = 'connection'::text;
 CREATE UNIQUE INDEX "model_settings_connection_secret_key_idx" ON "kabiro"."model_settings" USING btree (("settings"->>'secretKey')) WHERE "kabiro"."model_settings"."scope_type" = 'connection'::text;
 CREATE INDEX "monitoring_hook_project_idx" ON "kabiro"."monitoring_hook" USING btree ("project_id");
@@ -1784,9 +1726,7 @@ CREATE CONSTRAINT TRIGGER read_version AFTER INSERT OR DELETE ON kabiro.ticket_r
 CREATE CONSTRAINT TRIGGER read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.verification DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_kabiro_reads('lifecycle');
 
 -- Studio, settings and personal-coding SSE invalidation triggers (lock-free pg_notify via kabiro.invalidate_settings_reads).
-CREATE CONSTRAINT TRIGGER settings_read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.library_choice DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_settings_reads();
 CREATE CONSTRAINT TRIGGER settings_read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.library_item DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_settings_reads();
-CREATE CONSTRAINT TRIGGER settings_read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.library_revision DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_settings_reads();
 CREATE CONSTRAINT TRIGGER settings_read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.monitoring_hook DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_settings_reads('inbox','agents','system','inputs');
 CREATE CONSTRAINT TRIGGER settings_read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.project_agent DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_settings_reads('agents','system');
 CREATE CONSTRAINT TRIGGER settings_read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.project_agent_eval DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_settings_reads('agents');
@@ -1803,5 +1743,5 @@ INSERT INTO kabiro.installation_setting(key,state,payload) VALUES
   ('attachment_storage','ready',jsonb_build_object('id',gen_random_uuid()));
 
 -- Baseline registration.
-INSERT INTO kabiro.schema_migration(version,source_digest) VALUES(1,'6424b2c92dc58233614304594c8822dab9fc5a8556a06f4c34bbfb65a0eea433');
+INSERT INTO kabiro.schema_migration(version,source_digest) VALUES(1,'1db97c27a1b11e6a88982f268af27930cbcaf5a76c9b0bbfb8681f15f5d56832');
 COMMIT;

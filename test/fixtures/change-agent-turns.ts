@@ -4,6 +4,7 @@ import type { createDatabase, DatabaseTransaction } from "#db/client";
 import { ticketWorkspaceIdentity } from "#domain/digests";
 import { canonicalRequirementContent } from "#domain/requirement";
 import { runtimeIdentity } from "#domain/runtime";
+import { libraryChoiceKey } from "#domain/skills-and-mcp";
 import { createAgentController } from "../../apps/kabiro/src/agents/agent/controller";
 import { createSkillController } from "../../apps/kabiro/src/agents/skills/controller";
 import { freezeRuntimeEnvironment } from "../../apps/kabiro/src/coding/environments/runtime";
@@ -24,14 +25,32 @@ export async function disableStarterSkillsIn(
 ) {
   const skills = createSkillController(database);
   const view = await skills.getLibraryIn(sql, userID, projectID);
+  const now = new Date().toISOString();
   for (const choice of view.choices.filter(
     (item) => item.scope === "system" && item.state === "enable",
-  ))
-    await sql`INSERT INTO kabiro.library_choice(
-        id,kind,library_id,scope,context_id,user_id,role,state,revision_id,version,created_by)
-      VALUES(${crypto.randomUUID()},'skill',${choice.libraryId},'project',${projectID},
-        '00000000-0000-0000-0000-000000000000',${choice.role},'disable',${choice.revisionId},1,${userID})
-      ON CONFLICT (kind, library_id, scope, context_id, user_id, role) DO NOTHING`;
+  )) {
+    const key = libraryChoiceKey(
+      "project",
+      projectID,
+      "00000000-0000-0000-0000-000000000000",
+      choice.role,
+    );
+    const record = {
+      scope: "project",
+      contextId: projectID,
+      userId: "00000000-0000-0000-0000-000000000000",
+      role: choice.role,
+      state: "disable",
+      revisionId: choice.revisionId,
+      version: 1,
+      createdBy: userID,
+      createdAt: now,
+      updatedAt: now,
+    };
+    await sql`UPDATE kabiro.library_item
+      SET choices = CASE WHEN choices ? ${key} THEN choices ELSE jsonb_set(choices, ARRAY[${key}::text], ${JSON.stringify(record)}::jsonb, true) END
+      WHERE id = ${choice.libraryId} AND kind = 'skill'`;
+  }
 }
 
 // Actual controller, published OpenCode client and PostgreSQL. External acceptance is injected.
@@ -590,9 +609,15 @@ export async function fixture(
               (SELECT id::text FROM kabiro.library_item WHERE kind='mcp' AND scope='project' AND project_id=${projectID})))
                OR (kind='mcp.policy_approval' AND scope_id IN
               (SELECT id::text FROM kabiro.library_item WHERE kind='mcp' AND scope='project' AND project_id=${projectID}))`;
-          await sql`DELETE FROM kabiro.library_choice WHERE context_id=${projectID} OR created_by=${userID}`;
-          await sql`DELETE FROM kabiro.library_revision WHERE kind='mcp' AND library_id IN
-            (SELECT id FROM kabiro.library_item WHERE kind='mcp' AND scope='project' AND project_id=${projectID})`;
+          await sql`UPDATE kabiro.library_item
+            SET choices = COALESCE(
+              (SELECT jsonb_object_agg(k, v)
+               FROM jsonb_each(choices) AS e(k, v)
+               WHERE v->>'contextId' IS DISTINCT FROM ${projectID}::text
+                 AND v->>'createdBy' IS DISTINCT FROM ${userID}::text),
+              '{}'::jsonb
+            )
+            WHERE choices <> '{}'::jsonb`;
           await sql`DELETE FROM kabiro.library_item WHERE kind='mcp' AND scope='project' AND project_id=${projectID}`;
           await sql`UPDATE kabiro.library_item SET project_grants = project_grants - ${projectID}::text WHERE kind='mcp' AND project_grants ? ${projectID}::text`;
           await sql`SET LOCAL session_replication_role = origin`;
@@ -625,7 +650,14 @@ export async function fixture(
           // Published installation guidance retains its author until the owned database
           // is disposed. Do not rewrite provenance or delete shared guidance to remove a user.
           await sql`DELETE FROM auth."user" WHERE id = ${userID} AND email = ${`build-turn-${suffix}@kabiro.local`}
-            AND NOT EXISTS(SELECT 1 FROM kabiro.library_revision WHERE kind='skill' AND (created_by=${userID} OR published_updated_by=${userID}))`;
+            AND NOT EXISTS(
+              SELECT 1 FROM kabiro.library_item l
+              WHERE l.owner_id=${userID}
+                 OR (l.kind='skill' AND EXISTS(
+                   SELECT 1 FROM jsonb_array_elements(l.revisions) AS rev
+                   WHERE rev->>'createdBy'=${userID} OR rev->>'publishedUpdatedBy'=${userID}
+                 ))
+            )`;
         });
         if (stopFailure) throw stopFailure;
       } finally {

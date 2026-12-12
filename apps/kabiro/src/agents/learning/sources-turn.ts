@@ -17,7 +17,6 @@ import {
   candidateReview,
   conversationEntry,
   libraryItem,
-  libraryRevision,
   requirementRevision,
   reviewFeedback,
   ticketRevision,
@@ -347,30 +346,30 @@ async function collectTurnSkills(
   if (!loadedSkillRevisionIds.length) return false;
   const skills = await db
     .select({
-      id: libraryRevision.id,
-      version: libraryRevision.revision,
-      digest: libraryRevision.contentDigest,
+      id: typedSQL<string>`rev.value->>'id'`,
+      version: typedSQL<number>`(rev.value->>'revision')::int`,
+      digest: typedSQL<string>`rev.value->>'contentDigest'`,
       scope: libraryItem.scope,
       libraryId: libraryItem.id,
       personalLoaded: typedSQL<boolean>`bool_or(${libraryItem.scope}='personal') OVER ()`,
       content: typedSQL<Record<string, unknown>>`jsonb_build_object(
-        'key',${libraryRevision.content}->'key','name',${libraryRevision.content}->'name',
-        'description',${libraryRevision.content}->'description','roles',${libraryRevision.content}->'roles',
-        'instructions',${libraryRevision.content}->'instructions',
+        'key',rev.value->'content'->'key','name',rev.value->'content'->'name',
+        'description',rev.value->'content'->'description','roles',rev.value->'content'->'roles',
+        'instructions',rev.value->'content'->'instructions',
         'omitted','Bundled references and executable resources are not copied into this review.')`,
     })
-    .from(libraryRevision)
-    .leftJoin(
-      libraryItem,
-      and(eq(libraryItem.id, libraryRevision.libraryId), eq(libraryItem.kind, "skill")),
+    .from(libraryItem)
+    .innerJoin(
+      typedSQL`LATERAL jsonb_array_elements(${libraryItem.revisions}) rev(value)`,
+      typedSQL`true`,
     )
     .where(
       and(
-        eq(libraryRevision.kind, "skill"),
-        inArray(libraryRevision.id, [...loadedSkillRevisionIds]),
+        eq(libraryItem.kind, "skill"),
+        inArray(typedSQL<string>`rev.value->>'id'`, [...loadedSkillRevisionIds]),
       ),
     )
-    .orderBy(asc(libraryRevision.id))
+    .orderBy(asc(typedSQL<string>`rev.value->>'id'`))
     .limit(6);
   let personal = false;
   for (const skill of skills) {

@@ -660,6 +660,8 @@ test("fresh concurrent initialization and repeated startup preserve the native s
       "delivery_approval",
       "staging_promotion",
       "build_browser_session",
+      "library_revision",
+      "library_choice",
     ])
       expect([...(await sql`SELECT to_regclass(${`kabiro.${table}`}) AS relation`)]).toEqual([
         { relation: null },

@@ -1,6 +1,6 @@
 import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 import type { createDatabase } from "#db/client";
-import { agentTurn, change, libraryRevision, modelSettings, ticketConversation } from "#db/schema";
+import { agentTurn, change, libraryItem, modelSettings, ticketConversation } from "#db/schema";
 import { agentTurnAuthorityInput } from "#domain/agent-execution";
 import { turnObservationInput } from "#domain/conversation";
 import { type TurnUsage, turnUsageInput, unavailableTurnUsage } from "#domain/usage";
@@ -91,25 +91,31 @@ export async function readTurnObservation(database: Database, target: Target) {
   if (!row) return undefined;
   const authority = agentTurnAuthorityInput.parse(row.authority);
   const loadedSkills = new Set(row.loadedSkillRevisionIds);
-  const skills = (
-    await db
-      .select({
-        id: libraryRevision.id,
-        name: sql<string>`${libraryRevision.content}->>'name'`,
-        revision: libraryRevision.revision,
-        digest: libraryRevision.contentDigest,
-      })
-      .from(libraryRevision)
-      .where(
-        and(
-          eq(libraryRevision.kind, "skill"),
-          inArray(libraryRevision.id, authority.skillRevisionIds),
-        ),
-      )
-      .orderBy(
-        sql`array_position(${sql.param(authority.skillRevisionIds)}::uuid[],${libraryRevision.id})`,
-      )
-  ).map((skill) => ({ ...skill, loaded: loadedSkills.has(skill.id) }));
+  const skills = authority.skillRevisionIds.length
+    ? (
+        await db
+          .select({
+            id: sql<string>`rev.value->>'id'`,
+            name: sql<string>`rev.value->'content'->>'name'`,
+            revision: sql<number>`(rev.value->>'revision')::int`,
+            digest: sql<string>`rev.value->>'contentDigest'`,
+          })
+          .from(libraryItem)
+          .innerJoin(
+            sql`LATERAL jsonb_array_elements(${libraryItem.revisions}) rev(value)`,
+            sql`true`,
+          )
+          .where(
+            and(
+              eq(libraryItem.kind, "skill"),
+              inArray(sql<string>`rev.value->>'id'`, authority.skillRevisionIds),
+            ),
+          )
+          .orderBy(
+            sql`array_position(${sql.param(authority.skillRevisionIds)}::uuid[],(rev.value->>'id')::uuid)`,
+          )
+      ).map((skill) => ({ ...skill, loaded: loadedSkills.has(skill.id) }))
+    : [];
   return turnObservationInput.parse({
     id: row.id,
     commandId: row.commandId,

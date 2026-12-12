@@ -1,16 +1,17 @@
 import { createHash } from "node:crypto";
-import { and, asc, desc, eq, sql as expression, inArray, isNotNull, max, or } from "drizzle-orm";
+import { and, asc, eq, sql as expression, isNotNull, ne, or } from "drizzle-orm";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import {
   accountAccess,
   auditEvent,
-  libraryChoice,
+  type LibraryChoiceRecord,
+  type LibraryRevisionRecord,
   libraryItem,
-  libraryRevision,
   type MCPProjectGrantRecord,
 } from "#db/schema";
 import {
   defaultLibraryCover,
+  libraryChoiceKey,
   libraryCoverInput,
   type MCPTool,
   mcpChoiceInput,
@@ -65,10 +66,10 @@ export type MCPConnection = {
 };
 
 const mcpRevisionFields = {
-  id: libraryRevision.id,
-  revision: libraryRevision.revision,
-  content: libraryRevision.content,
-  digest: libraryRevision.contentDigest,
+  id: expression<string>`rev.value->>'id'`,
+  revision: expression<number>`(rev.value->>'revision')::int`,
+  content: expression<unknown>`rev.value->'content'`,
+  digest: expression<string>`rev.value->>'contentDigest'`,
 };
 
 export function selectApprovedTools(
@@ -193,10 +194,20 @@ export async function revisionIn(sql: DatabaseTransaction, id: string) {
   const [revision] = await drizzleTransaction(sql)
     .select({
       ...mcpRevisionFields,
-      libraryId: libraryRevision.libraryId,
+      libraryId: libraryItem.id,
     })
-    .from(libraryRevision)
-    .where(and(eq(libraryRevision.kind, "mcp"), eq(libraryRevision.id, id)));
+    .from(libraryItem)
+    .innerJoin(
+      expression`LATERAL jsonb_array_elements(${libraryItem.revisions}) rev(value)`,
+      expression`true`,
+    )
+    .where(
+      and(
+        eq(libraryItem.kind, "mcp"),
+        expression`${libraryItem.revisions} @> ${JSON.stringify([{ id }])}::jsonb`,
+        expression`rev.value->>'id' = ${id}`,
+      ),
+    );
   if (!revision?.libraryId) throw new CommandError("not-found", "MCP revision not found");
   return { ...mcpRevision.parse(revision), libraryId: revision.libraryId };
 }
@@ -281,21 +292,6 @@ export async function viewMCPLibraryIn(
     .orderBy(asc(libraryItem.scope), asc(libraryItem.id));
   const entryIds = entries.map((entry) => entry.id);
   const covers = await libraryCoversIn(sql, "mcp", entryIds);
-  const revisionRows = entryIds.length
-    ? await db
-        .select({ libraryId: libraryRevision.libraryId, ...mcpRevisionFields })
-        .from(libraryRevision)
-        .where(and(eq(libraryRevision.kind, "mcp"), inArray(libraryRevision.libraryId, entryIds)))
-        .orderBy(desc(libraryRevision.revision))
-    : [];
-  const revisionsByLibrary = new Map<string, Array<ReturnType<typeof mcpRevision.parse>>>();
-  for (const row of revisionRows) {
-    if (!row.libraryId) continue;
-    const { libraryId, ...fields } = row;
-    const list = revisionsByLibrary.get(libraryId) ?? [];
-    list.push(mcpRevision.parse(fields));
-    revisionsByLibrary.set(libraryId, list);
-  }
   const result = await Promise.all(
     entries.map(async (entry) => {
       const editable = canEditEntry(entry, userId, access);
@@ -329,6 +325,16 @@ export async function viewMCPLibraryIn(
         connection && visible
           ? await readJsonBlob<MCPTool[]>(connection.tools as BlobRef | MCPTool[])
           : null;
+      const revisions = [...(Array.isArray(entry.revisions) ? entry.revisions : [])]
+        .sort((a, b) => b.revision - a.revision)
+        .map((rev) =>
+          mcpRevision.parse({
+            id: rev.id,
+            revision: rev.revision,
+            content: rev.content,
+            digest: rev.contentDigest,
+          }),
+        );
       return {
         id: entry.id,
         scope: entry.scope,
@@ -336,7 +342,7 @@ export async function viewMCPLibraryIn(
         projectId: entry.projectId,
         cover: covers.get(entry.id) ?? null,
         editable,
-        revisions: revisionsByLibrary.get(entry.id) ?? [],
+        revisions,
         connection:
           connection && visible && resolvedTools
             ? {
@@ -352,36 +358,30 @@ export async function viewMCPLibraryIn(
       };
     }),
   );
-  const choices = await db
-    .select({
-      libraryId: libraryChoice.libraryId,
-      revisionId: libraryChoice.revisionId,
-      scope: libraryChoice.scope,
-      role: libraryChoice.role,
-      state: libraryChoice.state,
-      version: libraryChoice.version,
-    })
-    .from(libraryChoice)
-    .where(
-      and(
-        eq(libraryChoice.kind, "mcp"),
-        or(
-          eq(libraryChoice.scope, "system"),
-          and(
-            eq(libraryChoice.contextId, projectId ?? NIL_UUID),
-            or(
-              eq(libraryChoice.scope, "project"),
-              and(eq(libraryChoice.scope, "personal"), eq(libraryChoice.userId, userId)),
-            ),
-          ),
-        ),
-      ),
-    );
-  const entryIdSet = new Set(entryIds);
+  const targetContextId = projectId ?? NIL_UUID;
+  const choices = entries.flatMap((entry) =>
+    Object.values((entry.choices ?? {}) as Record<string, LibraryChoiceRecord>)
+      .filter(
+        (choice): choice is LibraryChoiceRecord & { revisionId: string } =>
+          choice.revisionId !== null &&
+          (choice.scope === "system" ||
+            (choice.contextId === targetContextId &&
+              (choice.scope === "project" ||
+                (choice.scope === "personal" && choice.userId === userId)))),
+      )
+      .map((choice) => ({
+        libraryId: entry.id,
+        revisionId: choice.revisionId,
+        scope: choice.scope,
+        role: choice.role,
+        state: choice.state,
+        version: choice.version,
+      })),
+  );
   return mcpLibraryView.parse({
     ...access,
     entries: result,
-    choices: choices.filter((choice) => entryIdSet.has(choice.libraryId)),
+    choices,
   });
 }
 
@@ -409,15 +409,15 @@ async function ensureMCPLibraryEntryIn(
   db: ReturnType<typeof drizzleTransaction>,
   userId: string,
   input: MCPSaveInput,
-) {
+): Promise<MCPEntry> {
   const [old] = await db
     .select()
     .from(libraryItem)
     .where(eq(libraryItem.id, input.libraryId))
-    .for("no key update");
+    .for("update");
   if (old) {
     await validateExistingMCPLibraryEntryIn(sql, old, userId, input);
-    return;
+    return old;
   }
   const [inserted] = await db
     .insert(libraryItem)
@@ -429,16 +429,16 @@ async function ensureMCPLibraryEntryIn(
       projectId: input.scope === "project" ? (input.projectId ?? null) : null,
     })
     .onConflictDoNothing({ target: libraryItem.id })
-    .returning({ id: libraryItem.id });
+    .returning();
   if (!inserted) {
     const [existing] = await db
       .select()
       .from(libraryItem)
       .where(eq(libraryItem.id, input.libraryId))
-      .for("no key update");
+      .for("update");
     if (!existing) throw new CommandError("conflict", "MCP library identity is already in use");
     await validateExistingMCPLibraryEntryIn(sql, existing, userId, input);
-    return;
+    return existing;
   }
   if (input.content.provider === "custom")
     await initializeLibraryCoverIn(
@@ -448,6 +448,7 @@ async function ensureMCPLibraryEntryIn(
       defaultLibraryCover(input.libraryId),
       userId,
     );
+  return inserted;
 }
 
 export async function saveMCPLibraryEntry(database: MCPDatabase, value: unknown, userId: string) {
@@ -457,37 +458,53 @@ export async function saveMCPLibraryEntry(database: MCPDatabase, value: unknown,
     const access = await capabilitiesIn(sql, userId, input.projectId);
     if (!hasScopeManagerAccess(access, input.scope, input.projectId))
       throw new CommandError("forbidden", "Manager access is required for shared MCP entries");
-    await ensureMCPLibraryEntryIn(sql, db, userId, input);
+    const entry = await ensureMCPLibraryEntryIn(sql, db, userId, input);
     const content = mcpDefinition.parse(input.content);
     const digest = mcpDigest(content);
-    const [replay] = await db
-      .select({
-        kind: libraryRevision.kind,
-        digest: libraryRevision.contentDigest,
-        libraryId: libraryRevision.libraryId,
-      })
-      .from(libraryRevision)
-      .where(eq(libraryRevision.id, input.revisionId));
+    const existingRevisions = Array.isArray(entry.revisions) ? entry.revisions : [];
+    const replay = existingRevisions.find((rev) => rev.id === input.revisionId);
     if (replay) {
-      if (replay.kind !== "mcp" || replay.digest !== digest || replay.libraryId !== input.libraryId)
+      if (replay.contentDigest !== digest)
         throw new CommandError("conflict", "MCP save identity was reused with different content");
       return { saved: true };
     }
-    const [latest] = await db
-      .select({ revision: max(libraryRevision.revision) })
-      .from(libraryRevision)
-      .where(and(eq(libraryRevision.kind, "mcp"), eq(libraryRevision.libraryId, input.libraryId)));
-    if ((latest?.revision ?? 0) !== input.expectedRevision)
+    const [otherReplay] = await db
+      .select({ id: libraryItem.id })
+      .from(libraryItem)
+      .where(
+        and(
+          ne(libraryItem.id, input.libraryId),
+          expression`${libraryItem.revisions} @> ${JSON.stringify([{ id: input.revisionId }])}::jsonb`,
+        ),
+      )
+      .limit(1);
+    if (otherReplay)
+      throw new CommandError("conflict", "MCP save identity was reused with different content");
+    if (entry.latestRevision !== input.expectedRevision)
       throw new CommandError("conflict", "The MCP entry changed. Reload before saving");
-    await db.insert(libraryRevision).values({
+    const nextRevision: LibraryRevisionRecord = {
       id: input.revisionId,
-      kind: "mcp",
-      libraryId: input.libraryId,
       revision: input.expectedRevision + 1,
       content,
       contentDigest: digest,
       createdBy: userId,
-    });
+      createdAt: new Date().toISOString(),
+    };
+    const [updated] = await db
+      .update(libraryItem)
+      .set({
+        latestRevision: input.expectedRevision + 1,
+        revisions: expression`${libraryItem.revisions} || ${JSON.stringify([nextRevision])}::jsonb`,
+      })
+      .where(
+        and(
+          eq(libraryItem.id, input.libraryId),
+          eq(libraryItem.kind, "mcp"),
+          eq(libraryItem.latestRevision, input.expectedRevision),
+        ),
+      )
+      .returning({ id: libraryItem.id });
+    if (!updated) throw new CommandError("conflict", "The MCP entry changed. Reload before saving");
     return { saved: true };
   });
 }
@@ -548,58 +565,37 @@ export async function chooseMCPDefault(database: MCPDatabase, value: unknown, us
   const input = mcpChoiceInput.parse(value);
   return database.client.begin(async (sql) => {
     const db = drizzleTransaction(sql);
-    const { contextId, ownerId } = await validateMCPChoiceTargetIn(sql, userId, input);
-    const [current] = await db
-      .select({ version: libraryChoice.version })
-      .from(libraryChoice)
-      .where(
-        and(
-          eq(libraryChoice.kind, "mcp"),
-          eq(libraryChoice.libraryId, input.libraryId),
-          eq(libraryChoice.scope, input.scope),
-          eq(libraryChoice.contextId, contextId),
-          eq(libraryChoice.userId, ownerId),
-          eq(libraryChoice.role, input.role),
-        ),
-      )
+    const [locked] = await db
+      .select({ choices: libraryItem.choices })
+      .from(libraryItem)
+      .where(and(eq(libraryItem.kind, "mcp"), eq(libraryItem.id, input.libraryId)))
       .for("update");
+    const { contextId, ownerId } = await validateMCPChoiceTargetIn(sql, userId, input);
+    if (!locked) throw new CommandError("not-found", "MCP revision not found");
+    const key = libraryChoiceKey(input.scope, contextId, ownerId, input.role);
+    const choicesMap = (locked.choices ?? {}) as Record<string, LibraryChoiceRecord>;
+    const current = choicesMap[key];
     if ((current?.version ?? 0) !== input.expectedVersion)
       throw new CommandError("conflict", "The MCP choice changed. Reload before saving");
-    const [upserted] = await db
-      .insert(libraryChoice)
-      .values({
-        id: crypto.randomUUID(),
-        kind: "mcp",
-        libraryId: input.libraryId,
-        scope: input.scope,
-        contextId,
-        userId: ownerId,
-        role: input.role,
-        state: input.state,
-        revisionId: input.revisionId,
-        version: input.expectedVersion + 1,
-        createdBy: userId,
+    const now = new Date().toISOString();
+    const nextChoice: LibraryChoiceRecord = {
+      scope: input.scope,
+      contextId,
+      userId: ownerId,
+      role: input.role,
+      state: input.state,
+      revisionId: input.revisionId,
+      version: input.expectedVersion + 1,
+      createdBy: current?.createdBy ?? userId,
+      createdAt: current?.createdAt ?? now,
+      updatedAt: now,
+    };
+    await db
+      .update(libraryItem)
+      .set({
+        choices: expression`jsonb_set(${libraryItem.choices}, ARRAY[${key}::text], ${JSON.stringify(nextChoice)}::jsonb, true)`,
       })
-      .onConflictDoUpdate({
-        target: [
-          libraryChoice.kind,
-          libraryChoice.libraryId,
-          libraryChoice.scope,
-          libraryChoice.contextId,
-          libraryChoice.userId,
-          libraryChoice.role,
-        ],
-        set: {
-          state: input.state,
-          revisionId: input.revisionId,
-          version: input.expectedVersion + 1,
-          updatedAt: expression`now()`,
-        },
-        setWhere: eq(libraryChoice.version, input.expectedVersion),
-      })
-      .returning({ id: libraryChoice.id });
-    if (!upserted)
-      throw new CommandError("conflict", "The MCP choice changed. Reload before saving");
+      .where(and(eq(libraryItem.kind, "mcp"), eq(libraryItem.id, input.libraryId)));
     return { saved: true };
   });
 }

@@ -51,15 +51,21 @@ export async function seedMonitoringDelegation(
     required: true,
   };
   await sql`UPDATE kabiro.project_membership SET manage_project=true WHERE project_id=${context.projectID} AND user_id=${context.userID}`;
-  await sql`INSERT INTO kabiro.library_item(id,kind,scope,project_id) VALUES(${connectionID},'mcp','project',${context.projectID})`;
-  await sql`INSERT INTO kabiro.library_revision(id,kind,library_id,revision,content,content_digest,created_by)
-    VALUES(${revisionID},'mcp',${connectionID},1,${JSON.stringify(content)}::jsonb,${mcpDigest(content)},${context.userID})`;
-  await sql`UPDATE kabiro.library_item
-    SET connection_revision_id=${revisionID},connection_state='ready',connection_version=1,
-        credential_epoch=${epoch},tools=${JSON.stringify([tool])}::jsonb,
-        allowed_tools=${JSON.stringify([{ name: tool.name, digest: tool.digest }])}::jsonb,
-        authorized_by=${context.userID}
-    WHERE id=${connectionID} AND kind='mcp'`;
+  const rev = {
+    id: revisionID,
+    revision: 1,
+    content,
+    contentDigest: mcpDigest(content),
+    createdBy: context.userID,
+    createdAt: new Date().toISOString(),
+  };
+  await sql`INSERT INTO kabiro.library_item(
+      id,kind,scope,project_id,latest_revision,revisions,
+      connection_revision_id,connection_state,connection_version,
+      credential_epoch,tools,allowed_tools,authorized_by)
+    VALUES(${connectionID},'mcp','project',${context.projectID},1,${JSON.stringify([rev])}::jsonb,
+      ${revisionID},'ready',1,${epoch},${JSON.stringify([tool])}::jsonb,
+      ${JSON.stringify([{ name: tool.name, digest: tool.digest }])}::jsonb,${context.userID})`;
   const delegation = context.delegation ?? "prepare-ticket";
   const policySnapshot = {
     delegatedBy: context.userID,

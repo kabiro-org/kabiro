@@ -2,14 +2,7 @@ import { createHash } from "node:crypto";
 import { and, eq, isNotNull, sql as typedSQL } from "drizzle-orm";
 import { z } from "zod";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
-import {
-  accountAccess,
-  auditEvent,
-  knowledgePage,
-  libraryItem,
-  libraryRevision,
-  monitoringHook,
-} from "#db/schema";
+import { accountAccess, auditEvent, knowledgePage, libraryItem, monitoringHook } from "#db/schema";
 import {
   applyLearningEdit,
   type LearningEdit,
@@ -57,16 +50,12 @@ export function createLearningTargets(database: Database) {
           scope: libraryItem.scope,
           ownerId: libraryItem.ownerId,
           projectId: libraryItem.projectId,
-          label: typedSQL<string>`${libraryRevision.content}->>'name'`,
+          label: typedSQL<string>`rev.value->'content'->>'name'`,
         })
         .from(libraryItem)
         .innerJoin(
-          libraryRevision,
-          and(
-            eq(libraryRevision.kind, "skill"),
-            eq(libraryRevision.libraryId, libraryItem.id),
-            eq(libraryRevision.id, target.revisionId),
-          ),
+          typedSQL`LATERAL jsonb_array_elements(${libraryItem.revisions}) rev(value)`,
+          typedSQL`rev.value->>'id' = ${target.revisionId}`,
         )
         .where(and(eq(libraryItem.kind, "skill"), eq(libraryItem.id, target.id)));
       if (
@@ -291,10 +280,13 @@ export function createLearningTargets(database: Database) {
     appliedRevisionId: string,
   ) {
     if (target.kind === "skill") {
-      const [before] = await db
-        .select({ content: libraryRevision.content })
-        .from(libraryRevision)
-        .where(and(eq(libraryRevision.kind, "skill"), eq(libraryRevision.id, target.revisionId)));
+      const [item] = await db
+        .select({ revisions: libraryItem.revisions })
+        .from(libraryItem)
+        .where(and(eq(libraryItem.kind, "skill"), eq(libraryItem.id, target.id)));
+      const before = (Array.isArray(item?.revisions) ? item.revisions : []).find(
+        (entry) => entry.id === target.revisionId,
+      );
       if (!before)
         throw new CommandError("not-found", "The original Skill revision is unavailable");
       return (await decodeSkillContentFromStorage(before.content))[target.field];

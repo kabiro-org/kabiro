@@ -45,7 +45,7 @@ const REFERENCED_BLOB_KEYS_QUERY = sql`
     UNION ALL
     SELECT tools::text AS raw FROM kabiro.library_item WHERE tools::text LIKE '%kabiro-blobs/v1/%'
     UNION ALL
-    SELECT content::text AS raw FROM kabiro.library_revision WHERE content::text LIKE '%kabiro-blobs/v1/%'
+    SELECT revisions::text AS raw FROM kabiro.library_item WHERE revisions::text LIKE '%kabiro-blobs/v1/%'
     UNION ALL
     SELECT meta::text AS raw FROM kabiro.monitoring_incident WHERE meta::text LIKE '%kabiro-blobs/v1/%'
     UNION ALL

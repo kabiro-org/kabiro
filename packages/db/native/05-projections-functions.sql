@@ -101,7 +101,7 @@ END $$;
 CREATE FUNCTION kabiro.invalidate_settings_reads() RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE nil CONSTANT uuid := '00000000-0000-0000-0000-000000000000'; project uuid; resource uuid; audience text := 'shared'; item_scope text; item_owner uuid; grants jsonb; grant_project text; is_prod boolean := false; i int;
 BEGIN
-  IF TG_TABLE_NAME IN ('library_item','library_revision','library_choice') THEN
+  IF TG_TABLE_NAME = 'library_item' THEN
     IF (TG_OP = 'DELETE' AND OLD.kind <> 'mcp') OR (TG_OP <> 'DELETE' AND NEW.kind <> 'mcp') THEN RETURN NULL; END IF;
   END IF;
   IF TG_OP = 'UPDATE' THEN
@@ -120,16 +120,8 @@ BEGIN
     IF project IS NOT NULL AND audience IS NOT NULL THEN PERFORM kabiro.notify_read_invalidation(project,'personal-coding',resource,audience); END IF;
     RETURN NULL;
   END IF;
-  IF TG_TABLE_NAME = 'library_choice' THEN
-    IF TG_OP = 'DELETE' THEN item_scope := OLD.scope; project := CASE WHEN item_scope = 'system' THEN nil ELSE OLD.context_id END; audience := CASE WHEN item_scope = 'personal' THEN OLD.user_id::text ELSE 'shared' END;
-    ELSE item_scope := NEW.scope; project := CASE WHEN item_scope = 'system' THEN nil ELSE NEW.context_id END; audience := CASE WHEN item_scope = 'personal' THEN NEW.user_id::text ELSE 'shared' END; END IF;
-    PERFORM kabiro.notify_read_invalidation(project,'sources',project,audience); RETURN NULL;
-  END IF;
-  IF TG_TABLE_NAME IN ('library_item','library_revision') THEN
-    IF TG_TABLE_NAME = 'library_revision' THEN
-      IF TG_OP = 'DELETE' THEN SELECT scope,project_id,owner_id,project_grants INTO item_scope,project,item_owner,grants FROM kabiro.library_item WHERE id = OLD.library_id;
-      ELSE SELECT scope,project_id,owner_id,project_grants INTO item_scope,project,item_owner,grants FROM kabiro.library_item WHERE id = NEW.library_id; END IF;
-    ELSIF TG_OP = 'DELETE' THEN item_scope := OLD.scope; project := OLD.project_id; item_owner := OLD.owner_id; grants := COALESCE(OLD.project_grants,'{}'::jsonb);
+  IF TG_TABLE_NAME = 'library_item' THEN
+    IF TG_OP = 'DELETE' THEN item_scope := OLD.scope; project := OLD.project_id; item_owner := OLD.owner_id; grants := COALESCE(OLD.project_grants,'{}'::jsonb);
     ELSIF TG_OP = 'INSERT' THEN item_scope := NEW.scope; project := NEW.project_id; item_owner := NEW.owner_id; grants := COALESCE(NEW.project_grants,'{}'::jsonb);
     ELSE item_scope := NEW.scope; project := NEW.project_id; item_owner := NEW.owner_id; grants := COALESCE(OLD.project_grants,'{}'::jsonb) || COALESCE(NEW.project_grants,'{}'::jsonb); END IF;
     IF item_scope = 'system' THEN PERFORM kabiro.notify_read_invalidation(nil,'sources',nil,'shared');

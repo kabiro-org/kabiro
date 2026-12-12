@@ -53,9 +53,6 @@ test("monitoring binds a shared source and Project, deduplicates occurrences and
         VALUES(${id},${`monitoring-${id}`},'Owned monitoring Project','https://example.invalid/owned.git','main','.kabiro/actor-template.json',${manager})`;
     await database.client`INSERT INTO kabiro.project_membership(project_id,user_id,role,manage_project,updated_by)
       VALUES(${project},${contributor},'product-contributor',true,${manager})`;
-    await database.client`INSERT INTO kabiro.library_item(id,kind,scope,project_id) VALUES(${connection},'mcp','project',${project})`;
-    await database.client`INSERT INTO kabiro.library_revision(id,kind,library_id,revision,content,content_digest,created_by)
-      VALUES(${revision},'mcp',${connection},1,${JSON.stringify({ name: "Owned source", description: "Read monitoring data", provider: "custom", endpoint: "https://source.example/mcp", authentication: "none", roles: ["planning", "build"] })}::jsonb,${"a".repeat(64)},${manager})`;
     const tool = {
       name: "read_issue",
       description: "Read an issue",
@@ -63,10 +60,28 @@ test("monitoring binds a shared source and Project, deduplicates occurrences and
       digest: "b".repeat(64),
       readOnlyHint: true,
     };
-    await database.client`UPDATE kabiro.library_item
-      SET connection_revision_id=${revision},connection_state='ready',connection_version=2,credential_epoch=${uid()},
-          tools=${JSON.stringify([tool])}::jsonb,allowed_tools=${JSON.stringify([{ name: tool.name, digest: tool.digest }])}::jsonb,authorized_by=${manager}
-      WHERE kind='mcp' AND id=${connection}`;
+    const rev = {
+      id: revision,
+      revision: 1,
+      content: {
+        name: "Owned source",
+        description: "Read monitoring data",
+        provider: "custom",
+        endpoint: "https://source.example/mcp",
+        authentication: "none",
+        roles: ["planning", "build"],
+      },
+      contentDigest: "a".repeat(64),
+      createdBy: manager,
+      createdAt: new Date().toISOString(),
+    };
+    await database.client`INSERT INTO kabiro.library_item(
+        id,kind,scope,project_id,latest_revision,revisions,
+        connection_revision_id,connection_state,connection_version,
+        credential_epoch,tools,allowed_tools,authorized_by)
+      VALUES(${connection},'mcp','project',${project},1,${JSON.stringify([rev])}::jsonb,
+        ${revision},'ready',2,${uid()},${JSON.stringify([tool])}::jsonb,
+        ${JSON.stringify([{ name: tool.name, digest: tool.digest }])}::jsonb,${manager})`;
 
     const input = {
       id: hook,
