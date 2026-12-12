@@ -257,34 +257,10 @@ export function LearningSettings(props: {
                         scope: personal() ? "personal" : "project",
                         expectedVersion: value.version,
                         enabled: !value.enabled,
-                        automaticSkills: value.automaticSkills,
                       },
                     ],
                   }),
                 ),
-              );
-            }}
-            onAutomaticToggle={() => {
-              const projectId = activeProjectID();
-              if (!projectId) return;
-              const value = current();
-              void command(
-                `automatic:${target()}:${value.version}:${!value.automaticSkills}`,
-                (id) =>
-                  serverCall(
-                    saveLearning({
-                      data: [
-                        {
-                          commandId: id,
-                          projectId,
-                          scope: personal() ? "personal" : "project",
-                          expectedVersion: value.version,
-                          enabled: value.enabled,
-                          automaticSkills: !value.automaticSkills,
-                        },
-                      ],
-                    }),
-                  ),
               );
             }}
             onReviewNow={({ developerOnly, cases }) => {

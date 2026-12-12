@@ -154,14 +154,12 @@ function MCPRoleChoiceRow(props: {
   );
 }
 
-function MCPToolReviewSection(props: {
+function MCPToolSelectionSection(props: {
   item: MCPEntry;
   busy: boolean;
   setupBlocked: boolean;
   allowed: string[];
-  confirmed: boolean;
   onToggleTool: (toolName: string, checked: boolean) => void;
-  onConfirmedChange: (checked: boolean) => void;
   onApproveTools: (item: MCPEntry) => void;
 }) {
   const [schemaTool, setSchemaTool] = createSignal<
@@ -172,7 +170,7 @@ function MCPToolReviewSection(props: {
       class="mcp-tool-review mx-auto mt-6 grid w-full max-w-[65ch] gap-3"
       aria-label={t("settingsOps.mcpToolReviewAria")}
     >
-      <h4>{t("settingsOps.mcpStateReview")}</h4>
+      <h4>{t("settingsOps.mcpToolsTitle")}</h4>
       <p>{t("settingsOps.mcpToolReviewDesc")}</p>
       <For each={props.item.connection?.tools}>
         {(tool) => (
@@ -215,20 +213,13 @@ function MCPToolReviewSection(props: {
           {(tool) => <pre>{JSON.stringify(tool().inputSchema, null, 2)}</pre>}
         </Show>
       </SettingsDialog>
-      <label class="mcp-checkbox flex! items-start gap-2 pointer-coarse:min-h-[var(--touch-target)] pointer-coarse:items-center">
-        <Checkbox
-          checked={props.confirmed}
-          onCheckedChange={(checked) => props.onConfirmedChange(checked === true)}
-        />
-        {t("settingsOps.mcpConfirmReadOnly")}
-      </label>
       <button
         type="button"
         class="primary-button"
-        disabled={props.busy || props.setupBlocked || !props.confirmed || !props.allowed.length}
+        disabled={props.busy || props.setupBlocked || !props.allowed.length}
         onClick={() => props.onApproveTools(props.item)}
       >
-        {t("settingsOps.mcpApproveReadOnlyBtn")}
+        {t("settingsOps.mcpSaveToolsBtn")}
       </button>
     </section>
   );
@@ -337,7 +328,6 @@ export function MCPLibraryDetail(props: {
   hasDraft: boolean;
   token: string;
   allowed: string[];
-  confirmed: boolean;
   authorization: string | undefined;
   onHeadingRef: (element: HTMLHeadingElement) => void;
   onClose: () => void;
@@ -352,7 +342,6 @@ export function MCPLibraryDetail(props: {
   onDisconnect: (libraryId: string) => void;
   onRefreshStatus: () => void;
   onToggleTool: (toolName: string, checked: boolean) => void;
-  onConfirmedChange: (checked: boolean) => void;
   onApproveTools: (item: MCPEntry) => void;
   onToggleProjectGrant: (item: MCPEntry) => void;
   onUseForInput: (connectionId: string) => void;
@@ -360,11 +349,10 @@ export function MCPLibraryDetail(props: {
 }) {
   const latest = () => props.item.revisions[0];
   const [historyOpen, setHistoryOpen] = createSignal(false);
-  const showToolReview = () =>
+  const showToolSelection = () =>
     props.item.editable &&
-    Boolean(props.item.connection) &&
-    ["review", "ready"].includes(props.item.connection?.state ?? "") &&
-    (!props.monitoringSetup || props.item.connection?.state === "review");
+    Boolean(props.item.connection?.tools.length) &&
+    ["review", "ready"].includes(props.item.connection?.state ?? "");
   const hasProjectGrant = () =>
     Boolean(props.item.connection?.projectGrants.includes(props.projectId ?? ""));
   return (
@@ -449,15 +437,13 @@ export function MCPLibraryDetail(props: {
         onDisconnect={props.onDisconnect}
         onRefreshStatus={props.onRefreshStatus}
       />
-      <Show when={showToolReview()}>
-        <MCPToolReviewSection
+      <Show when={showToolSelection()}>
+        <MCPToolSelectionSection
           item={props.item}
           busy={props.busy}
           setupBlocked={props.setupBlocked}
           allowed={props.allowed}
-          confirmed={props.confirmed}
           onToggleTool={props.onToggleTool}
-          onConfirmedChange={props.onConfirmedChange}
           onApproveTools={props.onApproveTools}
         />
       </Show>

@@ -13,24 +13,17 @@ import {
 } from "drizzle-orm";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import {
-  agentTurn,
   knowledgePage,
   knowledgeRevision,
   monitoringHook,
   monitoringIncident,
   project,
-  runtimeAttempt,
   learningCase as savedCase,
   usageOperation,
 } from "#db/schema";
 import { type LearningCase, sampleLearningCase } from "#domain/learning";
-import {
-  createPrivateObjects,
-  objectStorageConfigured,
-  type PrivateObjects,
-} from "../../platform/storage/objects";
+import { objectStorageConfigured, type PrivateObjects } from "../../platform/storage/objects";
 import { CommandError } from "../../shared/command-error";
-import { readNativeToolEvidence } from "./native-tool-evidence";
 import {
   collectTurnEvidence,
   createEvidenceCollector,
@@ -46,7 +39,6 @@ import { learningAuthorityIn, learningEnabledIn, storeLearningCaseSnapshot } fro
 
 export type { LearningSourceCursor } from "./sources-turn";
 
-const nativeArchiveGraceMS = 5 * 60_000;
 const asStr = (v: unknown, fallback = "") => (typeof v === "string" ? v : fallback);
 const asOptStr = (v: unknown) => (typeof v === "string" ? v : null);
 const asOptNum = (v: unknown) => (typeof v === "number" ? v : null);
@@ -198,87 +190,6 @@ async function authorizedForCaseIn(
   }
 }
 
-async function resolveNativeToolEvidence(
-  database: LearningDatabase,
-  snapshot: LearningCase,
-  nativeTurnID: string,
-  reviewerId: string,
-  objects: PrivateObjects,
-) {
-  const admitted = await database.client.begin(async (sql) => {
-    const db = drizzleTransaction(sql);
-    if (!(await authorizedForCaseIn(sql, reviewerId, snapshot))) return null;
-    const [existing] = await db
-      .select({ id: savedCase.id })
-      .from(savedCase)
-      .where(eq(savedCase.id, snapshot.id));
-    if (existing) return null;
-    const archive = typedSQL`${agentTurn.meta}->'sessionArchive'`;
-    const [saved] = await db
-      .select({
-        turnID: agentTurn.id,
-        runtimeAttemptID: typedSQL<string>`(${archive}->>'runtimeAttemptID')::uuid`,
-        sessionID: typedSQL<string>`${archive}->>'sessionID'`,
-        promptID: typedSQL<string>`${archive}->>'promptID'`,
-        throughMessageID: typedSQL<string | null>`${archive}->>'throughMessageID'`,
-        source: typedSQL<Record<string, unknown>>`${archive}->'sourceRefs'`,
-        key: typedSQL<string | null>`${archive}->>'storageKey'`,
-        sha256: typedSQL<string | null>`${archive}->>'digest'`,
-        producerVersion: typedSQL<string | null>`${archive}->>'producerVersion'`,
-      })
-      .from(agentTurn)
-      .innerJoin(
-        runtimeAttempt,
-        and(
-          eq(
-            typedSQL<string>`${runtimeAttempt.id}::text`,
-            typedSQL<string>`${archive}->>'runtimeAttemptID'`,
-          ),
-          eq(runtimeAttempt.changeId, agentTurn.changeId),
-          eq(runtimeAttempt.projectId, agentTurn.projectId),
-        ),
-      )
-      .where(
-        and(
-          eq(agentTurn.id, nativeTurnID),
-          eq(agentTurn.projectId, snapshot.projectId),
-          eq(agentTurn.state, "completed"),
-          typedSQL`${agentTurn.authority}->>'mode'='build'`,
-          typedSQL`${agentTurn.meta} ? 'sessionArchive'`,
-          eq(typedSQL<string>`${archive}->>'state'`, "saved"),
-          eq(
-            typedSQL<string>`${agentTurn.codingRuntimeAttemptId}::text`,
-            typedSQL<string>`${archive}->>'runtimeAttemptID'`,
-          ),
-          eq(agentTurn.codingSessionId, typedSQL<string>`${archive}->>'sessionID'`),
-          eq(agentTurn.codingPromptId, typedSQL<string>`${archive}->>'promptID'`),
-        ),
-      );
-    const age = Date.now() - Date.parse(snapshot.settledAt);
-    if (!saved && age >= 0 && age < nativeArchiveGraceMS) return null;
-    return { saved };
-  });
-  if (!admitted) return null;
-  const s = admitted.saved;
-  return readNativeToolEvidence(
-    nativeTurnID,
-    s &&
-      s.throughMessageID !== null &&
-      s.key !== null &&
-      s.sha256 !== null &&
-      s.producerVersion !== null
-      ? {
-          ...s,
-          throughMessageID: s.throughMessageID,
-          key: s.key,
-          sha256: s.sha256,
-          producerVersion: s.producerVersion,
-        }
-      : undefined,
-    objects,
-  );
-}
-
 async function collectMonitoringEvidence(
   db: LearningDrizzle,
   operation: SourceOperation,
@@ -354,7 +265,6 @@ async function collectMonitoringEvidence(
     activity: "input",
     outcome: operation.outcome,
     settledAt: operation.settledAt,
-    nativeTurnID: null,
   };
 }
 
@@ -429,7 +339,6 @@ async function collectWikiEvidence(
     activity: operation.purpose,
     outcome: generation.state === "succeeded" ? "completed" : "failed",
     settledAt: new Date(found["completedAt"]),
-    nativeTurnID: null,
   };
 }
 
@@ -468,7 +377,6 @@ async function collectSetupEvidence(
     activity: operation.purpose,
     outcome: operation.outcome,
     settledAt: operation.settledAt,
-    nativeTurnID: null,
   };
 }
 
@@ -497,7 +405,6 @@ async function learningSnapshot(database: LearningDatabase, operation: SourceOpe
       activity: operation.purpose,
       outcome: operation.outcome,
       settledAt: operation.settledAt,
-      nativeTurnID: null,
     };
   }
   return metadata ? collector.finalize(operation, metadata) : null;
@@ -508,9 +415,8 @@ async function processOperation(
   operation: SourceOperation,
   objects?: PrivateObjects,
 ) {
-  const source = await learningSnapshot(database, operation);
-  if (!source) return;
-  const { snapshot, nativeTurnID } = source;
+  const snapshot = await learningSnapshot(database, operation);
+  if (!snapshot) return;
   const reviewerId = operation.userId;
   const selected =
     sampleLearningCase(snapshot.id, snapshot.outcome, snapshot.reviewReasons) &&
@@ -521,16 +427,6 @@ async function processOperation(
   if (!selected) {
     snapshot.evidence = [];
     snapshot.targets = [];
-  } else if (nativeTurnID) {
-    const evidence = await resolveNativeToolEvidence(
-      database,
-      snapshot,
-      nativeTurnID,
-      reviewerId,
-      objects ?? createPrivateObjects(),
-    );
-    if (!evidence) return;
-    snapshot.evidence.push(evidence);
   }
   let storedSnapshot: unknown = snapshot;
   if (objects || objectStorageConfigured()) {

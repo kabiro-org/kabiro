@@ -142,10 +142,7 @@ export async function admitChangeBuildIn(
 ) {
   const db = drizzleTransaction(sql);
   const [bootstrap] = await db
-    .select({
-      commandID: agentTurn.commandId,
-      reasoning: query<string | null>`${agentTurn.authority}->>'codingReasoning'`,
-    })
+    .select({ commandID: agentTurn.commandId })
     .from(agentTurn)
     .where(
       and(
@@ -159,9 +156,4 @@ export async function admitChangeBuildIn(
   // second inference. The original command can still replay its exact input.
   if (!bootstrap || bootstrap.commandID === implementation.commandID)
     await implementation.admitBuild(sql, changeID);
-  else if (implementation.codingReasoning && implementation.codingReasoning !== bootstrap.reasoning)
-    throw new CommandError(
-      "conflict",
-      "This Change keeps its original reasoning. Start a new Change to choose different reasoning.",
-    );
 }

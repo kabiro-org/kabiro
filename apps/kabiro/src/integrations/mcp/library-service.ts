@@ -41,7 +41,7 @@ async function reviewMCPConnection(
     await lockMCPKeyIn(sql, `mcp-connect:${id}`);
     const connection = await connectionIn(sql, id);
     if (connection.version !== version || !["review", "ready"].includes(connection.state))
-      throw new CommandError("conflict", "Reconnect and review the current MCP tools");
+      throw new CommandError("conflict", "Reconnect before updating enabled MCP tools");
     try {
       validateMCPSelection(z.array(mcpTool).parse(connection.tools), selected);
     } catch (cause) {
@@ -118,10 +118,7 @@ async function grantMCPConnection(
     if (!connection?.state || !connection.credentialEpoch)
       throw new CommandError("not-found", "MCP connection not found");
     if (enabled && (connection.state !== "ready" || connection.version !== expectedVersion))
-      throw new CommandError(
-        "conflict",
-        "Review the current connection before granting Project access",
-      );
+      throw new CommandError("conflict", "Connect this MCP server before granting Project access");
     if (enabled) {
       const grantPayload: MCPProjectGrantRecord = {
         credentialEpoch: connection.credentialEpoch,
@@ -226,7 +223,9 @@ async function admitMCPTurnIn(
     }
     const full = await connectionIn(sql, connection.id);
     await usableIn(sql, full, projectId, userId);
-    const approvedTools = selectApprovedTools(full.tools, full.allowedTools);
+    const approvedTools = full.tools.filter((tool) =>
+      full.allowedTools.some((allowed) => allowed.name === tool.name),
+    );
     const payload = {
       turnId,
       connectionId: full.id,

@@ -1,5 +1,5 @@
 import { setTimeout as delay } from "node:timers/promises";
-import { and, eq, inArray, isNotNull, isNull, sql as query } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, sql as query } from "drizzle-orm";
 import { z } from "zod";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { type BuildBrowserSessionRecord, candidateReview, reviewMedia } from "#db/schema";
@@ -142,12 +142,7 @@ async function insertRecordingIntent(
             deletedAt: query<null>`NULL::timestamptz`.as("deleted_at"),
           })
           .from(candidateReview)
-          .where(
-            and(
-              eq(candidateReview.turnId, session.turnID),
-              isNull(candidateReview.findingSourceId),
-            ),
-          ),
+          .where(eq(candidateReview.turnId, session.turnID)),
       )
       .onConflictDoNothing()
       .returning({ id: reviewMedia.id, state: reviewMedia.state });

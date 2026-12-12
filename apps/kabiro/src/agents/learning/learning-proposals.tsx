@@ -20,13 +20,6 @@ function targetScopeLabel(scope: LearningView["proposals"][number]["targetScope"
   return t("knowledge.learningScopeExact");
 }
 
-function comparisonNote(state: LearningView["proposals"][number]["comparisonState"]): string {
-  if (state === "not-demonstrated") return t("knowledge.learningComparisonNotDemonstrated");
-  if (state === "running") return t("knowledge.learningComparisonRunning");
-  if (state === "unconfirmed") return t("knowledge.learningComparisonUnconfirmed");
-  return t("knowledge.learningComparisonNotBenchmarked");
-}
-
 function editEffectNote(kind: string): string {
   if (kind === "skill") return t("knowledge.learningEditEffectSkill");
   if (kind === "knowledge") return t("knowledge.learningEditEffectKnowledge");
@@ -195,9 +188,6 @@ function LearningEditPreview(props: {
                 <pre>{edit().after}</pre>
               </section>
             </div>
-            <p class="work-note m-0 max-w-[72ch] text-xs leading-[var(--leading-body)] text-ink-muted">
-              {comparisonNote(props.proposal.comparisonState)}
-            </p>
             <p class="work-note m-0 max-w-[72ch] text-xs leading-[var(--leading-body)] text-ink-muted">
               {editEffectNote(edit().target.kind)}
             </p>
@@ -381,6 +371,25 @@ export function PendingProposalsCard(props: {
                   </div>
                   <p>{proposal.content.change}</p>
                   <div class="work-proposal-actions flex flex-wrap gap-3">
+                    <Show
+                      when={
+                        proposal.content.edit &&
+                        proposal.canApply &&
+                        proposal.editDigest &&
+                        !proposal.requiresPrivateRelease
+                      }
+                    >
+                      <button
+                        type="button"
+                        class="primary-button"
+                        disabled={props.busy}
+                        onClick={() =>
+                          props.onDecide?.(proposal.id, "apply", false, proposal.editDigest)
+                        }
+                      >
+                        {t("knowledge.learningApplyExactEdit")}
+                      </button>
+                    </Show>
                     <LearningEditPreview
                       proposal={proposal}
                       busy={props.busy ?? false}

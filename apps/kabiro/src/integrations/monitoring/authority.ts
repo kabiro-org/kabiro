@@ -14,7 +14,6 @@ import { type MCPAssignment, resolveMCPChoice } from "#domain/skills-and-mcp";
 import { projectAuthorityIn, projectDevelopmentAuthorityIn } from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";
 import { createMCPLibrary } from "../mcp/library-service";
-import { monitoringDigest } from "./payload";
 
 type Database = ReturnType<typeof createDatabase>;
 export type MonitoringAuthority = {
@@ -76,12 +75,9 @@ async function monitoringAssignmentIn(
   if (!revision.content.roles.includes("planning") || !revision.content.roles.includes("build"))
     throw new CommandError("conflict", "Enable this source for both planning and Build work");
   const tools = connection.tools.filter((tool) =>
-    connection.allowedTools.some(
-      (allowed) => allowed.name === tool.name && allowed.digest === tool.digest,
-    ),
+    connection.allowedTools.some((allowed) => allowed.name === tool.name),
   );
-  if (!tools.length)
-    throw new CommandError("conflict", "Review at least one read-only source tool first");
+  if (!tools.length) throw new CommandError("conflict", "Enable at least one source tool first");
   return {
     connectionId,
     credentialEpoch: connection.credentialEpoch,
@@ -134,7 +130,8 @@ export async function validateInputAssignmentsIn(
   assignments: MCPAssignment[],
   projectId: string,
   userId: string,
-) {
+): Promise<MCPAssignment[]> {
+  const validated: MCPAssignment[] = [];
   for (const assignment of assignments) {
     const current = await monitoringAssignmentIn(
       database,
@@ -143,15 +140,9 @@ export async function validateInputAssignmentsIn(
       projectId,
       userId,
     );
-    if (
-      monitoringDigest({ ...current, required: assignment.required }) !==
-      monitoringDigest(assignment)
-    )
-      throw new CommandError(
-        "conflict",
-        "A connected source changed. Review and enable the Input again",
-      );
+    validated.push({ ...current, required: assignment.required });
   }
+  return validated;
 }
 
 export async function inputTicketAssignmentsIn(
@@ -176,8 +167,7 @@ export async function inputTicketAssignmentsIn(
         sourceAssignments: policy.policySnapshot?.sourceAssignments ?? policy.sourceAssignments,
       })
     : [];
-  await validateInputAssignmentsIn(database, sql, assignments, projectId, userId);
-  return assignments;
+  return validateInputAssignmentsIn(database, sql, assignments, projectId, userId);
 }
 
 export async function monitoringAuthorityIn(
@@ -225,10 +215,13 @@ export async function monitoringAuthorityIn(
   if (!hook) throw new CommandError("conflict", "Monitoring delegation changed or was disabled");
   const delegation = hook.delegation as MonitoringAuthority["delegation"];
   await manageMonitoringIn(sql, hook.userId, incident.projectId, delegation);
-  const assignments = retainedInputAssignments({
-    sourceAssignments: hook.sourceAssignments,
-  });
-  await validateInputAssignmentsIn(database, sql, assignments, incident.projectId, hook.userId);
+  const assignments = await validateInputAssignmentsIn(
+    database,
+    sql,
+    retainedInputAssignments({ sourceAssignments: hook.sourceAssignments }),
+    incident.projectId,
+    hook.userId,
+  );
   if (delegation === "application-fix-and-delivery" && !assignments.length)
     throw new CommandError("conflict", "Automatic fixes require a connected read-only source");
   const [active] = await db

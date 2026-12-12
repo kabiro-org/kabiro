@@ -102,6 +102,8 @@ const serviceFunctions = {
     ensureChangeSource: "ensureChangeSource",
     getDeveloperIDE: "getEditor",
     ensureDeveloperIDE: "ensureEditor",
+    replyPersonalCodingForm: "replyPersonalCodingForm",
+    cancelPersonalCodingForm: "cancelPersonalCodingForm",
   },
   attachments: {
     getAttachmentUsage: "usage",

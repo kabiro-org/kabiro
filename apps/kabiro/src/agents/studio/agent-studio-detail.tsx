@@ -1,4 +1,5 @@
 import { createMemo, createSignal, For, Match, Show, Switch } from "solid-js";
+import type { StudioFocus } from "#domain/conversation";
 import {
   isAgentSyncedWithRepo,
   type ProjectAgentEvalView,
@@ -69,6 +70,14 @@ export interface AgentStudioDetailProps {
   onAgentUpdated?: ((agent: ProjectAgentView) => void) | undefined;
   onDeleted: () => Promise<void>;
   onIntegrateWithAI: (input: { title: string; prompt: string }) => void;
+  onAskOrchestrator?:
+    | ((input: {
+        focus: StudioFocus;
+        message: string;
+        autoSend?: boolean | undefined;
+        mode?: "build" | "plan" | undefined;
+      }) => void)
+    | undefined;
   onViewOrchestrator?: (() => void) | undefined;
   onOpenSystem?: (() => void) | undefined;
   onOpenPreview?: (() => void) | undefined;
@@ -492,6 +501,20 @@ function PlaygroundSandboxBar(props: {
       </div>
 
       <div class="flex flex-wrap items-center gap-1.5">
+        <Show when={wb().realtimeVoiceActive() || Boolean(wb().liveVoiceSession())}>
+          <span
+            data-active={wb().liveVoiceSession() ? "true" : "false"}
+            class="inline-flex flex-none items-center gap-1.5 rounded-pill border border-line-subtle bg-card px-2.5 py-0.5 text-[11px] font-medium text-ink-muted data-[active=true]:border-line-accent data-[active=true]:bg-accent/70 data-[active=true]:text-river-deep"
+          >
+            <span
+              class={`size-1.5 rounded-full ${
+                wb().liveVoiceSession() ? "animate-pulse bg-river-deep" : "bg-ink-faint"
+              }`}
+              aria-hidden="true"
+            />
+            <span>{t("desktop.agentsVoiceDirectRealtimeLabel")}</span>
+          </span>
+        </Show>
         <Show when={wb().voiceActive() && !wb().realtimeVoiceActive()}>
           <button
             type="button"

@@ -9,7 +9,6 @@ import { createCandidateReviewController } from "../../apps/kabiro/src/agents/ag
 import { createChangeAdmission } from "../../apps/kabiro/src/agents/agent/change-admission";
 import { createOpenCodeClient } from "../../apps/kabiro/src/agents/agent/opencode-adapter";
 import { createReviewAdmission } from "../../apps/kabiro/src/agents/agent/review-admission";
-import { createVisualReviewController } from "../../apps/kabiro/src/coding/review/controller";
 import { RuntimeParentOperationError } from "../../apps/kabiro/src/coding/runtime/hub";
 import {
   candidateReviewFixture,
@@ -174,57 +173,6 @@ async function observedCases(
   }
 }
 
-async function withFinding<T>(
-  fn: (
-    f: ReviewFixture & {
-      source: ReturnType<typeof sourceFixture>;
-      reviewer: ReviewCtl;
-      checkID: string;
-      checker: ReviewTurn;
-      rc: ReturnType<typeof reviewClient>;
-    },
-  ) => Promise<T>,
-  coverage = true,
-) {
-  return withReview(async (f) => {
-    const source = sourceFixture();
-    const reviewer = createCandidateReviewController(f.database, source.forge);
-    const proposal = {
-      ...passed,
-      verdict: "changes-requested" as const,
-      findings: [
-        {
-          severity: "blocking" as const,
-          title: "Suspected wrong addition",
-          explanation: "The operation might subtract.",
-          reproduction: "Call sum(2,3).",
-        },
-      ],
-    };
-    const discovery = await f.activeReview();
-    const dc = reviewClient(reviewer, discovery);
-    if (coverage) await observedCases(reviewer, discovery, source.path);
-    else await dc.call("review_read", { path: source.path }, "discovery");
-    await dc.call("review_report", proposal, "report");
-    await f.turns.settle(
-      discovery.id,
-      discovery.ownerToken,
-      "completed",
-      proposal.summary,
-      async (sql) => {
-        await sql`UPDATE kabiro.candidate_review SET state='changes-requested',completed_at=now() WHERE id=${f.reviewID}`;
-        await sql`UPDATE kabiro.change SET session_state='committed' WHERE id=${f.changeID}`;
-      },
-    );
-    const checkID = uid();
-    await f.database.client`INSERT INTO kabiro.candidate_review(
-      id,verification_id,ordinal,change_id,commit_sha,base_sha,created_by,finding_source_id)
-      VALUES(${checkID},${f.verificationID},2,${f.changeID},${f.commit},${sha("a")},${f.userID},${f.reviewID})`;
-    const checker = await f.activeReview(checkID);
-    return fn({ ...f, source, reviewer, checkID, checker, rc: reviewClient(reviewer, checker) });
-  });
-}
-
 test("direct review admission also waits for exact Verification cleanup and runner revocation", () =>
   withNativeHost(async (f, database, startNative) => {
     const sql = database.client;
@@ -318,32 +266,6 @@ test("a queued review rechecks original Actor deletion immediately before dispat
     await native.stop(attemptID);
     expect((await f.turns.beginDispatch(claimed.id, claimed.ownerToken))?.id).toBe(claimed.id);
     expect(f.requests()).toBe(0);
-  }));
-
-test("review execution receipts bind the candidate and never grant source or App coverage", () =>
-  withReview(async (f) => {
-    const ctl = createCandidateReviewController(f.database, sourceFixture().forge);
-    const { call } = reviewClient(ctl, await f.activeReview());
-    const result = await call("review_execution", { section: "receipts" }, "execution-receipts");
-    const text = result.content.find((item) => item.type === "text");
-    if (text?.type !== "text") throw new Error("Missing execution receipts");
-    const receipt = JSON.parse(text.text.split("\nReview evidence ID:")[0] ?? "");
-    expect(receipt.candidate).toBe(f.commit);
-    expect(receipt.commits).toContainEqual(
-      expect.objectContaining({
-        id: f.initial.id,
-        commit: f.commit,
-        state: "completed",
-      }),
-    );
-    expect(receipt.limits).toContain("not an exhaustive");
-    await expect(
-      call("review_report", passed, "receipts-are-not-source-coverage"),
-    ).rejects.toThrow();
-    await f.controller().stop(f.changeID);
-    await expect(
-      call("review_execution", { section: "receipts" }, "execution-after-stop"),
-    ).rejects.toMatchObject({ code: "conflict" });
   }));
 
 test.each([true, false])(
@@ -536,8 +458,6 @@ test("review source comes only from immutable Git refs and a report needs observ
       "+export const sum = (a, b) => a + b",
     );
     expect(source.refs.every((ref) => [f.commit, sha("a")].includes(ref))).toBe(true);
-    await expect(call("review_report", passed, "no-cases")).rejects.toThrow("normal coverage");
-    await observedCases(ctl, turn, source.path);
     await expect(
       call("review_report", { ...passed, criteria: [{ ...passed.criteria[0], criterion: 2 }] }, 3),
     ).rejects.toThrow("every approved");
@@ -598,190 +518,6 @@ test("literal source search is revision-bound, paginated, cached and never searc
     await expect(search({ revision: "previous" }, "absent")).rejects.toThrow("no previous");
     await f.controller().stop(f.changeID);
     await expect(search({}, "stale-cache")).rejects.toThrow();
-  }));
-
-test.each(["confirmed", "dismissed", "unresolved"] as const)(
-  "a fresh finding checker records %s without repeating full review or mutating discovery",
-  (status) =>
-    withFinding(async (f) => {
-      const original = await f.review();
-      const toolNames = (await f.reviewer.tools(f.checker.id)).map((t) => t.name);
-      expect(toolNames).toContain("review_finding_report");
-      expect(toolNames).not.toContain("review_report");
-      const check = {
-        summary: `Independent investigation: ${status}.`,
-        checks: [
-          {
-            finding: 1,
-            status,
-            evidence: "The inspected candidate guard establishes the conditions.",
-            evidenceIds: ["source:string:own-read"],
-          },
-        ],
-      };
-      await expect(f.rc.call("review_report", passed, "wrong-phase")).rejects.toThrow("phase");
-      if (status !== "unresolved")
-        await expect(f.rc.call("review_finding_report", check, "unobserved")).rejects.toThrow(
-          "observations",
-        );
-      await f.rc.call("review_read", { path: f.source.path }, "own-read");
-      await f.rc.call("review_finding_report", check, "checked");
-      await f.rc.call("review_finding_report", check, "checked");
-      expect((await f.review(f.checkID))?.result).toMatchObject({
-        verdict:
-          status === "confirmed"
-            ? "changes-requested"
-            : status === "dismissed"
-              ? "passed"
-              : "incomplete",
-      });
-      expect((await f.review(f.checkID))?.state).toBe("running");
-      expect(await f.review()).toEqual(original);
-      await expect(
-        f.rc.call("review_finding_report", { ...check, summary: "Rewritten" }, "rewrite"),
-      ).rejects.toThrow("immutable");
-      await expect(
-        f.rc.call("review_read", { path: f.source.path }, "after-report"),
-      ).rejects.toThrow("already recorded");
-    }),
-);
-
-test("finding evidence refusals identify inventory mixed with valid candidate reads", () =>
-  withFinding(async (f) => {
-    const original = await f.review();
-    await f.rc.call("review_files", {}, 5);
-    await f.rc.call("review_read", { path: f.source.path }, 3);
-    await f.rc.call("review_read", { path: f.source.path, revision: "base" }, 2);
-    const report = (evidenceIds: string[]) => ({
-      summary: "The independently inspected candidate confirms the proposed blocker.",
-      checks: [
-        {
-          finding: 1,
-          status: "confirmed",
-          evidence: "Relevant candidate source was read independently.",
-          evidenceIds,
-        },
-      ],
-    });
-    for (const [ids, diagnostic] of [
-      [["source:number:3", "source:number:5"], '"source:number:5" is inventory from review_files'],
-      [
-        ["source:number:3", "source:number:2"],
-        '"source:number:2" is not current-candidate evidence',
-      ],
-      [
-        ["source:number:3", "source:string:foreign"],
-        '"source:string:foreign" was not recorded in this review',
-      ],
-      [[], "No evidence IDs were supplied"],
-    ] as const) {
-      await expect(
-        f.rc.call("review_finding_report", report([...ids]), `rejected-${diagnostic}`),
-      ).rejects.toThrow(diagnostic);
-      expect((await f.review(f.checkID))?.result).toBeNull();
-      expect(await f.review()).toEqual(original);
-    }
-    await f.rc.call("review_finding_report", report(["source:number:3"]), "confirmed");
-    const recorded = (await f.review(f.checkID))?.result as {
-      verdict: string;
-      findings: unknown[];
-    };
-    expect(recorded).toMatchObject({ verdict: "changes-requested" });
-    expect(recorded.findings).toHaveLength(1);
-    expect(await f.review()).toEqual(original);
-  }));
-
-test("dismissing all findings cannot invent missing discovery coverage", () =>
-  withFinding(async (f) => {
-    await f.rc.call("review_read", { path: f.source.path }, "guard");
-    await f.rc.call(
-      "review_finding_report",
-      {
-        summary: "The suspicion was unfounded.",
-        checks: [
-          {
-            finding: 1,
-            status: "dismissed",
-            evidence: "Source proves addition.",
-            evidenceIds: ["source:string:guard"],
-          },
-        ],
-      },
-      "checked",
-    );
-    expect((await f.review(f.checkID))?.result).toMatchObject({ verdict: "incomplete" });
-  }, false));
-
-test("a focused finding check preserves the original QA recording and chapters", () =>
-  withFinding(async (f) => {
-    const recordingID = uid();
-    await f.database.client`INSERT INTO kabiro.review_media(
-      id,change_id,review_id,kind,commit_sha,state,byte_length,sha256,duration_ms)
-      VALUES(${recordingID},${f.changeID},${f.reviewID},'recording',${f.commit},'complete',8,${"a".repeat(64)},1000)`;
-    const actions: string[] = [];
-    f.hub.parentOperation = async (_attempt, operation, authorize) => {
-      await authorize?.(() => {});
-      actions.push(operation.action);
-      const scope = JSON.parse(String(operation["data"]));
-      return {
-        data: JSON.stringify({
-          content: [{ type: "text", text: "Observed the exact candidate" }],
-          structuredContent: {
-            sessionId: scope.sessionId,
-            turnId: f.checker.id,
-            runtimeAttemptId: f.attemptID,
-            generation: 1,
-            app: "app",
-            headCommit: f.commit,
-            workingTreeModified: false,
-            observedAt: new Date().toISOString(),
-          },
-        }),
-      };
-    };
-    const browser = createBuildBrowserController(f.database, f.hub, "owned-finding-browser");
-    const grant = await browser.prepare(f.checker.id, f.checker.ownerToken);
-    const authorized = await browser.authorize(grant.sessionID, `Bearer ${grant.bearer}`);
-    if (!authorized) throw new Error("Missing focused browser authority");
-    await browser.call(
-      authorized.session,
-      f.checker.ownerToken,
-      { name: "browser_open", arguments: { app: "app" } },
-      "focused-app",
-    );
-    expect(actions).toEqual(["browser-call"]);
-    const view = await createVisualReviewController(f.database).get(f.changeID, f.userID);
-    expect(view.recordingCurrent).toBe(true);
-    expect(view.recording?.id).toBe(recordingID);
-    expect(view.scenarios).toHaveLength(2);
-    expect(
-      await f.database.client`SELECT id FROM kabiro.review_media WHERE review_id=${f.checkID}`,
-    ).toHaveLength(0);
-    await browser.closeTurn(f.checker.id);
-  }));
-
-test("Stop fences a finding checker, including cached source and report publication", () =>
-  withFinding(async (f) => {
-    await f.rc.call("review_read", { path: f.source.path }, "guard");
-    await f.controller().stop(f.changeID);
-    await expect(
-      f.rc.call(
-        "review_finding_report",
-        {
-          summary: "Too late.",
-          checks: [
-            {
-              finding: 1,
-              status: "confirmed",
-              evidence: "Observed source.",
-              evidenceIds: ["source:string:guard"],
-            },
-          ],
-        },
-        "late",
-      ),
-    ).rejects.toThrow();
-    expect((await f.review(f.checkID))?.result).toBeNull();
   }));
 
 test.each([false, true])(
@@ -1091,18 +827,16 @@ test("an App case cannot be closed as passing before its own App observation", (
     expect((await readCase())[0]).toEqual({ active: false, status: "passed" });
   }));
 
-test("source checks cannot replace normal and adverse App coverage for user-facing changes", () =>
+test("frontend review passes with observed source and screenshot without scenario lockstep", () =>
   withReview(async (f) => {
     const source = sourceFixture(true);
     const ctl = createCandidateReviewController(f.database, source.forge);
     const turn = await f.activeReview();
     const { call, screenshot } = reviewClient(ctl, turn);
+    await call("review_diff", { path: source.path }, "diff-before-case");
     await screenshot("global-screenshot", appContext(f, turn.id));
-    await observedCases(ctl, turn, source.path);
-    await expect(
-      call("review_report", { ...passed, ui: "checked" }, "source-cannot-certify-ui"),
-    ).rejects.toThrow("source checks cannot replace");
-    expect((await f.review())?.result).toBeNull();
+    await call("review_report", { ...passed, ui: "checked" }, "passes-without-lockstep");
+    expect((await f.review())?.result).toMatchObject({ verdict: "passed", ui: "checked" });
   }));
 
 test.each(["base", sha("c")])(

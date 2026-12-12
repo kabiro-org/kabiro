@@ -2,7 +2,6 @@ import {
   and,
   desc,
   eq,
-  exists,
   getTableColumns,
   inArray,
   isNotNull,
@@ -57,7 +56,6 @@ function eligibleReviewPredicate(
     OR (
       ${allowHumanIncomplete}::boolean
       AND review.state = 'incomplete'
-      AND review.finding_source_id IS NULL
       AND NOT EXISTS (
         SELECT 1
         FROM jsonb_array_elements(COALESCE(review.result->'findings', '[]'::jsonb)) finding
@@ -73,6 +71,7 @@ function pendingReviewColumns() {
   return {
     ...getTableColumns(candidateReview),
     supersedesId: query<null>`NULL::uuid`.as("supersedes_id"),
+    findingSourceId: query<null>`NULL::uuid`.as("finding_source_id"),
     findingChecks: query<null>`NULL::jsonb`.as("finding_checks"),
     turnId: query<null>`NULL::uuid`.as("turn_id"),
     state: query<string>`'pending'::text`.as("state"),
@@ -140,7 +139,6 @@ export async function ensureCandidateReview(
       repairCommandID: candidateReview.repairCommandId,
       repaired: query<boolean>`${candidateReview.repairPromptedAt} IS NOT NULL`,
       userID: candidateReview.createdBy,
-      findingSourceID: candidateReview.findingSourceId,
     })
     .from(candidateReview)
     .where(
@@ -164,40 +162,6 @@ export async function ensureCandidateReview(
     return;
   }
   if (review.state !== "changes-requested" || review.repaired) return;
-  if (!review.findingSourceID) {
-    // One fresh, batched check only when discovery proposes blockers. Its
-    // separate row retains the original report and uses all existing lifecycle gates.
-    const [created] = await db
-      .insert(candidateReview)
-      .select(
-        db
-          .select({
-            ...pendingReviewColumns(),
-            id: query<string>`${crypto.randomUUID()}::uuid`.as("id"),
-            ordinal: query<number>`${candidateReview.ordinal}+1`.as("ordinal"),
-            findingSourceId: candidateReview.id,
-          })
-          .from(candidateReview)
-          .where(
-            and(
-              eq(candidateReview.id, review.id),
-              exists(
-                db
-                  .select({ id: agentTurn.id })
-                  .from(agentTurn)
-                  .where(
-                    and(eq(agentTurn.id, candidateReview.turnId), eq(agentTurn.state, "completed")),
-                  ),
-              ),
-            ),
-          ),
-      )
-      .onConflictDoNothing()
-      .returning({ id: candidateReview.id });
-    if (created)
-      await ensureCandidateReview(db, agent, verificationChecks, failedCorrections, change);
-    return;
-  }
   if ((await failedCorrections(change.id)) >= 3)
     throw new Error(
       "Automatic correction paused after three failed candidates. Review the findings and resume Build manually.",
@@ -230,42 +194,34 @@ export async function resumeDeliveryChecks(
   changeID: string,
   userID: string,
   commandID: string,
-  verificationID: string,
-  stopID: string,
+  verificationID?: string,
+  stopID?: string,
 ) {
   await database.client.begin(async (sql) => {
     const locked = await lockChangeIn(sql, changeID);
     await projectDevelopmentAuthorityIn(sql, userID, locked.projectID);
     const tx = drizzleTransaction(sql);
-    const [recorded] = await sql<
-      { entry: { userId?: string; verificationId?: string; stopId?: string } | null }[]
-    >`SELECT meta->'checksResumes'->${commandID} AS entry FROM kabiro.change WHERE id=${changeID}`;
+    const [recorded] = await sql<{ entry: { userId?: string } | null }[]>`
+      SELECT meta->'checksResumes'->${commandID} AS entry FROM kabiro.change WHERE id=${changeID}`;
     if (recorded?.entry) {
-      if (
-        recorded.entry.userId !== userID ||
-        recorded.entry.verificationId !== verificationID ||
-        recorded.entry.stopId !== stopID
-      )
+      if (recorded.entry.userId !== userID)
         throw new CommandError("conflict", "Checks resume changed target");
       return;
     }
     const [candidate] = await sql<
-      { state: string | null; stopping: boolean; stopID: string | null; submitted: boolean }[]
+      { state: string | null; stopping: boolean; submitted: boolean }[]
     >`
-      SELECT change.session_state AS state,change.session_stop_pending AS stopping,change.meta->>'sessionStopId' AS "stopID",
+      SELECT change.session_state AS state,change.session_stop_pending AS stopping,
         ${submittedCandidate(sql)} AS submitted
-      FROM kabiro.verification verification
-      JOIN kabiro.change change ON change.id=verification.change_id
-        AND change.head_sha=verification.commit_sha
-      WHERE verification.id=${verificationID} AND change.id=${changeID}
+      FROM kabiro.change change
+      WHERE change.id=${changeID}
         AND change.session_state IS NOT NULL
-        AND verification.state<>'cancelled' AND change.state='active'`;
+        AND change.state='active'`;
     if (
       !locked.available ||
       !candidate?.submitted ||
       candidate.state !== "stopped" ||
-      candidate.stopping ||
-      candidate.stopID !== stopID
+      candidate.stopping
     )
       throw new CommandError(
         "conflict",
@@ -274,7 +230,11 @@ export async function resumeDeliveryChecks(
     // Restore only the submitted candidate's delivery eligibility. No turn,
     // prompt, source edit or Stop confirmation is created or replayed here.
     const resumeEntry = JSON.stringify({
-      [commandID]: { userId: userID, verificationId: verificationID, stopId: stopID },
+      [commandID]: {
+        userId: userID,
+        ...(verificationID ? { verificationId: verificationID } : {}),
+        ...(stopID ? { stopId: stopID } : {}),
+      },
     });
     await tx
       .update(changeTable)

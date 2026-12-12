@@ -1,6 +1,5 @@
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
 import { z } from "zod";
-import type { StudioFocus } from "#domain/conversation";
 import { requirementContentInput } from "#domain/requirement";
 import type { SpecProposalSnapshot } from "../../agents/conversations/client";
 import {
@@ -716,30 +715,109 @@ function emptyStateCopy(space: PersonalCodingSpace): { heading: string; descript
   };
 }
 
+function ToolProgressDisclosure(props: { tools: PersonalCodingMessage["tools"] }) {
+  const [expanded, setExpanded] = createSignal(false);
+  const count = () => props.tools.length;
+  const activeTool = () =>
+    [...props.tools]
+      .reverse()
+      .find((tool) => tool.status === "running" || tool.status === "pending");
+  const hasError = () => props.tools.some((tool) => tool.status === "error");
+  const latestTool = () => activeTool() ?? props.tools[props.tools.length - 1];
+  const latestLabel = () => latestTool()?.title || latestTool()?.name || "";
+  const stepsLabel = () => (count() === 1 ? "1 step" : `${count()} steps`);
+  const isActive = () => Boolean(activeTool());
+
+  return (
+    <div class="flex flex-col gap-1 min-w-0">
+      <button
+        type="button"
+        aria-expanded={expanded() ? "true" : "false"}
+        class="inline-flex items-center gap-1.5 self-start max-w-full px-2 py-0.5 rounded-pill border border-line-subtle bg-card-subtle/80 text-[11px] font-medium text-ink-muted cursor-pointer transition-[border-color,background-color,color] duration-[var(--duration-fast)] ease-standard hover:border-line-accent hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus"
+        onClick={() => setExpanded((prev) => !prev)}
+      >
+        <Show
+          when={isActive()}
+          fallback={
+            <span
+              class={`flex-none leading-none font-semibold ${
+                hasError() ? "text-danger" : "text-success"
+              }`}
+              aria-hidden="true"
+            >
+              {hasError() ? "!" : "✓"}
+            </span>
+          }
+        >
+          <span
+            class="size-1.5 flex-none rounded-full bg-river-deep animate-pulse"
+            aria-hidden="true"
+          />
+        </Show>
+        <span class="flex-none">
+          {isActive() ? `${t("desktop.sessionStateWorking")} · ${stepsLabel()}` : stepsLabel()}
+        </span>
+        <Show when={latestLabel()}>
+          {(label) => (
+            <>
+              <span class="flex-none text-ink-faint" aria-hidden="true">
+                ·
+              </span>
+              <span class="min-w-0 truncate font-mono text-[10.5px] text-ink-faint">{label()}</span>
+            </>
+          )}
+        </Show>
+        <span
+          class={`flex-none text-[10px] text-ink-faint transition-transform duration-[var(--duration-fast)] ${
+            expanded() ? "rotate-90" : ""
+          }`}
+          aria-hidden="true"
+        >
+          ▸
+        </span>
+      </button>
+
+      <Show when={expanded()}>
+        <ul class="m-0 flex flex-col gap-1 list-none rounded-sm border border-line-subtle bg-window/70 p-2">
+          <For each={props.tools}>
+            {(tool) => (
+              <li class="flex items-center gap-1.5 min-w-0 font-mono text-[11px] text-ink-muted">
+                <span
+                  class={
+                    tool.status === "error"
+                      ? "flex-none text-danger font-semibold"
+                      : tool.status === "running" || tool.status === "pending"
+                        ? "flex-none text-river-deep"
+                        : "flex-none text-success"
+                  }
+                  aria-hidden="true"
+                >
+                  {tool.status === "error"
+                    ? "!"
+                    : tool.status === "running" || tool.status === "pending"
+                      ? "●"
+                      : "✓"}
+                </span>
+                <span class="min-w-0 truncate text-ink">{tool.title || tool.name}</span>
+                <Show when={tool.filePath}>
+                  {(path) => (
+                    <span class="min-w-0 truncate text-[10.5px] text-ink-faint">{path()}</span>
+                  )}
+                </Show>
+              </li>
+            )}
+          </For>
+        </ul>
+      </Show>
+    </div>
+  );
+}
+
 function AssistantMessageArticle(props: { message: PersonalCodingMessage }) {
   return (
     <article class={`${ASSISTANT_BUBBLE_BASE} mt-2 flex flex-col gap-1.5`}>
       <Show when={props.message.tools.length > 0}>
-        <div class="flex flex-wrap gap-1">
-          <For each={props.message.tools}>
-            {(tool) => (
-              <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-sm bg-card-subtle border border-line-subtle font-mono text-[11px] text-ink-muted">
-                <span
-                  class={
-                    tool.status === "error"
-                      ? "text-danger"
-                      : tool.status === "running" || tool.status === "pending"
-                        ? "text-river-deep"
-                        : "text-ink-faint"
-                  }
-                >
-                  •
-                </span>
-                <span>{tool.title || tool.name}</span>
-              </span>
-            )}
-          </For>
-        </div>
+        <ToolProgressDisclosure tools={props.message.tools} />
       </Show>
       <Show when={props.message.text}>
         <div class={MARKDOWN_BODY_CLASS} innerHTML={markdownHTML(props.message.text)} />
@@ -752,12 +830,14 @@ export function PersonalCodingThread(props: {
   ref?: ((el: HTMLDivElement) => void) | undefined;
   space: PersonalCodingSpace;
   messages: readonly PersonalCodingMessage[];
-  pendingWhileWaking: { text: string; focus?: StudioFocus | undefined } | null;
+  queuedCount?: number | undefined;
+  isAvailable?: boolean | undefined;
   shippedResult: { ticketId: string; branch: string } | null;
   isWorking: boolean;
   onOpenTicket?: ((ticketID: string) => void) | undefined;
 }) {
   const emptyCopy = () => emptyStateCopy(props.space);
+  const hasQueuedWhileWaking = () => (props.queuedCount ?? 0) > 0 && props.isAvailable === false;
 
   return (
     <div
@@ -784,7 +864,7 @@ export function PersonalCodingThread(props: {
       </Show>
 
       <Show
-        when={props.messages.length > 0 || props.pendingWhileWaking}
+        when={props.messages.length > 0 || hasQueuedWhileWaking()}
         fallback={
           <div class="my-auto flex flex-col items-center justify-center gap-2 text-center px-4 py-8">
             <span class="inline-grid place-items-center size-9 rounded-full bg-accent text-river-deep [&_svg]:size-4">
@@ -797,31 +877,30 @@ export function PersonalCodingThread(props: {
           </div>
         }
       >
-        <For each={props.messages}>
+        <For each={props.messages} keyed={(msg) => msg.id}>
           {(msg) => (
-            <Show when={msg.role === "user"} fallback={<AssistantMessageArticle message={msg} />}>
+            <Show
+              when={msg().role === "user"}
+              fallback={<AssistantMessageArticle message={msg()} />}
+            >
               <article class={`${USER_BUBBLE_BASE} mt-2`}>
-                <Show when={msg.studioFocus}>
+                <Show when={msg().studioFocus}>
                   {(focus) => <StudioFocusChip focus={focus()} inline />}
                 </Show>
-                <div class={`${USER_MARKDOWN_BODY_CLASS} whitespace-pre-wrap`}>{msg.text}</div>
+                <div class={`${USER_MARKDOWN_BODY_CLASS} whitespace-pre-wrap`}>{msg().text}</div>
               </article>
             </Show>
           )}
         </For>
 
-        <Show when={props.pendingWhileWaking}>
-          {(queued) => (
-            <div class="flex flex-col items-end gap-1 mt-2">
-              <article class={`${USER_BUBBLE_BASE} opacity-80`}>
-                <Show when={queued().focus}>
-                  {(focus) => <StudioFocusChip focus={focus()} inline />}
-                </Show>
-                <div class={`${USER_MARKDOWN_BODY_CLASS} whitespace-pre-wrap`}>{queued().text}</div>
-              </article>
-              <span class="text-shimmer font-mono text-[11px]">{t("desktop.workspaceWaking")}</span>
-            </div>
-          )}
+        <Show when={hasQueuedWhileWaking() && !props.isWorking}>
+          <div
+            class="agent-message assistant is-working-bubble inline-flex items-center gap-2 self-start mt-2 px-1 py-1 text-xs"
+            role="status"
+            aria-busy="true"
+          >
+            <span class="text-shimmer font-medium">{t("desktop.workspaceWaking")}</span>
+          </div>
         </Show>
 
         <Show when={props.isWorking}>

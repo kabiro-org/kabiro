@@ -19,13 +19,11 @@ import {
   structuredFailure,
   WikiSourceEvidenceError,
   WikiStructuredResultError,
-  WikiTopicCoverageError,
   WikiTopicPlanError,
+  WikiTopicQualityError,
 } from "./generation-failure";
 import {
-  type CoverageFinding,
   outputTokens,
-  planCheckSources,
   planSchema,
   readSourceCall,
   structuredCorrectionBounds,
@@ -35,16 +33,11 @@ import {
   type WikiMetrics,
   type WikiPlan,
   wikiInstructions,
-  wikiPlanFinalReviewTask,
   wikiPlannerTask,
-  wikiPlanRepairTask,
-  wikiPlanReviewSchema,
-  wikiPlanReviewTask,
 } from "./generation-prompts";
 import {
   documentedReaderAreas,
   listDirectory,
-  promptSources,
   type repositoryMap,
   sourceExcerpt,
 } from "./generation-support";
@@ -279,7 +272,8 @@ function isRetryableAskError(cause: unknown): boolean {
   return (
     isStructuredOutputFailure(cause) ||
     cause instanceof WikiTopicPlanError ||
-    cause instanceof WikiSourceEvidenceError
+    cause instanceof WikiSourceEvidenceError ||
+    cause instanceof WikiTopicQualityError
   );
 }
 
@@ -299,13 +293,19 @@ async function runAskRepair<T extends z.ZodType>(params: {
   const shorter = outOfBudget
     ? " Your previous answer ended before it was complete. Return a shorter result: fewer, tighter sentences, no repeated points, and finish the JSON."
     : "";
+  const detail =
+    cause instanceof WikiTopicQualityError
+      ? cause.issues.join(" ")
+      : cause instanceof Error
+        ? cause.message
+        : "Respect every declared array/string bound.";
   const tokenLimit = (larger: boolean) =>
     larger ? Math.min(baseTokens * 2, outputTokens.maximum) : baseTokens;
   const firstRepair = await attemptStructuredRepair({
     id,
     schema,
     stage: "repair",
-    correction: `Your result did not pass this task's local validation. ${structuredCorrectionBounds(id)} ${cause instanceof Error ? cause.message : "Respect every declared array/string bound."} Correct the rejectedResult using the original input and inspected source. For unread citations, use readSource to inspect those files before verifying their claims, or remove unsupported claims. Do not invent content or omit useful facts merely to satisfy the format.${shorter}`,
+    correction: `Your result did not pass this task's local validation. ${structuredCorrectionBounds(id)} ${detail} Correct the rejectedResult using the original input and inspected source. For unread citations, use readSource to inspect those files before verifying their claims, or remove unsupported claims. Do not invent content or omit useful facts merely to satisfy the format.${shorter}`,
     retry: { tokens: tokenLimit(outOfBudget) },
     generate,
     validate,
@@ -575,65 +575,6 @@ export function createPlanningStep(context: PlanningStepContext) {
     completedPageIDs: [...completedPageIDs],
   });
 
-  async function checkCoverage(
-    plan: WikiPlan,
-    previous?: { topics: Topic[]; findings: CoverageFinding[] },
-  ) {
-    const review = await ask(
-      "topic-plan-checker",
-      wikiPlanReviewSchema,
-      {
-        ...basePlanPrompt(),
-        proposedTopics: plan.topics,
-        sources: promptSources(planSources.read.values(), planCheckSources),
-        ...(previous
-          ? { previousTopics: previous.topics, previousFindings: previous.findings }
-          : {}),
-      },
-      planSources,
-      previous ? wikiPlanFinalReviewTask : wikiPlanReviewTask,
-      (checked) => {
-        const unread = checked.findings
-          .flatMap((finding) => (finding.kind === "actionable" ? finding.sourcePaths : []))
-          .filter((path) => !planSources.read.has(path));
-        if (unread.length) throw new WikiSourceEvidenceError([...new Set(unread)]);
-      },
-    );
-    return review.findings.filter(
-      (finding): finding is CoverageFinding => finding.kind === "actionable",
-    );
-  }
-
-  async function reviewCoverage(plan: WikiPlan) {
-    const findings = await checkCoverage(plan);
-    if (!findings.length) return plan;
-    // All topics are still unstarted. One replacement can remove duplicates or correct ownership.
-    const repaired = await ask(
-      "topic-planner",
-      planSchema,
-      {
-        ...basePlanPrompt(),
-        plannedTopics: plan.topics,
-        documentedAreas: documentedAreas.slice(0, 24),
-        findings,
-        sources: promptSources(planSources.read.values(), planCheckSources),
-      },
-      planSources,
-      wikiPlanRepairTask,
-      validateCurrentPlan,
-    );
-    repaired.topics = underOverview(repaired.topics, emptyWiki);
-    const unresolved = await checkCoverage(repaired, { topics: plan.topics, findings });
-    if (unresolved.length)
-      throw new WikiTopicCoverageError(
-        unresolved.map(
-          (finding) =>
-            `${finding.readerTask}: ${finding.requiredChange} Sources: ${finding.sourcePaths.join(", ")}`,
-        ),
-      );
-    return repaired;
-  }
-
   return createStep({
     id: "plan-wiki-topics",
     inputSchema: z.object({}),
@@ -656,8 +597,7 @@ export function createPlanningStep(context: PlanningStepContext) {
         metrics.stage("plan", "planner", performance.now() - started);
         const remaining = remainingPlan(plan, completedPageIDs);
         remaining.topics = underOverview(remaining.topics, emptyWiki);
-        // Review and repair ownership before workers can research, write or publish any topic.
-        return reviewCoverage(remaining);
+        return remaining;
       }),
   });
 }

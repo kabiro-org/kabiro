@@ -29,7 +29,6 @@ export type MonitoringScreen =
   | {
       kind: "edit";
       draft: MonitoringDraft;
-      confirmedBasis: string;
       sourcePickerOpen: boolean;
     }
   | {

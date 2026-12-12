@@ -220,7 +220,6 @@ export const settingsOpsDe: MatchingTranslations<typeof settingsOpsEn> = {
   // MCP library & detail
   mcpStateDisconnected: "Nicht verbunden",
   mcpStateAuthorizing: "Autorisierung abschließen",
-  mcpStateReview: "Lesezugriff prüfen",
   mcpStateReady: "Verbunden",
   mcpStateReconnect: "Erneute Verbindung erforderlich",
   mcpStateRevoked: "Getrennt",
@@ -262,7 +261,7 @@ export const settingsOpsDe: MatchingTranslations<typeof settingsOpsEn> = {
   mcpDetailOrigin: "{{ scope }}-Bibliothek · Definition v{{ version }}",
   mcpConnectionAria: "MCP-Verbindung",
   mcpDefinitionNewerNotice:
-    "Die gespeicherte Definition ist neuer als die verbundene Version. Verbinde sie erneut und prüfe sie, bevor du sie für neue Arbeit übernimmst. Bestehende Auswahlen wurden nicht geändert.",
+    "Die gespeicherte Definition ist neuer als die verbundene Version. Verbinde sie erneut, um sie für neue Arbeit zu übernehmen. Bestehende Auswahlen wurden nicht geändert.",
   mcpReconnectHelpSystem:
     "Erneutes Verbinden ersetzt die Konto-Autorisierung und erfordert neue Projektfreigaben. Arbeit, die mit der alten Verbindung gestartet wurde, kann keine weiteren Abfragen ausführen. Trennen blockiert neue Abfragen hier; widerrufe oder rotiere die Zugangsdaten beim Anbieter bei Bedarf separat.",
   mcpReconnectHelp:
@@ -276,17 +275,16 @@ export const settingsOpsDe: MatchingTranslations<typeof settingsOpsEn> = {
   mcpContinueSignIn: "Anmeldung fortsetzen",
   mcpRefreshStatus: "Status aktualisieren",
   mcpFinishSignInHint:
-    "Schließe die Anmeldung im Tab des Anbieters ab und kehre dann hierher zurück, um den Zugriff zu prüfen.",
-  mcpToolReviewAria: "Prüfung der Lese-Tools",
+    "Schließe die Anmeldung im Tab des Anbieters ab und kehre dann hierher zurück, um die Verbindung zu aktualisieren.",
+  mcpToolReviewAria: "Aktivierte Tools",
+  mcpToolsTitle: "Aktivierte Tools",
   mcpToolReviewDesc:
-    "Gib nur Tools frei, die du geprüft hast. Server-Hinweise sind Vorschläge, kein Beweis. Verwende ein Anbieterkonto, dessen Berechtigungen auf Lesen beschränkt sind.",
+    "Alle erkannten Tools sind standardmäßig aktiviert. Deaktiviere einzelne Tools, um sie vor Agents zu verbergen.",
   mcpToolDeclaresReadOnly: "Server deklariert Lesezugriff",
   mcpToolNoReadOnlyDeclaration: "Keine Lesezugriffs-Deklaration",
   mcpInputSchema: "Eingabeschema",
   mcpToolInputSchemaTitle: "Eingabeschema für {{ tool }}",
-  mcpConfirmReadOnly:
-    "Ich habe geprüft, dass die ausgewählten Tools und der Anbieterzugriff nur lesend sind.",
-  mcpApproveReadOnlyBtn: "Lesezugriff freigeben",
+  mcpSaveToolsBtn: "Tool-Auswahl speichern",
   mcpProjectAccessAria: "Projektzugriff auf Verbindung",
   mcpAccessForProject: "Zugriff für {{ project }}",
   mcpGrantAccessDesc:
@@ -295,7 +293,7 @@ export const settingsOpsDe: MatchingTranslations<typeof settingsOpsEn> = {
   mcpGrantProjectAccess: "Projektzugriff freigeben",
   mcpMonitoringNextAria: "Input-Einrichtung fortsetzen",
   mcpMonitoringNextTitle: "Einrichtung deines Inputs fortsetzen",
-  mcpReadOnlyApproved: "Lesezugriff freigegeben.",
+  mcpReadOnlyApproved: "Verbunden und bereit.",
   mcpMonitoringNextDesc:
     "Diese Verbindung liefert Kontext für eingehende Anfragen und deren Umsetzung. Aufgaben- und Freigabeeinstellungen des Inputs bleiben getrennt.",
   mcpMonitoringRequiresBothRoles:
@@ -309,9 +307,9 @@ export const settingsOpsDe: MatchingTranslations<typeof settingsOpsEn> = {
   mcpChoiceRequiredByPolicy: "Erforderlich durch {{ scope }}-Richtlinie",
   mcpChoiceOffByScope: "Aus durch {{ scope }}-Auswahl",
   mcpChoiceEnabledByScope: "Aktiviert durch {{ scope }}-Auswahl",
-  mcpActivationNeedReady: "Verbinde zuerst und gib den Lesezugriff frei, bevor du aktivierst.",
+  mcpActivationNeedReady: "Verbinde diesen Server, bevor du ihn aktivierst.",
   mcpActivationNeedReviewVersion:
-    "Verbinde und prüfe diese Definitionsversion, bevor du aktivierst.",
+    "Verbinde diese Definitionsversion erneut, bevor du sie aktivierst.",
   mcpActivationNeedProjectGrant: "Gib diesem Projekt zuerst Zugriff, bevor du aktivierst.",
   mcpRoleChoiceLabel: "Auswahl für {{ role }}",
   mcpOptionInherit: "Übernehmen",
@@ -327,7 +325,7 @@ export const settingsOpsDe: MatchingTranslations<typeof settingsOpsEn> = {
   mcpEditorEditTitle: "MCP-Definition bearbeiten",
   mcpEditorAddTitle: "MCP-Definition hinzufügen",
   mcpEditorSetupDesc:
-    "Speichere diese Projektverbindung, melde dich dann an und prüfe den Lesezugriff.",
+    "Speichere diese Projektverbindung und melde dich dann an, um sie zu verbinden.",
   mcpEditorDefaultDesc:
     "Starte mit einem Remote-HTTPS-Endpunkt. Durch das Speichern wird die Definition weder verbunden noch aktiviert.",
   mcpEditorOtherDraftAlert:
@@ -419,8 +417,6 @@ export const settingsOpsDe: MatchingTranslations<typeof settingsOpsEn> = {
   monitoringAutofixEligibility:
     "Nur quellengestützte Anwendungsfehler sind zulässig. Prüfungen und Auto-Review bleiben erforderlich. Die Veröffentlichung merged in den konfigurierten Standard-Branch und deployt nicht in Produktion.",
   monitoringAutofixNeedSource: "Verbinde eine Lese-Quelle, bevor du Autofix aktivierst.",
-  monitoringAutofixAuthorize:
-    "Ich autorisiere Kabiro, zulässige Fixes zu bauen und nach Prüfungen sowie Auto-Review automatisch zu veröffentlichen.",
   monitoringAutofixRequiresAccess: "Autofix erfordert Projektverwaltungs- und Entwicklerrechte.",
   monitoringSaveAndEnableBtn: "Speichern & aktivieren",
   monitoringCreateInputBtn: "Input erstellen",

@@ -469,7 +469,6 @@ export const mcpReviewInput = z.strictObject({
     .array(z.strictObject({ name: z.string(), digest: z.string() }))
     .min(1)
     .max(256),
-  confirmReadOnlyAccess: z.literal(true),
 });
 
 export type MCPDefinition = z.infer<typeof mcpDefinition>;

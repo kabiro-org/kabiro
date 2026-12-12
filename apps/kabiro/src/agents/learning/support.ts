@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import {
   and,
   eq,
@@ -48,7 +47,6 @@ import {
 } from "../../platform/storage/objects";
 import { CommandError } from "../../shared/command-error";
 import { createKeyedQueue } from "../../shared/singleflight";
-import { calibrationCases } from "./calibration";
 import type { createLearningTargets } from "./targets";
 
 export type LearningDatabase = ReturnType<typeof createDatabase>;
@@ -93,10 +91,10 @@ export function makeApplicationRecord(input: {
   appliedRevisionId: string;
   appliedVersion: number;
   appliedBy: string;
-  comparisonId: string | null;
 }) {
   return {
     ...input,
+    comparisonId: null,
     createdAt: new Date().toISOString(),
     state: "applied" as const,
     revertedRevisionId: null,
@@ -136,6 +134,7 @@ export const reviewVisibility = (
   permitted: LearningRights,
 ) =>
   and(
+    eq(learningReview.kind, "work"),
     projectId ? eq(learningReview.projectId, projectId) : undefined,
     ownerPredicate(learningReview.ownerId, ownerId),
     permitted.developer ? undefined : eq(learningReview.developerOnly, false),
@@ -291,7 +290,7 @@ export async function lockLearningPolicyIn(sql: DatabaseTransaction, projectId: 
   return row?.learningPolicy;
 }
 
-export function isLearningPolicyEnabled(
+function isLearningPolicyEnabled(
   policies: Awaited<ReturnType<typeof lockLearningPolicyIn>>,
   ownerId: string | null,
 ) {
@@ -416,17 +415,8 @@ export function pendingReviewRequests(
 }
 
 type BlobOptions = { minBytes?: number; objects?: PrivateObjects };
-const calibrationInputVersion = createHash("sha256")
-  .update(JSON.stringify(calibrationCases))
-  .digest("hex")
-  .slice(0, 16);
 const isRecord = (v: unknown): v is Record<string, unknown> =>
   typeof v === "object" && v !== null && !Array.isArray(v);
-
-export const calibrationReviewInputMarker = () => ({
-  kind: "calibration" as const,
-  version: calibrationInputVersion,
-});
 
 export async function storeLearningCaseSnapshot(snapshot: LearningCase, options?: BlobOptions) {
   const stored = await storeJsonBlob("learning-cases", snapshot, options);
@@ -448,11 +438,9 @@ export async function readLearningCaseSnapshot(
 }
 
 export async function storeLearningReviewInput(
-  kind: "calibration" | "work",
   admittedCases: LearningCase[],
   options?: BlobOptions,
 ) {
-  if (kind === "calibration") return calibrationReviewInputMarker();
   const stored = await storeJsonBlob("learning-review-inputs", admittedCases, options);
   if (!isBlobRef(stored)) return admittedCases;
   return admittedCases.map((item, i): { id: string; activity: string; $cases?: BlobRef } =>
@@ -466,13 +454,6 @@ export async function readLearningReviewInput(
   stored: unknown,
   options?: { objects?: PrivateObjects },
 ): Promise<LearningCase[]> {
-  if (
-    isRecord(stored) &&
-    stored["kind"] === "calibration" &&
-    typeof stored["version"] === "string" &&
-    stored["version"]
-  )
-    return calibrationCases;
   const ref = isBlobRef(stored)
     ? stored
     : Array.isArray(stored) && isRecord(stored[0]) && isBlobRef(stored[0]["$cases"])

@@ -160,7 +160,7 @@ test("MCP connections enforce tool review, project grants, schema-drift blocking
         mgr,
       );
 
-      // Connect, review exact tool digest, grant project, and admit on turn.
+      // Connect directly to ready with all discovered tools enabled, optionally narrow tools, grant project, and admit on turn.
       expect(
         await conns.connect(libId, mgr, {
           commandId: uid(),
@@ -170,7 +170,8 @@ test("MCP connections enforce tool review, project grants, schema-drift blocking
         }),
       ).toEqual({ authorizationUrl: null });
       const full = await conn(libId);
-      expect(full.state).toBe("review");
+      expect(full.state).toBe("ready");
+      expect(full.allowedTools.map((t) => t.name).sort()).toEqual(["delete_issue", "read_issue"]);
       const read = must(full.tools.find((t) => t.name === "read_issue"));
       await expect(
         lib.review(libId, mgr, full.version, [{ name: "read_issue", digest: "wrong" }]),
@@ -235,7 +236,7 @@ test("MCP connections enforce tool review, project grants, schema-drift blocking
         (await lib.view(author, foreign)).entries.find((e) => e.id === libId)?.connection,
       ).toBeNull();
 
-      // Reconnecting clears grants and invalidates old epoch; schema drift forces re-review; disconnect revokes.
+      // Reconnecting clears grants and invalidates old epoch; minor description changes stay working; disconnect revokes.
       const beforeReconnect = await conn(libId);
       await conns.connect(libId, mgr, {
         commandId: uid(),
@@ -253,7 +254,7 @@ test("MCP connections enforce tool review, project grants, schema-drift blocking
         policyVersion: reconnected.version + 1,
       };
       changed = true;
-      await expect(invoke()).rejects.toThrow("tool changed");
+      expect(await invoke()).toEqual({ content: "Issue 42", isError: false });
       changed = false;
       await lib.disconnect(libId, mgr);
       await expect(invoke()).rejects.toThrow("Reconnect");

@@ -345,15 +345,6 @@ function MonitoringHookEditor(props: { state: MonitoringSettingsState; onOpenMCP
                     {t("settingsOps.monitoringAutofixNeedSource")}
                   </p>
                 </Show>
-                <label class="control-check">
-                  <Checkbox
-                    checked={current()?.confirmedBasis === props.state.basis()}
-                    onCheckedChange={(checked) =>
-                      props.state.setConfirmedBasis(checked === true ? props.state.basis() : "")
-                    }
-                  />
-                  <span>{t("settingsOps.monitoringAutofixAuthorize")}</span>
-                </label>
               </Show>
               <Show when={!props.state.view()?.canDelegate}>
                 <p class="input-help m-0 wrap-anywhere max-w-[70ch] text-ink-muted text-xs">

@@ -362,6 +362,12 @@ export async function executeAgentTurn(
       const { executed: _, scorerResults, ...execution } = wsRes;
       return { execution, scorerResults };
     }
+    if (wsRes.reason === "compile-error") {
+      throw new CommandError(
+        "conflict",
+        `Workspace agent failed to load (${input.repoMatch.mastraRoot}): ${wsRes.error || "Unknown compile or import error."}`,
+      );
+    }
   }
   const execution = await executeProjectAgentChat({
     agentId: input.agentRow.id,

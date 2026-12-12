@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import type { FormField, FormInfo, FormOption } from "@opencode/client";
 import { and, desc, eq, isNull, sql as query } from "drizzle-orm";
 import { z } from "zod";
 import { bindAttachmentReferencesIn } from "#db/attachment-binding";
@@ -14,14 +15,17 @@ import {
   workspaceCodingSession,
 } from "#db/schema";
 import { type StudioFocus, studioFocusInput } from "#domain/conversation";
-import { projectDevelopmentAuthorityIn } from "../../platform/access/authority";
 import type { createOpenCodeClient } from "../../agents/agent/api";
-import { CommandError } from "../../shared/command-error";
 import type { createModelSettingsController } from "../../agents/models/api";
+import { projectDevelopmentAuthorityIn } from "../../platform/access/authority";
 import { readJsonBlob, storeJsonBlob } from "../../platform/storage/objects";
+import { CommandError } from "../../shared/command-error";
 import type {
   PersonalCodingDirtyFile,
+  PersonalCodingFormField,
+  PersonalCodingFormOption,
   PersonalCodingMessage,
+  PersonalCodingPendingForm,
   PersonalCodingSpace,
 } from "./contracts";
 import type { createPersonalGit } from "./personal-git";
@@ -51,6 +55,27 @@ export const personalCodingShipInput = z.strictObject({
   space: personalCodingSpaceInput.optional(),
 });
 
+const personalCodingFormAnswerValue = z.union([
+  z.string(),
+  z.number(),
+  z.boolean(),
+  z.array(z.string()),
+]);
+
+export const personalCodingFormReplyInput = z.object({
+  space: personalCodingSpaceInput.optional(),
+  sessionId: z.string().min(1).optional(),
+  formID: z.string().min(1),
+  answer: z.record(z.string(), personalCodingFormAnswerValue),
+});
+
+export const personalCodingFormCancelInput = z.object({
+  space: personalCodingSpaceInput.optional(),
+  sessionId: z.string().min(1).optional(),
+  formID: z.string().min(1),
+  message: z.string().max(400).optional(),
+});
+
 type RawOpenCodeMessage = {
   id: string;
   type?: string;
@@ -71,6 +96,144 @@ const TERMINAL_EVENT_TYPES = new Set([
   "session.error",
   "session.aborted",
 ]);
+
+const FORM_EVENT_TYPES = new Set(["form.created", "form.replied", "form.cancelled"]);
+const FILESYSTEM_NOTIFY_THROTTLE_MS = 1_500;
+
+export type WatcherScope = {
+  workspaceID: string;
+  projectID: string;
+  userID: string;
+};
+
+function mapFormOptions(options: ReadonlyArray<FormOption>): PersonalCodingFormOption[] {
+  return options.map((opt) => ({
+    value: opt.value,
+    label: opt.label,
+    ...(opt.description !== undefined ? { description: opt.description } : {}),
+  }));
+}
+
+function mapFormField(field: FormField): PersonalCodingFormField | null {
+  if (field.type === "external" || field.hidden) return null;
+  const base = {
+    key: field.key,
+    ...(field.title !== undefined ? { title: field.title } : {}),
+    ...(field.description !== undefined ? { description: field.description } : {}),
+    ...(field.required !== undefined ? { required: field.required } : {}),
+  };
+  switch (field.type) {
+    case "string":
+      return {
+        ...base,
+        type: "string",
+        ...(field.options ? { options: mapFormOptions(field.options) } : {}),
+        ...(field.default !== undefined ? { default: field.default } : {}),
+        ...(field.placeholder !== undefined ? { placeholder: field.placeholder } : {}),
+        ...(field.custom !== undefined ? { custom: field.custom } : {}),
+      };
+    case "multiselect":
+      return {
+        ...base,
+        type: "multiselect",
+        options: mapFormOptions(field.options),
+        ...(field.default !== undefined ? { default: [...field.default] } : {}),
+        ...(field.custom !== undefined ? { custom: field.custom } : {}),
+      };
+    case "boolean":
+      return {
+        ...base,
+        type: "boolean",
+        ...(field.default !== undefined ? { default: field.default } : {}),
+      };
+    case "number":
+    case "integer":
+      return {
+        ...base,
+        type: field.type,
+        ...(typeof field.default === "number" && Number.isFinite(field.default)
+          ? { default: field.default }
+          : {}),
+      };
+  }
+}
+
+export function mapPendingForm(form: FormInfo): PersonalCodingPendingForm | null {
+  const fields = form.fields
+    .map(mapFormField)
+    .filter((item): item is PersonalCodingFormField => item !== null);
+  if (fields.length === 0) return null;
+  return {
+    id: form.id,
+    sessionId: form.sessionID,
+    title: form.title,
+    fields,
+  };
+}
+
+export async function readPendingForm(
+  client: OpenCodeClient,
+  opencodeSessionID: string,
+): Promise<PersonalCodingPendingForm | null> {
+  try {
+    const forms = await client.session.form.list(
+      { sessionID: opencodeSessionID },
+      { signal: AbortSignal.timeout(3_000) },
+    );
+    for (const form of forms) {
+      const mapped = mapPendingForm(form);
+      if (mapped) return mapped;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function eventMatchesSession(event: unknown, opencodeSessionID: string): boolean {
+  if (!event || typeof event !== "object") return true;
+  const data = (event as { data?: unknown }).data;
+  if (!data || typeof data !== "object") return true;
+  const direct = (data as { sessionID?: unknown }).sessionID;
+  if (typeof direct === "string") return direct === opencodeSessionID;
+  const form = (data as { form?: unknown }).form;
+  if (form && typeof form === "object") {
+    const nested = (form as { sessionID?: unknown }).sessionID;
+    if (typeof nested === "string") return nested === opencodeSessionID;
+  }
+  return true;
+}
+
+async function notifyPersonalCodingInvalidation(database: Database, scope: WatcherScope) {
+  try {
+    await database.client`
+      SELECT kabiro.notify_read_invalidation(
+        ${scope.projectID}::uuid,
+        'personal-coding',
+        ${scope.workspaceID}::uuid,
+        ${scope.userID}::text
+      )
+    `;
+  } catch (cause) {
+    console.warn("personal-coding: personal-coding read invalidation failed", cause);
+  }
+}
+
+async function notifyStudioInvalidation(database: Database, projectID: string) {
+  try {
+    await database.client`
+      SELECT kabiro.notify_read_invalidation(
+        ${projectID}::uuid,
+        s,
+        ${projectID}::uuid,
+        'shared'
+      )
+      FROM unnest(ARRAY['agents', 'system']) AS s
+    `;
+  } catch (cause) {
+    console.warn("personal-coding: studio read invalidation failed", cause);
+  }
+}
 
 function extractToolCall(
   part: Record<string, unknown>,
@@ -335,6 +498,7 @@ export async function ensureOpenCodeSession(
           { action: "glob", resource: "*", effect: "allow" as const },
           { action: "grep", resource: "*", effect: "allow" as const },
           { action: "list", resource: "*", effect: "allow" as const },
+          { action: "question", resource: "*", effect: "allow" as const },
           { action: "*", resource: "*", effect: "deny" as const },
         ]
       : [{ action: "*", resource: "*", effect: "allow" as const }];
@@ -425,6 +589,7 @@ export async function syncSessionMessages(
 export function createPersonalCodingStream(
   database: Database,
   clientFor: (attemptID: string) => OpenCodeClient,
+  now: () => number = Date.now,
 ) {
   const watchers = new Map<string, AbortController>();
 
@@ -462,6 +627,51 @@ export function createPersonalCodingStream(
     }
   }
 
+  async function handleWatcherEvent(
+    event: { type?: unknown },
+    state: {
+      rowID: string;
+      opencodeSessionID: string;
+      client: OpenCodeClient;
+      cached: PersonalCodingMessage[];
+      lastStudioNotifyAt: number;
+      scope: WatcherScope | undefined;
+    },
+  ): Promise<boolean> {
+    const type = typeof event.type === "string" ? event.type : "";
+    if (FORM_EVENT_TYPES.has(type)) {
+      if (state.scope && eventMatchesSession(event, state.opencodeSessionID)) {
+        await notifyPersonalCodingInvalidation(database, state.scope);
+      }
+      return false;
+    }
+    if (type === "filesystem.changed") {
+      if (state.scope) {
+        const timestamp = now();
+        if (timestamp - state.lastStudioNotifyAt >= FILESYSTEM_NOTIFY_THROTTLE_MS) {
+          state.lastStudioNotifyAt = timestamp;
+          await notifyStudioInvalidation(database, state.scope.projectID);
+        }
+      }
+      return false;
+    }
+    if (!TERMINAL_EVENT_TYPES.has(type) || !eventMatchesSession(event, state.opencodeSessionID)) {
+      return false;
+    }
+    state.cached = (
+      await syncSessionMessages(
+        database,
+        state.client,
+        state.rowID,
+        state.opencodeSessionID,
+        state.cached,
+        { markIdle: true },
+      )
+    ).messages;
+    if (state.scope) await notifyStudioInvalidation(database, state.scope.projectID);
+    return true;
+  }
+
   async function runWatcher(
     rowID: string,
     attemptID: string,
@@ -469,28 +679,30 @@ export function createPersonalCodingStream(
     controller: AbortController,
     deadline: ReturnType<typeof setTimeout>,
     previousCached: readonly PersonalCodingMessage[],
+    scope?: WatcherScope,
   ) {
-    let cached = [...previousCached];
-    const client = clientFor(attemptID);
+    const state = {
+      rowID,
+      opencodeSessionID,
+      client: clientFor(attemptID),
+      cached: [...previousCached],
+      lastStudioNotifyAt: Number.NEGATIVE_INFINITY,
+      scope,
+    };
     try {
-      for await (const event of client.event.subscribe({ signal: controller.signal })) {
+      for await (const event of state.client.event.subscribe({ signal: controller.signal })) {
         if (controller.signal.aborted) break;
-        const type = typeof event.type === "string" ? event.type : "";
-        if (TERMINAL_EVENT_TYPES.has(type)) {
-          cached = (
-            await syncSessionMessages(database, client, rowID, opencodeSessionID, cached, {
-              markIdle: true,
-            })
-          ).messages;
-          break;
-        }
+        if (await handleWatcherEvent(event, state)) break;
       }
     } catch {
       if (!controller.signal.aborted) {
         const finalState = await syncRunningState(rowID, attemptID, opencodeSessionID);
-        await syncSessionMessages(database, client, rowID, opencodeSessionID, cached, {
+        await syncSessionMessages(database, state.client, rowID, opencodeSessionID, state.cached, {
           markIdle: finalState === "idle",
         });
+        if (finalState === "idle" && scope) {
+          await notifyStudioInvalidation(database, scope.projectID);
+        }
       }
     } finally {
       clearTimeout(deadline);
@@ -503,12 +715,21 @@ export function createPersonalCodingStream(
     attemptID: string,
     opencodeSessionID: string,
     previousCached: readonly PersonalCodingMessage[],
+    scope?: WatcherScope,
   ) {
     stopWatcher(rowID);
     const controller = new AbortController();
     watchers.set(rowID, controller);
     const deadline = setTimeout(() => stopWatcher(rowID), 10 * 60_000);
-    void runWatcher(rowID, attemptID, opencodeSessionID, controller, deadline, previousCached);
+    void runWatcher(
+      rowID,
+      attemptID,
+      opencodeSessionID,
+      controller,
+      deadline,
+      previousCached,
+      scope,
+    );
   }
 
   return { stopWatcher, syncRunningState, startWatcher };

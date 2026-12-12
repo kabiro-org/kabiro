@@ -20,10 +20,13 @@ import {
   newPromptID,
   newSessionID,
   parseDirtyFiles,
+  personalCodingFormCancelInput,
+  personalCodingFormReplyInput,
   personalCodingPromptInput,
   personalCodingShipInput,
   personalCodingViewInput,
   readCachedMessages,
+  readPendingForm,
   readPersonalGitStatus,
   resolveCodingModel,
   resolveOpenCodeModelID,
@@ -36,7 +39,13 @@ import { createPersonalGit } from "./personal-git";
 
 export type { PersonalCodingView } from "./contracts";
 
-export { personalCodingPromptInput, personalCodingShipInput, personalCodingViewInput };
+export {
+  personalCodingFormCancelInput,
+  personalCodingFormReplyInput,
+  personalCodingPromptInput,
+  personalCodingShipInput,
+  personalCodingViewInput,
+};
 
 type Database = ReturnType<typeof createDatabase>;
 
@@ -47,7 +56,21 @@ type PersonalCodingContext = {
   git: ReturnType<typeof createPersonalGit>;
   clientFor: (attemptID: string) => ReturnType<typeof createOpenCodeClient>;
   stream: ReturnType<typeof createPersonalCodingStream>;
+  resolveWorkspace: typeof resolvePersonalWorkspace;
+  loadSessions: (
+    database: Database,
+    workspaceID: string,
+    space: PersonalCodingSpace,
+  ) => Promise<Awaited<ReturnType<typeof loadPersonalSessions>>>;
+  readGitStatus: typeof readPersonalGitStatus;
 };
+
+export type PersonalCodingDeps = Partial<
+  Pick<
+    PersonalCodingContext,
+    "clientFor" | "resolveWorkspace" | "loadSessions" | "readGitStatus" | "stream"
+  >
+>;
 
 export function selectWorkspaceState(
   connected: boolean,
@@ -105,12 +128,12 @@ async function readPersonalCodingView(
 ): Promise<PersonalCodingView> {
   const options = personalCodingViewInput.parse(rawOptions ?? {});
   const space: PersonalCodingSpace = options.space ?? "ide";
-  const target = await resolvePersonalWorkspace(ctx.database, workspaceID, userID, false);
+  const target = await ctx.resolveWorkspace(ctx.database, workspaceID, userID, false);
   const connected = Boolean(
     target.attemptID && target.attemptState === "ready" && ctx.hub.connected(target.attemptID),
   );
   const workspaceState = selectWorkspaceState(connected, target.attemptState);
-  const sessions = await loadPersonalSessions(ctx.database, workspaceID, space);
+  const sessions = await ctx.loadSessions(ctx.database, workspaceID, space);
   const activeRow =
     (options.sessionId ? sessions.find((s) => s.id === options.sessionId) : undefined) ??
     sessions[0];
@@ -135,15 +158,19 @@ async function readPersonalCodingView(
       state: activeRow?.state ?? "idle",
       lastError: activeRow?.lastError ?? null,
       messages: activeRow ? await readCachedMessages(activeRow.cachedMessages) : [],
+      pendingForm: null,
       dirtyFiles: [],
       branch: null,
       canUndoLast: Boolean(activeRow?.lastCheckpointTree),
     };
   }
 
-  const [{ state, messages, checkpoint }, gitStatus] = await Promise.all([
+  const [{ state, messages, checkpoint }, gitStatus, pendingForm] = await Promise.all([
     resolveConnectedSession(ctx, target.attemptID, activeRow, forceSync),
-    readPersonalGitStatus(ctx.git, workspaceID, userID),
+    ctx.readGitStatus(ctx.git, workspaceID, userID),
+    activeRow
+      ? readPendingForm(ctx.clientFor(target.attemptID), activeRow.opencodeSessionId)
+      : Promise.resolve(null),
   ]);
 
   return {
@@ -157,6 +184,7 @@ async function readPersonalCodingView(
     state,
     lastError: activeRow?.lastError ?? null,
     messages,
+    pendingForm,
     dirtyFiles: gitStatus ? parseDirtyFiles(gitStatus.files) : [],
     branch: gitStatus?.branch ?? null,
     canUndoLast: Boolean(checkpoint),
@@ -267,8 +295,138 @@ async function promptPersonalCoding(
     throw new CommandError("unavailable", message);
   }
 
-  ctx.stream.startWatcher(rowID, target.attemptID, sessionID, nextCached);
+  ctx.stream.startWatcher(rowID, target.attemptID, sessionID, nextCached, {
+    workspaceID,
+    projectID: target.projectID,
+    userID,
+  });
   return readPersonalCodingView(ctx, userID, workspaceID, { space, sessionId: rowID });
+}
+
+async function resolveSessionForForm(
+  ctx: PersonalCodingContext,
+  userID: string,
+  workspaceID: string,
+  space: PersonalCodingSpace,
+  sessionId: string | undefined,
+  unavailableMessage: string,
+) {
+  const target = await ctx.resolveWorkspace(ctx.database, workspaceID, userID, true);
+  if (
+    !target.attemptID ||
+    target.attemptState !== "ready" ||
+    !ctx.hub.connected(target.attemptID)
+  ) {
+    throw new CommandError("unavailable", unavailableMessage);
+  }
+  const sessions = await ctx.loadSessions(ctx.database, workspaceID, space);
+  const session =
+    (sessionId
+      ? sessions.find((s) => s.id === sessionId || s.opencodeSessionId === sessionId)
+      : undefined) ?? sessions[0];
+  if (!session) throw new CommandError("not-found", "Coding session not found.");
+  return { target, attemptID: target.attemptID, session };
+}
+
+async function resumeAfterFormInteraction(
+  ctx: PersonalCodingContext,
+  params: {
+    userID: string;
+    workspaceID: string;
+    projectID: string;
+    attemptID: string;
+    space: PersonalCodingSpace;
+    session: Awaited<ReturnType<typeof loadPersonalSessions>>[number];
+  },
+): Promise<PersonalCodingView> {
+  const prevCached = await readCachedMessages(params.session.cachedMessages);
+  await ctx.database.db
+    .update(workspaceCodingSession)
+    .set({ state: "working", lastError: null, updatedAt: query`now()` })
+    .where(eq(workspaceCodingSession.id, params.session.id));
+  ctx.stream.startWatcher(
+    params.session.id,
+    params.attemptID,
+    params.session.opencodeSessionId,
+    prevCached,
+    {
+      workspaceID: params.workspaceID,
+      projectID: params.projectID,
+      userID: params.userID,
+    },
+  );
+  return readPersonalCodingView(ctx, params.userID, params.workspaceID, {
+    space: params.space,
+    sessionId: params.session.id,
+  });
+}
+
+async function replyPersonalCodingForm(
+  ctx: PersonalCodingContext,
+  userID: string,
+  workspaceID: string,
+  raw: z.input<typeof personalCodingFormReplyInput>,
+): Promise<PersonalCodingView> {
+  const input = personalCodingFormReplyInput.parse(raw);
+  const space: PersonalCodingSpace = input.space ?? "ide";
+  const { target, attemptID, session } = await resolveSessionForForm(
+    ctx,
+    userID,
+    workspaceID,
+    space,
+    input.sessionId,
+    "Workspace must be awake to answer this question.",
+  );
+  await ctx.clientFor(attemptID).session.form.reply(
+    {
+      sessionID: session.opencodeSessionId,
+      formID: input.formID,
+      answer: input.answer,
+    },
+    { signal: AbortSignal.timeout(10_000) },
+  );
+  return resumeAfterFormInteraction(ctx, {
+    userID,
+    workspaceID,
+    projectID: target.projectID,
+    attemptID,
+    space,
+    session,
+  });
+}
+
+async function cancelPersonalCodingForm(
+  ctx: PersonalCodingContext,
+  userID: string,
+  workspaceID: string,
+  raw: z.input<typeof personalCodingFormCancelInput>,
+): Promise<PersonalCodingView> {
+  const input = personalCodingFormCancelInput.parse(raw);
+  const space: PersonalCodingSpace = input.space ?? "ide";
+  const { target, attemptID, session } = await resolveSessionForForm(
+    ctx,
+    userID,
+    workspaceID,
+    space,
+    input.sessionId,
+    "Workspace must be awake to dismiss this question.",
+  );
+  await ctx.clientFor(attemptID).session.form.cancel(
+    {
+      sessionID: session.opencodeSessionId,
+      formID: input.formID,
+      ...(input.message !== undefined ? { message: input.message } : {}),
+    },
+    { signal: AbortSignal.timeout(10_000) },
+  );
+  return resumeAfterFormInteraction(ctx, {
+    userID,
+    workspaceID,
+    projectID: target.projectID,
+    attemptID,
+    space,
+    session,
+  });
 }
 
 async function stopPersonalCodingSession(
@@ -410,16 +568,22 @@ async function discardPersonalChanges(
 export function createPersonalCoding(
   database: Database,
   hub: Pick<RuntimeHub, "connected" | "request" | "parentOperation">,
+  deps?: PersonalCodingDeps,
 ) {
-  const clientFor = (attemptID: string) =>
-    createOpenCodeClient((request, path) => hub.request(attemptID, "agent", request, path));
+  const clientFor =
+    deps?.clientFor ??
+    ((attemptID: string) =>
+      createOpenCodeClient((request, path) => hub.request(attemptID, "agent", request, path)));
   const ctx: PersonalCodingContext = {
     database,
     hub,
     modelSettings: createModelSettingsController(database),
     git: createPersonalGit(database, hub),
     clientFor,
-    stream: createPersonalCodingStream(database, clientFor),
+    stream: deps?.stream ?? createPersonalCodingStream(database, clientFor),
+    resolveWorkspace: deps?.resolveWorkspace ?? resolvePersonalWorkspace,
+    loadSessions: deps?.loadSessions ?? loadPersonalSessions,
+    readGitStatus: deps?.readGitStatus ?? readPersonalGitStatus,
   };
 
   return {
@@ -430,6 +594,16 @@ export function createPersonalCoding(
     ) => readPersonalCodingView(ctx, userID, workspaceID, rawOptions),
     prompt: (userID: string, workspaceID: string, raw: z.input<typeof personalCodingPromptInput>) =>
       promptPersonalCoding(ctx, userID, workspaceID, raw),
+    replyForm: (
+      userID: string,
+      workspaceID: string,
+      raw: z.input<typeof personalCodingFormReplyInput>,
+    ) => replyPersonalCodingForm(ctx, userID, workspaceID, raw),
+    cancelForm: (
+      userID: string,
+      workspaceID: string,
+      raw: z.input<typeof personalCodingFormCancelInput>,
+    ) => cancelPersonalCodingForm(ctx, userID, workspaceID, raw),
     stop: (
       userID: string,
       workspaceID: string,

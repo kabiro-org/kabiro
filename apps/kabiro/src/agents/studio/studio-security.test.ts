@@ -14,10 +14,19 @@ import {
   resolveVertexVoiceRegion,
   resolveVoiceModelId,
 } from "./agent-voice-live";
-import { findAwakeWorkspaceID, parseWorkspaceVoiceStdout } from "./agent-workspace-exec";
+import {
+  findAwakeWorkspaceID,
+  parseWorkspaceAgentStdout,
+  parseWorkspaceVoiceStdout,
+  type WorkspaceAgentExecutionResult,
+} from "./agent-workspace-exec";
 import { type EvalImportParseResult, parseEvalImportText } from "./agent-detail-helpers";
 import type { createProjectAgentsController } from "./controller";
-import { requireDeveloperOrManagerAuthority } from "./controller-runs";
+import {
+  requireContributorOrHigherAuthority,
+  requireDeveloperOrManagerAuthority,
+} from "./controller-runs";
+import { type AgentRow, executeAgentTurn, type ProjectAgentsContext } from "./controller-views";
 import { createProjectAgentRoutes } from "./routes";
 
 mock.module("@solidjs/web/jsx-dev-runtime", () => ({
@@ -508,6 +517,177 @@ describe("Agents Studio security hardening", () => {
         ).rejects.toMatchObject({ code: "forbidden", status: 403 });
       }
     });
+
+    test.each([
+      ["rejects no-access member", { contribute: false, develop: false, manage: false }, false],
+      ["allows contributor", { contribute: true, develop: false, manage: false }, true],
+      ["allows developer", { contribute: true, develop: true, manage: false }, true],
+      ["allows manager", { contribute: false, develop: false, manage: true }, true],
+    ])("requireContributorOrHigherAuthority %s", async (_label, authority, allowed) => {
+      const requireMember = async () =>
+        authority as Awaited<ReturnType<typeof requireContributorOrHigherAuthority>>;
+      if (allowed) {
+        await expect(
+          requireContributorOrHigherAuthority(requireMember, "u1", "p1"),
+        ).resolves.toMatchObject(authority);
+      } else {
+        await expect(
+          requireContributorOrHigherAuthority(requireMember, "u1", "p1"),
+        ).rejects.toMatchObject({ code: "forbidden", status: 403 });
+      }
+    });
+  });
+
+  describe("agent-workspace-exec compile-error preservation", () => {
+    test.each<{
+      label: string;
+      stdout: string;
+      stderr: string;
+      expected: WorkspaceAgentExecutionResult;
+    }>([
+      {
+        label: "preserves marked compile-error from src/mastra import failure",
+        stdout: `__KABIRO_AGENT_RUN_RESULT__:${JSON.stringify({
+          found: false,
+          reason: "compile-error",
+          error: "Cannot find module '@mastra/pg' from 'src/mastra/index.ts'",
+        })}`,
+        stderr: "",
+        expected: {
+          executed: false,
+          reason: "compile-error",
+          error: "Cannot find module '@mastra/pg' from 'src/mastra/index.ts'",
+        },
+      },
+      {
+        label: "preserves marked error payload without explicit reason",
+        stdout: `__KABIRO_AGENT_RUN_RESULT__:${JSON.stringify({
+          found: false,
+          error: "SyntaxError: Unexpected token '}' in src/mastra/tools/billing.ts",
+        })}`,
+        stderr: "",
+        expected: {
+          executed: false,
+          reason: "compile-error",
+          error: "SyntaxError: Unexpected token '}' in src/mastra/tools/billing.ts",
+        },
+      },
+      {
+        label: "preserves raw stderr when harness crashes before marker",
+        stdout: "",
+        stderr: "error: Expected ';' but found 'export' at src/mastra/index.ts:12:1",
+        expected: {
+          executed: false,
+          reason: "compile-error",
+          error: "error: Expected ';' but found 'export' at src/mastra/index.ts:12:1",
+        },
+      },
+      {
+        label: "returns plain executed:false when agent is not found even with stderr noise",
+        stdout: `__KABIRO_AGENT_RUN_RESULT__:${JSON.stringify({ found: false, reason: "not-found" })}`,
+        stderr: "ExperimentalWarning: something benign",
+        expected: { executed: false },
+      },
+      {
+        label: "parses valid workspace agent execution payload",
+        stdout: `__KABIRO_AGENT_RUN_RESULT__:${JSON.stringify({
+          found: true,
+          ok: true,
+          outputText: "Order #42 is shipped.",
+          modelId: "gpt-4.1-mini",
+          durationMs: 120,
+          inputTokens: 15,
+          outputTokens: 8,
+          steps: [],
+        })}`,
+        stderr: "",
+        expected: {
+          executed: true,
+          outputText: "Order #42 is shipped.",
+          modelId: "gpt-4.1-mini",
+          durationMs: 120,
+          inputTokens: 15,
+          outputTokens: 8,
+          steps: [],
+        },
+      },
+    ])("parseWorkspaceAgentStdout: $label", ({ stdout, stderr, expected }) => {
+      expect(parseWorkspaceAgentStdout(stdout, stderr)).toEqual(expected);
+    });
+
+    test.each([
+      [
+        "missing package import",
+        "src/mastra",
+        "Cannot find package '@mastra/memory' imported from src/mastra/index.ts",
+      ],
+      [
+        "TypeScript syntax failure",
+        "apps/api/src/mastra",
+        "SyntaxError: Unexpected identifier in apps/api/src/mastra/agents/support.ts",
+      ],
+    ])(
+      "executeAgentTurn throws conflict CommandError on workspace compile-error (%s)",
+      async (_label, mastraRoot, compileError) => {
+        const ctx = {
+          executeWorkspaceAgent: async () => ({
+            executed: false as const,
+            reason: "compile-error" as const,
+            error: compileError,
+          }),
+        } as unknown as ProjectAgentsContext;
+
+        await expect(
+          executeAgentTurn(ctx, {
+            userID: "user-1",
+            projectID: "proj-1",
+            agentRow: {
+              id: "agent-1",
+              slug: "support",
+              name: "Support",
+              instructions: "Help customers.",
+              skills: [],
+              knowledgeDocs: [],
+              reasoningEffort: null,
+            } as unknown as AgentRow,
+            message: "Check order status",
+            history: [],
+            memoryEnabled: true,
+            modelId: "gpt-4.1-mini",
+            connection: {} as never,
+            tools: [],
+            repoMatch: {
+              id: "support",
+              name: "Support",
+              description: "",
+              path: `${mastraRoot}/agents/support.ts`,
+              mastraRoot,
+              model: null,
+              reasoningEffort: null,
+              instructions: "",
+              instructionsPreview: "",
+              skills: [],
+              knowledgeDocs: [],
+              capabilities: {
+                tools: [],
+                mcpServers: [],
+                voice: null,
+                channels: [],
+                guardrails: { pii: [], promptInjection: false, customProcessors: [] },
+                scorers: [],
+                schedules: [],
+                a2a: { enabled: false },
+              },
+              evals: [],
+              sourceCode: "",
+            },
+          }),
+        ).rejects.toMatchObject({
+          code: "conflict",
+          message: expect.stringContaining(compileError),
+        });
+      },
+    );
   });
 
   describe("Voice speak route, voice stdout bounds, and eval import parsing", () => {

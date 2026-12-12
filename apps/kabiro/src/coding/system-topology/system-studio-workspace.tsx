@@ -2,7 +2,12 @@ import { createMemo, createSignal, For, onCleanup, Show, untrack } from "solid-j
 import type { StudioFocus } from "#domain/conversation";
 import type { SystemTopologySnapshot } from "#domain/system-topology-discovery";
 import { t } from "../../app/i18n/client";
-import { createChangeEffect, createLiveQuery, type LiveQuery } from "../../app/realtime/reads";
+import {
+  createChangeEffect,
+  createLiveQuery,
+  type LiveQuery,
+  observeKabiroRead,
+} from "../../app/realtime/reads";
 import { Icon, type IconName } from "../../app/ui/icon";
 import { KeepMounted } from "../../app/ui/workspace-chrome";
 import { serverCall } from "../../platform/server-functions/result";
@@ -52,8 +57,6 @@ type EnrichedTopologySlice = Pick<
 
 const HYDRATED_TOPOLOGY_CACHE = new Map<string, EnrichedTopologySlice>();
 const HYDRATED_TOPOLOGY_CACHE_MAX = 24;
-const LAST_ENRICHED_AT = new Map<string, number>();
-const BACKGROUND_ENRICH_COOLDOWN_MS = 15_000;
 
 function extractEnrichedTopologySlice(snap: SystemTopologySnapshot): EnrichedTopologySlice {
   return {
@@ -67,12 +70,10 @@ function extractEnrichedTopologySlice(snap: SystemTopologySnapshot): EnrichedTop
 function rememberEnrichedTopologySlice(projectID: string, snap: SystemTopologySnapshot): void {
   if (HYDRATED_TOPOLOGY_CACHE.has(projectID)) HYDRATED_TOPOLOGY_CACHE.delete(projectID);
   HYDRATED_TOPOLOGY_CACHE.set(projectID, extractEnrichedTopologySlice(snap));
-  LAST_ENRICHED_AT.set(projectID, Date.now());
   if (HYDRATED_TOPOLOGY_CACHE.size > HYDRATED_TOPOLOGY_CACHE_MAX) {
     const oldest = HYDRATED_TOPOLOGY_CACHE.keys().next().value;
     if (oldest !== undefined) {
       HYDRATED_TOPOLOGY_CACHE.delete(oldest);
-      LAST_ENRICHED_AT.delete(oldest);
     }
   }
 }
@@ -127,14 +128,17 @@ export function SystemStudioWorkspace(props: SystemStudioWorkspaceProps) {
   let forceFullNextFetch = false;
   let lastFetchWasFull = false;
   let studioFetchInFlight = 0;
-  let enrichmentController: AbortController | undefined;
-  let enrichmentProjectID: string | undefined;
+  let enrichInFlight: AbortController | undefined;
+  let enrichProjectID: string | undefined;
+  let enrichPending = false;
+  let personalCodingObservedKey = "";
   let disposed = false;
 
   const abortEnrichment = () => {
-    enrichmentController?.abort();
-    enrichmentController = undefined;
-    enrichmentProjectID = undefined;
+    enrichInFlight?.abort();
+    enrichInFlight = undefined;
+    enrichProjectID = undefined;
+    enrichPending = false;
   };
 
   onCleanup(() => {
@@ -152,14 +156,16 @@ export function SystemStudioWorkspace(props: SystemStudioWorkspaceProps) {
 
   function scheduleBackgroundEnrichment(projectID: string) {
     if (disposed || !projectID) return;
-    if (enrichmentController && enrichmentProjectID === projectID) return;
-    const lastAt = LAST_ENRICHED_AT.get(projectID);
-    if (lastAt !== undefined && Date.now() - lastAt < BACKGROUND_ENRICH_COOLDOWN_MS) return;
+    if (enrichInFlight && enrichProjectID === projectID) {
+      enrichPending = true;
+      return;
+    }
 
     abortEnrichment();
     const controller = new AbortController();
-    enrichmentController = controller;
-    enrichmentProjectID = projectID;
+    enrichInFlight = controller;
+    enrichProjectID = projectID;
+    enrichPending = false;
 
     void serverCall(
       getProjectSystemTopology({
@@ -171,29 +177,51 @@ export function SystemStudioWorkspace(props: SystemStudioWorkspaceProps) {
         if (
           disposed ||
           controller.signal.aborted ||
-          enrichmentController !== controller ||
+          enrichInFlight !== controller ||
           untrack(() => props.projectID) !== projectID
         ) {
           return;
         }
         rememberEnrichedTopologySlice(projectID, full);
-        const current = untrack(studioQuery.data);
-        const mergedTopology =
-          current && current.projectId === projectID
-            ? mergeEnrichedTopologySlice(current, extractEnrichedTopologySlice(full))
-            : full;
         if (studioFetchInFlight === 0 && untrack(() => props.active !== false)) {
-          studioQuery.mutate(mergedTopology);
+          studioQuery.mutate(full);
         }
       })
       .catch(() => undefined)
       .finally(() => {
-        if (enrichmentController === controller) {
-          enrichmentController = undefined;
-          enrichmentProjectID = undefined;
+        if (enrichInFlight === controller) {
+          const rerun = enrichPending;
+          enrichInFlight = undefined;
+          enrichProjectID = undefined;
+          enrichPending = false;
+          if (rerun && !disposed && untrack(() => props.projectID) === projectID) {
+            scheduleBackgroundEnrichment(projectID);
+          }
         }
       });
   }
+
+  observeKabiroRead(
+    () => {
+      if (!props.projectID || !props.personalWorkspaceID || props.active === false) {
+        personalCodingObservedKey = "";
+        return null;
+      }
+      return {
+        projectId: props.projectID,
+        scope: "personal-coding" as const,
+        resourceId: props.personalWorkspaceID,
+      };
+    },
+    async () => {
+      const key = `${props.projectID}:${props.personalWorkspaceID ?? ""}`;
+      if (personalCodingObservedKey !== key) {
+        personalCodingObservedKey = key;
+        return;
+      }
+      scheduleBackgroundEnrichment(props.projectID);
+    },
+  );
 
   // SSE reactivity: instant updates whenever OTLP topology, releases, incidents, or agents change.
   const studioQuery: LiveQuery<SystemTopologySnapshot | null> =

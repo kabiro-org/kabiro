@@ -272,14 +272,6 @@ export const knowledgeEn = {
   // Learning dashboard
   learningWaitingStartsAt: "Starts at 6 selected cases or {{ clock }}.",
   learningWaitingPassed: "24h threshold passed ({{ clock }}); starts on the next background pass.",
-  learningCalibrationRunning: "Calibrating judge on fixed cases before work review starts.",
-  learningCalibrationPassed: "Judge calibrated on fixed cases.",
-  learningCalibrationRetrying:
-    "Calibration retrying ({{ attempts }} of {{ max }} attempts) before next review.",
-  learningCalibrationClosed:
-    "Calibration failed after {{ max }} attempts. Update the Planning model or judge instructions to resume.",
-  learningCalibrationUnconfirmed: "Last calibration call is unconfirmed and will not auto-retry.",
-  learningCalibrationDefault: "First review starts with fixed judge calibration cases.",
   learningDashboardAria: "Kabiro monitoring",
   learningPendingProposalsCount: "Pending proposals · {{ count }}",
   learningActiveReview: "Active review",
@@ -307,12 +299,6 @@ export const knowledgeEn = {
   learningBatchCadenceHint: "Batched review after 6 selected cases or 24 hours.",
   learningPauseAction: "Pause learning",
   learningResumeAction: "Resume learning",
-  learningAutoSkillsAllowed: "Automatic Skill updates · Allowed",
-  learningAutoSkillsOff: "Automatic Skill updates · Off",
-  learningAutoSkillsDesc:
-    "Small compared edits to enabled Planning Skills after isolated replays and judge pass.",
-  learningStopAutoSkills: "Stop automatic Skill updates",
-  learningAllowAutoSkills: "Allow compared Skill updates",
   learningWorkQualityCost: "Work, quality & cost",
   learningWorkSummaryPersonal: "Last 28 days of your private work.",
   learningWorkSummaryShared: "Last 28 days of settled work and review coverage.",
@@ -361,14 +347,6 @@ export const knowledgeEn = {
   learningBefore: "Before",
   learningProposedPassage: "Proposed passage",
   learningAfter: "After",
-  learningComparisonNotDemonstrated:
-    "The matched text comparison did not demonstrate improvement. Manual application remains your decision.",
-  learningComparisonRunning:
-    "A matched text comparison is running. Applying now makes an explicit human decision instead.",
-  learningComparisonUnconfirmed:
-    "The comparison did not establish a result and will not repeat automatically. Manual application remains your decision.",
-  learningComparisonNotBenchmarked:
-    "This edit has not been benchmarked. Applying it records your explicit decision, not a proven improvement.",
   learningEditEffectSkill:
     "New work adopts the owning scope's version. Admitted turns keep their exact Skill revisions.",
   learningEditEffectKnowledge:
@@ -403,7 +381,6 @@ export const knowledgeEn = {
   learningFlowQueuedZero: "0 / 6 queued",
   learningFlowQueueDesc:
     "Ready for new work. One batched review runs automatically after 6 selected cases or 24 hours.",
-  learningFlowJudgeCalibrated: "Judge calibrated",
   learningFlowReviewCompare: "Review & compare",
   learningFlowReviewRunning: "Review running",
   learningFlowProposalCountOne: "{{ count }} proposal",
@@ -418,11 +395,9 @@ export const knowledgeEn = {
     "{{ count }} grounded improvement proposal is ready to inspect and compare against the baseline.",
   learningFlowProposalsReadyOther:
     "{{ count }} grounded improvement proposals are ready to inspect and compare against the baseline.",
-  learningFlowGradingDesc:
-    "A batched review is grading retained cases against fixed calibration rules.",
+  learningFlowGradingDesc: "A batched review is grading retained cases from recent work.",
   learningFlowReviewDesc:
     "Batched reviews grade retained evidence and propose exact, reviewable edits only when grounded.",
-  learningFlowAutoAdoptOn: "Auto-adopt on",
   learningFlowHumanApproval: "Human approval",
   learningFlowAdoptedChanges: "Adopted changes",
   learningFlowActiveCount: "{{ count }} active",
@@ -459,9 +434,7 @@ export const knowledgeEn = {
   learningStateReverted: "Reverted",
   learningStateApplied: "Applied",
   learningAppliedMeta: "{{ scope }} {{ kind }} · {{ label }} · version {{ version }} · {{ date }}",
-  learningAdoptedAuto: "Adopted under saved permission after a matched text replay.",
   learningAppliedHuman: "Applied by an explicit human decision.",
-  learningRevertedRecovery: "Reverted after a matched recovery comparison.",
   learningLaterUse:
     "Later use: {{ sampled }} sampled · {{ reviewed }} reviewed · {{ problems }} with problems.",
   learningInspectEditUses: "Inspect edit & sampled uses",
@@ -484,31 +457,12 @@ export const knowledgeEn = {
   learningCreatedTicketsAria: "Created improvement tickets",
   learningImprovementTickets: "Improvement Tickets",
   learningTicketCreatedApproval: "Ticket created · approval still required",
-  learningComparedChanges: "Compared changes",
-  learningComparedChangesCount: "Compared changes · {{ count }}",
-  learningComparedChangesDesc:
-    "Matched, tool-free text replays under one fixed model and rubric. This checks the observed instruction problem, not end-to-end Kabiro quality or live tool behavior.",
-  learningPhaseRecovery: "Recovery",
-  learningPhaseAdoption: "Adoption",
-  learningHideDetails: "Hide details",
   learningInspect: "Inspect",
-  learningSkillPersonal: "Personal Skill",
-  learningSkillProject: "Project Skill",
-  learningBaselineVersion: "baseline version {{ version }}",
-  learningBaselineInstruction: "Baseline instruction",
-  learningCandidateInstruction: "Candidate instruction",
-  learningTaskNumber: "Task {{ number }}",
-  learningCandidateResponse: "Candidate response",
-  learningBaselineResponse: "Baseline response",
-  learningNotJudged: "Not judged",
   learningReviewHistoryAria: "Review history and evidence",
   learningReviewHistoryCount: "Review history & evidence · {{ count }}",
   learningNoReviewYet: "No review yet. Selected work waits for six cases, 24 hours or Review now.",
-  learningJudgeCalibration: "Judge calibration",
   learningWorkCasesOne: "{{ count }} work case",
   learningWorkCasesOther: "{{ count }} work cases",
-  learningCalibrationStatusPassed: "Passed",
-  learningCalibrationStatusNotCalibrated: "Not calibrated",
   learningHideEvidence: "Hide evidence",
   learningVerificationSupported: "Verification supported",
   learningVerificationProblem: "Verification problem",
@@ -517,11 +471,8 @@ export const knowledgeEn = {
 
   // Learning review now
   learningReviewCallsPassed: "1 review call",
-  learningReviewCallsRunning: "1 review call after the running calibration passes",
-  learningReviewCallsDefault:
-    "1 calibration call first (up to {{ max }} if the judge grades a fixed case wrongly), then 1 review call",
   learningReviewRequestedStatus:
-    "Review requested {{ clock }}. It starts within a minute, after the judge is calibrated. A request expires after an hour.",
+    "Review requested {{ clock }}. It starts within a minute. A request expires after an hour.",
   learningReviewNow: "Review now",
   learningConfirmReviewNowAria: "Confirm review now",
   learningReviewNowConfirmOne:

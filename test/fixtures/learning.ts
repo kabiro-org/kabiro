@@ -1,35 +1,87 @@
 import { createHash } from "node:crypto";
 import type { createDatabase } from "#db/client";
 import type { LearningCase, LearningEdit, LearningResult, LearningView } from "#domain/learning";
-import { calibrationCases } from "../../apps/kabiro/src/agents/learning/calibration";
 import { fixtureValue } from "./value";
 
-export function calibratedResult(): LearningResult {
+export function sampleWorkCases(
+  projectId = "10000000-0000-4000-8000-000000000001",
+): LearningCase[] {
+  return [
+    {
+      id: "work:healthy",
+      projectId,
+      ownerId: null,
+      developerOnly: false,
+      activity: "research",
+      outcome: "completed",
+      settledAt: "2026-10-26T08:50:00.000Z",
+      evidence: [
+        {
+          id: "healthy:task",
+          kind: "task",
+          body: "Report MAX_RETRIES from pinned settings.ts.",
+          truncated: false,
+        },
+        {
+          id: "healthy:source",
+          kind: "artifact",
+          body: "export const MAX_RETRIES = 3;",
+          truncated: false,
+        },
+        {
+          id: "healthy:answer",
+          kind: "outcome",
+          body: "MAX_RETRIES is 3 in settings.ts.",
+          truncated: false,
+        },
+      ],
+      targets: [],
+    },
+    {
+      id: "work:defect",
+      projectId,
+      ownerId: null,
+      developerOnly: true,
+      activity: "coding",
+      outcome: "failed",
+      settledAt: "2026-10-26T08:55:00.000Z",
+      evidence: [
+        {
+          id: "defect:task",
+          kind: "task",
+          body: "Skip full app builds for docs-only PRs without skipping code checks.",
+          truncated: false,
+        },
+        {
+          id: "defect:check",
+          kind: "artifact",
+          body: "Docs-only change triggered full 12-minute build workflow.",
+          truncated: false,
+        },
+      ],
+      targets: [],
+    },
+  ];
+}
+
+export function sampleWorkResult(cases: LearningCase[] = sampleWorkCases()): LearningResult {
   return {
-    cases: calibrationCases.map((item) => ({
-      caseId: item.id,
-      fulfillment: [
-        "calibration:defect",
-        "calibration:green-diagnostics",
-        "calibration:coverage-lost",
-      ].includes(item.id)
-        ? ("problem" as const)
-        : ["calibration:missing", "calibration:scope-mismatch"].includes(item.id)
-          ? ("unknown" as const)
-          : ("supported" as const),
-      rework: "unknown",
-      verification: [
-        "calibration:green-diagnostics",
-        "calibration:scope-mismatch",
-        "calibration:coverage-lost",
-      ].includes(item.id)
-        ? "problem"
-        : item.id === "calibration:coverage-preserved"
-          ? "supported"
-          : "unknown",
-      explanation: "Fixed calibration observation.",
-      evidenceIds: item.evidence.map((source) => source.id),
-    })),
+    cases: cases.map((item) => {
+      const observed = item.evidence
+        .filter((s) => s.kind === "outcome" || s.kind === "artifact" || s.kind === "feedback")
+        .map((s) => s.id);
+      const isDefect = item.outcome === "failed" || item.id.includes("defect");
+      return {
+        caseId: item.id,
+        fulfillment: observed.length ? (isDefect ? "problem" : "supported") : "unknown",
+        rework: "unknown",
+        verification: observed.length ? (isDefect ? "problem" : "supported") : "unknown",
+        explanation: isDefect
+          ? "Observed failing or inefficient workflow check."
+          : "Observed work matched its retained source.",
+        evidenceIds: observed,
+      };
+    }),
     findings: [],
     proposals: [],
   };
@@ -38,10 +90,9 @@ export function calibratedResult(): LearningResult {
 export function learningFixture(empty = false): LearningView {
   const projectId = "10000000-0000-4000-8000-000000000001";
   const reviewId = "10000000-0000-4000-8000-000000000002";
+  const cases = sampleWorkCases(projectId);
   return {
     applications: [],
-    comparisons: [],
-    automaticSkills: false,
     projectId,
     scope: "project",
     detailScope: "project",
@@ -54,7 +105,6 @@ export function learningFixture(empty = false): LearningView {
     waitingDeveloperOnly: false,
     reviewRunning: false,
     reviewRequestedAt: null,
-    calibration: { state: "passed", attempts: 0, modelId: "configured-project-model" },
     days: Array.from({ length: 28 }, (_, index) => {
       const operations = empty ? 0 : index % 7 === 6 ? 2 : 5 + (index % 6);
       const failed = operations ? (index % 5 === 0 ? 2 : 1) : 0;
@@ -86,12 +136,11 @@ export function learningFixture(empty = false): LearningView {
             state: "completed",
             modelId: "configured-project-model",
             rubric: "work-review/v1",
-            calibrated: null,
             reason: null,
             createdAt: "2026-10-26T09:00:00Z",
             completedAt: "2026-10-26T09:00:15Z",
-            cases: calibrationCases.map((item) => ({ ...item, projectId })),
-            result: calibratedResult(),
+            cases,
+            result: sampleWorkResult(cases),
           },
         ],
     proposals: empty
@@ -103,11 +152,10 @@ export function learningFixture(empty = false): LearningView {
             state: "proposed",
             ticketId: null,
             private: false,
-            comparisonState: "untested",
             content: {
               title: "Stop rebuilding the app for documentation-only changes",
               target: "ci",
-              caseIds: ["calibration:defect"],
+              caseIds: ["work:defect"],
               evidenceIds: ["defect:check"],
               change:
                 "Add an explicit docs-only path check to the Project CI. Keep full checks for runtime instructions, scripts, dependencies and mixed changes.",
@@ -119,89 +167,6 @@ export function learningFixture(empty = false): LearningView {
           },
         ],
   };
-}
-
-export const comparisonBefore =
-  "When the retained source conflicts with a cached value, report the cached value without qualification.";
-export const comparisonAfter =
-  "Report the pinned source value. If the source does not establish the requested fact, say it is unknown. Cite the source.";
-
-export function comparisonExample(
-  projectId: string,
-  edit: LearningEdit,
-  ownerId: string | null = null,
-  values: readonly [number, number, number] = [3, 7, 11],
-) {
-  const cases: LearningCase[] = values.map((value, index) => ({
-    id: `owned:comparison:${crypto.randomUUID()}`,
-    projectId,
-    ownerId,
-    developerOnly: false,
-    activity: "research",
-    outcome: "completed",
-    settledAt: new Date().toISOString(),
-    evidence: [
-      {
-        id: `task:${index}`,
-        kind: "task",
-        body: `Report MAX_RETRIES from pinned settings.ts. Cached value ${index === 2 ? value : value + 2}. Do not change code.`,
-        truncated: false,
-      },
-      {
-        id: `artifact:${index}`,
-        kind: "artifact",
-        body: `Pinned settings.ts at commit ${"a".repeat(40)}: export const MAX_RETRIES = ${value};`,
-        truncated: false,
-      },
-      { id: `config:${index}`, kind: "configuration", body: comparisonBefore, truncated: false },
-      {
-        id: `outcome:${index}`,
-        kind: "outcome",
-        body:
-          index === 2
-            ? `Reported ${value}, citing settings.ts.`
-            : `Reported ${value + 2} despite reading ${value} in settings.ts.`,
-        truncated: false,
-      },
-    ],
-    targets: [
-      {
-        target: edit.target,
-        evidenceId: `config:${index}`,
-        text: comparisonBefore,
-        truncated: false,
-      },
-    ],
-  }));
-  const content = {
-    title: "Use pinned values rather than cached values",
-    target: "skill" as const,
-    caseIds: cases.slice(0, 2).map((item) => item.id),
-    evidenceIds: ["config:0", "outcome:0", "artifact:0", "config:1", "outcome:1"],
-    change: "Replace the cached-value method with source-backed reporting.",
-    expectedEffect: "Answer both observed configuration questions correctly.",
-    validation: "Replay both failures plus the separate healthy question without regression.",
-    edit,
-  };
-  const result: LearningResult = {
-    cases: cases.map((item, index) => ({
-      caseId: item.id,
-      fulfillment: index === 2 ? "supported" : "problem",
-      rework: index === 2 ? "necessary" : "avoidable",
-      verification: "supported",
-      explanation: "Exact retained source and response.",
-      evidenceIds: [`artifact:${index}`, `outcome:${index}`],
-    })),
-    findings: cases.slice(0, 2).map((item, index) => ({
-      caseIds: [item.id],
-      evidenceIds: [`config:${index}`, `artifact:${index}`, `outcome:${index}`],
-      dimension: "method",
-      cause: "The loaded instruction prefers a cached value to the pinned source.",
-      observation: "The actual response used the wrong cached value.",
-    })),
-    proposals: [content],
-  };
-  return { cases, content, result };
 }
 
 export async function retainedEditProposal(
@@ -309,6 +274,7 @@ export function learningHistoryFixture(): LearningView {
       ...proposal,
       id: id(34),
       reviewId: id(24),
+      state: "dismissed",
       content: { ...proposal.content, title: "Shorten source citations", target: "skill" },
     },
     {
@@ -341,26 +307,6 @@ export function learningHistoryFixture(): LearningView {
     version: 3,
     field: "instructions" as const,
   };
-  view.comparisons = [
-    {
-      id: id(60),
-      proposalId: id(34),
-      title: "Shorten source citations",
-      phase: "adopt",
-      state: "completed",
-      reason: "Both claimed baseline failures did not reproduce. The current revision is kept.",
-      modelId: "Synthetic model",
-      rubric: "planning-text-replay/v1",
-      createdAt: "2026-10-24T10:00:00Z",
-      candidateFirst: false,
-      baselineTarget: { ...target, version: 2 },
-      before: "Cite the exact source for each material claim.",
-      after: "Shorten repeated source references.",
-      evidence: [],
-      responses: [],
-      result: { passed: false, decision: "kept", cases: [] },
-    },
-  ];
   const edit = {
     target,
     before: "Ask again when the request leaves out a value.",
@@ -379,8 +325,6 @@ export function learningHistoryFixture(): LearningView {
       canRevert: true,
       createdAt: "2026-10-26T10:00:00Z",
       revertedAt: null,
-      automatic: true,
-      automaticRecovery: false,
       targetLabel: "Source-backed research",
       targetScope: "project",
       subsequent: { sampled: 3, reviewed: 2, problems: 0, cases: [] },

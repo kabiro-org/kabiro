@@ -10,7 +10,7 @@ import { formatTime, t } from "../../app/i18n/client";
 import { Button } from "../../app/ui/button";
 import { Icon, type IconName } from "../../app/ui/icon";
 import { InfraBrandIcon } from "./infra-brand-icon";
-import { nodeToStudioFocus } from "./system-canvas-state";
+import { buildInspectNodeHandoff } from "./system-canvas-state";
 import type { StudioOrchestratorHandoff } from "./system-studio-workspace";
 
 export function detectInfraBrand(id: string, label: string): "postgres" | "redis" | null {
@@ -598,16 +598,14 @@ export function NodeInspectorDrawer(props: {
               type="button"
               class="quiet-button h-7.5 px-2.5 text-xs font-medium"
               onClick={() => {
+                const handoff = buildInspectNodeHandoff(props.projectName, props.node);
                 if (props.onOpenStudioOrchestrator) {
-                  props.onOpenStudioOrchestrator({
-                    focus: nodeToStudioFocus(props.node),
-                    autoSend: false,
-                  });
+                  props.onOpenStudioOrchestrator(handoff);
                   return;
                 }
                 props.onBuildWithOrchestrator({
                   title: `${t("desktop.systemInspectAiTitle")}: ${props.node.label}`,
-                  prompt: `Inspect ${props.node.label} in ${props.projectName}.`,
+                  prompt: handoff.message ?? `Inspect ${props.node.label} in ${props.projectName}.`,
                 });
               }}
             >

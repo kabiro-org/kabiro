@@ -1,10 +1,5 @@
 import { createSignal, For, Show } from "solid-js";
-import {
-  type LearningDay,
-  type LearningView,
-  learningBatchSize,
-  maxCalibrationGrades,
-} from "#domain/learning";
+import { type LearningDay, type LearningView, learningBatchSize } from "#domain/learning";
 import {
   formatCurrency,
   formatDate,
@@ -427,14 +422,6 @@ export function ReviewNow(props: {
 }) {
   const [confirming, setConfirming] = createSignal(false);
   const cases = () => Math.min(props.view.waiting, learningBatchSize);
-  const calibration = () => props.view.calibration.state;
-  const calls = () =>
-    calibration() === "passed"
-      ? t("knowledge.learningReviewCallsPassed")
-      : calibration() === "running"
-        ? t("knowledge.learningReviewCallsRunning")
-        : t("knowledge.learningReviewCallsDefault", { max: maxCalibrationGrades });
-  const blocked = () => calibration() === "closed" || calibration() === "unconfirmed";
   return (
     <Show
       when={!props.view.reviewRunning && !props.view.reviewRequestedAt}
@@ -460,7 +447,7 @@ export function ReviewNow(props: {
               type="button"
               class="quiet-button"
               data-review-now
-              disabled={props.busy || blocked()}
+              disabled={props.busy}
               onClick={() => setConfirming(true)}
             >
               {t("knowledge.learningReviewNow")}
@@ -482,7 +469,7 @@ export function ReviewNow(props: {
                 one: "knowledge.learningReviewNowConfirmOne",
                 other: "knowledge.learningReviewNowConfirmOther",
               },
-              { count: formatNumber(cases()), calls: calls() },
+              { count: formatNumber(cases()), calls: t("knowledge.learningReviewCallsPassed") },
             )}
           </p>
           <div class="control-actions">

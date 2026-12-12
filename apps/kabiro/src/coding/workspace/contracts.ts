@@ -25,6 +25,31 @@ export type PersonalCodingDirtyFile = {
   status: string;
 };
 
+export type PersonalCodingFormOption = {
+  value: string;
+  label: string;
+  description?: string;
+};
+
+export type PersonalCodingFormField = {
+  key: string;
+  type: "string" | "multiselect" | "boolean" | "number" | "integer";
+  title?: string;
+  description?: string;
+  required?: boolean;
+  options?: PersonalCodingFormOption[];
+  default?: string | string[] | boolean | number;
+  placeholder?: string;
+  custom?: boolean;
+};
+
+export type PersonalCodingPendingForm = {
+  id: string;
+  sessionId: string;
+  title: string;
+  fields: PersonalCodingFormField[];
+};
+
 export type PersonalCodingView = {
   workspaceID: string;
   space: PersonalCodingSpace;
@@ -36,6 +61,7 @@ export type PersonalCodingView = {
   state: "idle" | "working" | "failed" | "unavailable";
   lastError: string | null;
   messages: PersonalCodingMessage[];
+  pendingForm: PersonalCodingPendingForm | null;
   dirtyFiles: PersonalCodingDirtyFile[];
   branch: string | null;
   canUndoLast: boolean;

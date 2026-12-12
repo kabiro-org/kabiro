@@ -14,7 +14,7 @@ import {
 } from "./otel";
 import { monitoringCandidate, monitoringSignals } from "./payload";
 import { createMonitoringRoutes } from "./routes";
-import { monitoringSaveNotice } from "./settings-types";
+import { createMonitoringDraft, monitoringSaveNotice } from "./settings-types";
 
 const otlpAttr = (
   key: string,
@@ -834,5 +834,9 @@ describe("monitoring sources, routes, candidate diff, and settings notice", () =
       "Input enabled for new requests. Earlier work is not resumed.",
     );
     expect(monitoringSaveNotice(2, true)).toBe("Input enabled for new requests.");
+    const draft = createMonitoringDraft({ id: "proj-1", name: "Demo" }, undefined, "conn-1");
+    expect(draft.input.connectionIds).toEqual(["conn-1"]);
+    expect(draft.input.delegation).toBe("prepare-ticket");
+    expect(draft.input.enabled).toBe(true);
   });
 });

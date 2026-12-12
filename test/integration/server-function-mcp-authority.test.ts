@@ -144,7 +144,6 @@ test("compiled MCP and Input commands enforce current SQL authority, exact revis
       WHERE kind='mcp' AND id=${sharedID}`;
     const review = {
       expectedVersion: 1,
-      confirmReadOnlyAccess: true,
       tools: [{ name: "read_issue", digest: fixtureValue(tools[0], "tools[0]").digest }],
     };
     expect(await call(member, "reviewMCPAccess", [sharedID, review])).toMatchObject({

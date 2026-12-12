@@ -25,12 +25,7 @@ import {
   usageEntry,
   usageOperation,
 } from "#db/schema";
-import {
-  learningProposal,
-  learningTarget,
-  learningView,
-  maxCalibrationGrades,
-} from "#domain/learning";
+import { learningProposal, learningTarget, learningView } from "#domain/learning";
 import { CommandError } from "../../shared/command-error";
 import {
   caseVisibility,
@@ -56,7 +51,6 @@ const reviewFields = {
   state: learningReview.state,
   modelId: learningReview.modelId,
   rubric: learningReview.rubric,
-  calibrated: learningReview.calibrated,
   reason: learningReview.reason,
   createdAt: learningReview.createdAt,
   completedAt: learningReview.completedAt,
@@ -69,45 +63,6 @@ const cnt = (filter?: SQL) =>
   filter
     ? typedSQL<number>`count(*) FILTER(WHERE ${filter})::int`
     : typedSQL<number>`count(*)::int`;
-
-async function loadCalibrationStatus(db: ViewDrizzle, projectId: string | null) {
-  if (!projectId) return { state: "none" as const, attempts: 0, modelId: null };
-  const [latest] = await db
-    .select({
-      judgeKey: learningReview.judgeKey,
-      state: learningReview.state,
-      calibrated: learningReview.calibrated,
-      modelId: learningReview.modelId,
-    })
-    .from(learningReview)
-    .where(eq(learningReview.kind, "calibration"))
-    .orderBy(desc(learningReview.createdAt))
-    .limit(1);
-  if (!latest) return { state: "none" as const, attempts: 0, modelId: null };
-  const [wrong] = await db
-    .select({ count: count() })
-    .from(learningReview)
-    .where(
-      and(
-        eq(learningReview.kind, "calibration"),
-        eq(learningReview.judgeKey, latest.judgeKey),
-        eq(learningReview.state, "completed"),
-        eq(learningReview.calibrated, false),
-      ),
-    );
-  const attempts = wrong?.count ?? 0;
-  const state =
-    latest.state === "running"
-      ? "running"
-      : latest.state !== "completed"
-        ? "unconfirmed"
-        : latest.calibrated
-          ? "passed"
-          : attempts >= maxCalibrationGrades
-            ? "closed"
-            : "retrying";
-  return { state, attempts, modelId: latest.modelId } as const;
-}
 
 async function loadQueueStatus(
   db: ViewDrizzle,
@@ -287,45 +242,6 @@ async function loadDailyMetrics(
     .orderBy(asc(typedSQL`${d}.${d.day}`));
 }
 
-async function loadComparisons(
-  db: ViewDrizzle,
-  projectId: string | null,
-  reviewVisible: SQL | undefined,
-) {
-  if (!projectId) return [];
-  const rows = await db
-    .select({
-      id: typedSQL<string>`te.value->>'id'`,
-      proposalId: typedSQL<string>`coalesce(te.value->'payload'->>'proposalId', ${proposalRecord.id}::text)`,
-      phase: typedSQL<"adopt" | "recover">`te.value->'payload'->>'phase'`,
-      title: typedSQL<string>`${proposalRecord.content}->>'title'`,
-      state: typedSQL<string>`te.value->>'state'`,
-      reason: typedSQL<string | null>`coalesce(te.value->>'error', te.value->'payload'->>'reason')`,
-      modelId: typedSQL<string>`te.value->'payload'->>'modelId'`,
-      rubric: typedSQL<string>`te.value->'payload'->>'rubric'`,
-      createdAt: typedSQL<string>`te.value->>'createdAt'`,
-      result: typedSQL<unknown>`coalesce(NULLIF(te.value->'payload'->'result', 'null'::jsonb), NULLIF(te.value->'result', 'null'::jsonb))`,
-      candidateFirst: typedSQL<boolean>`(te.value->'payload'->'input'->>'candidateFirst')::boolean`,
-      evidence: typedSQL<unknown>`te.value->'payload'->'input'->'cases'`,
-      baselineTarget: typedSQL<unknown>`te.value->'payload'->'input'->'baselineTarget'`,
-      before: typedSQL<string>`te.value->'payload'->'input'->>'before'`,
-      after: typedSQL<string>`te.value->'payload'->'input'->>'after'`,
-      responses: typedSQL<
-        unknown[]
-      >`coalesce((SELECT jsonb_agg(s->'result' ORDER BY (s->>'stage')::int) FROM jsonb_array_elements(coalesce(te.value->'payload'->'steps', '[]'::jsonb)) AS s WHERE (s->>'stage')::int < 2 AND s->>'state' = 'completed'),'[]'::jsonb)`,
-    })
-    .from(proposalRecord)
-    .innerJoin(learningReview, eq(learningReview.id, proposalRecord.reviewId))
-    .innerJoin(
-      typedSQL`LATERAL jsonb_each(${proposalRecord.trial}) AS te(phase_key, value)`,
-      typedSQL`true`,
-    )
-    .where(and(isNotNull(proposalRecord.trial), reviewVisible))
-    .orderBy(desc(typedSQL`(te.value->>'createdAt')::timestamptz`))
-    .limit(24);
-  return rows.map((row) => ({ ...row, createdAt: new Date(row.createdAt).toISOString() }));
-}
-
 async function loadApplications(
   db: ViewDrizzle,
   projectId: string | null,
@@ -396,8 +312,6 @@ async function loadApplications(
       state: typedSQL<"applied" | "reverted">`${app}->>'state'`,
       createdAt: typedSQL<string>`${app}->>'createdAt'`,
       revertedAt: typedSQL<string | null>`${app}->>'revertedAt'`,
-      automatic: typedSQL<boolean>`(${app}->>'comparisonId') IS NOT NULL`,
-      automaticRecovery: typedSQL<boolean>`(${app}->>'revertedComparisonId') IS NOT NULL`,
       subsequent: typedSQL<unknown>`jsonb_build_object('sampled',coalesce(${sub.sampled},0),'reviewed',coalesce(${sub.reviewed},0),'problems',coalesce(${sub.problems},0),'cases',coalesce(${sub.cases},'[]'::jsonb))`,
     })
     .from(proposalRecord)
@@ -422,16 +336,7 @@ export async function loadLearningView(
   const reviewVisible = reviewVisibility(projectId, ownerId, permitted);
   const caseVisible = caseVisibility(projectId, ownerId, permitted);
 
-  const [
-    policyRow,
-    days,
-    queue,
-    calibration,
-    initialReviews,
-    proposals,
-    applications,
-    comparisons,
-  ] = await Promise.all([
+  const [policyRow, days, queue, initialReviews, proposals, applications] = await Promise.all([
     projectId
       ? db
           .select({ learningPolicy: project.learningPolicy })
@@ -441,7 +346,6 @@ export async function loadLearningView(
       : undefined,
     loadDailyMetrics(db, userId, projectId, permitted, caseVisible),
     loadQueueStatus(db, database, projectId, ownerId, permitted, caseVisible),
-    loadCalibrationStatus(db, projectId),
     projectId
       ? db
           .select(reviewFields)
@@ -467,7 +371,6 @@ export async function loadLearningView(
           .limit(24)
       : [],
     loadApplications(db, projectId, permitted, reviewVisible),
-    loadComparisons(db, projectId, reviewVisible),
   ]);
 
   const missingIds = [...new Set(proposals.map((p) => p.reviewId))].filter(
@@ -491,14 +394,6 @@ export async function loadLearningView(
             ? await tryAuthorizeTarget(database, targets, content.edit.target, userId, projectId)
             : null;
         const scope = auth?.ok ? auth.scope : null;
-        const trial = comparisons.find((c) => c.proposalId === row.id && c.phase === "adopt");
-        const comparisonState = !trial
-          ? "untested"
-          : trial.state === "running"
-            ? "running"
-            : trial.state === "completed"
-              ? "not-demonstrated"
-              : "unconfirmed";
         return {
           ...row,
           editDigest: content.edit ? learningEditDigest(content.edit) : null,
@@ -507,7 +402,6 @@ export async function loadLearningView(
           targetScope: scope,
           targetLabel: auth?.ok ? auth.label : null,
           requiresPrivateRelease: Boolean(row.private && scope && scope !== "personal"),
-          comparisonState,
         };
       }),
     ),
@@ -570,16 +464,13 @@ export async function loadLearningView(
     scope: personal ? "personal" : "project",
     detailScope: !projectId ? "kabiro" : permitted.ownUsage ? "own" : "project",
     enabled: (policy?.enabled ?? true) && parentEnabled,
-    automaticSkills: policy?.automaticSkills ?? false,
     parentEnabled,
     canManage: Boolean(projectId && (personal || permitted.manager)),
     version: policy?.version ?? 0,
     days: [...days],
     ...queue,
-    calibration,
     reviews: resolvedReviews,
     proposals: proposalViews,
     applications: applicationViews,
-    comparisons,
   });
 }

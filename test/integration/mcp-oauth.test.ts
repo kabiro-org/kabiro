@@ -161,7 +161,7 @@ test("MCP OAuth enforces PKCE, session-bound single-use callbacks, token refresh
     expect(exchanges).toBe(1);
     await expect(connections.callback(manager, validParams)).rejects.toThrow();
     const view = await connections.library.view(manager);
-    expect(view.entries[0]?.connection?.state).toBe("review");
+    expect(view.entries[0]?.connection?.state).toBe("ready");
     expect(JSON.stringify(view)).not.toContain("oauth-access");
     expect(JSON.stringify(view)).not.toContain("oauth-refresh");
 

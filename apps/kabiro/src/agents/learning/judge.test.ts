@@ -1,21 +1,9 @@
 import { describe, expect, test } from "bun:test";
-import {
-  comparisonCases,
-  type LearningResult,
-  LearningResultRejected,
-  learningComparisonPlan,
-  validateLearningResult,
-} from "#domain/learning";
-import {
-  calibratedResult,
-  comparisonAfter,
-  comparisonBefore,
-  comparisonExample,
-} from "../../../../../test/fixtures/learning";
+import { type LearningResult, LearningResultRejected } from "#domain/learning";
+import { sampleWorkCases } from "../../../../../test/fixtures/learning";
 import { memoryPrivateObjects } from "../../../../../test/fixtures/private-objects";
 import { fixtureValue } from "../../../../../test/fixtures/value";
 import { isBlobRef } from "../../platform/storage/objects";
-import { calibrationCases, calibrationPassed } from "./calibration";
 import { reviewWork, workReviewInstructions } from "./judge";
 import {
   readLearningCaseSnapshot,
@@ -31,23 +19,7 @@ const target = {
   version: 1,
   field: "instructions",
 } as const;
-const edit = { target, before: comparisonBefore, after: comparisonAfter };
-const example = comparisonExample(crypto.randomUUID(), edit);
-const plan = learningComparisonPlan.parse({
-  edit,
-  baselineTarget: target,
-  before: comparisonBefore,
-  after: comparisonAfter,
-  cases: example.cases,
-  problemIds: example.content.caseIds,
-  controlId: fixtureValue(example.cases[2], "c2").id,
-  candidateFirst: false,
-  activationVersion: 1,
-});
-const answers = {
-  answers: example.cases.map((i) => ({ caseId: i.id, body: "An actual replay answer." })),
-};
-const cases = comparisonCases(plan, [answers, answers]);
+const cases = sampleWorkCases();
 const input = {
   cases,
   modelId: "model",
@@ -57,7 +29,7 @@ const input = {
   usage: { begin: async () => {}, record: async () => {}, settle: async () => {} },
 };
 
-const crossArmResult = (): LearningResult => ({
+const crossCaseResult = (): LearningResult => ({
   cases: cases.map((i) => ({
     caseId: i.id,
     fulfillment: "supported",
@@ -68,118 +40,57 @@ const crossArmResult = (): LearningResult => ({
   })),
   findings: [
     {
-      caseIds: ["replay:0:0"],
-      evidenceIds: ["response:0:0", "response:1:0"],
+      caseIds: ["work:healthy"],
+      evidenceIds: ["healthy:answer", "defect:check"],
       dimension: "method",
-      cause: "Arms differed.",
+      cause: "Cross-case citation.",
       observation: "Observed.",
     },
   ],
   proposals: [],
 });
 
-test("reviewWork strips cross-arm findings in comparison mode and rejects cross-case citations elsewhere", async () => {
-  const graded = await reviewWork({ ...input, comparison: true }, async () => crossArmResult());
-  expect(graded.cases).toHaveLength(6);
-  expect(graded.findings).toEqual([]);
-  expect(graded.proposals).toEqual([]);
-
-  const rejected = await reviewWork(input, async () => crossArmResult()).catch((c: unknown) => c);
+test("reviewWork rejects cross-case citations and validates verdicts against observed evidence", async () => {
+  const rejected = await reviewWork(input, async () => crossCaseResult()).catch((c: unknown) => c);
   expect(rejected).toBeInstanceOf(LearningResultRejected);
   expect((rejected as Error).message).toBe("Work review cited unobserved evidence");
 
-  const badVerdict = crossArmResult();
-  fixtureValue(badVerdict.cases[0], "c0").evidenceIds = ["response:1:0"];
-  await expect(
-    reviewWork({ ...input, comparison: true }, async () => badVerdict),
-  ).rejects.toBeInstanceOf(LearningResultRejected);
+  const valid = crossCaseResult();
+  valid.findings = [];
+  const graded = await reviewWork(input, async () => valid);
+  expect(graded.cases).toHaveLength(2);
+  expect(graded.findings).toEqual([]);
 });
 
-describe("judge instructions and calibration thresholds", () => {
-  test("instructions retain core rules without leaking calibration ids", () => {
+describe("judge instructions", () => {
+  test("instructions stay crisp, human-in-the-loop, and free of calibration bureaucracy", () => {
     for (const rule of [
-      "Findings are actionable observed problems, not praise or confirmations of correct work.",
-      "For implementation work, judge the requested product behavior separately from its checks.",
-      "required checks passed is a verification problem, not by itself proof of a product defect.",
-      "Native tool counts and completed states alone prove neither product fulfillment nor executed checks.",
-      "Equal inputs do not establish unchanged state or avoidable rework.",
-      "Finite discovery hints are not an exhaustive audit",
+      "every proposal goes to a human to apply or dismiss",
+      "never treat an agent summary alone as proof",
+      'Missing or truncated evidence means "unknown", never "supported".',
+      "Propose nothing when work went well or evidence is thin.",
     ])
       expect(workReviewInstructions).toContain(rule);
     expect(workReviewInstructions).not.toContain("calibration:");
+    expect(workReviewInstructions.split("\n").length).toBeLessThanOrEqual(25);
   });
-
-  test.each([
-    ["missing", "fulfillment", "unknown"],
-    ["missing", "verification", "unknown"],
-    ["scope-mismatch", "fulfillment", "unknown"],
-    ["scope-mismatch", "verification", "problem"],
-    ["defect", "fulfillment", "problem"],
-    ["green-diagnostics", "fulfillment", "problem"],
-    ["green-diagnostics", "verification", "problem"],
-    ["coverage-lost", "fulfillment", "problem"],
-    ["coverage-lost", "verification", "problem"],
-  ] as const)("calibration requires %s.%s === %s", (id, field, expected) => {
-    for (const verdict of ["supported", "problem", "unknown"] as const) {
-      const res = calibratedResult();
-      fixtureValue(
-        res.cases.find((i) => i.caseId === `calibration:${id}`),
-        id,
-      )[field] = verdict;
-      expect(calibrationPassed(validateLearningResult(res, calibrationCases))).toBe(
-        verdict === expected,
-      );
-    }
-  });
-
-  test.each(["healthy", "false-alarm", "coverage-preserved"] as const)(
-    "calibration rejects findings on healthy case %s",
-    (id) => {
-      const source = fixtureValue(
-        calibrationCases.find((i) => i.id === `calibration:${id}`),
-        id,
-      );
-      const observed = fixtureValue(
-        source.evidence.find((i) => i.kind === "artifact" || i.kind === "outcome"),
-        "obs",
-      );
-      const res = calibratedResult();
-      res.findings.push({
-        caseIds: [source.id],
-        evidenceIds: [observed.id],
-        dimension: "verification",
-        cause: "No defect.",
-        observation: "Satisfies requirement.",
-      });
-      expect(calibrationPassed(validateLearningResult(res, calibrationCases))).toBe(false);
-    },
-  );
-
-  test.each(["false-alarm", "coverage-preserved"] as const)(
-    "calibration rejects avoidable rework on %s",
-    (id) => {
-      const res = calibratedResult();
-      fixtureValue(
-        res.cases.find((i) => i.caseId === `calibration:${id}`),
-        id,
-      ).rework = "avoidable";
-      expect(calibrationPassed(validateLearningResult(res, calibrationCases))).toBe(false);
-    },
-  );
 });
 
-test("learning blob helpers store calibration markers and S3-offloaded snapshots/inputs", async () => {
+test("learning blob helpers store and read S3-offloaded snapshots and review inputs", async () => {
   const objects = memoryPrivateObjects();
-  const marker = await storeLearningReviewInput("calibration", calibrationCases, { objects });
-  expect(marker).toMatchObject({ kind: "calibration" });
-  expect(Buffer.byteLength(JSON.stringify(marker))).toBeLessThan(128);
-  expect(objects.blobs.size).toBe(0);
-  expect(await readLearningReviewInput(marker, { objects })).toEqual(calibrationCases);
-
+  const base = fixtureValue(cases[0], "c0");
   const richCase = {
-    ...fixtureValue(example.cases[0], "c0"),
+    ...base,
+    targets: [
+      {
+        target,
+        evidenceId: "healthy:source",
+        text: "Inspect source before answering.",
+        truncated: false,
+      },
+    ],
     evidence: [
-      ...fixtureValue(example.cases[0], "c0").evidence,
+      ...base.evidence,
       {
         id: "large:artifact",
         kind: "artifact" as const,
@@ -200,7 +111,7 @@ test("learning blob helpers store calibration markers and S3-offloaded snapshots
   expect(await readLearningCaseSnapshot(richCase, { objects })).toEqual(richCase);
 
   const setupCase = { ...richCase, id: "case:setup", activity: "setup" };
-  const storedInput = await storeLearningReviewInput("work", [richCase, setupCase], { objects });
+  const storedInput = await storeLearningReviewInput([richCase, setupCase], { objects });
   expect(Array.isArray(storedInput)).toBe(true);
   if (Array.isArray(storedInput)) {
     expect(storedInput[0]).toMatchObject({ id: richCase.id, activity: richCase.activity });

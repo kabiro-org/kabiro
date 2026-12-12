@@ -9,7 +9,6 @@ import { z } from "zod";
 import { type createDatabase, drizzleTransaction } from "#db/client";
 import { libraryItem } from "#db/schema";
 import { createTypedOpenBaoStore, type OpenBaoOptions } from "../../platform/secrets/openbao";
-import { storeJsonBlob } from "../../platform/storage/objects";
 import { CommandError } from "../../shared/command-error";
 import type { createMCPLibrary } from "./library-service";
 
@@ -102,34 +101,6 @@ export async function markConnectionReconnect(
         onlyState
           ? eq(libraryItem.connectionState, onlyState)
           : and(isNotNull(libraryItem.connectionState), ne(libraryItem.connectionState, "revoked")),
-      ),
-    );
-}
-
-export async function markConnectionReview(
-  db: MCPQueryDB,
-  id: string,
-  epoch: string,
-  tools: typeof libraryItem.$inferInsert.tools,
-  currentState: "authorizing" | "ready",
-  options?: { clearAllowed?: boolean; touchUpdatedAt?: boolean },
-) {
-  const storedTools = await storeJsonBlob("mcp-tools", tools);
-  await db
-    .update(libraryItem)
-    .set({
-      connectionState: "review",
-      tools: storedTools,
-      ...(options?.clearAllowed ? { allowedTools: [] } : {}),
-      connectionVersion: expression<number>`${libraryItem.connectionVersion}+1`,
-      ...(options?.touchUpdatedAt ? { connectionUpdatedAt: expression<Date>`now()` } : {}),
-    })
-    .where(
-      and(
-        eq(libraryItem.kind, "mcp"),
-        eq(libraryItem.id, id),
-        eq(libraryItem.connectionState, currentState),
-        eq(libraryItem.credentialEpoch, epoch),
       ),
     );
 }

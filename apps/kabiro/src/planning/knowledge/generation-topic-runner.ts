@@ -1,4 +1,4 @@
-import { createStep, createWorkflow } from "@mastra/core/workflows";
+import { createStep } from "@mastra/core/workflows";
 import { z } from "zod";
 import {
   validateWikiGeneration,
@@ -7,36 +7,19 @@ import {
   type WikiPageSnapshot,
   wikiGenerationOutput,
 } from "#domain/knowledge";
-import { getKabiroMastraRuntime } from "../../agents/mastra/api";
 import {
   WikiSourceEvidenceError,
   WikiStructuredResultError,
   WikiTopicQualityError,
 } from "./generation-failure";
+import type { AskFn, FailureRecorder, SourceFile, SourceScope } from "./generation-planning";
 import {
-  type AskFn,
-  createFailureRecorder,
-  type FailureRecorder,
-  type SourceFile,
-  type SourceScope,
-} from "./generation-planning";
-import {
-  advisoryRepairRound,
-  loopSchema,
   maximumTopicConcurrency,
-  maximumWriteRounds,
-  mergedTopicPaths,
   overviewHardLimit,
   planSchema,
-  researchSchema,
-  reviewSchema,
   type Topic,
-  type TopicResearch,
   type WikiGenerationInput,
   type WikiMetrics,
-  wikiFinalReviewTask,
-  wikiInvestigatorTask,
-  wikiReviewTask,
   wikiWriterTask,
   writerSources,
 } from "./generation-prompts";
@@ -47,7 +30,6 @@ import {
   stripSourcesFooter,
   unlinkUnavailableGuides,
   wikiLinkIssues,
-  wordingOnlyChange,
 } from "./generation-support";
 
 class ParentUnpublished extends Error {
@@ -185,15 +167,13 @@ function collectPublicationIssues(params: {
 
 function logPreCheckRejections(params: {
   topicSlug: string;
-  round: number;
   issues: readonly string[];
   output: WikiGenerationOutput;
   known: ReadonlySet<string>;
   readSources: ReadonlyMap<string, SourceFile>;
 }) {
-  const { topicSlug, round, issues, output, known, readSources } = params;
-  // Count occurrences, including duplicates across pages. The writing schema bounds
-  // these at two empty lists and 128 citations; never include the rejected strings.
+  const { topicSlug, issues, output, known, readSources } = params;
+  // Count occurrences, including duplicates across pages; never log rejected strings.
   const sourceRejections = {
     emptySourceLists: 0,
     knownUnreadCitations: 0,
@@ -206,48 +186,9 @@ function logPreCheckRejections(params: {
       else if (!readSources.has(path)) sourceRejections.knownUnreadCitations++;
     }
   }
-  // Kabiro-authored messages only; a checker's issues are model prose and stay out.
   console.error(
-    `[kabiro] Wiki topic ${topicSlug} round ${round} rejected before the check: ${[...new Set(issues)].join(" | ").slice(0, 600)} | sourceRejections emptySourceLists=${sourceRejections.emptySourceLists} knownUnreadCitations=${sourceRejections.knownUnreadCitations} unknownCitationPaths=${sourceRejections.unknownCitationPaths}`,
+    `[kabiro] Wiki topic ${topicSlug} rejected: ${[...new Set(issues)].join(" | ").slice(0, 600)} | sourceRejections emptySourceLists=${sourceRejections.emptySourceLists} knownUnreadCitations=${sourceRejections.knownUnreadCitations} unknownCitationPaths=${sourceRejections.unknownCitationPaths}`,
   );
-}
-
-function isWordingOnlyPublication(params: {
-  topic: Topic;
-  publication: WikiGenerationOutput;
-  pages: readonly WikiPageSnapshot[];
-  changedPaths: readonly string[];
-}): boolean {
-  const { topic, publication, pages, changedPaths } = params;
-  if (!topic.pageIDs.length || publication.pages.length === 0) return false;
-  return publication.pages.every((page) => {
-    const current = pages.find((candidate) => candidate.id === page.id);
-    return (
-      current &&
-      wordingOnlyChange({
-        current: current.body,
-        draft: page.body,
-        cited: page.sources,
-        changedPaths,
-      })
-    );
-  });
-}
-
-function formatPreviousDraft(
-  inputData: z.output<typeof loopSchema>,
-  topic: Topic,
-): { previousDraft: { pages: Record<string, unknown>[] } } | Record<string, never> {
-  if (!inputData.round) return {};
-  return {
-    previousDraft: {
-      pages: (inputData.publication ?? inputData.output).pages.map((page) =>
-        topic.pageIDs.length
-          ? { id: page.id, title: page.title, body: page.body, sources: page.sources }
-          : { body: page.body, sources: page.sources },
-      ),
-    },
-  };
 }
 
 function parentWaiter(parent: ReturnType<typeof deferred> | undefined) {
@@ -290,10 +231,7 @@ async function runTopic(
 ) {
   const { input, repository, language, known, emptyWiki, metrics, getPages, openSourceScope, ask } =
     context;
-  const providerRequests = input.providerRequests;
   const sources = openSourceScope();
-  const topicFailureRecorder = createFailureRecorder();
-  const recordFailure = topicFailureRecorder.record;
   const ownPages = () => getPages().filter((page) => topic.pageIDs.includes(page.id));
   const otherPages = () =>
     getPages()
@@ -303,15 +241,6 @@ async function runTopic(
         title: page.title,
         excerpt: pageExcerpt(page.body, 600),
       }));
-  const readFiles = (paths: Iterable<string>) => {
-    const wanted = new Set(paths);
-    return [...sources.read.values()].filter((file) => wanted.has(file.path));
-  };
-  // A small topic with no unpublished parent is researched and written by one agent run.
-  // A child under an unpublished parent still researches early, while its parent is written.
-  const merged = !awaitParent && topic.paths.length <= mergedTopicPaths;
-  let checksSkipped = 0;
-  let rounds = 0;
   const timed = async <T>(stage: string, work: () => Promise<T>) => {
     const began = performance.now();
     try {
@@ -320,213 +249,66 @@ async function runTopic(
       metrics.stage(topic.slug, stage, performance.now() - began);
     }
   };
-  const research = createStep({
-    id: "investigate-topic",
-    inputSchema: z.object({}),
-    outputSchema: researchSchema,
-    execute: async () =>
-      recordFailure(async () => {
-        const preload = timed("read", async () => {
-          for (let offset = 0; offset < topic.paths.length; offset += 8)
-            await sources.readFiles(topic.paths.slice(offset, offset + 8));
-        });
-        if (merged) {
-          await preload;
-          return { findings: [], uncertainties: [] };
-        }
-        await preload;
-        const findings = await timed("investigate", () =>
-          ask(
-            "investigator",
-            researchSchema,
-            {
-              topic,
-              repository,
-              currentPages: ownPages(),
-              sources: promptSources(sources.read.values(), writerSources),
-            },
-            sources,
-            wikiInvestigatorTask,
-            (result) => {
-              const unread = [
-                ...new Set(
-                  result.findings.flatMap((finding) =>
-                    finding.paths.filter((path) => !sources.read.has(path)),
-                  ),
-                ),
-              ];
-              if (unread.length) throw new WikiSourceEvidenceError(unread);
-            },
-          ),
-        );
-        return findings;
-      }),
-  });
-  let findings: TopicResearch = { findings: [], uncertainties: [] };
-  const prepare = createStep({
-    id: "prepare-writing",
-    inputSchema: researchSchema,
-    outputSchema: loopSchema,
-    execute: async ({ inputData }) =>
-      recordFailure(async () => {
-        findings = inputData;
-        await timed("wait-parent", async () => awaitParent?.());
-        return { round: 0, issues: [], output: { pages: [] } };
-      }),
-  });
-  const repair = createStep({
-    id: "write-and-check",
-    inputSchema: loopSchema,
-    outputSchema: loopSchema,
-    execute: async ({ inputData }) =>
-      recordFailure(async () => {
-        const writingSchema = createWritingSchema(topic);
-        // The writer needs the evidence behind its findings, not every file the research read.
-        rounds = inputData.round + 1;
-        // A merged run has no findings and may have read more files than the seeds.
-        const evidence = merged
-          ? [...sources.read.values()]
-          : readFiles(
-              findings.findings.length
-                ? findings.findings.flatMap((item) => item.paths)
-                : topic.paths,
-            );
-        const baseTopicPrompt = () => ({
+  let outcome = "failed";
+  try {
+    await timed("read", async () => {
+      for (let offset = 0; offset < topic.paths.length; offset += 8)
+        await sources.readFiles(topic.paths.slice(offset, offset + 8));
+    });
+    await timed("wait-parent", async () => awaitParent?.());
+    const writingSchema = createWritingSchema(topic);
+    let validatedOutput: WikiGenerationOutput | undefined;
+    await timed("write", () =>
+      ask(
+        "writer",
+        writingSchema,
+        {
           topic,
           plannedTopics,
+          repository,
           ...(language ? { language } : {}),
           currentPages: ownPages(),
           otherPages: otherPages(),
-        });
-        const draft = await timed("write", () =>
-          ask(
-            "writer",
-            writingSchema,
-            {
-              ...baseTopicPrompt(),
-              ...(merged ? {} : { findings }),
-              sources: promptSources(evidence, writerSources),
-              readPaths: [...sources.read.keys()],
-              // An empty first draft in the prompt invites an empty answer, so only a repair has one.
-              ...formatPreviousDraft(inputData, topic),
-              issues: inputData.issues,
-              ...(inputData.advisory?.length ? { advisory: inputData.advisory } : {}),
-            },
-            sources,
-            wikiWriterTask(merged, inputData.round >= maximumWriteRounds - 1),
-            undefined,
-            merged ? { toolRounds: 3 } : {},
-          ),
-        );
-        const pages = getPages();
-        const output = buildWriterOutput(draft.pages, topic, pages);
-        // Check the exact human-preserving publication body. Keep the generated input separate:
-        // publication must derive its baseline from it, not merge the human edit twice.
-        const publication = input.preparePublication?.(output) ?? output;
-        const issues = collectPublicationIssues({
-          output,
-          publication,
-          topic,
-          pages,
-          readPaths: new Set(sources.read.keys()),
-          emptyWiki,
-          plannedTopics,
-        });
-        if (issues.length) {
-          logPreCheckRejections({
-            topicSlug: topic.slug,
-            round: inputData.round + 1,
-            issues,
+          sources: promptSources(sources.read.values(), writerSources),
+          readPaths: [...sources.read.keys()],
+        },
+        sources,
+        wikiWriterTask,
+        (draft) => {
+          const pages = getPages();
+          const output = buildWriterOutput(draft.pages, topic, pages);
+          // Validate the exact human-preserving publication body while keeping the
+          // generated output separate so publication merges human edits only once.
+          const publication = input.preparePublication?.(output) ?? output;
+          const issues = collectPublicationIssues({
             output,
-            known,
-            readSources: sources.read,
-          });
-          return { round: inputData.round + 1, issues, output, publication };
-        }
-        // Only rewording of checked pages whose cited files are unchanged:
-        // the independent check is for new facts, so a wording pass does not pay two more calls.
-        if (
-          isWordingOnlyPublication({
+            publication,
             topic,
-            publication,
             pages,
-            changedPaths: input.changedPaths,
-          })
-        ) {
-          checksSkipped++;
-          return { round: inputData.round + 1, issues: [], output, publication };
-        }
-        if (providerRequests?.remaining === 0)
-          return {
-            round: inputData.round + 1,
-            issues: [
-              "The draft remains unpublished because its independent page check needs another admitted provider request",
-            ],
-            output,
-            publication,
-          };
-        const finalCheck = inputData.round > 0;
-        const review = await timed("check", () =>
-          ask(
-            "checker",
-            reviewSchema,
-            {
-              ...baseTopicPrompt(),
-              draft: publication,
-              ...(finalCheck ? { previousIssues: inputData.issues } : {}),
-              // Only the files the draft cites; readSource covers anything else it must verify.
-              sources: promptSources(
-                readFiles(output.pages.flatMap((page) => page.sources)),
-                writerSources,
-              ),
-            },
-            sources,
-            finalCheck ? `${wikiReviewTask} ${wikiFinalReviewTask}` : wikiReviewTask,
-          ),
-        );
-        return {
-          round: inputData.round + 1,
-          issues: [...issues, ...review.issues],
-          advisory: review.advisory ?? [],
-          output,
-          publication,
-        };
-      }),
-  });
-  const workflow = createWorkflow({
-    id: "kabiro-wiki-topic",
-    retryConfig: { attempts: 0 },
-    inputSchema: z.object({}),
-    outputSchema: loopSchema,
-  })
-    .then(research)
-    .then(prepare)
-    .dountil(
-      repair,
-      async ({ inputData }) =>
-        (inputData.issues.length === 0 &&
-          !(inputData.advisory?.length && inputData.round < advisoryRepairRound)) ||
-        inputData.round >= maximumWriteRounds ||
-        providerRequests?.remaining === 0,
-    )
-    .commit();
-  const mastra = getKabiroMastraRuntime().createHost({ workflows: { topic: workflow } });
-  let outcome = "failed";
-  try {
-    const result = await (await mastra.getWorkflow("topic").createRun()).start({ inputData: {} });
-    if (result.status !== "success")
-      throw topicFailureRecorder.error() ?? new Error("Wiki topic workflow did not complete");
-    if (result.result.issues.length)
-      throw new WikiTopicQualityError(topic.slug, result.result.issues);
-    await timed("publish", () => publishPackage(topic, result.result.output));
+            readPaths: new Set(sources.read.keys()),
+            emptyWiki,
+            plannedTopics,
+          });
+          if (issues.length) {
+            logPreCheckRejections({
+              topicSlug: topic.slug,
+              issues,
+              output,
+              known,
+              readSources: sources.read,
+            });
+            throw new WikiTopicQualityError(topic.slug, issues);
+          }
+          validatedOutput = output;
+        },
+      ),
+    );
+    if (!validatedOutput) throw new Error("Wiki writer produced no output");
+    const readyOutput = validatedOutput;
+    await timed("publish", () => publishPackage(topic, readyOutput));
     outcome = "published";
   } finally {
-    console.info(
-      `[kabiro] Wiki ${metrics.topicLine(
-        topic.slug,
-        `${outcome} merged=${merged} rounds=${rounds} checksSkipped=${checksSkipped}`,
-      )}`,
-    );
+    console.info(`[kabiro] Wiki ${metrics.topicLine(topic.slug, outcome)}`);
   }
 }
 
@@ -534,8 +316,8 @@ export function createPackagesStep(context: TopicRunnerContext) {
   const { input, publish, stop, activeSignal, generationFailure, setPages, report } = context;
   const activeTopics: Topic[] = [];
   let publishQueue: Promise<unknown> = Promise.resolve();
-  // Checked publication is one ordered, atomic write at a time. The controller's page snapshot
-  // and the database revision checks assume that no other package is in flight.
+  // Publication is one ordered, atomic write at a time so page snapshots and
+  // database revision checks never race across sibling topics.
   function publishPackage(topic: Topic, output: WikiGenerationOutput) {
     const run = publishQueue.then(async () => {
       activeSignal.throwIfAborted();
@@ -548,15 +330,13 @@ export function createPackagesStep(context: TopicRunnerContext) {
   }
 
   return createStep({
-    id: "investigate-write-check-publish",
+    id: "write-and-publish-topics",
     inputSchema: planSchema,
     outputSchema: wikiGenerationOutput,
     execute: async ({ inputData }) => {
-      // A topic whose own writing fails its checks must not discard the others. Other topics
-      // still run, except those under an unpublished parent; the update then reports the first
-      // failure so a retry continues with only what remains (published pages are completed).
-      // Topics start in plan order, up to maximumTopicConcurrency at once. A child researches
-      // while its parent is written, then waits for the parent's publication before writing.
+      // A topic whose writing fails must not discard independent siblings. Children under
+      // an unpublished parent are skipped; the first failure is reported so a retry resumes
+      // with only the remaining topics.
       const topics = [...inputData.topics];
       const failed = new Map<string, unknown>();
       let fatal: { cause: unknown } | undefined;
@@ -626,7 +406,6 @@ export function createPackagesStep(context: TopicRunnerContext) {
       );
       const [firstFailure] = failed.values();
       if (fatal) {
-        // A provider or budget failure after an earlier topic failed reports that first failure.
         const reported =
           failed.size && !input.signal.aborted ? firstFailure : (fatal as { cause: unknown }).cause;
         generationFailure.set(reported);

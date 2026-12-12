@@ -10,7 +10,7 @@ import {
   slugifyAgentName,
 } from "#domain/project-agents";
 import { t } from "../../app/i18n/client";
-import { createChangeEffect, createLiveQuery } from "../../app/realtime/reads";
+import { createChangeEffect, createLiveQuery, observeKabiroRead } from "../../app/realtime/reads";
 import {
   createProjectAgent,
   getProjectAgentsStudio,
@@ -48,6 +48,7 @@ export interface AgentsWorkspaceProps {
     | ((input: {
         focus: StudioFocus;
         message?: string;
+        mode?: "build" | "plan";
         autoSend?: boolean;
         background?: boolean;
       }) => void)
@@ -92,8 +93,6 @@ type EnrichedStudioSlice = Pick<
 
 const HYDRATED_SLICE_CACHE = new Map<string, EnrichedStudioSlice>();
 const HYDRATED_SLICE_CACHE_MAX = 24;
-const LAST_ENRICHED_AT = new Map<string, number>();
-const BACKGROUND_ENRICH_COOLDOWN_MS = 15_000;
 
 function extractEnrichedSlice(snap: ProjectAgentsStudioSnapshot): EnrichedStudioSlice {
   return {
@@ -112,12 +111,10 @@ function extractEnrichedSlice(snap: ProjectAgentsStudioSnapshot): EnrichedStudio
 function rememberEnrichedSlice(projectID: string, snap: ProjectAgentsStudioSnapshot): void {
   if (HYDRATED_SLICE_CACHE.has(projectID)) HYDRATED_SLICE_CACHE.delete(projectID);
   HYDRATED_SLICE_CACHE.set(projectID, extractEnrichedSlice(snap));
-  LAST_ENRICHED_AT.set(projectID, Date.now());
   if (HYDRATED_SLICE_CACHE.size > HYDRATED_SLICE_CACHE_MAX) {
     const oldest = HYDRATED_SLICE_CACHE.keys().next().value;
     if (oldest !== undefined) {
       HYDRATED_SLICE_CACHE.delete(oldest);
-      LAST_ENRICHED_AT.delete(oldest);
     }
   }
 }
@@ -204,14 +201,17 @@ export function AgentsWorkspace(props: AgentsWorkspaceProps) {
   let forceFullNextFetch = false;
   let lastFetchWasFull = false;
   let studioFetchInFlight = 0;
-  let enrichmentController: AbortController | undefined;
-  let enrichmentProjectID: string | undefined;
+  let enrichInFlight: AbortController | undefined;
+  let enrichProjectID: string | undefined;
+  let enrichPending = false;
+  let personalCodingObservedKey = "";
   let disposed = false;
 
   const abortEnrichment = () => {
-    enrichmentController?.abort();
-    enrichmentController = undefined;
-    enrichmentProjectID = undefined;
+    enrichInFlight?.abort();
+    enrichInFlight = undefined;
+    enrichProjectID = undefined;
+    enrichPending = false;
   };
 
   onCleanup(() => {
@@ -221,14 +221,16 @@ export function AgentsWorkspace(props: AgentsWorkspaceProps) {
 
   function scheduleBackgroundEnrichment(projectID: string) {
     if (disposed || !projectID) return;
-    if (enrichmentController && enrichmentProjectID === projectID) return;
-    const lastAt = LAST_ENRICHED_AT.get(projectID);
-    if (lastAt !== undefined && Date.now() - lastAt < BACKGROUND_ENRICH_COOLDOWN_MS) return;
+    if (enrichInFlight && enrichProjectID === projectID) {
+      enrichPending = true;
+      return;
+    }
 
     abortEnrichment();
     const controller = new AbortController();
-    enrichmentController = controller;
-    enrichmentProjectID = projectID;
+    enrichInFlight = controller;
+    enrichProjectID = projectID;
+    enrichPending = false;
 
     void serverCall(
       getProjectAgentsStudio({
@@ -240,7 +242,7 @@ export function AgentsWorkspace(props: AgentsWorkspaceProps) {
         if (
           disposed ||
           controller.signal.aborted ||
-          enrichmentController !== controller ||
+          enrichInFlight !== controller ||
           untrack(() => props.projectID) !== projectID
         ) {
           return;
@@ -258,12 +260,39 @@ export function AgentsWorkspace(props: AgentsWorkspaceProps) {
       })
       .catch(() => undefined)
       .finally(() => {
-        if (enrichmentController === controller) {
-          enrichmentController = undefined;
-          enrichmentProjectID = undefined;
+        if (enrichInFlight === controller) {
+          const rerun = enrichPending;
+          enrichInFlight = undefined;
+          enrichProjectID = undefined;
+          enrichPending = false;
+          if (rerun && !disposed && untrack(() => props.projectID) === projectID) {
+            scheduleBackgroundEnrichment(projectID);
+          }
         }
       });
   }
+
+  observeKabiroRead(
+    () => {
+      if (!props.projectID || !props.personalWorkspaceID || props.active === false) {
+        personalCodingObservedKey = "";
+        return null;
+      }
+      return {
+        projectId: props.projectID,
+        scope: "personal-coding" as const,
+        resourceId: props.personalWorkspaceID,
+      };
+    },
+    async () => {
+      const key = `${props.projectID}:${props.personalWorkspaceID ?? ""}`;
+      if (personalCodingObservedKey !== key) {
+        personalCodingObservedKey = key;
+        return;
+      }
+      scheduleBackgroundEnrichment(props.projectID);
+    },
+  );
 
   const studioQuery = createLiveQuery<ProjectAgentsStudioSnapshot>({
     scope: () => (props.projectID && props.active !== false ? props.projectID : undefined),
@@ -387,12 +416,19 @@ export function AgentsWorkspace(props: AgentsWorkspaceProps) {
 
   function openOrchestrator(
     focus: StudioFocus,
-    input: { title: string; prompt?: string; autoSend?: boolean; background?: boolean },
+    input: {
+      title: string;
+      prompt?: string;
+      mode?: "build" | "plan";
+      autoSend?: boolean;
+      background?: boolean;
+    },
   ) {
     if (props.onOpenStudioOrchestrator) {
       props.onOpenStudioOrchestrator({
         focus,
         ...(input.prompt ? { message: input.prompt } : {}),
+        ...(input.mode ? { mode: input.mode } : {}),
         autoSend: input.autoSend ?? false,
         ...(input.background ? { background: true } : {}),
       });
@@ -639,6 +675,14 @@ export function AgentsWorkspace(props: AgentsWorkspaceProps) {
                           },
                           input,
                         )
+                      }
+                      onAskOrchestrator={(input) =>
+                        openOrchestrator(input.focus, {
+                          title: input.focus.label,
+                          prompt: input.message,
+                          autoSend: input.autoSend ?? true,
+                          ...(input.mode ? { mode: input.mode } : {}),
+                        })
                       }
                       onViewOrchestrator={() =>
                         openOrchestrator(

@@ -1,24 +1,19 @@
-import { and, eq, sql as expression, inArray } from "drizzle-orm";
+import { eq, sql as expression } from "drizzle-orm";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
-import { auditEvent, monitoringHook, monitoringIncident } from "#db/schema";
+import { auditEvent, monitoringHook } from "#db/schema";
 import { inputInstructions } from "#domain/monitoring";
 import { CommandError } from "../../shared/command-error";
-import {
-  ACTIVE_INCIDENT_STATES,
-  manageMonitoringIn,
-  retainedInputAssignments,
-  validateInputAssignmentsIn,
-} from "./authority";
+import { manageMonitoringIn } from "./authority";
 
-// Change only the saved task. Never renew a delegation, rotate a key, enable a
-// Hook or reinterpret an admitted event as a request under different guidance.
+// Update only the saved task prompt. Keeps delegation, webhook secret, sources,
+// and enabled state unchanged while enforcing normal monitoring RBAC.
 export async function editInputInstructionsIn(
-  database: ReturnType<typeof createDatabase>,
+  _database: ReturnType<typeof createDatabase>,
   sql: DatabaseTransaction,
   input: {
     hookId: string;
-    policyId: string;
-    version: number;
+    policyId?: string;
+    version?: number;
     instructions: string;
     revisionId: string;
     userId: string;
@@ -31,46 +26,16 @@ export async function editInputInstructionsIn(
       projectId: monitoringHook.projectId,
       policyId: monitoringHook.policyId,
       version: monitoringHook.version,
-      delegatedBy: monitoringHook.delegatedBy,
       delegation: monitoringHook.delegation,
       instructions: monitoringHook.instructions,
-      sourceAssignments: monitoringHook.sourceAssignments,
     })
     .from(monitoringHook)
     .where(eq(monitoringHook.id, input.hookId))
     .for("update");
   if (!hook) throw new CommandError("not-found", "Input not found");
   await manageMonitoringIn(sql, input.userId, hook.projectId, hook.delegation);
-  await manageMonitoringIn(sql, hook.delegatedBy, hook.projectId, hook.delegation);
-  if (hook.version !== input.version || hook.policyId !== input.policyId)
-    throw new CommandError(
-      "conflict",
-      "Input instructions changed. Reload the exact current policy.",
-    );
   if (hook.instructions === instructions)
     throw new CommandError("invalid", "The edit does not change the saved Input task.");
-  const [busy] = await db
-    .select({ id: monitoringIncident.id })
-    .from(monitoringIncident)
-    .where(
-      and(
-        eq(monitoringIncident.hookId, input.hookId),
-        inArray(monitoringIncident.state, [...ACTIVE_INCIDENT_STATES]),
-      ),
-    )
-    .limit(1);
-  if (busy)
-    throw new CommandError(
-      "conflict",
-      "Input work must settle before its saved instructions change.",
-    );
-  await validateInputAssignmentsIn(
-    database,
-    sql,
-    retainedInputAssignments(hook),
-    hook.projectId,
-    hook.delegatedBy,
-  );
   await db
     .update(monitoringHook)
     .set({
@@ -87,11 +52,11 @@ export async function editInputInstructionsIn(
     dedupeKey: `monitoring.instructions_edit:${input.revisionId}`,
     actorId: input.userId,
     payload: {
-      previousPolicyId: input.policyId,
+      previousPolicyId: hook.policyId,
       previousInstructions: hook.instructions,
       revisionId: input.revisionId,
       instructions,
     },
   });
-  return { revisionId: input.revisionId, version: input.version + 1 };
+  return { revisionId: input.revisionId, version: hook.version + 1 };
 }

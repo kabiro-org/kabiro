@@ -38,18 +38,6 @@ const targetLabels = {
   "kabiro-defect": "Kabiro defect",
 };
 
-const openStatusLabels: Record<string, string> = {
-  running: "Comparing",
-  unconfirmed: "Unconfirmed",
-  "not-demonstrated": "Not demonstrated",
-};
-
-const comparisonStateLabels: Record<string, string> = {
-  running: "Comparing",
-  uncertain: "Unconfirmed",
-  failed: "Comparison failed",
-};
-
 const newest = <T extends { createdAt: string }>(items: T[]) =>
   items.toSorted((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))[0];
 
@@ -59,62 +47,20 @@ function applicationRecord(
 ): LearningFlowRecord {
   const reverted = app.state === "reverted";
   const label = app.targetLabel ?? targetLabels[app.target.kind];
-  const lead = app.automatic
-    ? "Adopted under saved permission after a matched text comparison."
-    : "Applied by an explicit human decision.";
   const description = reverted
-    ? app.automaticRecovery
-      ? "Reverted after a matched recovery comparison. The accepted edit and original revision remain in the record."
-      : "Reverted by an explicit decision. The accepted edit and original revision remain in the record."
-    : `${lead} Later use: ${app.subsequent.reviewed} of ${app.subsequent.sampled} sampled cases reviewed, ${app.subsequent.problems} with problems. These observations are not causal proof.`;
+    ? "Reverted by an explicit decision. The accepted edit and original revision remain in the record."
+    : `Applied by an explicit human decision. Later use: ${app.subsequent.reviewed} of ${app.subsequent.sampled} sampled cases reviewed, ${app.subsequent.problems} with problems. These observations are not causal proof.`;
   return {
     id: `proposal:${id}`,
     title: app.title,
     at: app.revertedAt ?? app.createdAt,
     dateLabel: app.revertedAt ? "Reverted" : "Applied",
     target: `${label} · v${app.appliedVersion}`,
-    status: reverted
-      ? "Reverted"
-      : `${app.automatic ? "Adopted" : "Applied"} v${app.appliedVersion}`,
+    status: reverted ? "Reverted" : `Applied v${app.appliedVersion}`,
     tone: reverted ? "quiet" : "applied",
     mark: reverted ? "square" : "filled",
     description,
     detailId: `work-application-${app.id}`,
-  };
-}
-
-function comparisonRecord(
-  id: string,
-  comp: LearningView["comparisons"][number],
-): LearningFlowRecord {
-  const kept = comp.state === "completed" && comp.result?.decision === "kept";
-  const blocked = comp.result?.decision === "blocked";
-  const passed = comp.state === "completed" && Boolean(comp.result?.passed) && !kept && !blocked;
-  const status =
-    comparisonStateLabels[comp.state] ??
-    (kept
-      ? "Kept current"
-      : blocked
-        ? "Adoption blocked"
-        : passed
-          ? "Comparison passed"
-          : "Not demonstrated");
-  const fallbackDesc = kept
-    ? "The comparison kept the current revision. The actual responses and verdicts are retained."
-    : passed
-      ? "The comparison recorded a passing result. No applied revision is included in this view; inspect the exact result before assuming a change is active."
-      : "A comparison alone is not an adopted change. Inspect its retained responses and decision.";
-  return {
-    id: `proposal:${id}`,
-    title: comp.title,
-    at: comp.createdAt,
-    dateLabel: "Comparison started",
-    target: `${comp.phase === "recover" ? "Recovery" : "Adoption"} comparison`,
-    status,
-    tone: comp.state === "running" ? "pending" : kept || passed ? "quiet" : "attention",
-    mark: kept ? "diamond" : "circle",
-    description: comp.reason ?? fallbackDesc,
-    detailId: `work-comparison-${comp.id}`,
   };
 }
 
@@ -148,8 +94,6 @@ function proposalFlowRecord(
       detailId: `work-review-${review.id}`,
     };
   }
-  const comp = newest(view.comparisons.filter((c) => c.proposalId === id));
-  if (comp) return comparisonRecord(id, comp);
   if (!proposal || !review) return undefined;
   const applied = proposal.state === "applied";
   return {
@@ -158,10 +102,8 @@ function proposalFlowRecord(
     at: review.completedAt ?? review.createdAt,
     dateLabel: "Source review",
     target: proposal.targetLabel ?? targetLabels[proposal.content.target],
-    status: applied
-      ? "Revision unavailable"
-      : (openStatusLabels[proposal.comparisonState] ?? "Proposed"),
-    tone: proposal.comparisonState === "unconfirmed" || applied ? "attention" : "pending",
+    status: applied ? "Revision unavailable" : "Proposed",
+    tone: applied ? "attention" : "pending",
     mark: "circle",
     description: applied
       ? "The proposal records an applied decision, but its exact applied revision is not included in this view."
@@ -203,17 +145,13 @@ export function learningFlowRecords(view: LearningView): LearningFlowRecord[] {
   const records: LearningFlowRecord[] = [];
   const proposals = new Map(view.proposals.map((p) => [p.id, p]));
   const reviewIds = new Set(view.proposals.map((p) => p.reviewId));
-  const ids = new Set([
-    ...proposals.keys(),
-    ...view.applications.map((a) => a.proposalId),
-    ...view.comparisons.map((c) => c.proposalId),
-  ]);
+  const ids = new Set([...proposals.keys(), ...view.applications.map((a) => a.proposalId)]);
   for (const id of ids) {
     const rec = proposalFlowRecord(id, view, proposals);
     if (rec) records.push(rec);
   }
   for (const review of view.reviews)
-    if (review.kind === "work" && !reviewIds.has(review.id)) records.push(workReviewRecord(review));
+    if (!reviewIds.has(review.id)) records.push(workReviewRecord(review));
   return records.toSorted(
     (a, b) => Date.parse(a.at) - Date.parse(b.at) || a.id.localeCompare(b.id),
   );

@@ -7,7 +7,6 @@ import {
   learningCase,
   sampleLearningCase,
 } from "#domain/learning";
-import { calibrationCases } from "../../apps/kabiro/src/agents/learning/calibration";
 import { createLearningService } from "../../apps/kabiro/src/agents/learning/service";
 import { collectLearningCases } from "../../apps/kabiro/src/agents/learning/sources";
 import {
@@ -18,7 +17,7 @@ import {
 import { createLearningWorker } from "../../apps/kabiro/src/agents/learning/worker";
 import { fixture } from "../fixtures/change-agent-turns";
 import { kabiroProcess } from "../fixtures/kabiro-process";
-import { calibratedResult } from "../fixtures/learning";
+import { sampleWorkCases } from "../fixtures/learning";
 import { verificationReceipt } from "../fixtures/technical-planning";
 import { fixtureValue } from "../fixtures/value";
 
@@ -55,7 +54,7 @@ const makeSource = (
   projectId: string,
   over: Partial<LearningCase> = {},
 ): LearningCase => ({
-  ...must(calibrationCases[0]),
+  ...must(sampleWorkCases(projectId)[0]),
   id,
   projectId,
   ownerId: null,
@@ -159,7 +158,6 @@ async function withDb<T>(
       scope: "project" | "personal",
       expectedVersion: number,
       enabled: boolean,
-      automaticSkills?: boolean,
     ) => Promise<unknown>;
   }) => Promise<T>,
   opts: { manager?: boolean; modelEnv?: boolean } = {},
@@ -200,14 +198,13 @@ async function withDb<T>(
         return src;
       },
       get: (personal?: boolean, actor = o.userID) => svc.get(actor, o.projectID, personal),
-      setPol: (scope, expectedVersion, enabled, automaticSkills) =>
+      setPol: (scope, expectedVersion, enabled) =>
         svc.set(o.userID, {
           commandId: uid(),
           projectId: o.projectID,
           scope,
           expectedVersion,
           enabled,
-          ...(automaticSkills === undefined ? {} : { automaticSkills }),
         }),
     });
   } finally {
@@ -235,7 +232,6 @@ async function reviewNowFixture<T>(
       scope: "project" | "personal",
       expectedVersion: number,
       enabled: boolean,
-      automaticSkills?: boolean,
     ) => Promise<unknown>;
   }) => Promise<T>,
   workResult?: (cases: LearningCase[]) => LearningResult,
@@ -248,10 +244,6 @@ async function reviewNowFixture<T>(
         await input.authorize();
         await input.usage.begin();
         await input.usage.settle("completed");
-        if (must(input.cases[0]).id.startsWith("calibration:")) {
-          calls.push("calibration");
-          return calibratedResult();
-        }
         calls.push("work");
         batches.push(input.cases.length);
         return workResult
@@ -546,20 +538,10 @@ test("long source excerpts cannot starve approved scope, Verification or editabl
     for (const t of snap.targets)
       expect(snap.evidence.some((e) => e.id === t.evidenceId)).toBe(true);
     expect(snap.evidence.some((e) => e.id.endsWith(":source:0") && e.truncated)).toBe(true);
-    const native = must(
-      snap.evidence.find((e) => e.id === `turn:${turn}:native-tools`),
-      "native",
-    );
-    expect(JSON.parse(native.body)).toMatchObject({
-      status: "unknown",
-      reason: "no-saved-checkpoint",
-    });
     const bytes =
-      snap.evidence.filter((e) => e !== native).reduce((s, e) => s + Buffer.byteLength(e.body), 0) +
+      snap.evidence.reduce((s, e) => s + Buffer.byteLength(e.body), 0) +
       snap.targets.reduce((s, t) => s + Buffer.byteLength(t.text) + 256, 0);
-    expect(bytes).toBeLessThanOrEqual(16_000);
-    expect(Buffer.byteLength(native.body)).toBeLessThanOrEqual(4_000);
-    expect(bytes + Buffer.byteLength(native.body)).toBeLessThanOrEqual(20_000);
+    expect(bytes).toBeLessThanOrEqual(20_000);
     expect(snap.evidence.length).toBeLessThanOrEqual(24);
     expect(JSON.stringify(snap)).not.toContain("PRIVATE-BUNDLED-REFERENCE");
     expect(sumDays(await get())).toBe(0);
@@ -574,7 +556,7 @@ test("long source excerpts cannot starve approved scope, Verification or editabl
   });
 }, 60_000);
 
-test("retrospective review is calibrated, batched, private, immutable and never inferred by Settings reads", async () => {
+test("retrospective review is batched, private, immutable and never inferred by Settings reads", async () => {
   await withDb(
     async ({ db, o, svc, makeWorker, setModelEnv, fresh, get }) => {
       const other = uid();
@@ -596,7 +578,6 @@ test("retrospective review is calibrated, batched, private, immutable and never 
         await input.authorize();
         await input.usage.begin();
         await input.usage.settle("completed");
-        if (must(input.cases[0]).id.startsWith("calibration:")) return calibratedResult();
         return {
           cases: caseVerdicts(input.cases, "supported"),
           findings: [],
@@ -615,9 +596,8 @@ test("retrospective review is calibrated, batched, private, immutable and never 
       });
       await Promise.all([worker.sweep(), worker.sweep()]);
       expect(calls).toBe(1);
-      expect((await get()).reviews[0]?.calibrated).toBe(true);
       await sweep(worker, 2);
-      expect(calls).toBe(2);
+      expect(calls).toBe(1);
       const view = await get();
       expect(view.proposals).toHaveLength(1);
       const proposal = must(view.proposals[0]);
@@ -638,7 +618,7 @@ test("retrospective review is calibrated, batched, private, immutable and never 
 
       for (let i = 0; i < 13; i++)
         await addReview(db, o.projectID, o.userID, `owned:recent:${i}`, {
-          kind: "calibration",
+          kind: "work",
           state: "failed",
           digest: "c".repeat(64),
         });
@@ -881,68 +861,6 @@ test("a Wiki generation is one reviewed case with the generation outcome, even a
   });
 }, 60_000);
 
-test.each([
-  {
-    name: "one unlucky calibration grade is repeated, then work review proceeds",
-    wrong: 2,
-    lost: false,
-    expected: ["calibration", "calibration", "calibration", "work"],
-    check: (r: { kind: string; state: string; calibrated: boolean | null }[]) =>
-      expect(r.map((x) => x.calibrated)).toEqual([false, false, true, null]),
-  },
-  {
-    name: "a judge that keeps grading the fixed cases wrongly stops after three paid calibrations",
-    wrong: 10,
-    lost: false,
-    expected: ["calibration", "calibration", "calibration"],
-    check: (r: { kind: string; state: string; calibrated: boolean | null }[]) =>
-      expect(r.every((x) => x.kind === "calibration" && x.calibrated === false)).toBe(true),
-  },
-  {
-    name: "a calibration call with an unknown outcome is never repeated",
-    wrong: 0,
-    lost: true,
-    expected: ["calibration"],
-    check: (r: { kind: string; state: string; calibrated: boolean | null }[]) =>
-      expect(r.map((x) => x.state)).toEqual(["uncertain"]),
-  },
-])(
-  "$name",
-  async ({ wrong, lost, expected, check }) => {
-    await withDb(
-      async ({ db, makeWorker, fresh }) => {
-        await fresh("owned:calibration-retry", null, 25 * 60 * 60_000);
-        const calls: string[] = [];
-        let rem = wrong;
-        const worker = makeWorker(async (input) => {
-          await input.authorize();
-          await input.usage.begin();
-          await input.usage.settle("completed");
-          if (must(input.cases[0]).id.startsWith("calibration:")) {
-            calls.push("calibration");
-            if (lost) throw new Error("The connection was lost after the request was sent");
-            const result = calibratedResult();
-            if (rem-- > 0)
-              must(result.cases.find((c) => c.caseId === "calibration:defect")).fulfillment =
-                "supported";
-            return result;
-          }
-          calls.push("work");
-          return { cases: caseVerdicts(input.cases, "supported"), findings: [], proposals: [] };
-        });
-        await sweep(worker, 6);
-        const reviews = await db.client<
-          { kind: string; state: string; calibrated: boolean | null }[]
-        >`SELECT kind,state,calibrated FROM kabiro.learning_review ORDER BY created_at`;
-        expect(calls).toEqual([...expected]);
-        check(reviews);
-      },
-      { manager: true, modelEnv: true },
-    );
-  },
-  60_000,
-);
-
 test("pending Review now requests preserve exact visibility, strict timestamps and the eight-request bound", async () => {
   await withDb(async ({ db, o }) => {
     const other = await fixture(undefined, undefined, db);
@@ -1018,8 +936,8 @@ test("pending Review now requests preserve exact visibility, strict timestamps a
   });
 }, 60_000);
 
-test.each(["allowlisted", "unknown", "proposal-link"] as const)(
-  "a %s semantic rejection persists a safe reason without proposals, trials or paid retry",
+test.each(["allowlisted", "unknown"] as const)(
+  "a %s semantic rejection persists a safe reason without proposals or paid retry",
   async (kind) => {
     const generic =
       "The model's review did not match the evidence it was given, so it was discarded. It will not be repeated automatically.";
@@ -1049,15 +967,11 @@ test.each(["allowlisted", "unknown", "proposal-link"] as const)(
         expect(view).toMatchObject({
           waiting: 0,
           proposals: [],
-          comparisons: [],
           applications: [],
         });
         expect(await db.client`SELECT id FROM kabiro.learning_proposal`).toHaveLength(0);
-        expect(
-          await db.client`SELECT id FROM kabiro.learning_proposal WHERE trial IS NOT NULL`,
-        ).toHaveLength(0);
         await sweep(worker, 3);
-        expect(calls).toEqual(["calibration", "work"]);
+        expect(calls).toEqual(["work"]);
         expect(
           await db.client`SELECT id FROM kabiro.learning_review WHERE kind='work'`,
         ).toHaveLength(1);
@@ -1067,21 +981,6 @@ test.each(["allowlisted", "unknown", "proposal-link"] as const)(
           throw new LearningResultRejected("PRIVATE-MODEL-PROSE", {
             cause: new Error("PRIVATE-CAUSE"),
           });
-        if (kind === "proposal-link")
-          return {
-            cases: caseVerdicts(cases, "unknown"),
-            findings: [
-              {
-                caseIds: [must(cases[0]).id],
-                evidenceIds: ["healthy:source"],
-                dimension: "method",
-                cause: "Untrusted association.",
-                observation: "Observed work.",
-                relatedProposalId: uid(),
-              },
-            ],
-            proposals: [],
-          };
         return {
           cases: caseVerdicts(cases, "unknown", "PRIVATE-REJECTED-PROSE", [
             "PRIVATE-UNOBSERVED-REFERENCE",
@@ -1106,21 +1005,20 @@ test("a new Review now command cannot re-review retained completed cases", async
     await expect(svc.reviewNow(o.userID, reviewNow(o.projectID, 1))).rejects.toThrow(
       "No selected case is waiting for a review.",
     );
-    expect(calls).toEqual(["calibration", "work"]);
+    expect(calls).toEqual(["work"]);
     expect(
       await db.client`SELECT id,input,result FROM kabiro.learning_review WHERE kind='work'`,
     ).toEqual(original);
   });
 }, 60_000);
 
-test("Review now starts the calibrated batch for fresh cases once, idempotently, within the confirmed size", async () => {
+test("Review now starts the batch for fresh cases once, idempotently, within the confirmed size", async () => {
   await reviewNowFixture(async ({ db, o, svc, calls, batches, worker, fresh, get }) => {
     for (const id of ["now:1", "now:2", "now:3"]) await fresh(id);
     await sweep(worker, 3);
     expect(calls).toEqual([]);
     const before = await get();
     expect(before).toMatchObject({ waiting: 3, reviewRequestedAt: null });
-    expect(before.calibration.state).toBe("none");
 
     const cmd = reviewNow(o.projectID, 2);
     expect(await svc.reviewNow(o.userID, cmd)).toEqual({ cases: 2 });
@@ -1133,13 +1031,12 @@ test("Review now starts the calibrated batch for fresh cases once, idempotently,
     expect((await get()).reviewRequestedAt).not.toBeNull();
 
     await sweep(worker, 4);
-    expect(calls).toEqual(["calibration", "work"]);
+    expect(calls).toEqual(["work"]);
     expect(batches).toEqual([2]);
     const after = await get();
     expect(after).toMatchObject({ reviewRequestedAt: null, waiting: 1 });
-    expect(after.calibration).toMatchObject({ state: "passed", attempts: 0 });
     await sweep(worker, 3);
-    expect(calls).toEqual(["calibration", "work"]);
+    expect(calls).toEqual(["work"]);
     expect(
       await db.client`SELECT id FROM kabiro.learning_case WHERE batch_id IS NOT NULL`,
     ).toHaveLength(2);
@@ -1159,11 +1056,11 @@ test("Review now keeps authority, pause and eligibility rules of the automatic b
     await db.client`UPDATE kabiro.project_membership SET manage_project=true WHERE project_id=${o.projectID} AND user_id=${o.userID}`;
     await expect(svc.reviewNow(o.userID, reviewNow(o.projectID, 1, true))).rejects.toThrow();
 
-    await setPol("project", 0, false, false);
+    await setPol("project", 0, false);
     await expect(svc.reviewNow(o.userID, reviewNow(o.projectID, 1))).rejects.toThrow("paused");
-    await setPol("project", 1, true, false);
+    await setPol("project", 1, true);
     await svc.reviewNow(o.userID, reviewNow(o.projectID, 1));
-    await setPol("project", 2, false, false);
+    await setPol("project", 2, false);
     await sweep(worker, 3);
     expect(calls).toEqual([]);
     expect(await db.client`SELECT id FROM kabiro.learning_review`).toHaveLength(0);
@@ -1178,7 +1075,7 @@ test("Review now of private work needs only its owner and never reviews shared c
       svc.reviewNow(o.userID, { ...reviewNow(o.projectID, 1), scope: "personal" }),
     ).resolves.toEqual({ cases: 1 });
     await sweep(worker, 4);
-    expect(calls).toEqual(["calibration", "work"]);
+    expect(calls).toEqual(["work"]);
     expect(batches).toEqual([1]);
     expect([
       ...(await db.client`SELECT owner_id AS "ownerId",reviewer_id AS "reviewerId" FROM kabiro.learning_review WHERE kind='work'`),
@@ -1194,7 +1091,6 @@ test("proposal persistence failure rolls back review settlement without releasin
     async ({ db, o, svc, calls, worker, fresh }) => {
       await fresh("rollback:work-review");
       await svc.reviewNow(o.userID, reviewNow(o.projectID, 1));
-      await worker.sweep();
       await db.client`CREATE FUNCTION kabiro.reject_owned_learning_proposal() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'Owned proposal persistence failed'; END $$`;
       await db.client`CREATE TRIGGER reject_owned_learning_proposal BEFORE INSERT ON kabiro.learning_proposal FOR EACH ROW EXECUTE FUNCTION kabiro.reject_owned_learning_proposal()`;
       await worker.sweep();
@@ -1212,7 +1108,7 @@ test("proposal persistence failure rolls back review settlement without releasin
       await db.client`DROP FUNCTION kabiro.reject_owned_learning_proposal()`;
       const retained = await db.client`SELECT * FROM kabiro.learning_review WHERE kind='work'`;
       await sweep(worker, 3);
-      expect(calls).toEqual(["calibration", "work"]);
+      expect(calls).toEqual(["work"]);
       expect(await db.client`SELECT * FROM kabiro.learning_review WHERE kind='work'`).toEqual(
         retained,
       );
@@ -1259,14 +1155,10 @@ test("an uncertain paid review is never replayed, and private proposals require 
       const worker = makeWorker(async (input) => {
         calls++;
         await input.usage.begin();
-        if (calls === 1) {
-          await input.usage.settle("completed");
-          return calibratedResult();
-        }
         throw new Error("Response lost after paid acceptance");
       }, "owned");
       await sweep(worker, 4);
-      expect(calls).toBe(2);
+      expect(calls).toBe(1);
       const [uncertain] = await db.client<
         { id: string; state: string }[]
       >`SELECT id,state FROM kabiro.learning_review WHERE kind='work'`;

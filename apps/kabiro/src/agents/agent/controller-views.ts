@@ -81,12 +81,7 @@ type TurnIntentRow = {
   at: number;
 };
 
-type ComputeWaitReason =
-  | "compute-capacity"
-  | "accounting-incomplete"
-  | "coding-budget-used"
-  | "finish-reserve-used"
-  | null;
+type ComputeWaitReason = "compute-capacity" | "accounting-incomplete" | "coding-budget-used" | null;
 
 function projectAdmittedMessages(intents: TurnIntentRow[]) {
   return intents.toReversed().flatMap((intent) =>

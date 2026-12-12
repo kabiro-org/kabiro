@@ -13,7 +13,6 @@ import {
   candidateReviewInstructions,
   candidateReviewResultInput,
   correctionReviewInstructions,
-  findingCheckInstructions,
 } from "#domain/review";
 import { freezeFeedbackAttachmentsIn } from "../../planning/attachments/api";
 import { projectAuthorityIn } from "../../platform/access/authority";
@@ -36,7 +35,6 @@ type ReviewChangeRow = {
   verificationID: string;
   supersedesID: string | null;
   contextID: string | null;
-  proposal: unknown;
   focus: { reviewId: string; commit: string; report: unknown } | null;
 };
 
@@ -86,18 +84,14 @@ async function resolveReviewAuthorityIn(
 }
 
 function buildReviewPolicyText(change: ReviewChangeRow) {
-  const basePolicy = change.proposal
-    ? findingCheckInstructions({
-        ...change,
-        proposal: candidateReviewResultInput.parse(change.proposal),
-      })
-    : candidateReviewInstructions(change) +
-      (change.focus
-        ? `\n\n${correctionReviewInstructions({
-            ...change.focus,
-            report: candidateReviewResultInput.parse(change.focus.report),
-          })}`
-        : "");
+  const basePolicy =
+    candidateReviewInstructions(change) +
+    (change.focus
+      ? `\n\n${correctionReviewInstructions({
+          ...change.focus,
+          report: candidateReviewResultInput.parse(change.focus.report),
+        })}`
+      : "");
   return (
     basePolicy +
     (change.technicalDesign
@@ -204,7 +198,7 @@ export function createReviewAdmission(
           conversation.id AS "conversationID",conversation.version::float8 AS "conversationVersion",
           conversation.active_coding_context_id AS "contextID",
           review.base_sha AS "baseSHA",review.commit_sha AS "commitSHA",review.verification_id AS "verificationID",
-          review.supersedes_id AS "supersedesID",source.result AS proposal,
+          review.supersedes_id AS "supersedesID",
           CASE WHEN focus.id IS NOT NULL THEN json_build_object(
             'reviewId',focus.id,'commit',focus.commit_sha,'report',focus.result) END AS focus
         FROM kabiro.change change
@@ -213,8 +207,6 @@ export function createReviewAdmission(
         JOIN kabiro.requirement_revision revision ON revision.id=ticket.approved_requirement_revision_id
         JOIN kabiro.candidate_review review ON review.change_id=change.id AND review.id=${reviewID}
         JOIN kabiro.verification verification ON verification.id=review.verification_id
-        LEFT JOIN kabiro.candidate_review source ON source.id=review.finding_source_id
-          AND source.state='changes-requested'
         LEFT JOIN kabiro.candidate_review focus ON focus.id=review.focus_review_id
           AND focus.change_id=change.id AND focus.state IN ('passed','changes-requested')
         LEFT JOIN kabiro.ticket_conversation conversation ON conversation.ticket_id=ticket.id
@@ -230,8 +222,6 @@ export function createReviewAdmission(
             WHERE execution.id=verification.runtime_attempt_id AND execution.state='stopped'
               AND execution.deleted_at IS NOT NULL
           ))
-          AND (review.finding_source_id IS NULL OR (source.result IS NOT NULL AND source.finding_source_id IS NULL
-            AND EXISTS(SELECT 1 FROM kabiro.agent_turn WHERE id=source.turn_id AND state='completed')))
           AND (review.focus_review_id IS NULL OR focus.id IS NOT NULL)
           AND review.base_sha=COALESCE(change.integration_base_sha, change.base_sha)
           AND review.commit_sha=change.head_sha

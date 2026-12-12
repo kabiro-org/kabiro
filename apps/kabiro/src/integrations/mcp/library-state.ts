@@ -50,7 +50,6 @@ export function localizedMCPState(state: string | undefined) {
     case "authorizing":
       return t("settingsOps.mcpStateAuthorizing");
     case "review":
-      return t("settingsOps.mcpStateReview");
     case "ready":
       return t("settingsOps.mcpStateReady");
     case "reconnect":
@@ -146,14 +145,12 @@ export type MCPDetailInteractionState =
       kind: "idle";
       token: string;
       allowed: string[];
-      confirmed: boolean;
     }
   | {
       kind: "authorizing";
       authorizationUrl: string;
       token: string;
       allowed: string[];
-      confirmed: boolean;
     };
 
 export const initialMCPActivity = (): MCPActivityState => ({
@@ -169,7 +166,6 @@ export const initialMCPDetailInteraction = (): MCPDetailInteractionState => ({
   kind: "idle",
   token: "",
   allowed: [],
-  confirmed: false,
 });
 
 export function isMCPBusy(activity: MCPActivityState) {
@@ -311,7 +307,6 @@ export function clearMCPAuthorization(state: MCPDetailInteractionState): MCPDeta
     kind: "idle",
     token: state.token,
     allowed: state.allowed,
-    confirmed: state.confirmed,
   };
 }
 
@@ -323,7 +318,6 @@ export function resetMCPDetailInteraction(
     kind: "idle",
     token: "",
     allowed,
-    confirmed: false,
   };
 }
 
@@ -334,7 +328,6 @@ export function resetMCPDetailOnMonitoringEnter(
     kind: "idle",
     token: "",
     allowed: state.allowed,
-    confirmed: false,
   };
 }
 
@@ -348,7 +341,6 @@ export function applyMCPConnectResult(
       authorizationUrl,
       token: "",
       allowed: [],
-      confirmed: false,
     };
   }
   return resetMCPDetailInteraction(state, []);
@@ -368,7 +360,6 @@ export function syncMCPDetailAfterLoad(
   ) {
     next = {
       ...next,
-      confirmed: false,
       allowed: nextEntry?.connection?.allowedTools ?? [],
     };
   }
@@ -388,7 +379,6 @@ export function toggleMCPToolSelection(
     allowed: checked
       ? [...state.allowed, toolName]
       : state.allowed.filter((name) => name !== toolName),
-    confirmed: false,
   };
 }
 

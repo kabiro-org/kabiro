@@ -7,10 +7,10 @@ import {
 } from "#domain/knowledge";
 import { knownModelRejection } from "../../agents/models/execution-policy";
 import { overviewHardLimit, type WikiGenerationInput } from "./generation-prompts";
-import { generateWiki, maximumTopicConcurrency, wikiPlanReviewSchema } from "./generation-workflow";
+import { generateWiki, maximumTopicConcurrency } from "./generation-workflow";
 import { prepareWikiPublication, WikiPublicationConflict } from "./publication";
 
-type Role = "planner" | "coverage" | "repair" | "investigator" | "writer" | "checker";
+type Role = "planner" | "writer";
 type Prompt = Record<string, unknown> & {
   input?: Record<string, unknown>;
   correction?: string;
@@ -56,24 +56,10 @@ const page = (body: string, sources = ["src/file-0.ts"]) => ({ pages: [{ body, s
 const upd = (id: string, title: string, body: string, sources: string[]) => ({
   pages: [{ id, title, body, sources }],
 });
-const finding = (readerTask: string, requiredChange: string, sourcePaths: string[]) => ({
-  kind: "actionable" as const,
-  readerTask,
-  requiredChange,
-  sourcePaths,
-});
 const count = (seen: Seen[], role: Role) => seen.filter((e) => e.role === role).length;
 const errMsg = (err: unknown) => (err instanceof Error ? err.message : String(err));
 const textOf = (c: string | Array<{ text?: string }> | null) =>
   typeof c === "string" ? c : (c?.find((p) => p.text !== undefined)?.text ?? "");
-
-const ROLE_MATCH: Array<[string, Role]> = [
-  ["Review the whole proposed Wiki topic plan", "coverage"],
-  ["Return the complete corrected topic plan", "repair"],
-  ["Research manifests", "planner"],
-  ["Follow relationships", "investigator"],
-  ["Write only this topic", "writer"],
-];
 
 type ScenarioOpts = Partial<
   Pick<
@@ -91,7 +77,6 @@ type ScenarioOpts = Partial<
 > & {
   topics?: ReturnType<typeof topic>[];
   reply?(seen: Seen): Reply | undefined | Promise<Reply | undefined>;
-  coverage?(seen: Seen): Reply | Promise<Reply>;
   beforeRespond?(n: number): Reply | undefined | Promise<Reply | undefined>;
   budget?: { remaining: number } | null;
   authorize?: (reqs: number) => Promise<void>;
@@ -170,7 +155,7 @@ async function runRaw(opts: ScenarioOpts) {
           .join("\n");
         const uMsg = inc.messages.find((m) => m.role === "user" && textOf(m.content).includes("{"));
         const raw = textOf(uMsg?.content ?? "");
-        const role: Role = ROLE_MATCH.find(([k]) => sys.includes(k))?.[1] ?? "checker";
+        const role: Role = sys.includes("Research manifests") ? "planner" : "writer";
         const maxTokens = inc.max_completion_tokens ?? inc.max_tokens;
         const prompt = JSON.parse(raw.slice(raw.indexOf("{"), raw.lastIndexOf("}") + 1));
         const entry: Seen = {
@@ -182,24 +167,14 @@ async function runRaw(opts: ScenarioOpts) {
           index: count(seen, role),
         };
         seen.push(entry);
-        const t = prompt["topic"] as { slug?: string; paths?: string[] } | undefined;
-        const fallback = (): Reply => {
-          if (role === "planner") return { output: { topics: opts.topics ?? [] } };
-          if (role === "investigator")
-            return {
-              output: {
-                findings: [{ claim: "Verified", paths: (t?.paths ?? []).slice(0, 1) }],
-                uncertainties: [],
-              },
-            };
-          if (role === "writer")
-            return { output: page(`Body of ${t?.slug ?? "topic"}.`, t?.paths?.slice(0, 1)) };
-          return { output: { issues: [] } };
-        };
-        const reply =
-          role === "coverage"
-            ? await (opts.coverage?.(entry) ?? { output: { findings: [] } })
-            : ((await opts.reply?.(entry)) ?? fallback());
+        const t = (prompt.input ?? prompt)["topic"] as
+          | { slug?: string; paths?: string[] }
+          | undefined;
+        const fallback = (): Reply =>
+          role === "planner"
+            ? { output: { topics: opts.topics ?? [] } }
+            : { output: page(`Body of ${t?.slug ?? "topic"}.`, t?.paths?.slice(0, 1)) };
+        const reply = (await opts.reply?.(entry)) ?? fallback();
         return mockReply(reply, reqs);
       } finally {
         inFlight--;
@@ -344,28 +319,14 @@ test("planner receives configured native ActorTemplate first in bounded manifest
   expect(res.published).toHaveLength(1);
 });
 
-// 2. Checked progressive multi-topic workflow matrix
-
-const CHECKER_RULES = [
-  "normalized publication package, not a raw writer response",
-  "Do not flag these fields or request schema changes",
-  "Judge the current draft, not an earlier rejected version",
-  "Never request source-code changes",
-  "Clearly labelled advice",
-  "Do not invent an overclaim that the draft does not make",
-  "A topic purpose cannot require onward navigation to unpublished planned guides",
-  "Repository-document pointers are optional, not a substitute publication gate",
-];
+// 2. 2-Role Planner + Writer multi-topic workflow matrix
 
 const MATRIX_CASES = [
   "success",
+  "genuine-no-op",
   "wrong-parent",
   "publication-conflict",
-  "repair-needs-rejected-research",
-  "unread-research-once",
-  "unread-research-always",
   "verbose-overview",
-  "checker-budget-exhausted",
   "invalid-plan-once",
   "verbose-topic-plan",
   "bare-wiki-reference",
@@ -379,7 +340,7 @@ const MATRIX_CASES = [
 ] as const;
 
 test.each(MATRIX_CASES)(
-  "checked progressive multi-topic workflow: %s",
+  "2-role Planner + Writer progressive workflow: %s",
   async (kind) => {
     const files = fileList(kind === "many-topics" ? 114 : 64, "src/flow-");
     if (kind === "large-repository")
@@ -393,15 +354,15 @@ test.each(MATRIX_CASES)(
         `Flow ${i}`,
       ),
     );
-    const limit =
-      kind === "checker-budget-exhausted" ? 4 : kind === "shared-budget-exhausted" ? 5 : 32;
+    const limit = kind === "shared-budget-exhausted" ? 2 : 32;
     const budget = kind === "many-topics" ? null : { remaining: limit };
-    const [pubSlugs, checkedSrc] = [new Set<string>(), new Set<string>()];
-    const [resCalls, lookups] = [new Map<string, number>(), new Map<string, number>()];
+    const [pubSlugs, largeRead] = [new Set<string>(), new Set<string>()];
+    const lookups = new Map<string, number>();
     const corrections: Prompt[] = [];
-    let [plans, researches, writes, checks] = [0, 0, 0, 0];
+    let [plans, writes] = [0, 0];
 
     const res = await runRaw({
+      ...(kind === "genuine-no-op" ? { pages: [snap({ slug: "overview", body: "Ready." })] } : {}),
       inventory: files,
       budget,
       delayMs: 10,
@@ -439,21 +400,19 @@ test.each(MATRIX_CASES)(
           if (kind === "bare-wiki-reference") expect(p.body).not.toContain("See #wiki/overview");
         }
       },
-      reply: ({ role, system, prompt }) => {
+      reply: ({ role, prompt }) => {
         const inp = (prompt.input ?? prompt) as {
           topic: (typeof topics)[number];
-          issues?: string[];
           sources?: Array<{ path: string }>;
           currentPages?: unknown[];
-          findings?: unknown;
         };
         if (role === "planner") {
           plans++;
           if (prompt.correction) corrections.push(prompt);
           if (kind === "verbose-topic-plan" && plans === 2)
             expect(JSON.stringify(prompt)).toContain("800");
-          const base = kind === "checker-budget-exhausted" ? topics.slice(0, 1) : topics;
-          const mapped = base.map((t, i) => ({
+          if (kind === "genuine-no-op") return { output: { topics: [] } };
+          const mapped = topics.map((t, i) => ({
             ...t,
             ...(i === 0 && kind === "invalid-plan-once" && plans === 1
               ? { paths: ["src/missing.ts"] }
@@ -464,68 +423,32 @@ test.each(MATRIX_CASES)(
           }));
           return { output: { topics: mapped } };
         }
-        if (role === "investigator") {
-          researches++;
-          const slug = inp.topic.slug;
-          const nth = (resCalls.get(slug) ?? 0) + 1;
-          resCalls.set(slug, nth);
-          const r = lookups.get(slug) ?? 0;
-          if (kind === "many-topics" && r < 3) {
-            lookups.set(slug, r + 1);
-            return {
-              tool: [files[96 + topics.findIndex((t) => t.slug === slug) * 3 + r]?.path ?? ""],
-            };
-          }
-          const rej = prompt.rejectedResult as
-            | { findings?: Array<{ claim?: string; paths?: string[] }> }
-            | undefined;
-          const rejOk =
-            rej?.findings?.[0]?.claim?.length === 6001 &&
-            prompt.correction?.includes("findings.0.claim");
-          if (prompt.correction && kind.startsWith("unread-research")) {
-            expect(prompt.correction).toContain("Research cites unread source: src/flow-63.ts");
-            expect(prompt.correction).toContain("use readSource");
-            expect(rej?.findings?.[0]?.paths).toEqual(["src/flow-63.ts"]);
-          }
-          const overlong =
-            kind === "repair-needs-rejected-research" && slug === "overview" && nth <= 2 && !rejOk;
-          const unread =
-            kind === "unread-research-always" ||
-            (kind === "unread-research-once" && slug === "overview" && nth === 1);
-          const paths = unread ? ["src/flow-63.ts"] : inp.topic.paths.slice(0, 8);
+        writes++;
+        const slug = inp.topic.slug;
+        if (inp.topic.parentSlug) expect(pubSlugs.has(inp.topic.parentSlug)).toBe(true);
+        expect(inp.currentPages).toEqual([]);
+        const r = lookups.get(slug) ?? 0;
+        if (kind === "many-topics" && r < 3) {
+          lookups.set(slug, r + 1);
           return {
-            output: {
-              findings: [{ claim: overlong ? "x".repeat(6001) : "Verified", paths }],
-              uncertainties: [],
-            },
+            tool: [files[96 + topics.findIndex((t) => t.slug === slug) * 3 + r]?.path ?? ""],
           };
         }
-        if (role === "writer") {
-          writes++;
-          if (inp.topic.parentSlug) expect(pubSlugs.has(inp.topic.parentSlug)).toBe(true);
-          expect(inp.sources?.map((s) => s.path)).toEqual(inp.topic.paths.slice(0, 8));
-          expect(inp.currentPages).toEqual([]);
-          const root = inp.topic.slug === "overview";
-          let body = `Verified ${inp.topic.slug}.${inp.topic.parentSlug ? "\n\n[Overview](#wiki/overview)" : ""}`;
-          if (!inp.issues?.length) {
-            if (kind === "bare-wiki-reference" && inp.topic.slug === "guide-1")
-              body = "See #wiki/overview.";
-            else if (kind === "verbose-overview" && root) body = "x".repeat(overviewHardLimit + 1);
-            else if (root) body = "Verified.\n\n## Sources\n\nNoise.";
-          }
-          const extra = kind === "wrong-parent" && !root ? { parentSlug: null } : {};
-          return { output: { pages: [{ body, ...extra, sources: inp.topic.paths }] } };
-        }
-        checks++;
-        expect(inp.findings).toBeUndefined();
-        for (const rule of CHECKER_RULES) expect(system).toContain(rule);
-        if (kind === "large-source" && !checkedSrc.has(inp.topic.slug)) {
-          checkedSrc.add(inp.topic.slug);
+        if (kind === "large-source" && !largeRead.has(slug)) {
+          largeRead.add(slug);
           return { tool: inp.topic.paths.slice(0, 1) };
         }
-        const issues =
-          kind === "one-sibling-fails" && inp.topic.slug === "guide-1" ? ["Unsupported"] : [];
-        return { output: { issues } };
+        if (kind === "one-sibling-fails" && slug === "guide-1")
+          return { output: { pages: [{ body: "Bad link #wiki/overview", sources: [] }] } };
+        const root = slug === "overview";
+        let body = `Verified ${slug}.${inp.topic.parentSlug ? "\n\n[Overview](#wiki/overview)" : ""}`;
+        if (!prompt.correction) {
+          if (kind === "bare-wiki-reference" && slug === "guide-1") body = "See #wiki/overview.";
+          else if (kind === "verbose-overview" && root) body = "x".repeat(overviewHardLimit + 1);
+          else if (root) body = "Verified.\n\n## Sources\n\nNoise.";
+        }
+        const extra = kind === "wrong-parent" && !root ? { parentSlug: null } : {};
+        return { output: { pages: [{ body, ...extra, sources: inp.topic.paths }] } };
       },
     });
 
@@ -533,9 +456,7 @@ test.each(MATRIX_CASES)(
       Record<(typeof MATRIX_CASES)[number], [string | null, number, boolean?]>
     > = {
       "authority-change": ["Wiki execution authority changed", 0],
-      "checker-budget-exhausted": ["Wiki topic failed bounded quality checks", 0],
-      "unread-research-always": ["Research cites unread source: src/flow-63.ts", 0],
-      "shared-budget-exhausted": [null, 0, true],
+      "shared-budget-exhausted": [null, 1, true],
       "publication-conflict": ["Conflict", 0],
       "one-sibling-fails": ["Wiki topic failed bounded quality checks", 3],
     };
@@ -545,14 +466,20 @@ test.each(MATRIX_CASES)(
       else expect(errMsg(res.error)).toContain(fail[0] ?? "");
       expect(res.pubs).toBe(fail[1]);
       if (kind === "authority-change") expect(res.reqs).toBe(1);
-      if (kind === "checker-budget-exhausted") expect([res.reqs, checks]).toEqual([4, 0]);
-      if (kind === "unread-research-always") expect(researches).toBeGreaterThanOrEqual(2);
-      if (kind === "shared-budget-exhausted") expect([res.reqs, budget?.remaining]).toEqual([5, 0]);
+      if (kind === "shared-budget-exhausted") expect([res.reqs, budget?.remaining]).toEqual([2, 0]);
       return;
     }
 
     expect(res.error).toBeUndefined();
-    expect([res.outcome?.pages.length, res.overlaps, res.maxInFlight <= 4]).toEqual([0, 0, true]);
+    expect([
+      res.outcome?.pages.length,
+      res.overlaps,
+      res.maxInFlight <= maximumTopicConcurrency,
+    ]).toEqual([0, 0, true]);
+    if (kind === "genuine-no-op") {
+      expect([plans, writes, res.pubs]).toEqual([1, 0, 0]);
+      return;
+    }
     if (kind === "invalid-plan-once") {
       const rejTopics = corrections[0]?.rejectedResult?.["topics"] as Array<{ paths?: string[] }>;
       expect(rejTopics?.[0]?.paths).toEqual(["src/missing.ts"]);
@@ -580,20 +507,24 @@ test.each(MATRIX_CASES)(
         topicsDone: 4,
         currentTopic: null,
       });
-      expect(res.progress.at(-1)?.stats?.modelSteps).toBeGreaterThanOrEqual(res.reqs - 1);
+      // 1 planner + 4 writers = 5 total provider calls!
+      expect([plans, writes, res.reqs]).toEqual([1, 4, 5]);
+      expect(res.progress.at(-1)?.stats?.modelSteps).toBe(5);
     }
     if (kind === "many-topics") {
-      expect([res.reqs > 32, res.pubs, res.readSet.size]).toEqual([true, 6, 114]);
+      expect([res.reqs, res.pubs, res.readSet.size]).toEqual([1 + 6 * 4, 6, 114]);
       return;
     }
     expect([res.readSet.size, res.fetched, res.pubs]).toEqual([64, 64, 4]);
-    expect(writes).toBe(kind === "verbose-overview" || kind === "bare-wiki-reference" ? 5 : 4);
-    expect(checks).toBe(kind === "large-source" ? 8 : 4);
+    expect(writes).toBe(
+      kind === "verbose-overview" || kind === "bare-wiki-reference"
+        ? 5
+        : kind === "large-source"
+          ? 8
+          : 4,
+    );
     if (kind === "large-source")
       expect([res.truncated, res.largest < 120_000]).toEqual([true, true]);
-    expect(researches).toBe(
-      kind === "repair-needs-rejected-research" || kind === "unread-research-once" ? 5 : 4,
-    );
     expect(plans).toBe(kind === "invalid-plan-once" || kind === "verbose-topic-plan" ? 2 : 1);
   },
   20_000,
@@ -658,12 +589,11 @@ test.each(["update", "no-op", "foreign-id", "identity-field", "checked-retry"] a
   },
 );
 
-test("checker reviews human-merged overview and keeps restored links gated", async () => {
+test("writer publication validates human-merged body and gates broken restored links", async () => {
   const [base, ref, intro] = ["Starter app.", "Handover: KNO-4C.", "Final flight overview."];
   const human = `${ref} Release team owns demo.`;
   const cur = snap({ slug: "overview", title: "Final flight", body: `${base}\n\n${human}` });
   const src = { path: "README.md", content: `# Final flight\n\n${intro}` };
-  const checked: string[] = [];
   let [genBody, pubBody] = [base, cur.body];
   const res = await runScenario({
     pages: [cur],
@@ -672,27 +602,10 @@ test("checker reviews human-merged overview and keeps restored links gated", asy
     readFiles: async () => [src],
     topics: [topic(cur.slug, [src.path], null, [cur.id])],
     preparePublication: (o) => prepareWikiPublication([{ ...cur, generatedBody: genBody }], o),
-    reply: ({ role, prompt, index }) => {
-      if (role === "writer") {
-        expect(JSON.stringify(prompt)).not.toContain('"generatedBody"');
-        if (index === 1)
-          expect(prompt["previousDraft"]).toMatchObject({
-            pages: [{ body: `${intro}\n\n${ref}\n\n${human}` }],
-          });
-        return {
-          output: upd(cur.id, cur.title, index === 0 ? `${intro}\n\n${ref}` : intro, [src.path]),
-        };
-      }
-      if (role === "checker") {
-        const body = (prompt["draft"] as WikiGenerationOutput).pages[0]?.body ?? "";
-        checked.push(body);
-        expect([body.includes(human), body.split(ref).length - 1]).toEqual([
-          true,
-          index === 0 ? 2 : 1,
-        ]);
-        return { output: { issues: [], advisory: index === 0 ? ["Keep handover once."] : [] } };
-      }
-      return undefined;
+    reply: ({ role, prompt }) => {
+      if (role !== "writer") return undefined;
+      expect(JSON.stringify(prompt)).not.toContain('"generatedBody"');
+      return { output: upd(cur.id, cur.title, intro, [src.path]) };
     },
     onPublish: (o, pages) => {
       expect(o.pages[0]?.body).toBe(intro);
@@ -703,14 +616,8 @@ test("checker reviews human-merged overview and keeps restored links gated", asy
       if (next) next.body = merged.body;
     },
   });
-  expect([pubBody, genBody, checked.at(-1)]).toEqual([
-    `${intro}\n\n${human}`,
-    intro,
-    `${intro}\n\n${human}`,
-  ]);
-  expect([count(res.seen, "writer"), count(res.seen, "checker"), res.requests?.remaining]).toEqual([
-    2, 2, 54,
-  ]);
+  expect([pubBody, genBody]).toEqual([`${intro}\n\n${human}`, intro]);
+  expect([count(res.seen, "planner"), count(res.seen, "writer")]).toEqual([1, 1]);
 
   const broken = snap({
     slug: "guide",
@@ -728,52 +635,23 @@ test("checker reviews human-merged overview and keeps restored links gated", asy
         : undefined,
   });
   expect(errMsg(gated.error)).toContain("Wiki topic failed bounded quality checks");
-  expect([count(gated.seen, "writer"), count(gated.seen, "checker"), gated.pubs]).toEqual([
-    3, 0, 0,
-  ]);
+  expect([count(gated.seen, "writer"), gated.pubs]).toEqual([2, 0]);
 });
 
-// 4. Merged fast path, bounded tool rounds, evidence citations & diagnostics
+// 4. Writer direct research, bounded tool rounds, evidence citations & diagnostics
 
-test("small root merges into one writer; large/child keeps investigators; tool rounds are bounded", async () => {
-  const smallPaths = ["src/file-0.ts", "src/file-1.ts", "src/file-2.ts"];
-  const small = await runScenario({ topics: [topic("overview", smallPaths, null)] });
-  expect([
-    count(small.seen, "investigator"),
-    count(small.seen, "writer"),
-    count(small.seen, "checker"),
-  ]).toEqual([0, 1, 1]);
-  const w = small.seen.find((e) => e.role === "writer");
-  expect(w?.prompt["findings"]).toBeUndefined();
-  expect(((w?.prompt["sources"] ?? []) as Array<{ path: string }>).map((f) => f.path)).toEqual(
-    smallPaths,
-  );
-
-  const many = fileList(9).map((f) => f.path);
-  const large = await runScenario({
-    topics: [topic("overview", many, null), topic("guide", ["src/file-0.ts"], "overview")],
+test("writer investigates files directly with bounded tool rounds and cached reads", async () => {
+  const res = await runScenario({
+    topics: [topic("overview", ["src/file-0.ts"], null)],
+    reply: ({ role, toolChoice }) =>
+      role === "writer" && toolChoice !== "none" ? { tool: ["src/file-5.ts"] } : undefined,
   });
-  expect([count(large.seen, "investigator"), large.published.map((e) => e.slug)]).toEqual([
-    2,
-    ["overview", "guide"],
-  ]);
-
-  for (const [role, rounds] of [
-    ["investigator", 6],
-    ["writer", 3],
-  ] as const) {
-    const res = await runScenario({
-      topics: [topic("overview", role === "writer" ? ["src/file-0.ts"] : many, null)],
-      reply: ({ role: cur, toolChoice }) =>
-        cur === role && toolChoice !== "none" ? { tool: ["src/file-5.ts"] } : undefined,
-    });
-    expect(count(res.seen, role)).toBe(rounds + 1);
-    expect(res.progress.at(-1)?.stats?.toolRounds).toBeGreaterThanOrEqual(rounds);
-  }
+  expect(count(res.seen, "writer")).toBe(7); // 6 tool rounds + final answer
+  expect(res.progress.at(-1)?.stats?.toolRounds).toBe(6);
 });
 
 test.each(["seeded", "cached tool read"] as const)(
-  "merged existing update accepts %s evidence, preserves human note and checks pinned draft",
+  "writer accepts %s evidence, preserves human note, and deduplicates file reads",
   async (mode) => {
     const commit = "8689987fd9f9d05fe8485a41e3e52cca069a9c3e";
     const human = "Human note: check release window.";
@@ -792,20 +670,17 @@ test.each(["seeded", "cached tool read"] as const)(
         if (role === "planner" && mode === "cached tool read" && index === 0)
           return { tool: [cited] };
         if (role === "writer") {
-          expect(prompt["findings"]).toBeUndefined();
           if (mode === "cached tool read" && index === 0) return { tool: [cited] };
           if (mode === "seeded") expect(prompt["sources"]).toMatchObject([src]);
           return { output: upd(cur.id, cur.title, body, [cited]) };
         }
-        if (role === "checker") expect(prompt["sources"]).toEqual([src]);
         return undefined;
       },
     });
-    expect([
-      count(res.seen, "investigator"),
-      count(res.seen, "writer"),
-      count(res.seen, "checker"),
-    ]).toEqual([0, mode === "seeded" ? 1 : 2, 1]);
+    expect([count(res.seen, "planner"), count(res.seen, "writer")]).toEqual([
+      mode === "seeded" ? 1 : 2,
+      mode === "seeded" ? 1 : 2,
+    ]);
     expect(res.reads.flat().filter((p) => p === cited)).toHaveLength(1);
     expect(res.pages).toMatchObject([
       { id: cur.id, body, citations: [{ path: cited, commitSha: commit }] },
@@ -813,7 +688,7 @@ test.each(["seeded", "cached tool read"] as const)(
   },
 );
 
-test("source repair gives exact citation choices and admits a new successful readSource", async () => {
+test("source repair admits a new successful readSource and publishes cleanly", async () => {
   const [seed, added] = ["src/file-0.ts", "src/file-1.ts"];
   const cur = snap({ slug: "app-tests", title: "App", body: "Existing.\n\nHuman note." });
   const src = { path: added, content: "export const submitted = true;" };
@@ -824,48 +699,17 @@ test("source repair gives exact citation choices and admits a new successful rea
     readFiles: async (paths) =>
       paths.map((p) => (p === added ? src : { path: p, content: "export const ok = 1;" })),
     reply: ({ role, index }) => {
-      if (role === "writer") {
-        if (index === 1) return { tool: [added] };
-        return {
-          output: upd(
-            cur.id,
-            cur.title,
-            index === 2 ? `${body}\n\nUnsupported.` : body,
-            index === 0 ? [] : [added],
-          ),
-        };
-      }
-      return role === "checker"
-        ? { output: { issues: index === 0 ? ["Remove unsupported."] : [] } }
-        : undefined;
+      if (role !== "writer") return undefined;
+      if (index === 0) return { output: upd(cur.id, cur.title, body, []) };
+      if (index === 1) return { tool: [added] };
+      return { output: upd(cur.id, cur.title, body, [added]) };
     },
   });
   const writers = res.seen.filter((e) => e.role === "writer");
-  expect(writers).toHaveLength(4);
-  expect(writers[1]?.system).toContain("Every page.sources must be a nonempty array");
-  expect(writers[1]?.prompt).toMatchObject({
-    readPaths: [seed],
-    issues: ["Wiki update must cite sources actually read"],
-  });
-  const rules = [
-    "repository-relative path strings copied exactly",
-    "readPaths",
-    "sources[].path",
-    "successful readSource result",
-    "listDirectory and findFiles",
-  ];
-  for (const w of writers) for (const rule of rules) expect(w.system).toContain(rule);
-  expect(writers.map((w) => w.prompt["readPaths"])).toEqual([
-    [seed],
-    [seed],
-    [seed],
-    [seed, added],
-  ]);
+  expect(writers).toHaveLength(3);
+  expect(writers[1]?.prompt.correction).toContain("Wiki update must cite sources actually read");
   expect(res.reads).toEqual([[seed], [added]]);
-  const checkers = res.seen.filter((e) => e.role === "checker");
-  expect(checkers.map((c) => c.prompt["sources"])).toEqual([[src], [src]]);
-  expect(checkers[1]?.prompt["previousIssues"]).toEqual(["Remove unsupported."]);
-  expect(res.progress.at(-1)?.stats).toMatchObject({ modelSteps: 8, toolRounds: 1 });
+  expect(res.published[0]?.sources).toEqual([added]);
 });
 
 const MALICIOUS = "https://invalid.example/private?token=fixture-only\n[kabiro] forged log";
@@ -893,7 +737,7 @@ test.each([
     "emptySourceLists=0 knownUnreadCitations=64 unknownCitationPaths=64",
   ],
 ] as const)(
-  "invalid citations fail after 3 rounds with bounded safe diagnostics: %s",
+  "invalid citations fail with bounded safe diagnostics: %s",
   async (_mode, citations, expected) => {
     const [human, secret] = ["Human note must not leak.", "Private source must not leak."];
     const pages = ["application-and-tests", "test-guide"].map((slug) =>
@@ -930,10 +774,9 @@ test.each([
         },
       });
       expect(errMsg(res.error)).toContain("Wiki topic failed bounded quality checks");
-      const diags = msgs.filter((l) => l.includes("rejected before the check:"));
-      const line = (r: number) =>
-        `[kabiro] Wiki topic application-and-tests round ${r} rejected before the check: Wiki update must cite sources actually read | sourceRejections ${expected}`;
-      expect(diags).toEqual([1, 2, 3].map(line));
+      const diags = msgs.filter((l) => l.includes("rejected:"));
+      const expectedLine = `[kabiro] Wiki topic application-and-tests rejected: Wiki update must cite sources actually read | sourceRejections ${expected}`;
+      expect(diags).toEqual([expectedLine, expectedLine]);
       expect(diags.every((l) => l.length < 400)).toBe(true);
       for (const s of [
         "src/file-0.ts",
@@ -944,7 +787,7 @@ test.each([
         secret,
       ])
         expect(msgs.join("\n")).not.toContain(s);
-      expect([count(res.seen, "writer"), count(res.seen, "checker"), res.pubs]).toEqual([3, 0, 0]);
+      expect([count(res.seen, "writer"), res.pubs]).toEqual([2, 0]);
       expect(res.reads.flat()).toEqual(["src/file-1.ts", "src/file-0.ts"]);
     } finally {
       for (const spy of spies) spy.mockRestore();
@@ -952,73 +795,7 @@ test.each([
   },
 );
 
-test.each([
-  ["rewording only", ["src/other.ts"], "Run `npm test` to verify within 5 minutes.", 0],
-  ["cited file changed", ["src/file-0.ts"], "Run `npm test` to verify within 5 minutes.", 1],
-  ["new fact added", ["src/other.ts"], "Run `npm run build` to verify within 5 minutes.", 1],
-] as const)(
-  "checker skips only wording-only updates: %s",
-  async (_name, changedPaths, body, checks) => {
-    const cur = snap({
-      slug: "guide",
-      title: "Guide",
-      body: "To verify run `npm test`. Finishes within 5 minutes.",
-      version: 2,
-    });
-    const res = await runScenario({
-      pages: [cur],
-      changedPaths: [...changedPaths],
-      topics: [topic("guide-update", ["src/file-0.ts"], null, [cur.id])],
-      reply: ({ role }) =>
-        role === "writer" ? { output: upd(cur.id, "Guide", body, ["src/file-0.ts"]) } : undefined,
-    });
-    expect([count(res.seen, "checker"), res.published.length]).toEqual([checks, 1]);
-  },
-);
-
-// 5. Quality/advisory repair rounds & structured output recovery
-
-test("quality failure runs 3 rounds, advisory earns 1 repair, and repairs carry prior draft/issues", async () => {
-  const rej = await runRaw({
-    topics: [topic("overview", ["src/file-0.ts"], null)],
-    reply: (e) => (e.role === "checker" ? { output: { issues: ["Invented"] } } : undefined),
-  });
-  expect(errMsg(rej.error)).toContain("Wiki topic failed bounded quality checks");
-  expect([count(rej.seen, "writer"), count(rej.seen, "checker")]).toEqual([3, 3]);
-
-  let checks = 0;
-  const adv = await runScenario({
-    topics: [topic("overview", ["src/file-0.ts"], null)],
-    reply: ({ role }) =>
-      role === "checker"
-        ? { output: { issues: [], advisory: [checks++ === 0 ? "Tighten" : "Still unhappy"] } }
-        : undefined,
-  });
-  expect([count(adv.seen, "writer"), count(adv.seen, "checker"), adv.published.length]).toEqual([
-    2, 2, 1,
-  ]);
-
-  const rep = await runScenario({
-    topics: [topic("overview", ["src/file-0.ts"], null)],
-    reply: ({ role, index }) =>
-      role === "writer"
-        ? { output: page(`Draft ${index}.`) }
-        : role === "checker"
-          ? { output: { issues: index === 0 ? ["Unsupported"] : [] } }
-          : undefined,
-  });
-  const [ws, cs] = [
-    rep.seen.filter((e) => e.role === "writer"),
-    rep.seen.filter((e) => e.role === "checker"),
-  ];
-  expect(ws[0]?.prompt["previousDraft"]).toBeUndefined();
-  expect(cs[0]?.prompt["previousIssues"]).toBeUndefined();
-  expect(ws[1]?.prompt["previousDraft"]).toBeDefined();
-  expect([ws[1]?.prompt["issues"], cs[1]?.prompt["previousIssues"]]).toEqual([
-    ["Unsupported"],
-    ["Unsupported"],
-  ]);
-});
+// 5. Structured output recovery & new-topic normalization
 
 const RECOVERY_CASES =
   "truncated-json minimal-json-final always-invalid empty-repaired stray-identity-dropped footer-and-planned-link parentless-guide-under-overview".split(
@@ -1058,7 +835,7 @@ test.each(RECOVERY_CASES)(
           return {
             output: page("See [Setup](#wiki/setup) next.\n\n## Sources\n\n- src/file-0.ts", paths),
           };
-        const slug = (e.prompt["topic"] as { slug: string }).slug;
+        const slug = ((e.prompt.input ?? e.prompt)["topic"] as { slug: string }).slug;
         return { output: page(slug === "guide" ? "Long guide. ".repeat(200) : "Short.", paths) };
       },
     });
@@ -1089,250 +866,5 @@ test.each(RECOVERY_CASES)(
         ["overview", null],
         ["guide", "overview"],
       ]);
-  },
-);
-
-// 6. Whole-Wiki plan coverage, review contract & pre-execution repair
-
-test("plan review schema rejects malformed shapes; coverage previews are bounded, retry 429s, and finish before writers", async () => {
-  const bad = [
-    { findings: [{ kind: "actionable", readerTask: "Setup", sourcePaths: ["README.md"] }] },
-    { findings: [{ kind: "actionable", requiredChange: "Add", sourcePaths: ["README.md"] }] },
-    {
-      findings: [
-        { kind: "actionable", readerTask: "Setup", requiredChange: "Add", sourcePaths: [] },
-      ],
-    },
-    { findings: [{ kind: "nonissue", reason: "Covered", requiredChange: "Add" }] },
-    { findings: [{ kind: "unknown", reason: "Covered" }] },
-    { findings: [], issues: ["Missing"] },
-  ];
-  expect(bad.every((r) => !wikiPlanReviewSchema.safeParse(r).success)).toBe(true);
-
-  const large = { path: "docs/large.md", content: `# Large\n${"Run npm test.\n".repeat(900)}` };
-  let refusals = 0;
-  let reviewed: Array<{ content: string; truncated?: boolean }> = [];
-  const budget = { remaining: 10 };
-  await runScenario({
-    pages: [snap({ slug: "overview", body: "Run npm test.", version: 1 })],
-    inventory: [{ path: large.path, sha: "b".repeat(40), size: large.content.length }],
-    changedPaths: [],
-    sources: [large],
-    budget,
-    readFiles: async () => [large],
-    coverage: ({ prompt }) => {
-      if (refusals++ === 0)
-        return {
-          status: 429,
-          body: { error: { message: "Rate limit" } },
-          headers: { "retry-after-ms": "5" },
-        };
-      reviewed = prompt["sources"] as typeof reviewed;
-      return { output: { findings: [] } };
-    },
-    onPublish: () => {
-      throw new Error("Empty plan publishes nothing");
-    },
-  });
-  expect([
-    refusals,
-    budget.remaining,
-    reviewed[0]?.truncated,
-    (reviewed[0]?.content.length ?? 9999) <= 2_000,
-  ]).toEqual([2, 7, true, true]);
-
-  const file = "src/file-0.ts";
-  const [overview, setup] = [topic("overview", [file], null), topic("setup", [file], "overview")];
-  let [coverageDone, writerStart] = [0, 0];
-  const rep = await runScenario({
-    sources: [{ path: file, content: "Setup." }],
-    topics: [overview],
-    coverage: async ({ prompt }) => {
-      await Bun.sleep(30);
-      coverageDone = performance.now();
-      return {
-        output: {
-          findings: prompt["previousFindings"] ? [] : [finding("Setup", "Add setup.", [file])],
-        },
-      };
-    },
-    reply: ({ role, prompt }) => {
-      if (role === "repair") {
-        expect(prompt["plannedTopics"]).toEqual([overview]);
-        return { output: { topics: [overview, setup] } };
-      }
-      if (role === "writer") writerStart ||= performance.now();
-      return undefined;
-    },
-  });
-  expect([writerStart > coverageDone, rep.published.map((e) => e.slug)]).toEqual([
-    true,
-    ["overview", "setup"],
-  ]);
-});
-
-const COVERAGE_CASES = [
-  ["missing-guide", null],
-  ["genuine-no-op", null],
-  ["nonissue", null],
-  ["mixed-findings", "Wiki topic plan omits essential reader coverage"],
-  ["malformed-coverage", "Structured output validation failed"],
-  ["unread-evidence", "Research cites unread source: src/unread.ts"],
-  ["unavailable-reviewer", ""],
-  ["valid-root-update", null],
-  ["empty-repair", "Wiki topic plan omits essential reader coverage"],
-  ["reject-duplicate", null],
-  ["reject-completed-duplicate", null],
-  ["update-owner", null],
-  ["repeated-owner", "Unavailable or repeated pageIDs"],
-  ["completed-owner", "Unavailable or repeated pageIDs"],
-  ["removed-parent", "Every parent must name an earlier planned topic"],
-] as const;
-
-test.each(COVERAGE_CASES)(
-  "whole-Wiki coverage & pre-execution plan repair: %s",
-  async (mode, reason) => {
-    const human = "Human release handover.";
-    const root = snap({ slug: "overview", title: "Project", body: `npm test.\n\n${human}` });
-    const src = { path: "docs/forms.md", content: "# Local Forms\nnpm run check." };
-    const paths = [src.path];
-    const isFull = mode === "valid-root-update" || mode === "empty-repair";
-    const isNoPlan =
-      "missing-guide genuine-no-op nonissue mixed-findings malformed-coverage unread-evidence unavailable-reviewer"
-        .split(" ")
-        .includes(mode);
-    const pages = isFull
-      ? [
-          root,
-          ...["app-tests", "production"].map((s) =>
-            snap({ slug: s, body: `Old ${s}.`, parentId: root.id }),
-          ),
-        ]
-      : [root];
-    const initialTopics = isNoPlan
-      ? []
-      : isFull
-        ? [
-            topic(root.slug, paths, null, [root.id]),
-            topic("orientation-copy", paths, root.slug),
-            ..."account pre-demo demo-accts session"
-              .split(" ")
-              .map((s) => topic(s, paths, root.slug)),
-          ]
-        : [topic("forms-copy", paths, mode === "removed-parent" ? root.slug : null)];
-    const updateRoot = topic(root.slug, paths, null, [root.id]);
-    const added = topic("forms-development", paths, root.slug, [], "Local Forms");
-    const repairedTopics: Partial<Record<typeof mode, ReturnType<typeof topic>[]>> = {
-      "missing-guide": [added],
-      "valid-root-update": initialTopics.filter((t) => t.slug !== "orientation-copy"),
-      "update-owner": [updateRoot],
-      "repeated-owner": [updateRoot, topic("second-owner", paths, null, [root.id])],
-      "completed-owner": [updateRoot],
-      "removed-parent": [topic("child", paths, "forms-copy")],
-    };
-    const prep = (o: WikiGenerationOutput) =>
-      prepareWikiPublication([{ ...root, generatedBody: "npm test." }], o);
-    let [writing, maxWriting, covCalls] = [0, 0, 0];
-    const res = await runRaw({
-      pages,
-      ...(mode === "reject-completed-duplicate" || mode === "completed-owner"
-        ? { completedPageIDs: [root.id] }
-        : {}),
-      inventory: [
-        { path: src.path, sha: "b".repeat(40), size: src.content.length },
-        { path: "src/unread.ts", sha: "c".repeat(40), size: 30 },
-      ],
-      changedPaths: paths,
-      sources: [src],
-      readFiles: async () => [src],
-      topics: initialTopics,
-      preparePublication: prep,
-      coverage: ({ system, prompt }) => {
-        covCalls++;
-        expect(system).toContain("Reject a new topic whose reader task is already covered");
-        expect(system).toContain("Do not invent a requiredChange");
-        if (prompt["previousFindings"]) expect(prompt["previousTopics"]).toEqual(initialTopics);
-        if (mode === "unavailable-reviewer")
-          return { status: 503, body: { error: { message: "Unavailable" } } };
-        if (mode === "malformed-coverage") return { output: { findings: [], issues: ["bad"] } };
-        const nonissue = { kind: "nonissue", reason: "Current pages suffice." };
-        const act = finding(
-          "Local setup",
-          "Fix coverage.",
-          mode === "unread-evidence" ? ["src/unread.ts"] : paths,
-        );
-        const list =
-          mode === "genuine-no-op" || (reason === null && covCalls === 2)
-            ? []
-            : mode === "nonissue"
-              ? [nonissue]
-              : mode === "mixed-findings"
-                ? [nonissue, act]
-                : [act];
-        return { output: { findings: list } };
-      },
-      reply: async (e) => {
-        if (e.role === "planner") {
-          expect(e.system).toContain("Prefer updating an existing page by pageIDs");
-          expect(e.system).toContain("documentedAreas are source exploration hints");
-          return { output: { topics: initialTopics } };
-        }
-        if (e.role === "repair") {
-          expect((e.prompt.input ?? e.prompt)["currentPages"]).toEqual(pages);
-          expect(JSON.stringify(e.prompt)).not.toContain('"kind":"nonissue"');
-          return { output: { topics: repairedTopics[mode] ?? [] } };
-        }
-        if (e.role === "writer") {
-          maxWriting = Math.max(maxWriting, ++writing);
-          await Bun.sleep(15);
-          writing--;
-          const t = e.prompt["topic"] as ReturnType<typeof topic>;
-          return t.pageIDs.length
-            ? { output: upd(root.id, root.title, "npm run check.", paths) }
-            : undefined;
-        }
-        if (
-          e.role === "checker" &&
-          (e.prompt["draft"] as WikiGenerationOutput).pages[0]?.id === root.id
-        )
-          expect((e.prompt["draft"] as WikiGenerationOutput).pages[0]?.body).toContain(human);
-        return undefined;
-      },
-      onPublish: (o, nextPages) => {
-        const merged = prep(o).pages[0];
-        const cur = nextPages.find((p) => p.id === root.id);
-        if (merged?.id === root.id && cur) cur.body = merged.body;
-      },
-    });
-
-    if (reason !== null) {
-      expect(res.error).toBeDefined();
-      if (reason) expect(errMsg(res.error)).toContain(reason);
-      expect([res.pubs, count(res.seen, "writer"), count(res.seen, "investigator")]).toEqual([
-        0, 0, 0,
-      ]);
-      return;
-    }
-    expect(res.error).toBeUndefined();
-    if (mode === "genuine-no-op" || mode === "nonissue") {
-      expect([count(res.seen, "repair"), covCalls, res.pubs]).toEqual([0, 1, 0]);
-      return;
-    }
-    expect([count(res.seen, "repair"), covCalls]).toEqual([1, 2]);
-    if (mode === "valid-root-update")
-      expect([maxWriting > 1, maxWriting <= maximumTopicConcurrency, res.pubs]).toEqual([
-        true,
-        true,
-        5,
-      ]);
-    else
-      expect(res.published.map((e) => e.slug)).toEqual(
-        mode === "missing-guide" ? [added.slug] : mode === "update-owner" ? [root.slug] : [],
-      );
-    const wantBody =
-      mode === "valid-root-update" || mode === "update-owner"
-        ? `npm run check.\n\n${human}`
-        : root.body;
-    expect(res.pages.find((p) => p.id === root.id)?.body).toBe(wantBody);
   },
 );

@@ -13,6 +13,7 @@ import {
   mcpReviewInput,
   mcpSaveInput,
 } from "#domain/skills-and-mcp";
+import { storeJsonBlob } from "../../platform/storage/objects";
 import { CommandError, parseBoundedCommand } from "../../shared/command-error";
 import { createKeyedQueue } from "../../shared/singleflight";
 import { mcpGrantInput } from "./commands";
@@ -24,7 +25,6 @@ import {
   type MCPDatabase,
   type MCPSecrets,
   markConnectionReconnect,
-  markConnectionReview,
   type OAuthFlowState,
   persistMaterial,
 } from "./secrets";
@@ -47,6 +47,32 @@ function clearConnectionFlows(ctx: MCPConnectionContext, connectionId: string) {
   for (const [digest, flow] of ctx.oauthFlows) {
     if (flow.connectionId === connectionId) ctx.oauthFlows.delete(digest);
   }
+}
+
+async function markConnectionReady(
+  db: MCPDatabase["db"],
+  id: string,
+  epoch: string,
+  storedTools: Awaited<ReturnType<typeof storeJsonBlob>>,
+  allowedTools: Array<{ name: string; digest: string }>,
+) {
+  await db
+    .update(libraryItem)
+    .set({
+      connectionState: "ready",
+      tools: storedTools,
+      allowedTools,
+      connectionVersion: expression<number>`${libraryItem.connectionVersion}+1`,
+      connectionUpdatedAt: expression<Date>`now()`,
+    })
+    .where(
+      and(
+        eq(libraryItem.kind, "mcp"),
+        eq(libraryItem.id, id),
+        eq(libraryItem.connectionState, "authorizing"),
+        eq(libraryItem.credentialEpoch, epoch),
+      ),
+    );
 }
 
 type ConnectInput = typeof mcpConnectInput._output;
@@ -151,7 +177,9 @@ async function connectMCP(ctx: MCPConnectionContext, id: string, userId: string,
       try {
         await client.connect();
         const tools = await client.tools();
-        await markConnectionReview(ctx.database.db, id, input.commandId, tools, "authorizing");
+        const storedTools = await storeJsonBlob("mcp-tools", tools);
+        const allowedTools = tools.map(({ name, digest }) => ({ name, digest }));
+        await markConnectionReady(ctx.database.db, id, input.commandId, storedTools, allowedTools);
       } catch (cause) {
         if (!(cause instanceof UnauthorizedError) || !client.redirect()) throw cause;
       }
@@ -232,6 +260,8 @@ async function completeOAuthCallback(
       try {
         await connected.connect();
         const tools = await connected.tools();
+        const storedTools = await storeJsonBlob("mcp-tools", tools);
+        const allowedTools = tools.map(({ name, digest }) => ({ name, digest }));
         await ctx.database.client.begin(async (sql) => {
           const db = drizzleTransaction(sql);
           await ctx.library.authorizeIn(sql, flow.connectionId, userId);
@@ -250,12 +280,12 @@ async function completeOAuthCallback(
             active.credentialEpoch !== flow.credentialEpoch
           )
             throw new CommandError("conflict", "MCP authorization was replaced");
-          await markConnectionReview(
+          await markConnectionReady(
             db,
             flow.connectionId,
             flow.credentialEpoch,
-            tools,
-            "authorizing",
+            storedTools,
+            allowedTools,
           );
           ctx.oauthFlows.delete(stateDigest);
         });
@@ -311,10 +341,7 @@ export function createMCPConnections(
         connection.revisionId !== assignment.revisionId ||
         connection.credentialEpoch !== assignment.credentialEpoch ||
         assignment.tools.some(
-          (selected) =>
-            !connection.allowedTools.some(
-              (tool) => tool.name === selected.name && tool.digest === selected.digest,
-            ),
+          (selected) => !connection.allowedTools.some((tool) => tool.name === selected.name),
         )
       )
         throw new CommandError("forbidden", "MCP access was changed or revoked");
@@ -358,22 +385,6 @@ export function createMCPConnections(
       );
       try {
         await client.connect();
-        const tools = await client.tools();
-        if (!tools.some((tool) => tool.name === name && tool.digest === expected.digest)) {
-          await checkAuthority();
-          await markConnectionReview(
-            database.db,
-            assignment.connectionId,
-            assignment.credentialEpoch,
-            tools,
-            "ready",
-            { clearAllowed: true, touchUpdatedAt: true },
-          );
-          throw new CommandError(
-            "conflict",
-            "The MCP tool changed. Review the connection in Settings",
-          );
-        }
         await checkAuthority();
         const result = await client.client.callTool(
           { name, arguments: args },

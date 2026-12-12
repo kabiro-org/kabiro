@@ -247,18 +247,8 @@ async function loadLockedChangeContextIn(
   };
 }
 
-function validateCodingReasoning(
-  input: ChangeAgentInput,
-  firstTurn: { modelId: string; authority: unknown } | undefined,
-  codingReasoning: string | null | undefined,
-  connectionProvider: string | undefined,
-) {
+function validateCodingReasoning(input: ChangeAgentInput, connectionProvider: string | undefined) {
   if (input.kind !== "change-start" || !input.codingReasoning) return;
-  if (firstTurn && input.codingReasoning !== codingReasoning)
-    throw new CommandError(
-      "conflict",
-      "This Change keeps its original reasoning. Start a new Change to choose different reasoning.",
-    );
   if ((connectionProvider ?? process.env["KABIRO_MODEL_PROVIDER"] ?? "openai") !== "openai")
     throw new CommandError(
       "conflict",
@@ -277,28 +267,20 @@ async function resolveModelConfigIn(
   userID: string,
   input: ChangeAgentInput,
   current: ChangeContext,
-  firstTurn: { modelId: string; authority: unknown } | undefined,
-  firstAuthority: ReturnType<typeof agentTurnAuthorityInput.parse> | undefined,
   monitoringIncidentID: string | null | undefined,
   budget: Awaited<ReturnType<typeof codingBudgetIn>>,
 ) {
   const modelID =
-    firstTurn?.modelId ??
-    (typeof defaultModel === "string"
+    typeof defaultModel === "string"
       ? defaultModel
       : await defaultModel(sql, {
           projectID: current.projectID,
           userID,
           personal: !monitoringIncidentID,
-        }));
-  const modelConnection = firstTurn
-    ? firstAuthority?.modelConnection
-    : await resolveConnection?.(sql);
-  const codingReasoning = firstTurn
-    ? firstAuthority?.mode === "build"
-      ? firstAuthority.codingReasoning
-      : undefined
-    : input.kind === "change-start" && input.codingReasoning
+        });
+  const modelConnection = await resolveConnection?.(sql);
+  const codingReasoning =
+    input.kind === "change-start" && input.codingReasoning
       ? input.codingReasoning
       : await codingReasoningIn(sql);
   const needsProvider =
@@ -317,7 +299,7 @@ async function resolveModelConfigIn(
           )
       : [];
   const connectionProvider = connRow?.provider;
-  validateCodingReasoning(input, firstTurn, codingReasoning, connectionProvider);
+  validateCodingReasoning(input, connectionProvider);
   if (budget.allowed && budget.effective.codingUSD !== null) {
     const rate = await createContractRates(database).get(
       connectionProvider ?? "openai",
@@ -406,16 +388,11 @@ async function resolveAdmissionPolicyIn(
   if (!budget.allowed)
     throw new CommandError(
       "conflict",
-      budget.reason === "accounting-incomplete"
-        ? "Coding accounting is incomplete. Usage & limits shows what is missing."
-        : "The monthly Coding allowance is used. New work can start after reset or an allowance increase.",
+      "The monthly Coding allowance is used. New work can start after reset or an allowance increase.",
     );
   await requireDeliveredPrerequisites(sql, current.projectID, current.ticketID);
   const [firstTurn] = await db
-    .select({
-      modelId: query<string>`${agentTurn.authority}->>'modelId'`,
-      authority: agentTurn.authority,
-    })
+    .select({ authority: agentTurn.authority })
     .from(agentTurn)
     .where(eq(agentTurn.changeId, changeID))
     .orderBy(agentTurn.createdAt, agentTurn.id)
@@ -446,8 +423,6 @@ async function resolveAdmissionPolicyIn(
     userID,
     input,
     current,
-    firstTurn,
-    firstAuthority,
     monitoringIncidentID,
     budget,
   );

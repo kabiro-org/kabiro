@@ -10,7 +10,6 @@ import { createBuildBrowserController } from "../../agents/agent/browser-control
 import { createBuildBrowserEndpoint } from "../../agents/agent/browser-endpoint";
 import { createCandidateReviewController } from "../../agents/agent/candidate-review";
 import { createOpenCodeClient } from "../../agents/agent/opencode-adapter";
-import { createReviewExecutionReader } from "../../agents/agent/review-execution";
 import { createVerificationTools } from "../../agents/agent/verification-tools";
 import { createLearningService } from "../../agents/learning/service";
 import { createLearningWorker } from "../../agents/learning/worker";
@@ -325,11 +324,7 @@ export async function wireRuntime({
   );
   const buildBrowserEndpoint = createBuildBrowserEndpoint(
     buildBrowserController,
-    createCandidateReviewController(
-      database,
-      forgeClient,
-      createReviewExecutionReader(database, runtimeHub, environmentSecrets, runtimeSecret),
-    ),
+    createCandidateReviewController(database, forgeClient),
     visualReview,
     createAttachmentTools(database, attachmentStore),
     createVerificationTools(database, forgeClient),

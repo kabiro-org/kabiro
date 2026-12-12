@@ -7,7 +7,7 @@ import { kabiroProcess } from "../fixtures/kabiro-process";
 
 const uid = () => crypto.randomUUID();
 
-test.each(["initialize", "tools/list", "tools/call"] as const)(
+test.each(["initialize", "tools/call"] as const)(
   "MCP calls propagate cancellation through %s without later dispatch",
   async (phase) => {
     const host = await kabiroProcess();

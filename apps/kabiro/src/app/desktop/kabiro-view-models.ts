@@ -399,13 +399,13 @@ export function createKabiroViewModels(dependencies: KabiroViewModelsDependencie
     if (!projectID) return;
     const trimmed = input.message?.trim();
     dependencies.studio?.setActiveStudioFocus?.(input.focus);
-    await spaceActions.selectChatTarget(
-      { kind: "coding", space: input.focus.studio === "agents" ? "agents" : "system" },
-      { openDock: !input.background },
-    );
 
-    // When Developer is in System/Agents Studio, dispatch directly to Personal OpenCode (queues seamlessly if still pre-warming).
+    // When Developer is in System/Agents Studio, dispatch directly to Personal Coding (queues seamlessly if still pre-warming).
     if (dependencies.canDevelopProject()) {
+      await spaceActions.selectChatTarget(
+        { kind: "coding", space: input.focus.studio === "agents" ? "agents" : "system" },
+        { openDock: !input.background },
+      );
       if (input.autoSend && trimmed) {
         dependencies.studio?.setStudioQueuedPrompt?.({
           text: trimmed,
@@ -418,6 +418,9 @@ export function createKabiroViewModels(dependencies: KabiroViewModelsDependencie
       return;
     }
 
+    // Product Contributors & PMs hand off to the project Orchestrator instead of Personal Coding.
+    await spaceActions.selectChatTarget({ kind: "orchestrator" }, { openDock: true });
+    await new Promise<void>((resolve) => onSettled(resolve));
     if (input.autoSend && trimmed && dependencies.runtimeState.modelRelayConfigured()) {
       await conversationCommands.sendProjectMessage(trimmed, undefined, undefined, input.focus);
       dependencies.studio?.setActiveStudioFocus?.(undefined);

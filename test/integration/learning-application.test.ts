@@ -1,8 +1,6 @@
 import { expect, test } from "bun:test";
 import type { createDatabase } from "#db/client";
 import type { LearningCase, LearningEdit, LearningResult } from "#domain/learning";
-import { calibrationCases } from "../../apps/kabiro/src/agents/learning/calibration";
-import { createWorkReviewOutput } from "../../apps/kabiro/src/agents/learning/judge";
 import { createLearningService } from "../../apps/kabiro/src/agents/learning/service";
 import { learningEditDigest } from "../../apps/kabiro/src/agents/learning/targets";
 import { createLearningWorker } from "../../apps/kabiro/src/agents/learning/worker";
@@ -10,7 +8,7 @@ import { createSkillController } from "../../apps/kabiro/src/agents/skills/contr
 import { editKnowledgeIn } from "../../apps/kabiro/src/planning/knowledge/edit";
 import { fixture } from "../fixtures/change-agent-turns";
 import { eventually, kabiroProcess } from "../fixtures/kabiro-process";
-import { calibratedResult, retainedEditProposal } from "../fixtures/learning";
+import { retainedEditProposal, sampleWorkCases } from "../fixtures/learning";
 import { fixtureValue } from "../fixtures/value";
 
 const before = "Ask for a hostname before looking at repository sources.";
@@ -336,7 +334,7 @@ test("private setup lessons do not flow into a later non-manager research review
     });
     await db.client`UPDATE kabiro.project_membership SET manage_project=false WHERE project_id=${v.projectID} AND user_id=${v.userID}`;
     const src = {
-      ...must(calibrationCases[0]),
+      ...must(sampleWorkCases(v.projectID)[0]),
       id: "owned:later-private-research",
       projectId: v.projectID,
       ownerId: v.userID,
@@ -346,77 +344,12 @@ test("private setup lessons do not flow into a later non-manager research review
       VALUES(${src.id},${v.projectID},${v.userID},${v.userID},false,'research','completed',${src.settledAt},${JSON.stringify(src)}::jsonb,true)`;
     const packets: string[] = [];
     const worker = makeWorker(async (input) => {
-      if (must(input.cases[0]).id.startsWith("calibration:")) return calibratedResult();
       packets.push(JSON.stringify(input.cases));
       return unknownResult(input.cases, "Owned observation.");
     });
     await worker.sweep();
-    await worker.sweep();
     expect(packets).toHaveLength(1);
     expect(packets[0]).not.toContain("PRIVATE-SETUP-NOTE-CONTENT");
-  }, true);
-}, 60_000);
-
-test("work review retains a reverted proposal's exact edit separately from a different Skill target", async () => {
-  await withDb(async ({ db, makeWorker }) => {
-    const v = await skillExample(db);
-    const applied = (await v.svc.decide(v.userID, v.apply)) as {
-      applicationId: string;
-      revisionId: string;
-    };
-    await undo(v.svc, v.userID, applied);
-    const target = { ...v.edit.target, id: uid(), revisionId: uid() };
-    await v.skills.library.save(
-      {
-        libraryId: target.id,
-        revisionId: target.revisionId,
-        expectedRevision: 0,
-        scope: "project",
-        projectId: v.projectID,
-        content: { ...v.content, key: "owned-distinct-method" },
-      },
-      v.userID,
-    );
-    const src: LearningCase = {
-      ...v.proposal.source,
-      id: "owned:distinct-target",
-      settledAt: new Date(Date.now() - 25 * 60 * 60_000).toISOString(),
-      targets: v.proposal.source.targets.map((t) => ({ ...t, target })),
-      evidence: v.proposal.source.evidence.map((e) =>
-        e.kind === "configuration" ? { ...e, body: JSON.stringify(target) } : e,
-      ),
-    };
-    await db.client`INSERT INTO kabiro.learning_case(id,project_id,owner_id,reviewer_id,developer_only,activity,outcome,settled_at,snapshot,selected)
-      VALUES(${src.id},${v.projectID},NULL,${v.userID},false,'research','completed',${src.settledAt},${JSON.stringify(src)}::jsonb,true)`;
-    const packets: LearningCase[][] = [];
-    const worker = makeWorker(async (input) => {
-      if (input.cases[0]?.id.startsWith("calibration:")) return calibratedResult();
-      packets.push(input.cases);
-      return unknownResult(input.cases, "Owned packet inspection only.");
-    });
-    for (let i = 0; i < 3; i++) await worker.sweep();
-    expect(packets).toHaveLength(1);
-    const cases = must(packets[0]);
-    const [review] = await db.client<
-      { input: LearningCase[]; state: string }[]
-    >`SELECT input,state FROM kabiro.learning_review WHERE kind='work' AND input->0->>'id'=${src.id}`;
-    expect(review).toEqual({ state: "completed", input: cases });
-    const wire = createWorkReviewOutput(cases).cases;
-    expect(wire[0]?.targets[0]?.target).toEqual(target);
-    const prior = must(wire[0]?.evidence.find((e) => e.body.includes(v.proposal.id)));
-    expect(JSON.parse(prior.body)).toEqual([
-      {
-        id: v.proposal.id,
-        state: "applied",
-        applicationState: "reverted",
-        title: v.proposal.content.title,
-        target: "skill",
-        change: v.proposal.content.change,
-        edit: v.edit,
-      },
-    ]);
-    expect(prior.body).not.toContain(target.id);
-    expect(prior.body).not.toContain(target.revisionId);
   }, true);
 }, 60_000);
 
@@ -431,18 +364,16 @@ test("concurrent Learning policy saves retain one version and exact immutable co
       scope: "project",
       expectedVersion: 0,
       enabled,
-      automaticSkills: !enabled,
     }));
     const results = await Promise.allSettled(cmds.map((c) => svc.set(o.userID, c)));
     const winner = must(cmds[results.findIndex((r) => r.status === "fulfilled")]);
     expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
     expect(results.filter((r) => r.status === "rejected")).toHaveLength(1);
-    const [policy] = await db.client<{ enabled: boolean; automatic: boolean; version: number }[]>`
-      SELECT (learning_policy->'project'->>'enabled')::boolean AS enabled,(learning_policy->'project'->>'automaticSkills')::boolean AS automatic,(learning_policy->'project'->>'version')::int AS version
+    const [policy] = await db.client<{ enabled: boolean; version: number }[]>`
+      SELECT (learning_policy->'project'->>'enabled')::boolean AS enabled,(learning_policy->'project'->>'version')::int AS version
       FROM kabiro.project WHERE id=${o.projectID}`;
     expect(policy).toEqual({
       enabled: winner.enabled,
-      automatic: winner.automaticSkills,
       version: 1,
     });
     expect(
@@ -710,7 +641,7 @@ test("private Knowledge edits require release of the exact edit, preserve human 
   });
 }, 60_000);
 
-test("Input edits preserve the delegation, sources, key and enabled state and wait for admitted work", async () => {
+test("Input edits preserve the delegation, sources, key and enabled state even while work is queued", async () => {
   await withDb(async ({ db }) => {
     const o = await fixture(undefined, undefined, db);
     await db.client`UPDATE kabiro.project_membership SET role='product-contributor',manage_project=true WHERE project_id=${o.projectID} AND user_id=${o.userID}`;
@@ -734,8 +665,6 @@ test("Input edits preserve the delegation, sources, key and enabled state and wa
     });
     const svc = createLearningService(db);
     const cmd = applyCmd(proposal.id, edit);
-    await expect(svc.decide(o.userID, cmd)).rejects.toThrow("must settle");
-    await db.client`UPDATE kabiro.monitoring_incident SET state='insufficient-context',settled_at=now() WHERE id=${incident}`;
     const applied = (await svc.decide(o.userID, cmd)) as {
       applicationId: string;
       revisionId: string;

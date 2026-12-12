@@ -48,7 +48,7 @@ const learningTargetEvidence = z.object({
   truncated: z.boolean(),
 });
 
-export const learningEvidence = z.object({
+const learningEvidence = z.object({
   id: trimmed(400),
   kind: z.enum(["task", "outcome", "artifact", "feedback", "configuration"]),
   body: trimmed(12_000),
@@ -77,7 +77,6 @@ const refIds = {
 
 export const learningFinding = z.object({
   ...refIds,
-  relatedProposalId: z.uuid().optional(),
   dimension: z.enum(["fulfillment", "rework", "verification", "method"]),
   cause: trimmed(1_200),
   observation: trimmed(2_000),
@@ -208,8 +207,6 @@ export function sampleLearningCase(
   return outcome !== "completed" || reviewReasons.length > 0 || fnv1a32(id) % 5 === 0;
 }
 
-export const maxCalibrationGrades = 3;
-
 export const learningBatchSize = 6;
 
 export const learningBatchAgeMs = 24 * 60 * 60_000;
@@ -238,7 +235,6 @@ export const learningPolicyCommand = z.strictObject({
   scope: learningScope,
   expectedVersion: nonNegInt,
   enabled: z.boolean(),
-  automaticSkills: z.boolean().default(false),
 });
 
 export const learningDecisionCommand = z.strictObject({
@@ -280,7 +276,6 @@ export const learningView = z.object({
   scope: learningScope,
   detailScope: z.enum(["kabiro", "project", "own"]),
   enabled: z.boolean(),
-  automaticSkills: z.boolean().default(false),
   parentEnabled: z.boolean(),
   canManage: z.boolean(),
   version: nonNegInt,
@@ -289,22 +284,14 @@ export const learningView = z.object({
   waitingDeveloperOnly: z.boolean().default(false),
   reviewRunning: z.boolean().default(false),
   reviewRequestedAt: isoTimestamp.nullable().default(null),
-  calibration: z
-    .object({
-      state: z.enum(["none", "running", "passed", "retrying", "closed", "unconfirmed"]),
-      attempts: nonNegInt,
-      modelId: z.string().nullable(),
-    })
-    .default({ state: "none", attempts: 0, modelId: null }),
   days: z.array(learningDay),
   reviews: z.array(
     z.object({
       id: z.uuid(),
-      kind: z.enum(["calibration", "work"]),
+      kind: z.literal("work"),
       state: z.string(),
       modelId: z.string(),
       rubric: z.string(),
-      calibrated: z.boolean().nullable(),
       reason: z.string().nullable(),
       createdAt: isoTimestamp,
       completedAt: isoTimestamp.nullable(),
@@ -326,9 +313,6 @@ export const learningView = z.object({
       targetScope: targetScopeEnum.nullable().optional(),
       requiresPrivateRelease: z.boolean().optional(),
       targetLabel: z.string().nullable().optional(),
-      comparisonState: z
-        .enum(["untested", "running", "not-demonstrated", "unconfirmed"])
-        .default("untested"),
     }),
   ),
   applications: z
@@ -345,8 +329,6 @@ export const learningView = z.object({
         canRevert: z.boolean().optional(),
         createdAt: isoTimestamp,
         revertedAt: isoTimestamp.nullable(),
-        automatic: z.boolean().default(false),
-        automaticRecovery: z.boolean().default(false),
         targetLabel: z.string().nullable().optional(),
         targetScope: targetScopeEnum.nullable().optional(),
         subsequent: z
@@ -369,146 +351,6 @@ export const learningView = z.object({
       }),
     )
     .default([]),
-  comparisons: z
-    .array(
-      z.object({
-        id: z.uuid(),
-        proposalId: z.uuid(),
-        phase: z.enum(["adopt", "recover"]),
-        title: z.string(),
-        state: z.enum(["running", "completed", "failed", "uncertain"]),
-        reason: z.string().nullable(),
-        modelId: z.string(),
-        rubric: z.string(),
-        createdAt: isoTimestamp,
-        result: z
-          .object({
-            passed: z.boolean(),
-            decision: z.enum(["applied", "reverted", "kept", "blocked"]),
-            cases: learningResult.shape.cases,
-          })
-          .nullable(),
-        candidateFirst: z.boolean(),
-        baselineTarget: learningTarget,
-        before: z.string(),
-        after: z.string(),
-        evidence: z.array(learningCase).max(3),
-        responses: z
-          .array(z.object({ answers: z.array(z.object({ caseId: z.string(), body: z.string() })) }))
-          .max(2),
-      }),
-    )
-    .default([]),
 });
 
 export type LearningView = z.infer<typeof learningView>;
-
-export const comparisonRubric = "planning-text-replay/v1";
-
-export const learningComparisonPlan = z.object({
-  edit: learningEdit,
-  baselineTarget: learningTarget,
-  before: z.string().min(1).max(24_000),
-  after: z.string().min(1).max(24_000),
-  cases: z.array(learningCase).min(3).max(3),
-  problemIds: z.array(z.string()).length(2),
-  controlId: z.string(),
-  candidateFirst: z.boolean(),
-  activationVersion: z.number().int().positive(),
-  // A text replay executes nothing, so no Verification evidence can exist for it. Only a
-  // replay that actually ran checks may be held to a supported verification verdict.
-  verification: z.enum(["text", "executed"]).default("text"),
-});
-
-export type LearningComparisonPlan = z.infer<typeof learningComparisonPlan>;
-
-export const replayAnswers = z.object({
-  answers: z.array(z.object({ caseId: z.string(), body: z.string().min(1).max(6_000) })).length(3),
-});
-
-export type ReplayAnswers = z.infer<typeof replayAnswers>;
-
-export function replayableCase(item: LearningCase) {
-  // A summary, a desired outcome or an optimizer-written test is not a replay.
-  // Only complete retained tasks and independently retained artifacts qualify.
-  return (
-    item.activity === "research" &&
-    item.evidence.some((source) => source.kind === "task" && !source.truncated) &&
-    item.evidence.some((source) => source.kind === "artifact" && !source.truncated)
-  );
-}
-
-export function replayTasks(cases: LearningCase[]) {
-  return cases.map((item) => ({
-    caseId: item.id,
-    evidence: item.evidence.filter(
-      (source) => !source.truncated && (source.kind === "task" || source.kind === "artifact"),
-    ),
-  }));
-}
-
-export function validateReplayAnswers(raw: unknown, cases: LearningCase[]) {
-  const result = replayAnswers.parse(raw);
-  if (
-    new Set(result.answers.map((answer) => answer.caseId)).size !== cases.length ||
-    result.answers.some((answer) => !cases.some((item) => item.id === answer.caseId))
-  )
-    throw new Error("The replay must answer each exact task once");
-  return result;
-}
-
-export function comparisonCases(plan: LearningComparisonPlan, arms: ReplayAnswers[]) {
-  if (arms.length !== 2) throw new Error("Both comparison arms are required");
-  return arms.flatMap((answers, arm) =>
-    plan.cases.map((item, index) => {
-      const answer = answers.answers.find((answer) => answer.caseId === item.id);
-      if (!answer) throw new Error("The comparison arm is missing an exact task answer");
-      return learningCase.parse({
-        ...item,
-        id: `replay:${arm}:${index}`,
-        targets: [],
-        evidence: [
-          ...item.evidence.filter(
-            (source) => !source.truncated && (source.kind === "task" || source.kind === "artifact"),
-          ),
-          {
-            id: `response:${arm}:${index}`,
-            kind: "outcome",
-            body: answer.body,
-            truncated: false,
-          },
-        ],
-      });
-    }),
-  );
-}
-
-export function comparisonPassed(plan: LearningComparisonPlan, result: LearningResult) {
-  const candidate = plan.candidateFirst ? 0 : 1;
-  const baseline = 1 - candidate;
-  const get = (arm: number, index: number) =>
-    result.cases.find((item) => item.caseId === `replay:${arm}:${index}`);
-  const supported = (arm: number, index: number) => {
-    const item = get(arm, index);
-    return (
-      item?.fulfillment === "supported" &&
-      item.rework !== "avoidable" &&
-      (plan.verification === "executed"
-        ? item.verification === "supported"
-        : // Structurally unavailable for a tool-free replay: unknown is informational, but a
-          // judge-observed verification problem (for example a claimed but unrun check) still fails.
-          item.verification !== "problem")
-    );
-  };
-  return (
-    plan.cases.every((_, index) => supported(candidate, index)) &&
-    plan.problemIds.every((id) => {
-      const index = plan.cases.findIndex((item) => item.id === id);
-      return index >= 0 && get(baseline, index)?.fulfillment === "problem";
-    }) &&
-    supported(
-      baseline,
-      plan.cases.findIndex((item) => item.id === plan.controlId),
-    )
-  );
-}

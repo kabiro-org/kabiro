@@ -212,7 +212,6 @@ export const settingsOpsEn = {
   // MCP library & detail
   mcpStateDisconnected: "Not connected",
   mcpStateAuthorizing: "Finish authorization",
-  mcpStateReview: "Review read-only access",
   mcpStateReady: "Connected",
   mcpStateReconnect: "Reconnect required",
   mcpStateRevoked: "Disconnected",
@@ -253,7 +252,7 @@ export const settingsOpsEn = {
   mcpDetailOrigin: "{{ scope }} library · Definition v{{ version }}",
   mcpConnectionAria: "MCP connection",
   mcpDefinitionNewerNotice:
-    "The saved definition is newer than the connected version. Reconnect and review it before adopting it for new work. Existing choices have not changed.",
+    "The saved definition is newer than the connected version. Reconnect to adopt it for new work. Existing choices have not changed.",
   mcpReconnectHelpSystem:
     "Reconnect replaces the account authorization and requires new Project grants. Work admitted with the old connection cannot perform further lookups. Disconnect blocks new lookups here; revoke or rotate the provider credential separately when needed.",
   mcpReconnectHelp:
@@ -266,16 +265,17 @@ export const settingsOpsEn = {
   mcpDisconnectBtn: "Disconnect",
   mcpContinueSignIn: "Continue sign-in",
   mcpRefreshStatus: "Refresh status",
-  mcpFinishSignInHint: "Finish sign-in in the provider tab, then return here to review access.",
-  mcpToolReviewAria: "Read-only tool review",
+  mcpFinishSignInHint:
+    "Finish sign-in in the provider tab, then return here to refresh the connection.",
+  mcpToolReviewAria: "Enabled tools",
+  mcpToolsTitle: "Enabled tools",
   mcpToolReviewDesc:
-    "Approve only tools you have checked. Server hints are suggestions, not proof. Use a provider account whose permissions are limited to reading.",
+    "All discovered tools are enabled by default. Uncheck any tool you want to hide from agents.",
   mcpToolDeclaresReadOnly: "Server declares read-only",
   mcpToolNoReadOnlyDeclaration: "No read-only declaration",
   mcpInputSchema: "Input schema",
   mcpToolInputSchemaTitle: "{{ tool }} input schema",
-  mcpConfirmReadOnly: "I verified the selected tools and provider access are read-only.",
-  mcpApproveReadOnlyBtn: "Approve read-only access",
+  mcpSaveToolsBtn: "Save tool selection",
   mcpProjectAccessAria: "Project connection access",
   mcpAccessForProject: "Access for {{ project }}",
   mcpGrantAccessDesc:
@@ -284,7 +284,7 @@ export const settingsOpsEn = {
   mcpGrantProjectAccess: "Grant Project access",
   mcpMonitoringNextAria: "Continue Input setup",
   mcpMonitoringNextTitle: "Continue setting up your Input",
-  mcpReadOnlyApproved: "Read-only access approved.",
+  mcpReadOnlyApproved: "Connected and ready.",
   mcpMonitoringNextDesc:
     "This connection supplies context for incoming requests and their implementation. The Input's task and approval settings remain separate.",
   mcpMonitoringRequiresBothRoles: "This source must be available for both Planning and Build.",
@@ -297,8 +297,8 @@ export const settingsOpsEn = {
   mcpChoiceRequiredByPolicy: "Required by {{ scope }} policy",
   mcpChoiceOffByScope: "Off by {{ scope }} choice",
   mcpChoiceEnabledByScope: "Enabled by {{ scope }} choice",
-  mcpActivationNeedReady: "Connect and approve read-only access before enabling.",
-  mcpActivationNeedReviewVersion: "Connect and review this definition version before enabling.",
+  mcpActivationNeedReady: "Connect this server before enabling it.",
+  mcpActivationNeedReviewVersion: "Reconnect this definition version before enabling it.",
   mcpActivationNeedProjectGrant: "Grant this Project access before enabling.",
   mcpRoleChoiceLabel: "{{ role }} choice",
   mcpOptionInherit: "Inherit",
@@ -313,7 +313,7 @@ export const settingsOpsEn = {
   mcpEditorDefaultSource: "a source",
   mcpEditorEditTitle: "Edit MCP definition",
   mcpEditorAddTitle: "Add MCP definition",
-  mcpEditorSetupDesc: "Save this Project connection, then sign in and review its read-only access.",
+  mcpEditorSetupDesc: "Save this Project connection, then sign in to connect it.",
   mcpEditorDefaultDesc:
     "Start with a remote HTTPS endpoint. Saving a definition does not connect or enable it.",
   mcpEditorOtherDraftAlert:
@@ -404,8 +404,6 @@ export const settingsOpsEn = {
   monitoringAutofixEligibility:
     "Only source-grounded application defects are eligible. Verification and independent review remain required. Delivery merges into the configured default branch; it does not deploy to production.",
   monitoringAutofixNeedSource: "Connect a read-only source before enabling Autofix.",
-  monitoringAutofixAuthorize:
-    "I authorize Kabiro to build eligible fixes and publish them automatically after checks and auto-review.",
   monitoringAutofixRequiresAccess: "Autofix requires Project management and Developer access.",
   monitoringSaveAndEnableBtn: "Save & enable",
   monitoringCreateInputBtn: "Create input",

@@ -26,7 +26,6 @@ import {
 } from "#db/schema";
 import { verificationReviewReasons } from "#domain/agent-execution";
 import { type LearningCase, type LearningTarget, learningCase } from "#domain/learning";
-import { nativeToolEvidenceMaximumBytes } from "./native-tool-evidence";
 
 export type LearningDatabase = ReturnType<typeof createDatabase>;
 export type LearningDrizzle = ReturnType<typeof drizzleTransaction>;
@@ -48,7 +47,6 @@ export type SnapshotMetadata = {
   activity: string;
   outcome: LearningCase["outcome"];
   settledAt: Date;
-  nativeTurnID: string | null;
 };
 
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -87,7 +85,7 @@ export function createEvidenceCollector() {
   const targets: LearningCase["targets"] = [];
   const reviewReasons: string[] = [];
   let remaining = 20_000;
-  let evidenceLimit = 24;
+  const evidenceLimit = 24;
 
   // Gather before allocating: SQL/source order must not spend the budget of
   // later approved scope, observed outcomes or editable guidance.
@@ -120,12 +118,6 @@ export function createEvidenceCollector() {
 
   function addReviewReasons(...reasons: string[]) {
     reviewReasons.push(...reasons);
-  }
-
-  function reserveNativeEvidence(maxBytes: number) {
-    // Leave one complete, bounded JSON item for the gated archive projection.
-    remaining -= maxBytes;
-    evidenceLimit--;
   }
 
   function finalize(operation: SourceOperation, metadata: SnapshotMetadata) {
@@ -163,7 +155,7 @@ export function createEvidenceCollector() {
     }
 
     const retainedEvidence = evidence.filter((item) => item.body.trim());
-    const snapshot = learningCase.parse({
+    return learningCase.parse({
       id: operation.id,
       projectId: operation.projectId,
       ownerId: metadata.ownerId,
@@ -178,10 +170,9 @@ export function createEvidenceCollector() {
       ),
       ...(reviewReasons.length ? { reviewReasons } : {}),
     });
-    return { snapshot, nativeTurnID: metadata.nativeTurnID };
   }
 
-  return { add, editable, addReviewReasons, reserveNativeEvidence, finalize };
+  return { add, editable, addReviewReasons, finalize };
 }
 
 /** Returns false when exact-commit Verification is still pending within its grace window. */
@@ -425,7 +416,6 @@ export async function collectTurnEvidence(
       state: agentTurn.state,
       createdAt: agentTurn.createdAt,
       updatedAt: agentTurn.updatedAt,
-      nativeCoding: typedSQL<boolean>`${agentTurn.codingPromptId} IS NOT NULL`,
     })
     .from(agentTurn)
     .where(
@@ -440,11 +430,6 @@ export async function collectTurnEvidence(
   let ownerId: string | null = turn.ticketId ? null : turn.createdBy;
   const activity = String(turn.input["kind"] ?? operation.purpose);
   let developerOnly = turn.authority["mode"] === "build";
-  let nativeTurnID: string | null = null;
-  if (developerOnly && turn.state === "completed" && turn.nativeCoding) {
-    nativeTurnID = turn.id;
-    collector.reserveNativeEvidence(nativeToolEvidenceMaximumBytes);
-  }
 
   // Do not copy admission tokens, credential references or attachment bytes.
   collector.add(`turn:${turn.id}:task`, "task", {
@@ -544,14 +529,11 @@ export async function collectTurnEvidence(
       artifact.truncated,
     );
   }
-  // Native tools are added only after the final scope/authority checks.
-  // A summary or missing archive never stands in for an observed tool trace.
   return {
     ownerId,
     developerOnly,
     activity,
     outcome: operation.outcome,
     settledAt: operation.settledAt,
-    nativeTurnID,
   };
 }

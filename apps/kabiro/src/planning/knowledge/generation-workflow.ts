@@ -22,10 +22,7 @@ import { createWikiMetrics, type WikiGenerationInput } from "./generation-prompt
 import { repositoryMap } from "./generation-support";
 import { createPackagesStep } from "./generation-topic-runner";
 
-export {
-  maximumTopicConcurrency,
-  wikiPlanReviewSchema,
-} from "./generation-prompts";
+export { maximumTopicConcurrency } from "./generation-prompts";
 
 export async function generateWiki(input: WikiGenerationInput): Promise<WikiGenerationOutput> {
   if (!input.publish) throw new Error("Wiki workflow requires checked publication");

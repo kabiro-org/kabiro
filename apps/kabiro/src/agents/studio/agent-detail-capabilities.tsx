@@ -1,6 +1,6 @@
-import type { JSX } from "@solidjs/web";
 import { diffWords } from "diff";
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
+import type { StudioFocus } from "#domain/conversation";
 import {
   type ProjectAgentKnowledgeDoc,
   type ProjectAgentRevision,
@@ -309,101 +309,90 @@ export function AgentCoreSection(props: {
   );
 }
 
-const ORCHESTRATOR_CHIP_CLASS =
-  "inline-flex cursor-pointer items-center gap-1 rounded-pill border border-line-subtle bg-card px-2.5 py-1 text-[11.5px] font-medium text-ink-soft transition-colors hover:border-line-accent hover:bg-accent/60 hover:text-river-deep [&_svg]:size-3";
+type CapabilityCardId =
+  | "tools"
+  | "memory"
+  | "guardrails"
+  | "voice"
+  | "knowledge"
+  | "channels"
+  | "workflows";
 
-function InventoryRow(props: { kind: string; content: JSX.Element; action?: JSX.Element }) {
-  return (
-    <div class="flex min-w-0 items-center justify-between gap-2.5 px-3 py-2 text-xs">
-      <div class="flex min-w-0 flex-1 items-center gap-2">
-        <span class="w-16 flex-none font-mono text-[10px] font-semibold tracking-wider text-ink-faint uppercase">
-          {props.kind}
-        </span>
-        <div class="flex min-w-0 flex-1 items-center gap-1.5">{props.content}</div>
-      </div>
-      <Show when={props.action}>
-        <div class="flex flex-none items-center gap-1">{props.action}</div>
-      </Show>
-    </div>
-  );
-}
+type CapabilityPill = {
+  key: string;
+  label: string;
+  detail?: string | undefined;
+  path?: string | undefined;
+  sourceCode?: string | undefined;
+  docId?: string | undefined;
+};
 
-function CodeArtifactRows(props: {
-  kind: string;
-  prefix: string;
-  items: ReadonlyArray<{
-    id: string;
-    name: string;
-    description: string;
-    path: string;
-    sourceCode: string;
-  }>;
-  expandedKey: string | null;
-  onToggleKey: (key: string) => void;
+type CapabilityCardModel = {
+  id: CapabilityCardId;
+  title: string;
+  description: string;
+  items: readonly CapabilityPill[];
+  buildGuidance: string;
+  requestSummary: string;
+};
+
+const CAP_CARD_CLASS =
+  "grid min-w-0 content-start gap-2.5 rounded-lg border border-line-subtle bg-card/55 p-3.5 transition-colors data-[selected=true]:border-line-accent data-[selected=true]:bg-accent/25";
+const CAP_ACTION_BTN_CLASS =
+  "inline-flex h-6.5 flex-none cursor-pointer items-center gap-1 rounded-pill border border-line-subtle bg-window px-2.5 text-[11px] font-medium text-ink-soft transition-colors hover:border-line-accent hover:bg-accent/65 hover:text-river-deep [&_svg]:size-3";
+const CAP_PILL_BTN_CLASS =
+  "inline-flex max-w-full cursor-pointer items-center gap-1.5 rounded-pill border border-line-subtle bg-window px-2 py-0.5 text-[11px] font-mono text-ink transition-colors hover:border-line-accent hover:text-river-deep data-[active=true]:border-line-accent data-[active=true]:bg-accent data-[active=true]:text-river-deep [&_svg]:size-2.5";
+const CAP_PILL_STATIC_CLASS =
+  "inline-flex max-w-full items-center gap-1.5 rounded-pill border border-line-subtle/80 bg-window/75 px-2 py-0.5 text-[11px] font-mono text-ink-soft";
+
+function CapabilityItemPill(props: {
+  pill: CapabilityPill;
+  active: boolean;
+  canRemoveDoc: boolean;
+  onToggleCode: (pill: CapabilityPill) => void;
   onOpenIDE?: ((target?: { path: string; line?: number }) => void) | undefined;
+  onRemoveDoc: (docId: string) => void;
 }) {
+  const interactive = () => Boolean(props.pill.sourceCode || (props.pill.path && props.onOpenIDE));
+
   return (
-    <For each={props.items}>
-      {(item) => {
-        const key = `${props.prefix}:${item.id}`;
-        const codeOpen = () => props.expandedKey === key;
-        return (
-          <div class="grid min-w-0">
-            <InventoryRow
-              kind={props.kind}
-              content={
-                <>
-                  <span class="flex-none font-mono text-xs font-medium text-ink">{item.name}</span>
-                  <Show when={item.description || item.path}>
-                    <span class="truncate text-xs text-ink-faint">
-                      · {item.description || item.path}
-                    </span>
-                  </Show>
-                </>
-              }
-              action={
-                <>
-                  <Show when={item.sourceCode}>
-                    <button
-                      type="button"
-                      data-active={codeOpen() ? "true" : "false"}
-                      class="cursor-pointer rounded-sm border border-line-subtle bg-window px-2 py-0.5 text-[11px] font-medium text-ink-muted transition-colors hover:text-ink data-[active=true]:border-line-accent data-[active=true]:bg-accent data-[active=true]:text-river-deep"
-                      onClick={() => props.onToggleKey(key)}
-                    >
-                      {codeOpen()
-                        ? t("desktop.agentsToolCodeHide")
-                        : t("desktop.agentsToolCodeShow")}
-                    </button>
-                  </Show>
-                  <Show when={props.onOpenIDE && item.path}>
-                    <button
-                      type="button"
-                      class="inline-flex cursor-pointer items-center gap-1 rounded-sm border border-line-subtle bg-window px-2 py-0.5 text-[11px] font-medium text-ink-muted transition-colors hover:text-ink [&_svg]:size-3"
-                      onClick={() => props.onOpenIDE?.({ path: item.path })}
-                    >
-                      <Icon name="ide" />
-                      <span>IDE</span>
-                    </button>
-                  </Show>
-                </>
-              }
-            />
-            <Show when={codeOpen() && item.sourceCode}>
-              <div class="min-w-0 max-w-full overflow-hidden border-t border-line-subtle/70 bg-window/50 px-3.5 py-2.5">
-                <CodeSnippetBlock
-                  code={item.sourceCode}
-                  filePath={item.path}
-                  language="typescript"
-                  onOpenIDE={
-                    props.onOpenIDE ? () => props.onOpenIDE?.({ path: item.path }) : undefined
-                  }
-                />
-              </div>
-            </Show>
-          </div>
-        );
-      }}
-    </For>
+    <Show
+      when={interactive()}
+      fallback={
+        <span class={CAP_PILL_STATIC_CLASS} title={props.pill.detail || props.pill.label}>
+          <span class="truncate">{props.pill.label}</span>
+          <Show when={props.pill.detail && props.pill.docId}>
+            <span class="flex-none text-[10px] text-ink-faint">{props.pill.detail}</span>
+          </Show>
+          <Show when={props.pill.docId && props.canRemoveDoc}>
+            <button
+              type="button"
+              class="cursor-pointer border-0 bg-transparent p-0 text-xs leading-none text-ink-faint hover:text-ink"
+              aria-label={`Remove ${props.pill.label}`}
+              onClick={() => props.pill.docId && props.onRemoveDoc(props.pill.docId)}
+            >
+              ×
+            </button>
+          </Show>
+        </span>
+      }
+    >
+      <button
+        type="button"
+        data-active={props.active ? "true" : "false"}
+        title={props.pill.detail || props.pill.path || props.pill.label}
+        class={CAP_PILL_BTN_CLASS}
+        onClick={() => {
+          if (props.pill.sourceCode) props.onToggleCode(props.pill);
+          else if (props.pill.path) props.onOpenIDE?.({ path: props.pill.path });
+        }}
+      >
+        <span class="truncate">{props.pill.label}</span>
+        <Show when={!props.pill.sourceCode && props.pill.path}>
+          <Icon name="ide" />
+        </Show>
+      </button>
+    </Show>
   );
 }
 
@@ -416,12 +405,15 @@ export function AgentRepoInventorySection(props: {
   const dp = () => props.detail;
   const draft = () => props.draft;
   const caps = () => draft().capabilities();
-  const [expandedCodeKey, setExpandedCodeKey] = createSignal<string | null>(null);
+  const isDeveloper = () => dp().canPublishToRepo;
+  const [expandedPillKey, setExpandedPillKey] = createSignal<string | null>(null);
+  const [selectedIds, setSelectedIds] = createSignal<CapabilityCardId[]>([]);
   let docInputRef: HTMLInputElement | undefined;
 
   const activeOptionKey = createMemo(() => dp().activeOptionKey);
   createEffect(activeOptionKey, () => {
-    setExpandedCodeKey(null);
+    setExpandedPillKey(null);
+    setSelectedIds([]);
   });
 
   const mastraRoot = () =>
@@ -431,6 +423,7 @@ export function AgentRepoInventorySection(props: {
     "src/mastra";
   const agentName = () => draft().name() || t("desktop.agentsUntitled");
   const agentSlug = () => dp().agent?.slug ?? slugifyAgentName(agentName());
+  const agentPath = () => dp().repoAgent?.path || `${mastraRoot()}/agents/${agentSlug()}`;
 
   const filterRoot = <T extends { mastraRoot: string }>(items: readonly T[]): readonly T[] => {
     if (dp().mastraRoots.length <= 1) return items;
@@ -446,65 +439,308 @@ export function AgentRepoInventorySection(props: {
   const voicePackages = createMemo(() =>
     dp().installedMastraPackages.filter((pkg) => pkg.startsWith("@mastra/voice-")),
   );
-  const hasVoice = () =>
-    Boolean(caps().voice && caps().voice?.mode !== "off") || voicePackages().length > 0;
+  const memoryPackages = createMemo(() =>
+    dp().installedMastraPackages.filter(
+      (pkg) =>
+        pkg === "@mastra/memory" ||
+        pkg === "@mastra/pg" ||
+        pkg === "@mastra/libsql" ||
+        pkg.startsWith("@mastra/memory-"),
+    ),
+  );
   const mcpServers = createMemo(() => caps().mcpServers);
   const hasMcpPackage = () => dp().installedMastraPackages.includes("@mastra/mcp");
 
-  const inventoryCount = createMemo(
-    () =>
-      repoTools().length +
-      repoProcessors().length +
-      repoScorers().length +
-      repoWorkflows().length +
-      props.knowledgeDocs.length +
-      (hasVoice() ? 1 : 0) +
-      (mcpServers().length > 0 ? mcpServers().length : hasMcpPackage() ? 1 : 0),
-  );
-
-  function handoff(title: string, prompt: string) {
-    dp().onIntegrateWithAI({ title, prompt });
-  }
-
-  const orchestratorShortcuts = () => [
-    {
-      label: t("desktop.agentsShortcutAddToolMcp"),
-      title: `Add Tool / MCP: ${agentName()}`,
-      prompt: `Add a typed Mastra tool or @mastra/mcp client for **${agentName()}** (\`${mastraRoot()}/agents/${agentSlug()}\`). Ask me which API, data source, or MCP server to connect, implement it in \`${mastraRoot()}/tools/\` or \`${mastraRoot()}/mcp.ts\` with env vars for any secrets, wire it in \`${mastraRoot()}/index.ts\`, and verify tests pass.`,
-    },
-    {
-      label: t("desktop.agentsShortcutAddGuardrail"),
-      title: `Add Guardrail: ${agentName()}`,
-      prompt: `Add a Mastra input/output processor guardrail in \`${mastraRoot()}/processors/\` for **${agentName()}** (\`${agentSlug()}\`) — e.g., PII redaction, prompt-injection protection, or domain policy checks. Wire it into \`${mastraRoot()}/index.ts\` with unit tests and verify checks pass.`,
-    },
-    {
-      label: t("desktop.agentsShortcutAddChannel"),
-      title: `Add Channel: ${agentName()}`,
-      prompt: `Connect a messaging channel (Slack, Microsoft Teams, or Discord) to **${agentName()}** (\`${mastraRoot()}/agents/${agentSlug()}\`). Read credentials strictly from Project Environment variables, emit OTLP traces to \`KABIRO_OTEL_ENDPOINT\`, and verify tests pass.`,
-    },
-    {
-      label: t("desktop.agentsShortcutAddVoice"),
-      title: `Add Voice: ${agentName()}`,
-      prompt: `Wire Voice Mode for **${agentName()}** (\`${mastraRoot()}/agents/${agentSlug()}\`) using \`@mastra/core/voice\` (Gemini Live or OpenAI Realtime) and update \`capabilities.json\` so Agents Studio Live Voice connects using credentials from Project Environment. Verify tests pass.`,
-    },
-    {
-      label: t("desktop.agentsShortcutAddWorkflow"),
-      title: `Add Workflow / Cron: ${agentName()}`,
-      prompt: `Create a Mastra workflow or scheduled job in \`${mastraRoot()}/workflows/\` for **${agentName()}** (\`${agentSlug()}\`) with typed steps, OTLP tracing to \`KABIRO_OTEL_ENDPOINT\`, and unit tests. Verify checks pass.`,
-    },
-  ];
-
   const voiceSummary = () => {
     const v = caps().voice;
-    if (v && v.mode !== "off") {
-      return [v.mode, v.provider || v.inputProvider, v.speaker, v.language]
-        .filter(Boolean)
-        .join(" · ");
-    }
-    return voicePackages().join(", ");
+    if (!v || v.mode === "off") return "";
+    return [v.mode, v.provider || v.inputProvider, v.speaker, v.language]
+      .filter(Boolean)
+      .join(" · ");
   };
 
-  const toggleCode = (key: string) => setExpandedCodeKey((cur) => (cur === key ? null : key));
+  const capabilityCards = createMemo<CapabilityCardModel[]>(() => {
+    const root = mastraRoot();
+    const toolNames = new Set(repoTools().flatMap((item) => [item.id, item.name]));
+    const toolItems: CapabilityPill[] = [
+      ...repoTools().map((item) => ({
+        key: `tool:${item.id}`,
+        label: item.name,
+        detail: item.description || item.path,
+        path: item.path,
+        sourceCode: item.sourceCode,
+      })),
+      ...mcpServers().map((srv) => ({
+        key: `mcp:${srv.id}`,
+        label: srv.name,
+        detail: srv.authEnvVar ? `${srv.url} · ${srv.authEnvVar}` : srv.url,
+      })),
+      ...(mcpServers().length === 0 && hasMcpPackage()
+        ? [{ key: "mcp:pkg", label: "@mastra/mcp" }]
+        : []),
+      ...caps()
+        .tools.filter((id) => !toolNames.has(id))
+        .map((id) => ({ key: `cap-tool:${id}`, label: id })),
+    ];
+
+    const memoryItems: CapabilityPill[] = [
+      ...memoryPackages().map((pkg) => ({ key: `mem-pkg:${pkg}`, label: pkg })),
+      ...(draft().memoryEnabled()
+        ? [{ key: "mem:thread", label: t("desktop.agentsCapCardMemoryThreadPill") }]
+        : []),
+    ];
+
+    const procNames = new Set(repoProcessors().flatMap((item) => [item.id, item.name]));
+    const guardrailItems: CapabilityPill[] = [
+      ...repoProcessors().map((item) => ({
+        key: `proc:${item.id}`,
+        label: item.name,
+        detail: item.description || item.path,
+        path: item.path,
+        sourceCode: item.sourceCode,
+      })),
+      ...repoScorers().map((item) => ({
+        key: `scorer:${item.id}`,
+        label: item.name,
+        detail: item.description || item.path,
+        path: item.path,
+        sourceCode: item.sourceCode,
+      })),
+      ...caps().guardrails.pii.map((rule) => ({ key: `pii:${rule}`, label: `PII: ${rule}` })),
+      ...(caps().guardrails.promptInjection
+        ? [{ key: "guard:pi", label: t("desktop.agentsCapCardGuardrailsPromptInjection") }]
+        : []),
+      ...caps()
+        .guardrails.customProcessors.filter((name) => !procNames.has(name))
+        .map((name) => ({ key: `proc-cap:${name}`, label: name })),
+    ];
+
+    const voiceItems: CapabilityPill[] = [
+      ...(voiceSummary() ? [{ key: "voice:cfg", label: voiceSummary() }] : []),
+      ...voicePackages().map((pkg) => ({ key: `voice-pkg:${pkg}`, label: pkg })),
+    ];
+
+    const knowledgeItems: CapabilityPill[] = props.knowledgeDocs.map((doc) => ({
+      key: `doc:${doc.id}`,
+      label: doc.name,
+      detail: formatBytes(doc.bytes),
+      docId: doc.id,
+    }));
+
+    const channelItems: CapabilityPill[] = [
+      ...caps()
+        .channels.filter((ch) => ch.enabled)
+        .map((ch) => ({ key: `ch:${ch.kind}`, label: ch.kind })),
+      ...caps()
+        .schedules.filter((sched) => sched.enabled)
+        .map((sched) => ({
+          key: `cron:${sched.id}`,
+          label: sched.cron,
+          detail: sched.prompt,
+        })),
+      ...(caps().a2a.enabled ? [{ key: "ch:a2a", label: "A2A" }] : []),
+    ];
+
+    const workflowItems: CapabilityPill[] = repoWorkflows().map((wf) => {
+      const steps = wf.nodes.filter((n) => n.kind !== "start" && n.kind !== "end").length;
+      return {
+        key: `wf:${wf.id}`,
+        label: wf.name,
+        detail: `${t("desktop.agentsCapStepsCount", { count: steps })} · ${wf.path}`,
+        path: wf.path,
+      };
+    });
+
+    return [
+      {
+        id: "tools",
+        title: t("desktop.agentsCapCardToolsTitle"),
+        description: t("desktop.agentsCapCardToolsDesc"),
+        items: toolItems,
+        buildGuidance: `Add or update typed Mastra tools in \`${root}/tools/\` or an \`@mastra/mcp\` client in \`${root}/mcp.ts\`, wire them into \`${root}/index.ts\`, and read any auth secrets strictly from Project Environment variables.`,
+        requestSummary: "tools or external integrations",
+      },
+      {
+        id: "memory",
+        title: t("desktop.agentsCapCardMemoryTitle"),
+        description: t("desktop.agentsCapCardMemoryDesc"),
+        items: memoryItems,
+        buildGuidance: `Configure \`@mastra/memory\` (and \`@mastra/pg\` if persistent storage is needed — wiring PostgreSQL into \`.kabiro/actor-template.json\` and reading \`DATABASE_URL\` from Project Environment) for this agent.`,
+        requestSummary: "persistent conversation memory and recall",
+      },
+      {
+        id: "guardrails",
+        title: t("desktop.agentsCapCardGuardrailsTitle"),
+        description: t("desktop.agentsCapCardGuardrailsDesc"),
+        items: guardrailItems,
+        buildGuidance: `Add or update Mastra input/output processors in \`${root}/processors/\` (e.g. PII redaction, prompt-injection defense, or domain policy guardrails), wire them in \`${root}/index.ts\`, and add unit tests.`,
+        requestSummary: "safety guardrails, PII redaction, or policy checks",
+      },
+      {
+        id: "voice",
+        title: t("desktop.agentsCapCardVoiceTitle"),
+        description: t("desktop.agentsCapCardVoiceDesc"),
+        items: voiceItems,
+        buildGuidance: `Configure Voice Mode using \`@mastra/core/voice\` (Gemini Live or OpenAI Realtime) and update \`capabilities.json\` so Live Voice connects cleanly using credentials from Project Environment.`,
+        requestSummary: "live voice or speech capabilities",
+      },
+      {
+        id: "knowledge",
+        title: t("desktop.agentsCapCardKnowledgeTitle"),
+        description: t("desktop.agentsCapCardKnowledgeDesc"),
+        items: knowledgeItems,
+        buildGuidance: `Wire structured knowledge retrieval (RAG / vector store or knowledge MCP server) cleanly for this agent in \`${root}/\` with env-based configuration and tests.`,
+        requestSummary: "knowledge sources or document retrieval",
+      },
+      {
+        id: "channels",
+        title: t("desktop.agentsCapCardChannelsTitle"),
+        description: t("desktop.agentsCapCardChannelsDesc"),
+        items: channelItems,
+        buildGuidance: `Connect a messaging channel or trigger (Slack, Microsoft Teams, Webhook, or Cron schedule), read credentials strictly from Project Environment variables, and emit OTLP traces to \`KABIRO_OTEL_ENDPOINT\`.`,
+        requestSummary: "messaging channels or scheduled triggers (Slack, Teams, webhook, cron)",
+      },
+      {
+        id: "workflows",
+        title: t("desktop.agentsCapCardWorkflowsTitle"),
+        description: t("desktop.agentsCapCardWorkflowsDesc"),
+        items: workflowItems,
+        buildGuidance: `Create or update a typed Mastra workflow in \`${root}/workflows/\`, wire it into \`${root}/index.ts\`, emit OTLP traces to \`KABIRO_OTEL_ENDPOINT\`, and add unit tests.`,
+        requestSummary: "multi-step automated workflows",
+      },
+    ];
+  });
+
+  const expandedPill = createMemo<CapabilityPill | undefined>(() => {
+    const key = expandedPillKey();
+    if (!key) return undefined;
+    for (const card of capabilityCards()) {
+      const match = card.items.find((item) => item.key === key && item.sourceCode);
+      if (match) return match;
+    }
+    return undefined;
+  });
+
+  const activeCapabilityCount = createMemo(
+    () => capabilityCards().filter((card) => card.items.length > 0).length,
+  );
+
+  function buildRepoContext(): string {
+    const pkgs =
+      dp().installedMastraPackages.length > 0
+        ? dp().installedMastraPackages.join(", ")
+        : "none detected";
+    const existingFiles = [
+      ...repoTools().map((item) => item.path),
+      ...repoProcessors().map((item) => item.path),
+      ...repoScorers().map((item) => item.path),
+      ...repoWorkflows().map((item) => item.path),
+    ].filter(Boolean);
+    const lines = [
+      `- Agent: **${agentName()}** (slug: \`${agentSlug()}\`, path: \`${agentPath()}\`)`,
+      `- Mastra root: \`${mastraRoot()}\``,
+      `- Installed Mastra packages: ${pkgs}`,
+      ...(existingFiles.length > 0
+        ? [
+            `- Existing discovered files: ${existingFiles
+              .slice(0, 12)
+              .map((p) => `\`${p}\``)
+              .join(", ")}`,
+          ]
+        : []),
+    ];
+    return lines.join("\n");
+  }
+
+  function dispatchPrompt(input: {
+    focus: StudioFocus;
+    title: string;
+    message: string;
+    mode: "build" | "plan";
+  }) {
+    if (dp().onAskOrchestrator) {
+      dp().onAskOrchestrator?.({
+        focus: input.focus,
+        message: input.message,
+        autoSend: true,
+        mode: input.mode,
+      });
+      return;
+    }
+    dp().onIntegrateWithAI({ title: input.title, prompt: input.message });
+  }
+
+  function handleCardAction(card: CapabilityCardModel) {
+    const focus: StudioFocus = {
+      studio: "agents",
+      kind: "agent",
+      id: agentSlug(),
+      label: `${agentName()} · ${card.title}`,
+    };
+    if (!isDeveloper()) {
+      dispatchPrompt({
+        focus,
+        title: `Request ${card.title}: ${agentName()}`,
+        mode: "plan",
+        message: `Help me create a clear product feature request Ticket to add ${card.requestSummary} for the **${agentName()}** agent. Ask me 2–3 concise product questions about the desired user experience, acceptance criteria, and any accounts or policies involved, then draft the Ticket for our engineering team.`,
+      });
+      return;
+    }
+    dispatchPrompt({
+      focus,
+      title: `${card.items.length > 0 ? "Configure" : "Add"} ${card.title}: ${agentName()}`,
+      mode: "build",
+      message: [
+        `${card.items.length > 0 ? "Configure" : "Add"} **${card.title}** for **${agentName()}**.`,
+        "",
+        "Repository context:",
+        buildRepoContext(),
+        "",
+        `Goal: ${card.buildGuidance}`,
+        "Inspect the repository and Mastra docs first. Ask 1 concise question form only for real product choices, then implement cleanly and run & self-fix typecheck and tests until passing.",
+      ].join("\n"),
+    });
+  }
+
+  function handleBatchConfigure() {
+    const selected = capabilityCards().filter((card) => selectedIds().includes(card.id));
+    if (selected.length < 2) return;
+    const includesMemory = selected.some((card) => card.id === "memory");
+    const titles = selected.map((card) => card.title).join(", ");
+    dispatchPrompt({
+      focus: {
+        studio: "agents",
+        kind: "agent",
+        id: agentSlug(),
+        label: `${agentName()} · ${selected.length} capabilities`,
+      },
+      title: `Configure ${selected.length} capabilities: ${agentName()}`,
+      mode: "build",
+      message: [
+        `Configure these ${selected.length} capabilities together for **${agentName()}**: ${titles}.`,
+        "",
+        "Repository context:",
+        buildRepoContext(),
+        "",
+        "Selected capabilities:",
+        ...selected.map((card, i) => `${i + 1}. **${card.title}**: ${card.buildGuidance}`),
+        "",
+        ...(includesMemory
+          ? [
+              "Note: Since Memory is selected, include PostgreSQL in `.kabiro/actor-template.json` if persistent DB storage is needed.",
+            ]
+          : []),
+        "Inspect the repository and Mastra docs once, present **one consolidated question form** for the selected capabilities (only for real product choices), wire everything cleanly with env-based secrets and OTLP tracing, and verify typecheck and tests pass.",
+      ].join("\n"),
+    });
+    setSelectedIds([]);
+  }
+
+  function toggleCardSelection(id: CapabilityCardId) {
+    setSelectedIds((prev) =>
+      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id],
+    );
+  }
 
   return (
     <section
@@ -525,169 +761,177 @@ export function AgentRepoInventorySection(props: {
       <div class="flex flex-wrap items-center justify-between gap-2">
         <div class="flex items-center gap-2">
           <h2 class="m-0 text-xs font-semibold tracking-wide text-ink-soft uppercase">
-            {t("desktop.agentsInventoryTitle")}
+            {t("desktop.agentsCapabilitiesTitle")}
           </h2>
-          <Show when={inventoryCount() > 0}>
-            <span class="font-mono text-[11px] tabular-nums text-ink-faint">
-              {inventoryCount()}
-            </span>
-          </Show>
+          <span class="font-mono text-[11px] tabular-nums text-ink-faint">
+            {activeCapabilityCount()}/{capabilityCards().length}
+          </span>
         </div>
 
-        <button
-          type="button"
-          title={t("desktop.agentsKnowledgeHint")}
-          disabled={props.repoActions.uploading()}
-          class="quiet-button inline-flex min-h-7 cursor-pointer items-center gap-1.5 rounded-pill px-2.5 py-1 text-xs font-medium disabled:opacity-50 [&_svg]:size-3.5"
-          onClick={() => docInputRef?.click()}
-        >
-          <Icon name="attachment" />
-          <span>
-            {props.repoActions.uploading()
-              ? t("desktop.agentsKnowledgeUploading")
-              : t("desktop.agentsKnowledgeUpload")}
-          </span>
-        </button>
+        <Show when={isDeveloper()}>
+          <button
+            type="button"
+            title={t("desktop.agentsKnowledgeHint")}
+            disabled={props.repoActions.uploading()}
+            class="quiet-button inline-flex min-h-7 cursor-pointer items-center gap-1.5 rounded-pill px-2.5 py-1 text-xs font-medium disabled:opacity-50 [&_svg]:size-3.5"
+            onClick={() => docInputRef?.click()}
+          >
+            <Icon name="attachment" />
+            <span>
+              {props.repoActions.uploading()
+                ? t("desktop.agentsKnowledgeUploading")
+                : t("desktop.agentsKnowledgeUpload")}
+            </span>
+          </button>
+        </Show>
       </div>
 
-      <div class="flex flex-wrap items-center gap-1.5">
-        <span class="mr-0.5 text-[11px] text-ink-faint">
-          {t("desktop.agentsAddViaOrchestrator")}:
-        </span>
-        <For each={orchestratorShortcuts()}>
-          {(shortcut) => (
-            <button
-              type="button"
-              class={ORCHESTRATOR_CHIP_CLASS}
-              onClick={() => handoff(shortcut.title, shortcut.prompt)}
-            >
-              <Icon name="plus" />
-              <span>{shortcut.label}</span>
-            </button>
-          )}
+      <div class="grid min-w-0 grid-cols-1 gap-2.5 sm:grid-cols-2">
+        <For each={capabilityCards()}>
+          {(card) => {
+            const active = () => card.items.length > 0;
+            const selected = () => selectedIds().includes(card.id);
+            return (
+              <div
+                data-capability={card.id}
+                data-selected={selected() ? "true" : "false"}
+                class={CAP_CARD_CLASS}
+              >
+                <div class="flex min-w-0 items-start justify-between gap-2">
+                  <div class="flex min-w-0 items-start gap-2">
+                    <Show when={isDeveloper()}>
+                      <span class="pt-0.5">
+                        <Checkbox
+                          aria-label={card.title}
+                          checked={selected()}
+                          onCheckedChange={() => toggleCardSelection(card.id)}
+                        />
+                      </span>
+                    </Show>
+                    <div class="grid min-w-0 gap-0.5">
+                      <span class="truncate text-xs font-semibold text-ink">{card.title}</span>
+                      <span class="inline-flex items-center gap-1.5 text-[11px] text-ink-muted">
+                        <span
+                          class={`size-1.5 flex-none rounded-full ${
+                            active() ? "bg-[var(--color-success)]" : "bg-ink-faint/60"
+                          }`}
+                        />
+                        <span>
+                          {active()
+                            ? t("desktop.agentsCapStatusActive", { count: card.items.length })
+                            : t("desktop.agentsCapStatusNotConfigured")}
+                        </span>
+                      </span>
+                    </div>
+                  </div>
+
+                  <button
+                    type="button"
+                    class={CAP_ACTION_BTN_CLASS}
+                    onClick={() => handleCardAction(card)}
+                  >
+                    <Show when={isDeveloper() && !active()}>
+                      <Icon name="plus" />
+                    </Show>
+                    <span>
+                      {isDeveloper()
+                        ? active()
+                          ? t("desktop.agentsCapActionConfigure")
+                          : t("desktop.agentsCapActionAdd")
+                        : t("desktop.agentsCapActionRequest")}
+                    </span>
+                  </button>
+                </div>
+
+                <Show
+                  when={active()}
+                  fallback={
+                    <p class="m-0 text-[11.5px] leading-snug text-ink-muted">{card.description}</p>
+                  }
+                >
+                  <div class="flex min-w-0 flex-wrap items-center gap-1.5">
+                    <For each={card.items}>
+                      {(pill) => (
+                        <CapabilityItemPill
+                          pill={pill}
+                          active={expandedPillKey() === pill.key}
+                          canRemoveDoc={Boolean(dp().agent && isDeveloper())}
+                          onToggleCode={(item) =>
+                            setExpandedPillKey((cur) => (cur === item.key ? null : item.key))
+                          }
+                          onOpenIDE={dp().onOpenIDE}
+                          onRemoveDoc={(docId) => void props.repoActions.removeKnowledge(docId)}
+                        />
+                      )}
+                    </For>
+                  </div>
+                </Show>
+              </div>
+            );
+          }}
         </For>
       </div>
 
-      <Show
-        when={inventoryCount() > 0}
-        fallback={
-          <p class="m-0 py-1 text-xs leading-relaxed text-ink-muted">
-            {t("desktop.agentsInventoryEmpty")}
-          </p>
-        }
-      >
-        <div class="min-w-0 divide-y divide-line-subtle overflow-hidden rounded-lg border border-line-subtle bg-card/45">
-          <CodeArtifactRows
-            kind={t("desktop.agentsCapKindTool")}
-            prefix="tool"
-            items={repoTools()}
-            expandedKey={expandedCodeKey()}
-            onToggleKey={toggleCode}
-            onOpenIDE={dp().onOpenIDE}
-          />
-          <CodeArtifactRows
-            kind={t("desktop.agentsCapKindProcessor")}
-            prefix="proc"
-            items={repoProcessors()}
-            expandedKey={expandedCodeKey()}
-            onToggleKey={toggleCode}
-            onOpenIDE={dp().onOpenIDE}
-          />
-          <CodeArtifactRows
-            kind={t("desktop.agentsCapKindScorer")}
-            prefix="scorer"
-            items={repoScorers()}
-            expandedKey={expandedCodeKey()}
-            onToggleKey={toggleCode}
-            onOpenIDE={dp().onOpenIDE}
-          />
-
-          <For each={repoWorkflows()}>
-            {(wf) => (
-              <InventoryRow
-                kind={t("desktop.agentsCapKindWorkflow")}
-                content={
-                  <>
-                    <span class="flex-none font-mono text-xs font-medium text-ink">{wf.name}</span>
-                    <span class="truncate text-xs text-ink-faint">
-                      · {wf.nodes.filter((n) => n.kind !== "start" && n.kind !== "end").length}{" "}
-                      steps · {wf.path}
-                    </span>
-                  </>
-                }
-                action={
-                  <Show when={dp().onOpenIDE && wf.path}>
-                    <button
-                      type="button"
-                      class="inline-flex cursor-pointer items-center gap-1 rounded-sm border border-line-subtle bg-window px-2 py-0.5 text-[11px] font-medium text-ink-muted transition-colors hover:text-ink [&_svg]:size-3"
-                      onClick={() => dp().onOpenIDE?.({ path: wf.path })}
-                    >
-                      <Icon name="ide" />
-                      <span>IDE</span>
-                    </button>
-                  </Show>
+      <Show when={expandedPill()}>
+        {(pill) => (
+          <div class="min-w-0 overflow-hidden rounded-lg border border-line-subtle bg-window/70">
+            <div class="flex items-center justify-between gap-2 border-b border-line-subtle px-3 py-1.5 text-xs">
+              <span class="truncate font-mono font-medium text-ink">
+                {pill().label}
+                <Show when={pill().path}>
+                  <span class="ml-2 font-normal text-ink-faint">{pill().path}</span>
+                </Show>
+              </span>
+              <button
+                type="button"
+                class="cursor-pointer border-0 bg-transparent px-1.5 py-0.5 text-[11px] font-medium text-ink-muted hover:text-ink"
+                onClick={() => setExpandedPillKey(null)}
+              >
+                {t("desktop.agentsToolCodeHide")}
+              </button>
+            </div>
+            <div class="p-3">
+              <CodeSnippetBlock
+                code={pill().sourceCode ?? ""}
+                filePath={pill().path}
+                language="typescript"
+                onOpenIDE={
+                  dp().onOpenIDE && pill().path
+                    ? () => {
+                        const target = pill().path;
+                        if (target) dp().onOpenIDE?.({ path: target });
+                      }
+                    : undefined
                 }
               />
-            )}
-          </For>
+            </div>
+          </div>
+        )}
+      </Show>
 
-          <For each={props.knowledgeDocs}>
-            {(doc) => (
-              <InventoryRow
-                kind={t("desktop.agentsCapKindDoc")}
-                content={
-                  <>
-                    <span class="truncate text-xs font-medium text-ink">{doc.name}</span>
-                    <span class="flex-none font-mono text-[11px] text-ink-faint">
-                      {formatBytes(doc.bytes)}
-                    </span>
-                  </>
-                }
-                action={
-                  <Show when={dp().agent}>
-                    <button
-                      type="button"
-                      class="cursor-pointer border-0 bg-transparent px-1 text-xs text-ink-faint hover:text-ink"
-                      aria-label={`Remove ${doc.name}`}
-                      onClick={() => void props.repoActions.removeKnowledge(doc.id)}
-                    >
-                      ×
-                    </button>
-                  </Show>
-                }
-              />
-            )}
-          </For>
-
-          <Show when={hasVoice()}>
-            <InventoryRow
-              kind={t("desktop.agentsCapKindVoice")}
-              content={<span class="truncate font-mono text-xs text-ink">{voiceSummary()}</span>}
-            />
-          </Show>
-
-          <For each={mcpServers()}>
-            {(srv) => (
-              <InventoryRow
-                kind={t("desktop.agentsCapKindMcp")}
-                content={
-                  <>
-                    <span class="flex-none text-xs font-medium text-ink">{srv.name}</span>
-                    <span class="truncate font-mono text-[11px] text-ink-faint">
-                      {srv.url}
-                      {srv.authEnvVar ? ` · ${srv.authEnvVar}` : ""}
-                    </span>
-                  </>
-                }
-              />
-            )}
-          </For>
-          <Show when={mcpServers().length === 0 && hasMcpPackage()}>
-            <InventoryRow
-              kind={t("desktop.agentsCapKindMcp")}
-              content={<span class="truncate font-mono text-xs text-ink">@mastra/mcp</span>}
-            />
-          </Show>
+      <Show when={isDeveloper() && selectedIds().length >= 2}>
+        <div class="sticky bottom-2 z-10 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-line-accent bg-card/95 px-3.5 py-2 shadow-float backdrop-blur-md">
+          <span class="text-xs font-medium text-ink">
+            {t("desktop.agentsCapBatchSelected", { count: selectedIds().length })}
+          </span>
+          <div class="flex items-center gap-1.5">
+            <Button
+              type="button"
+              class="primary-button h-7 px-3 text-xs"
+              onClick={handleBatchConfigure}
+            >
+              {t("desktop.agentsCapBatchConfigure")}
+            </Button>
+            <Button
+              type="button"
+              variant="ghost"
+              size="xs"
+              class="h-7 px-2.5 text-xs text-ink-muted hover:text-ink"
+              onClick={() => setSelectedIds([])}
+            >
+              {t("desktop.agentsCapBatchClear")}
+            </Button>
+          </div>
         </div>
       </Show>
     </section>

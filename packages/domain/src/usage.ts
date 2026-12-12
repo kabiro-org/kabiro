@@ -320,13 +320,7 @@ export function codingDecision(input: {
   const ceiling = continuation
     ? threshold + (threshold * BigInt(Math.round(policy.finishPercent * 100))) / 10000n
     : threshold;
-  const reason = unknown
-    ? "accounting-incomplete"
-    : knownNanoUSD >= ceiling
-      ? continuation
-        ? "finish-reserve-used"
-        : "coding-budget-used"
-      : null;
+  const reason = knownNanoUSD >= ceiling ? "coding-budget-used" : null;
   return {
     allowed: reason === null,
     warning: unknown || knownNanoUSD * 100n >= threshold * 80n,

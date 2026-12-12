@@ -1,6 +1,8 @@
 import { createServerFn } from "@tanstack/solid-start";
 import { z } from "zod";
 import {
+  personalCodingFormCancelInput,
+  personalCodingFormReplyInput,
   personalCodingPromptInput,
   personalCodingShipInput,
   personalCodingViewInput,
@@ -30,6 +32,34 @@ export const sendPersonalCodingPrompt = createServerFn({ method: "POST" })
         context.actorID,
         z.uuid().parse(workspaceID),
         personalCodingPromptInput.parse(input),
+      ),
+    ),
+  );
+
+export const replyPersonalCodingForm = createServerFn({ method: "POST" })
+  .validator(
+    (args: [workspaceID: string, input: z.input<typeof personalCodingFormReplyInput>]) => args,
+  )
+  .handler(async ({ data: [workspaceID, input] }) =>
+    kabiroWrite((context) =>
+      context.workspaces.replyPersonalCodingForm(
+        context.actorID,
+        z.uuid().parse(workspaceID),
+        personalCodingFormReplyInput.parse(input),
+      ),
+    ),
+  );
+
+export const cancelPersonalCodingForm = createServerFn({ method: "POST" })
+  .validator(
+    (args: [workspaceID: string, input: z.input<typeof personalCodingFormCancelInput>]) => args,
+  )
+  .handler(async ({ data: [workspaceID, input] }) =>
+    kabiroWrite((context) =>
+      context.workspaces.cancelPersonalCodingForm(
+        context.actorID,
+        z.uuid().parse(workspaceID),
+        personalCodingFormCancelInput.parse(input),
       ),
     ),
   );

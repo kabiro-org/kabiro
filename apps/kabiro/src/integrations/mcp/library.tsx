@@ -362,7 +362,6 @@ export function MCPLibrary(props: {
                 hasDraft={Boolean(draft())}
                 token={detail().token}
                 allowed={detail().allowed}
-                confirmed={detail().confirmed}
                 authorization={state.mcpAuthorizationUrl(detail())}
                 onHeadingRef={(element) => {
                   detailHeading = element;
@@ -377,7 +376,6 @@ export function MCPLibrary(props: {
                 onToggleTool={(toolName, checked) =>
                   setDetail((prev) => state.toggleMCPToolSelection(prev, toolName, checked))
                 }
-                onConfirmedChange={(confirmed) => setDetail((prev) => ({ ...prev, confirmed }))}
                 onApproveTools={commands.approveTools}
                 onToggleProjectGrant={commands.toggleProjectGrant}
                 onUseForInput={(connectionId) => props.onMonitoringReturn?.(connectionId)}

@@ -77,14 +77,8 @@ export const trimFlowDescription = (v: string) =>
 
 function reviewStage(view: LearningView): LoopStage {
   const proposed = view.proposals.filter((i) => i.state === "proposed").length;
-  const completed = view.reviews.filter((i) => i.kind === "work" && i.state === "completed").length;
-  const cal = view.calibration.state;
-  const tone: LoopStage["tone"] =
-    cal === "closed" || cal === "unconfirmed"
-      ? "attention"
-      : view.reviewRunning || proposed > 0 || cal === "retrying"
-        ? "pending"
-        : "quiet";
+  const completed = view.reviews.filter((i) => i.state === "completed").length;
+  const tone: LoopStage["tone"] = view.reviewRunning || proposed > 0 ? "pending" : "quiet";
   const title = view.reviewRunning
     ? t("knowledge.learningFlowReviewRunning")
     : proposed > 0
@@ -121,11 +115,7 @@ function reviewStage(view: LearningView): LoopStage {
     id: "stage:review",
     step: "03",
     isAnchor: false,
-    eyebrow: t(
-      cal === "passed"
-        ? "knowledge.learningFlowJudgeCalibrated"
-        : "knowledge.learningFlowReviewCompare",
-    ),
+    eyebrow: t("knowledge.learningFlowReviewCompare"),
     title,
     status,
     target: t("knowledge.learningFlowEvidenceReview"),
@@ -142,11 +132,7 @@ function adoptStage(view: LearningView): LoopStage {
     id: "stage:adopt",
     step: "04",
     isAnchor: false,
-    eyebrow: t(
-      view.automaticSkills
-        ? "knowledge.learningFlowAutoAdoptOn"
-        : "knowledge.learningFlowHumanApproval",
-    ),
+    eyebrow: t("knowledge.learningFlowHumanApproval"),
     title: t("knowledge.learningFlowAdoptedChanges"),
     status:
       active > 0

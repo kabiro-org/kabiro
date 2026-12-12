@@ -9,7 +9,6 @@ export {
   readOpenCodeWorkspace,
 } from "./opencode-adapter";
 export { type CodingRuntimeShutdown, createCodingRuntimeShutdown } from "./runtime-lifecycle";
-export { readNativeSessionArchive } from "./session-archive";
 export {
   createChangeAgentStop,
   requireStoppedAgentInputsIn,

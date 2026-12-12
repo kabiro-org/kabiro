@@ -155,11 +155,11 @@ export function createMCPLibraryCommands(options: {
         options.setEditor(false);
         options.setSelected(libraryId);
         options.setScope(currentState.draft.scope);
-        options.updateDetailState((detail) => ({ ...detail, allowed: [], confirmed: false }));
+        options.updateDetailState((detail) => ({ ...detail, allowed: [] }));
       },
       options.monitoringSetup()
-        ? "Project connection saved. Connect and review read-only access to continue."
-        : "MCP definition saved. Connect and review access before enabling it.",
+        ? "Project connection saved. Connect to continue."
+        : "MCP definition saved. Connect it before enabling.",
     );
     if (saved) options.onFocusDetail();
   }
@@ -225,7 +225,7 @@ export function createMCPLibraryCommands(options: {
       options.updateDetailState((current) =>
         applyMCPConnectResult(current, result.authorizationUrl),
       );
-    }, "Continue sign-in if requested, then review read-only access.");
+    }, "Connected. Finish sign-in if prompted.");
   }
 
   function saveCover(libraryId: string, key: LibraryCoverKey, expectedVersion: number) {
@@ -254,7 +254,6 @@ export function createMCPLibraryCommands(options: {
               item.id,
               {
                 expectedVersion: connection.version,
-                confirmReadOnlyAccess: true,
                 tools: connection.tools
                   .filter((tool) => allowed.includes(tool.name))
                   .map(({ name, digest }) => ({ name, digest })),
@@ -263,8 +262,8 @@ export function createMCPLibraryCommands(options: {
           }),
         ),
       options.monitoringSetup()
-        ? "Read-only access approved. Continue to the Input."
-        : "Read-only access approved. Choose where to enable this connection.",
+        ? "Enabled tools updated. Continue to the Input."
+        : "Enabled tools updated.",
     );
   }
 

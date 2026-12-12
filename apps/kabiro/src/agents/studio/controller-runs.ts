@@ -48,6 +48,19 @@ export async function requireDeveloperOrManagerAuthority(
   return authority;
 }
 
+export async function requireContributorOrHigherAuthority(
+  requireMember: ProjectAgentsContext["requireMember"],
+  userID: string,
+  projectID: string,
+  message = "Project member permission is required for Agents Studio Playground and Evals.",
+) {
+  const authority = await requireMember(userID, projectID);
+  if (!authority.contribute && !authority.develop && !authority.manage) {
+    throw new CommandError("forbidden", message);
+  }
+  return authority;
+}
+
 function resolveSubAgentModelId(
   preferredModelId: string | null | undefined,
   provider: string,
@@ -159,7 +172,7 @@ export function createRunOperations(ctx: ProjectAgentsContext) {
       raw: ProjectAgentChatRequest,
       stream?: ChatStreamOptions,
     ): Promise<{ run: ProjectAgentRunView }> {
-      await requireDeveloperOrManagerAuthority(ctx.requireMember, userID, projectID);
+      await requireContributorOrHigherAuthority(ctx.requireMember, userID, projectID);
       const input = projectAgentChatRequestInput.parse(raw);
       const agentRow = await requireProjectAgent(ctx.database.db, projectID, agentID);
       const { modelId, connection, tools } = await prepareAgentExecution(
@@ -222,6 +235,7 @@ export function createRunOperations(ctx: ProjectAgentsContext) {
           outputTokens: null,
           steps: [],
         });
+        if (cause instanceof CommandError) throw cause;
         if (savedRun) return { run: toRunView(savedRun) };
         throw cause;
       }
@@ -236,7 +250,7 @@ export function createRunOperations(ctx: ProjectAgentsContext) {
       published: { outputText: string; durationMs: number; tokens: number | null; modelId: string };
       draft: { outputText: string; durationMs: number; tokens: number | null; modelId: string };
     }> {
-      await requireDeveloperOrManagerAuthority(ctx.requireMember, userID, projectID);
+      await requireContributorOrHigherAuthority(ctx.requireMember, userID, projectID);
       const trimmed = message.trim();
       if (!trimmed) throw new CommandError("invalid", "Message is required.");
 
@@ -472,7 +486,7 @@ export function createEvalOperations(ctx: ProjectAgentsContext) {
       agentID: string,
       raw: ProjectAgentEvalCreate,
     ): Promise<ProjectAgentEvalView> {
-      await requireDeveloperOrManagerAuthority(ctx.requireMember, userID, projectID);
+      await requireContributorOrHigherAuthority(ctx.requireMember, userID, projectID);
       const input = projectAgentEvalCreateInput.parse(raw);
       const agentRow = await requireProjectAgent(ctx.database.db, projectID, agentID);
       const created = await insertAgentEvalRow(ctx.database.db, {
@@ -488,7 +502,7 @@ export function createEvalOperations(ctx: ProjectAgentsContext) {
     },
 
     async deleteEval(userID: string, projectID: string, evalID: string) {
-      await requireDeveloperOrManagerAuthority(ctx.requireMember, userID, projectID);
+      await requireContributorOrHigherAuthority(ctx.requireMember, userID, projectID);
       await ctx.database.db
         .delete(projectAgentEval)
         .where(and(eq(projectAgentEval.id, evalID), eq(projectAgentEval.projectId, projectID)));
@@ -501,7 +515,7 @@ export function createEvalOperations(ctx: ProjectAgentsContext) {
       agentID: string,
       evalID?: string,
     ): Promise<{ evals: ProjectAgentEvalView[]; runs: ProjectAgentRunView[] }> {
-      await requireDeveloperOrManagerAuthority(ctx.requireMember, userID, projectID);
+      await requireContributorOrHigherAuthority(ctx.requireMember, userID, projectID);
       const agentRow = await requireProjectAgent(ctx.database.db, projectID, agentID);
       const targets = await ctx.database.db
         .select()

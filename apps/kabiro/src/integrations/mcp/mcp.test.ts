@@ -7,7 +7,7 @@ import {
 import { createMcpHandler, McpServer } from "@modelcontextprotocol/server";
 import { createRoot, createSignal, flush, untrack } from "solid-js";
 import { z } from "zod";
-import type { MCPDefinition } from "#domain/skills-and-mcp";
+import { type MCPDefinition, mcpReviewInput } from "#domain/skills-and-mcp";
 import { generateProjectResponse } from "../../agents/orchestrator/adapter";
 import { scanRepositoryAdoption, validateAdoptionFiles } from "../../platform/setup/configuration";
 import { canonicalMCPJSON, mcpDigest } from "./controller-library";
@@ -640,22 +640,28 @@ describe("MCP library state and navigation", () => {
     expect(auth.kind).toBe("authorizing");
     expect(mcpAuthorizationUrl(auth)).toBe("https://auth.example/start");
     const sel = toggleMCPToolSelection(auth, "list_issues", true);
-    expect({ allowed: sel.allowed, confirmed: sel.confirmed }).toEqual({
-      allowed: ["list_issues"],
-      confirmed: false,
-    });
+    expect(sel.allowed).toEqual(["list_issues"]);
+    const narrowed = toggleMCPToolSelection(sel, "list_issues", false);
+    expect(narrowed.allowed).toEqual([]);
     if (!baseEntry.connection) throw new Error("expected connection");
-    const synced = syncMCPDetailAfterLoad({ ...sel, confirmed: true }, baseEntry, {
+    const synced = syncMCPDetailAfterLoad(sel, baseEntry, {
       ...baseEntry,
       connection: {
         ...baseEntry.connection,
-        state: "review",
+        state: "ready",
         version: 2,
         allowedTools: ["get_issue"],
       },
     });
-    expect(synced).toMatchObject({ kind: "idle", confirmed: false, allowed: ["get_issue"] });
+    expect(synced).toMatchObject({ kind: "idle", allowed: ["get_issue"] });
     expect(mcpAuthorizationUrl(synced)).toBeUndefined();
+    expect(
+      mcpReviewInput.safeParse({
+        expectedVersion: 1,
+        tools: [{ name: "list_issues", digest: "a".repeat(64) }],
+      }).success,
+    ).toBe(true);
+    expect(mcpReviewInput.safeParse({ expectedVersion: 1, tools: [] }).success).toBe(false);
 
     const idle = initialMCPActivity();
     expect(beginMCPLoad(idle, true)).toBe(idle);

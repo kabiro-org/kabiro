@@ -69,7 +69,7 @@ function buildNodeConnectionsMap(
   return map;
 }
 
-export function nodeToStudioFocus(node: SystemTopologyNode): StudioFocus {
+function nodeToStudioFocus(node: SystemTopologyNode): StudioFocus {
   const kind: StudioFocus["kind"] =
     node.kind === "datastore"
       ? "datastore"
@@ -116,7 +116,7 @@ function buildAddComponentHandoff(entry: SystemComponentCatalogItem): StudioOrch
       subtitle: "System component",
     },
     mode: "build",
-    message: `Add ${entry.promptHint} to this project. Inspect the repository, local \`.kabiro/actor-template.json\`, and any existing IaC/CI definitions first, wire env vars and OpenTelemetry OTLP cleanly, and verify with checks.`,
+    message: `Add ${entry.promptHint} to this project. Inspect the repository, local \`.kabiro/actor-template.json\`, and any existing IaC/CI definitions first. Ask one concise question form only for real product or architecture choices, then wire env vars, OpenTelemetry OTLP, and local/GitOps config cleanly and verify with checks.`,
     autoSend: true,
   };
 }
@@ -153,9 +153,30 @@ export function buildGitOpsHandoff(
       label: `${projectName} · GitOps IaC & CI`,
       subtitle: "Production handover",
     },
-    mode: "plan",
-    message: `${detected} Help design and author clean production IaC (Terraform/OpenTofu, Pulumi, or Helm) and CI/CD workflows (GitHub Actions, GitLab CI, or Forgejo Actions) for ${projectName} using cloud-native OIDC (zero static cloud keys), immutable release digests, and OpenTelemetry OTLP wired to Kabiro.`,
-    autoSend: false,
+    mode: "build",
+    message: `${detected} Author clean production IaC (Terraform/OpenTofu, Pulumi, or Helm) and CI/CD workflows (GitHub Actions, GitLab CI, or Forgejo Actions) for ${projectName} using cloud-native OIDC (zero static cloud keys), immutable release digests, and OpenTelemetry OTLP wired to Kabiro. Inspect the repo first, ask one concise choice form only for target cloud, IaC tool, and CI platform, then generate the files and verify with checks.`,
+    autoSend: true,
+  };
+}
+
+export function buildInspectNodeHandoff(
+  projectName: string,
+  node: SystemTopologyNode,
+): StudioOrchestratorHandoff {
+  const details = [
+    node.kind,
+    node.repoPath ? `\`${node.repoPath}\`` : "",
+    node.version ? `v${node.version}` : "",
+    node.environment ? `env: ${node.environment}` : "",
+    node.metrics.openIncidents > 0 ? `${node.metrics.openIncidents} open incident(s)` : "",
+  ]
+    .filter(Boolean)
+    .join(", ");
+  return {
+    focus: nodeToStudioFocus(node),
+    mode: "build",
+    message: `Inspect **${node.label}** (${details}) in ${projectName}. Check its implementation, wiring, dependencies, and any health or configuration issues, summarize what you find concisely, and ask what changes I'd like to make.`,
+    autoSend: true,
   };
 }
 

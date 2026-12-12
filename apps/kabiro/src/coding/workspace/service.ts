@@ -3,6 +3,8 @@ import { CommandError } from "../../shared/command-error";
 import type { createDeveloperIDEController } from "./developer-ide-controller";
 import type {
   createPersonalCoding,
+  personalCodingFormCancelInput,
+  personalCodingFormReplyInput,
   personalCodingPromptInput,
   personalCodingShipInput,
   personalCodingViewInput,
@@ -36,6 +38,24 @@ export function createWorkspaceService(options: {
       if (!options.personalCoding)
         throw new CommandError("unavailable", "Personal coding agent is unavailable");
       return options.personalCoding.prompt(userID, workspaceID, input);
+    },
+    replyPersonalCodingForm(
+      userID: string,
+      workspaceID: string,
+      input: z.input<typeof personalCodingFormReplyInput>,
+    ) {
+      if (!options.personalCoding)
+        throw new CommandError("unavailable", "Personal coding agent is unavailable");
+      return options.personalCoding.replyForm(userID, workspaceID, input);
+    },
+    cancelPersonalCodingForm(
+      userID: string,
+      workspaceID: string,
+      input: z.input<typeof personalCodingFormCancelInput>,
+    ) {
+      if (!options.personalCoding)
+        throw new CommandError("unavailable", "Personal coding agent is unavailable");
+      return options.personalCoding.cancelForm(userID, workspaceID, input);
     },
     stopPersonalCoding(
       userID: string,

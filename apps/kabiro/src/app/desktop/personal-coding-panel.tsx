@@ -2,15 +2,18 @@ import { createEffect, createMemo, createSignal, For, onCleanup, Show, untrack }
 import type { StudioFocus } from "#domain/conversation";
 import type {
   PersonalCodingDirtyFile,
+  PersonalCodingPendingForm,
   PersonalCodingSessionSummary,
   PersonalCodingSpace,
   PersonalCodingView,
 } from "../../coding/workspace/contracts";
 import { insertDictatedText, VoiceInputButton } from "../../integrations/voice/client";
 import {
+  cancelPersonalCodingForm,
   diffPersonalCodingFile,
   discardPersonalCoding,
   getPersonalCodingView,
+  replyPersonalCodingForm,
   resetPersonalCoding,
   sendPersonalCodingPrompt,
   shipPersonalCoding,
@@ -28,12 +31,17 @@ import { Menu, MenuContent, MenuItem, MenuTrigger } from "../ui/menu";
 import {
   COMPOSER_PRIMARY_BUTTON_CLASS,
   COMPOSER_TEXTAREA_CLASS,
-  PersonalCodingDirtyBar,
 } from "./assistant-composer-shared";
 import { composerKeyDown, resizeComposer } from "./assistant-interaction";
 import { PersonalCodingThread } from "./assistant-thread";
 import { startPersonalWorkspaceWithRetry } from "./kabiro-desktop-persistence";
 import type { ComposerRequest } from "./kabiro-view-models";
+import {
+  PersonalCodingChangeReceipt,
+  type PersonalCodingFormAnswer,
+  PersonalCodingFormCard,
+  PersonalCodingQueuedStrip,
+} from "../../coding/workspace/personal-coding-form-card";
 import { StudioFocusChip } from "./studio-focus-chip";
 import {
   type CodingComposerMode,
@@ -90,7 +98,9 @@ function buildReadScope(projectID: string | undefined, workspaceID: string) {
     : null;
 }
 
-type BusyAction = "idle" | "sending" | "undoing" | "discarding" | "shipping";
+type BusyAction = "idle" | "sending" | "replying" | "undoing" | "discarding" | "shipping";
+
+type QueuedCodingPrompt = StudioQueuedPrompt & { readonly id: string };
 
 export function PersonalCodingPanel(props: PersonalCodingPanelProps) {
   const space = (): PersonalCodingSpace => props.space ?? "ide";
@@ -100,7 +110,9 @@ export function PersonalCodingPanel(props: PersonalCodingPanelProps) {
   const [mode, setMode] = createSignal<"build" | "plan">("build");
   const [draft, setDraft] = createSignal("");
   const [busyAction, setBusyAction] = createSignal<BusyAction>("idle");
-  const [pendingWhileWaking, setPendingWhileWaking] = createSignal<StudioQueuedPrompt | null>(null);
+  const [queuedBySpace, setQueuedBySpace] = createSignal<
+    Partial<Record<PersonalCodingSpace, QueuedCodingPrompt[]>>
+  >({});
   const [actionError, setActionError] = createSignal("");
   const [diffOpen, setDiffOpen] = createSignal(false);
   const [activeDiff, setActiveDiff] = createSignal<{ path: string; diff: string } | null>(null);
@@ -301,11 +313,57 @@ export function PersonalCodingPanel(props: PersonalCodingPanelProps) {
     });
   };
 
+  const replyForm = (form: PersonalCodingPendingForm, answer: PersonalCodingFormAnswer) => {
+    const workspaceID = effectiveWorkspaceID();
+    if (!workspaceID) return Promise.resolve();
+    return runMutating("replying", async () => {
+      const next = await serverCall(
+        replyPersonalCodingForm({
+          data: [
+            workspaceID,
+            {
+              space: space(),
+              sessionId: form.sessionId,
+              formID: form.id,
+              answer,
+            },
+          ],
+        }),
+      );
+      viewQuery.mutate(next);
+      if (next.sessionId) setSelectedSessionId(next.sessionId);
+    });
+  };
+
+  const cancelForm = (form: PersonalCodingPendingForm, message?: string) => {
+    const workspaceID = effectiveWorkspaceID();
+    if (!workspaceID) return Promise.resolve();
+    return runMutating("replying", async () => {
+      const next = await serverCall(
+        cancelPersonalCodingForm({
+          data: [
+            workspaceID,
+            {
+              space: space(),
+              sessionId: form.sessionId,
+              formID: form.id,
+              ...(message ? { message } : {}),
+            },
+          ],
+        }),
+      );
+      viewQuery.mutate(next);
+      if (next.sessionId) setSelectedSessionId(next.sessionId);
+    });
+  };
+
   const isWorking = createMemo(() => view()?.state === "working" || busyAction() === "sending");
   const isAvailable = createMemo(() => Boolean(view()?.available));
+  const pendingForm = createMemo(() => view()?.pendingForm ?? null);
   const messages = createMemo(() => view()?.messages ?? []);
   const dirtyFiles = createMemo(() => view()?.dirtyFiles ?? []);
   const sessions = createMemo(() => view()?.sessions ?? []);
+  const queuedPrompts = createMemo(() => queuedBySpace()[space()] ?? []);
   const activeSessionTitle = createMemo(() => {
     const current = view();
     if (!current) return undefined;
@@ -315,8 +373,36 @@ export function PersonalCodingPanel(props: PersonalCodingPanelProps) {
     return match || undefined;
   });
 
-  const dispatchOrQueue = (item: StudioQueuedPrompt) =>
-    isAvailable() ? sendPromptNow(item) : Promise.resolve(void setPendingWhileWaking(item));
+  const removeQueuedPrompt = (id: string) => {
+    const currentSpace = space();
+    setQueuedBySpace((prev) => ({
+      ...prev,
+      [currentSpace]: (prev[currentSpace] ?? []).filter((item) => item.id !== id),
+    }));
+  };
+
+  const enqueuePrompt = (item: StudioQueuedPrompt) => {
+    const currentSpace = space();
+    const entry: QueuedCodingPrompt = { ...item, id: crypto.randomUUID() };
+    setQueuedBySpace((prev) => ({
+      ...prev,
+      [currentSpace]: [...(prev[currentSpace] ?? []), entry],
+    }));
+  };
+
+  const dispatchOrQueue = (item: StudioQueuedPrompt) => {
+    const canSendNow =
+      isAvailable() &&
+      !isWorking() &&
+      !pendingForm() &&
+      busyAction() === "idle" &&
+      queuedPrompts().length === 0;
+    if (canSendNow) {
+      return sendPromptNow(item);
+    }
+    enqueuePrompt(item);
+    return Promise.resolve();
+  };
 
   // Automatically start/wake the Personal Workspace whenever this panel is visible with no
   // resolved workspace yet or with a paused/stopped workspace. Never auto-loop on failed attempts.
@@ -445,11 +531,23 @@ export function PersonalCodingPanel(props: PersonalCodingPanelProps) {
     },
   );
   createChangeEffect(
-    () => [view()?.available, pendingWhileWaking(), busyAction()] as const,
-    ([available, queued, currentBusy]) => {
-      if (!available || !queued || currentBusy !== "idle") return;
-      setPendingWhileWaking(null);
-      void sendPromptNow(queued);
+    () =>
+      [
+        space(),
+        isAvailable(),
+        isWorking(),
+        Boolean(pendingForm()),
+        busyAction(),
+        queuedPrompts().length,
+      ] as const,
+    ([currentSpace, available, working, hasForm, currentBusy, count]) => {
+      if (!available || working || hasForm || currentBusy !== "idle" || count === 0) return;
+      const list = untrack(() => queuedBySpace()[currentSpace] ?? []);
+      const [next, ...rest] = list;
+      if (!next) return;
+      setQueuedBySpace((prev) => ({ ...prev, [currentSpace]: rest }));
+      setMode(next.mode);
+      void sendPromptNow(next);
     },
   );
   createChangeEffect(
@@ -484,7 +582,7 @@ export function PersonalCodingPanel(props: PersonalCodingPanelProps) {
   async function submit(event?: Event) {
     event?.preventDefault();
     const text = draft().trim();
-    if (!text || busyAction() !== "idle") return;
+    if (!text) return;
     setDraft("");
     if (textareaRef) {
       textareaRef.value = "";
@@ -509,6 +607,10 @@ export function PersonalCodingPanel(props: PersonalCodingPanelProps) {
   });
   onCleanup(() => props.onHeaderControls?.(undefined));
 
+  const showChangeReceipt = createMemo(
+    () => !isWorking() && !pendingForm() && dirtyFiles().length > 0 && messages().length > 0,
+  );
+
   return (
     <div class="chat-unified-shell flex flex-col flex-1 min-h-0 h-full overflow-hidden">
       <PersonalCodingThread
@@ -517,7 +619,8 @@ export function PersonalCodingPanel(props: PersonalCodingPanelProps) {
         }}
         space={space()}
         messages={messages()}
-        pendingWhileWaking={pendingWhileWaking()}
+        queuedCount={queuedPrompts().length}
+        isAvailable={isAvailable()}
         shippedResult={shippedResult()}
         isWorking={isWorking()}
         onOpenTicket={props.onOpenTicket}
@@ -531,6 +634,10 @@ export function PersonalCodingPanel(props: PersonalCodingPanelProps) {
         error={error()}
         isAvailable={isAvailable()}
         isWorking={isWorking()}
+        pendingForm={pendingForm()}
+        formSubmitting={busyAction() === "replying"}
+        queuedPrompts={queuedPrompts()}
+        showChangeReceipt={showChangeReceipt()}
         branch={view()?.branch}
         focus={props.focus}
         onClearFocus={props.onClearFocus}
@@ -548,6 +655,9 @@ export function PersonalCodingPanel(props: PersonalCodingPanelProps) {
         onDraftInput={setDraft}
         onSubmit={(e) => void submit(e)}
         onStop={() => void stop()}
+        onReplyForm={(form, answer) => void replyForm(form, answer)}
+        onCancelForm={(form, message) => void cancelForm(form, message)}
+        onRemoveQueued={removeQueuedPrompt}
         onToggleDiff={() => setDiffOpen((v) => !v)}
         onUndoLast={() => void undoLast()}
         onDiscard={(path) => void discard(path)}
@@ -583,6 +693,10 @@ function PersonalCodingComposer(props: {
   error: string;
   isAvailable: boolean;
   isWorking: boolean;
+  pendingForm: PersonalCodingPendingForm | null;
+  formSubmitting: boolean;
+  queuedPrompts: readonly QueuedCodingPrompt[];
+  showChangeReceipt: boolean;
   branch: string | null | undefined;
   focus?: StudioFocus | undefined;
   onClearFocus?: (() => void) | undefined;
@@ -597,6 +711,9 @@ function PersonalCodingComposer(props: {
   onDraftInput: (value: string) => void;
   onSubmit: (event?: Event) => void;
   onStop: () => void;
+  onReplyForm: (form: PersonalCodingPendingForm, answer: PersonalCodingFormAnswer) => void;
+  onCancelForm: (form: PersonalCodingPendingForm, message?: string) => void;
+  onRemoveQueued: (id: string) => void;
   onToggleDiff: () => void;
   onUndoLast: () => void;
   onDiscard: (path?: string) => void;
@@ -631,8 +748,19 @@ function PersonalCodingComposer(props: {
         )}
       </Show>
 
-      <Show when={props.dirtyFiles.length > 0}>
-        <PersonalCodingDirtyBar
+      <Show when={props.pendingForm}>
+        {(form) => (
+          <PersonalCodingFormCard
+            form={form()}
+            submitting={props.formSubmitting}
+            onReply={(answer) => props.onReplyForm(form(), answer)}
+            onCancel={(message) => props.onCancelForm(form(), message)}
+          />
+        )}
+      </Show>
+
+      <Show when={props.showChangeReceipt}>
+        <PersonalCodingChangeReceipt
           dirtyFiles={props.dirtyFiles}
           canUndoLast={props.canUndoLast}
           diffOpen={props.diffOpen}
@@ -640,12 +768,19 @@ function PersonalCodingComposer(props: {
           diffLoading={props.diffLoading}
           actionBusy={props.actionBusy}
           shipping={props.shipping}
-          isWorking={props.isWorking}
           onToggleDiff={props.onToggleDiff}
           onUndoLast={props.onUndoLast}
           onDiscard={props.onDiscard}
           onOpenFileDiff={props.onOpenFileDiff}
           onShipToReview={props.onShipToReview}
+        />
+      </Show>
+
+      <Show when={props.queuedPrompts.length > 0}>
+        <PersonalCodingQueuedStrip
+          items={props.queuedPrompts}
+          isAvailable={props.isAvailable}
+          onRemove={props.onRemoveQueued}
         />
       </Show>
 
@@ -667,13 +802,15 @@ function PersonalCodingComposer(props: {
             rows={1}
             class={`${COMPOSER_TEXTAREA_CLASS} text-sm`}
             placeholder={
-              props.mode === "plan"
-                ? t("desktop.codingPlanPlaceholder", {
-                    space: spaceLabelFor(props.space).toLowerCase(),
-                  })
-                : t("desktop.codingBuildPlaceholder", {
-                    space: spaceLabelFor(props.space).toLowerCase(),
-                  })
+              props.isWorking
+                ? t("desktop.queueNextMessagePlaceholder")
+                : props.mode === "plan"
+                  ? t("desktop.codingPlanPlaceholder", {
+                      space: spaceLabelFor(props.space).toLowerCase(),
+                    })
+                  : t("desktop.codingBuildPlaceholder", {
+                      space: spaceLabelFor(props.space).toLowerCase(),
+                    })
             }
             value={props.draft}
             onValueChange={(value) => {
@@ -763,22 +900,7 @@ function PersonalCodingComposer(props: {
           </div>
           <div class="composer-actions flex flex-none items-center gap-1.5">
             <VoiceInputButton compact onTranscript={handleTranscript} />
-            <Show
-              when={props.isWorking}
-              fallback={
-                <button
-                  type="submit"
-                  class={COMPOSER_PRIMARY_BUTTON_CLASS}
-                  disabled={!props.draft.trim() || props.actionBusy}
-                  aria-label={t("common.send")}
-                  data-tip={t("desktop.sendMessage")}
-                  data-tip-kbd="Enter"
-                >
-                  <Icon name="send" />
-                  <span class="sr-only">{t("common.send")}</span>
-                </button>
-              }
-            >
+            <Show when={props.isWorking}>
               <Button
                 variant="quiet"
                 size="xs"
@@ -788,6 +910,19 @@ function PersonalCodingComposer(props: {
                 <Icon name="stop" />
                 <span>{t("common.stop")}</span>
               </Button>
+            </Show>
+            <Show when={!props.isWorking || props.draft.trim().length > 0}>
+              <button
+                type="submit"
+                class={COMPOSER_PRIMARY_BUTTON_CLASS}
+                disabled={!props.draft.trim()}
+                aria-label={t("common.send")}
+                data-tip={t("desktop.sendMessage")}
+                data-tip-kbd="Enter"
+              >
+                <Icon name="send" />
+                <span class="sr-only">{t("common.send")}</span>
+              </button>
             </Show>
           </div>
         </div>

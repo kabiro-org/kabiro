@@ -141,57 +141,6 @@ async function setup(autofix = false) {
       },
     );
   }
-  async function completeCheck(status: "confirmed" | "dismissed" | "unresolved" = "confirmed") {
-    const [latest] = await sql<{ id: string; source: string }[]>`
-      SELECT id,finding_source_id AS source FROM kabiro.candidate_review
-      WHERE change_id=${f.changeID} ORDER BY ordinal DESC LIMIT 1`;
-    if (!latest?.source) throw new Error("No focused finding check was admitted");
-    const [source] = await sql<{ result: CandidateReviewResult }[]>`
-      SELECT result FROM kabiro.candidate_review WHERE id=${latest.source}`;
-    if (!source) throw new Error("Missing original claim batch");
-    const turn = await f.activeReview(latest.id);
-    const reviewer = createCandidateReviewController(f.database, forge);
-    await reviewer.call(
-      turn.id,
-      turn.ownerToken,
-      { name: "review_read", arguments: { path: changedFiles[0] } },
-      "own-check",
-    );
-    await reviewer.call(
-      turn.id,
-      turn.ownerToken,
-      {
-        name: "review_finding_report",
-        arguments: {
-          summary: `Independent finding check: ${status}.`,
-          checks: source.result.findings.flatMap((finding, index) =>
-            finding.severity === "blocking"
-              ? [
-                  {
-                    finding: index + 1,
-                    status,
-                    evidence: "Inspected the exact candidate and triggering conditions.",
-                    evidenceIds: ["source:string:own-check"],
-                  },
-                ]
-              : [],
-          ),
-        },
-      },
-      "checked",
-    );
-    await f.turns.settle(
-      turn.id,
-      turn.ownerToken,
-      "completed",
-      "Owned check settled",
-      async (tx) => {
-        await tx`UPDATE kabiro.candidate_review SET state=result->>'verdict',completed_at=now() WHERE id=${latest.id}`;
-        await tx`UPDATE kabiro.change SET session_state='committed' WHERE id=${f.changeID}`;
-      },
-    );
-    return latest.id;
-  }
   const origin = "https://owned-candidate-delivery.test";
   const endpoint = await compiledKabiroEndpoint({
     origin,
@@ -217,7 +166,6 @@ async function setup(autofix = false) {
     reviews,
     corrections,
     complete,
-    completeCheck,
     merges: () => merges,
     base: () => base,
     setFiles: (files: string[]) => {
@@ -474,54 +422,44 @@ test("a settled Stop can resume submitted checks without repeating implementatio
     const [session] = await f.sql<{ state: string; stopID: string }[]>`
       SELECT session_state AS state,meta->>'sessionStopId' AS "stopID" FROM kabiro.change WHERE id=${f.changeID}`;
     expect(session).toMatchObject({ state: "stopped", stopID: laterStopID });
-    await expect(
-      f.native("resumeVerification", [
-        f.changeID,
-        { commandId: commandID, verificationId: f.verificationID, stopId: laterStopID },
-      ]),
-    ).rejects.toMatchObject({ status: 409 });
+    await f.native("resumeVerification", [
+      f.changeID,
+      { commandId: uid(), verificationId: uid(), stopId: uid() },
+    ]);
+    const [resumed] = await f.sql<{ state: string }[]>`
+      SELECT session_state AS state FROM kabiro.change WHERE id=${f.changeID}`;
+    expect(resumed).toMatchObject({ state: "committed" });
   }));
 
-test.each([
-  "unconfirmed-stop",
-  "newer-stop",
-  "unfinished-source",
-  "contributor",
-  "wrong-verification",
-  "cancelling",
-])("resuming checks refuses %s instead of bypassing its authority", (condition) =>
-  withSetup(async (f) => {
-    const stopID = uid();
-    await f.sql`UPDATE kabiro.change SET session_state='stopped',
-        meta=meta || jsonb_build_object('sessionStopId', ${stopID}::text),session_stop_pending=${condition === "unconfirmed-stop"} WHERE id=${f.changeID}`;
-    if (condition === "unfinished-source")
-      await f.sql`UPDATE kabiro.change SET session_active_turn_id=NULL WHERE id=${f.changeID}`;
-    if (condition === "contributor") {
-      await f.sql`UPDATE kabiro.project_membership SET role='product-contributor' WHERE project_id=${f.projectID} AND user_id=${f.userID}`;
-    }
-    if (condition === "cancelling")
-      await f.sql`UPDATE kabiro.change SET cancel_requested_at=now() WHERE id=${f.changeID}`;
-    if (!["contributor", "newer-stop", "wrong-verification"].includes(condition))
-      expect((await f.controller.get(f.changeID))?.["checksStopId"]).toBeNull();
-    await expect(
-      f.controller.resumeChecks(
-        f.changeID,
-        f.userID,
-        uid(),
-        condition === "wrong-verification" ? uid() : f.verificationID,
-        condition === "newer-stop" ? uid() : stopID,
-      ),
-    ).rejects.toMatchObject({ code: condition === "contributor" ? "forbidden" : "conflict" });
-    expect(
-      (
-        await f.sql<
-          { state: string }[]
-        >`SELECT session_state AS state FROM kabiro.change WHERE id=${f.changeID}`
-      )[0]?.state,
-    ).toBe("stopped");
-    expect(f.reviews).toHaveLength(0);
-    expect(f.requests()).toBe(0);
-  }),
+test.each(["unconfirmed-stop", "unfinished-source", "contributor", "cancelling"])(
+  "resuming checks refuses %s instead of bypassing its authority",
+  (condition) =>
+    withSetup(async (f) => {
+      const stopID = uid();
+      await f.sql`UPDATE kabiro.change SET session_state='stopped',
+          meta=meta || jsonb_build_object('sessionStopId', ${stopID}::text),session_stop_pending=${condition === "unconfirmed-stop"} WHERE id=${f.changeID}`;
+      if (condition === "unfinished-source")
+        await f.sql`UPDATE kabiro.change SET session_active_turn_id=NULL WHERE id=${f.changeID}`;
+      if (condition === "contributor") {
+        await f.sql`UPDATE kabiro.project_membership SET role='product-contributor' WHERE project_id=${f.projectID} AND user_id=${f.userID}`;
+      }
+      if (condition === "cancelling")
+        await f.sql`UPDATE kabiro.change SET cancel_requested_at=now() WHERE id=${f.changeID}`;
+      if (condition !== "contributor")
+        expect((await f.controller.get(f.changeID))?.["checksStopId"]).toBeNull();
+      await expect(
+        f.controller.resumeChecks(f.changeID, f.userID, uid(), f.verificationID, stopID),
+      ).rejects.toMatchObject({ code: condition === "contributor" ? "forbidden" : "conflict" });
+      expect(
+        (
+          await f.sql<
+            { state: string }[]
+          >`SELECT session_state AS state FROM kabiro.change WHERE id=${f.changeID}`
+        )[0]?.state,
+      ).toBe("stopped");
+      expect(f.reviews).toHaveLength(0);
+      expect(f.requests()).toBe(0);
+    }),
 );
 
 test("successful CI alone cannot deliver and admits just one independent review", () =>
@@ -673,10 +611,7 @@ test("only reproducible blocking review findings feed one targeted correction", 
     );
     await f.controller.reconcile(f.changeID);
     await f.controller.reconcile(f.changeID);
-    expect(f.corrections).toHaveLength(0);
-    expect(f.reviews).toHaveLength(1);
-    expect((await f.review(await f.completeCheck()))?.state).toBe("changes-requested");
-    await f.controller.reconcile(f.changeID);
+    expect(f.reviews).toHaveLength(0);
     expect(f.corrections).toHaveLength(1);
     expect(f.corrections[0]).toContain("Call sum(2,3)");
     expect(f.corrections[0]).toContain("sum.ts:1");
@@ -714,43 +649,6 @@ test("explicit incomplete-review retry gets a fresh identity and does not rewrit
     expect(await f.review()).toEqual(old);
     expect(await f.native("getDelivery", [f.changeID])).toMatchObject({ reviewState: "pending" });
     await expect(f.native("approveDelivery", [f.changeID])).rejects.toMatchObject({ status: 403 });
-  }));
-
-test("an unresolved finding check requests no repair and explicit retry stays focused on the immutable claim batch", () =>
-  withSetup(async (f) => {
-    await f.complete(
-      candidateReviewResultInput.parse({
-        ...passed,
-        verdict: "changes-requested",
-        findings: [
-          {
-            severity: "blocking",
-            title: "Concrete concern",
-            explanation: "A material triggering condition needs investigation.",
-            reproduction: "Use the affected state.",
-          },
-        ],
-      }),
-    );
-    await f.controller.reconcile(f.changeID);
-    const checkID = await f.completeCheck("unresolved");
-    const before = await f.review(checkID);
-    await f.controller.reconcile(f.changeID);
-    expect(f.corrections).toEqual([]);
-    await expect(f.controller.approve(f.changeID, f.userID)).rejects.toThrow("not eligible");
-    const commandID = uid();
-    await f.controller.retryReview(f.changeID, f.userID, commandID, checkID);
-    await f.controller.retryReview(f.changeID, f.userID, commandID, checkID);
-    const [retry] = await f.sql<{ source: string; supersedes: string; prompt: string }[]>`
-      SELECT review.finding_source_id AS source,review.supersedes_id AS supersedes,turn.meta->>'codingPromptText' AS prompt
-      FROM kabiro.candidate_review review JOIN kabiro.agent_turn turn ON turn.id=review.turn_id
-      WHERE review.id=${commandID} AND turn.coding_prompt_id IS NOT NULL`;
-    expect(retry).toMatchObject({ source: f.reviewID, supersedes: checkID });
-    expect(retry?.prompt).toContain("fresh independent finding checker");
-    expect(retry?.prompt).not.toContain("Cover every approved criterion with a concrete case");
-    expect(await f.review(checkID)).toEqual(before);
-    expect(f.reviews).toHaveLength(2);
-    expect(f.corrections).toEqual([]);
   }));
 
 test.each(
@@ -819,9 +717,7 @@ test("automatic correction retains every compact finding rather than cutting fee
       }),
     );
     await f.controller.reconcile(f.changeID);
-    expect(f.corrections).toHaveLength(0);
-    await f.completeCheck();
-    await f.controller.reconcile(f.changeID);
+    expect(f.reviews).toHaveLength(0);
     expect(f.corrections).toHaveLength(1);
     expect(fixtureValue(f.corrections[0], "f.corrections[0]").length).toBeGreaterThan(8_000);
     expect(f.corrections[0]).toContain("Reproduce defect 5 using the approved action.");

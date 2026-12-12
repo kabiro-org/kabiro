@@ -1,5 +1,5 @@
 import { createSignal, Show } from "solid-js";
-import { type LearningView, maxCalibrationGrades } from "#domain/learning";
+import type { LearningView } from "#domain/learning";
 import { formatNumber, formatPlural, t } from "../../app/i18n/client";
 import { SettingsCard } from "../../app/ui/settings-controls";
 import { SettingsDialog } from "../../app/ui/settings-dialog";
@@ -16,28 +16,6 @@ export type { LearningReviewNow };
 
 const FEW_CASES = 10;
 
-function calibrationNote(calibration: LearningView["calibration"]): string {
-  switch (calibration.state) {
-    case "running":
-      return t("knowledge.learningCalibrationRunning");
-    case "passed":
-      return t("knowledge.learningCalibrationPassed");
-    case "retrying":
-      return t("knowledge.learningCalibrationRetrying", {
-        attempts: formatNumber(calibration.attempts),
-        max: formatNumber(maxCalibrationGrades),
-      });
-    case "closed":
-      return t("knowledge.learningCalibrationClosed", {
-        max: formatNumber(maxCalibrationGrades),
-      });
-    case "unconfirmed":
-      return t("knowledge.learningCalibrationUnconfirmed");
-    default:
-      return t("knowledge.learningCalibrationDefault");
-  }
-}
-
 function reworkNote(reworkKnown: number): string {
   if (!reworkKnown) return t("knowledge.learningUntilReviewed");
   return reworkKnown < FEW_CASES
@@ -52,25 +30,21 @@ function AutomationPolicyCard(props: {
   selected: number;
   reviewed: number;
   onToggle?: (() => void) | undefined;
-  onAutomaticToggle?: (() => void) | undefined;
   onOpenMethod: () => void;
   onOpenHistory: () => void;
 }) {
-  const showCalibration = () => !["passed", "none"].includes(props.view.calibration.state);
   return (
     <SettingsCard
       title={t("knowledge.learningPolicyTitle")}
       titleId="work-learning-title"
       description={t("knowledge.learningPolicyDesc")}
       footerHint={
-        <span data-calibration={showCalibration() ? props.view.calibration.state : undefined}>
-          {showCalibration()
-            ? calibrationNote(props.view.calibration)
-            : t("knowledge.learningPolicyCounts", {
-                observed: formatNumber(props.observed),
-                selected: formatNumber(props.selected),
-                reviewed: formatNumber(props.reviewed),
-              })}
+        <span>
+          {t("knowledge.learningPolicyCounts", {
+            observed: formatNumber(props.observed),
+            selected: formatNumber(props.selected),
+            reviewed: formatNumber(props.reviewed),
+          })}
         </span>
       }
       footer={
@@ -119,31 +93,6 @@ function AutomationPolicyCard(props: {
                 {props.view.enabled
                   ? t("knowledge.learningPauseAction")
                   : t("knowledge.learningResumeAction")}
-              </button>
-            </div>
-          </Show>
-        </div>
-
-        <div class="settings-row">
-          <div class="settings-row-copy">
-            <strong>
-              {props.view.automaticSkills
-                ? t("knowledge.learningAutoSkillsAllowed")
-                : t("knowledge.learningAutoSkillsOff")}
-            </strong>
-            <small>{t("knowledge.learningAutoSkillsDesc")}</small>
-          </div>
-          <Show when={props.view.canManage}>
-            <div class="settings-row-control">
-              <button
-                type="button"
-                class="quiet-button"
-                disabled={props.busy || (!props.view.enabled && !props.view.automaticSkills)}
-                onClick={props.onAutomaticToggle}
-              >
-                {props.view.automaticSkills
-                  ? t("knowledge.learningStopAutoSkills")
-                  : t("knowledge.learningAllowAutoSkills")}
               </button>
             </div>
           </Show>
@@ -266,7 +215,6 @@ export function LearningDashboard(props: {
   refreshBusy?: boolean;
   onRefresh?: (() => void) | undefined;
   onToggle?: (() => void) | undefined;
-  onAutomaticToggle?: (() => void) | undefined;
   onDecide?: LearningDecision | undefined;
   onRollback?: ((id: string, revisionId: string) => void) | undefined;
   onReviewNow?: LearningReviewNow | undefined;
@@ -278,7 +226,6 @@ export function LearningDashboard(props: {
   const [methodOpen, setMethodOpen] = createSignal(false);
   const [evidenceProposalId, setEvidenceProposalId] = createSignal<string | undefined>();
   const [focusedReviewId, setFocusedReviewId] = createSignal<string | undefined>();
-  const [focusedComparisonId, setFocusedComparisonId] = createSignal<string | undefined>();
 
   const total = (key: Parameters<typeof sum>[1]) => sum(props.view.days, key);
   const proposed = () => props.view.proposals.filter((proposal) => proposal.state === "proposed");
@@ -287,19 +234,14 @@ export function LearningDashboard(props: {
       ? props.view.proposals.find((item) => item.id === evidenceProposalId())
       : undefined;
 
-  function openHistory(reviewId?: string, comparisonId?: string) {
+  function openHistory(reviewId?: string) {
     setFocusedReviewId(reviewId);
-    setFocusedComparisonId(comparisonId);
     setHistoryOpen(true);
   }
 
   function inspectRecord(id: string) {
     if (id.startsWith("work-review-")) {
-      openHistory(id.slice("work-review-".length), undefined);
-      return;
-    }
-    if (id.startsWith("work-comparison-")) {
-      openHistory(undefined, id.slice("work-comparison-".length));
+      openHistory(id.slice("work-review-".length));
       return;
     }
     setHistoryOpen(false);
@@ -312,7 +254,7 @@ export function LearningDashboard(props: {
 
   function inspectSource(reviewId: string, reference: string, kind: "case" | "evidence") {
     setEvidenceProposalId(undefined);
-    openHistory(reviewId, undefined);
+    openHistory(reviewId);
     const review = props.view.reviews.find((item) => item.id === reviewId);
     if (!review) return;
     let targetId: string | undefined;
@@ -378,7 +320,6 @@ export function LearningDashboard(props: {
           selected={total("selected")}
           reviewed={total("reviewed")}
           onToggle={props.onToggle}
-          onAutomaticToggle={props.onAutomaticToggle}
           onOpenMethod={() => setMethodOpen(true)}
           onOpenHistory={() => openHistory()}
         />
@@ -415,12 +356,6 @@ export function LearningDashboard(props: {
           <p class="work-note m-0 max-w-[72ch] text-xs leading-[var(--leading-body)] text-ink-muted">
             {t("knowledge.learningMethodCadence")}
           </p>
-          <p
-            class="work-note m-0 max-w-[72ch] text-xs leading-[var(--leading-body)] text-ink-muted"
-            data-calibration={props.view.calibration.state}
-          >
-            {calibrationNote(props.view.calibration)}
-          </p>
           <p class="work-note m-0 max-w-[72ch] text-xs leading-[var(--leading-body)] text-ink-muted">
             {props.view.scope === "personal"
               ? t("knowledge.learningMethodAuthorityPersonal")
@@ -446,11 +381,7 @@ export function LearningDashboard(props: {
             </button>
           }
         >
-          <LearningEvidenceDetails
-            view={props.view}
-            selectedReviewId={focusedReviewId()}
-            selectedComparisonId={focusedComparisonId()}
-          />
+          <LearningEvidenceDetails view={props.view} selectedReviewId={focusedReviewId()} />
         </SettingsDialog>
       </Show>
     </section>

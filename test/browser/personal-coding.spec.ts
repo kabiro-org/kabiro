@@ -129,6 +129,7 @@ async function mountCodingStore(
     dirtyFiles: [],
     branch: null,
     canUndoLast: false,
+    pendingForm: null,
     ...initial,
   };
   let calls = 0;

@@ -1,7 +1,7 @@
 import { createTwoFilesPatch } from "diff";
 import type { createDatabase } from "#db/client";
 import type { BuildBrowserResult } from "#domain/agent-execution";
-import { type candidateReviewCallInput, candidateReviewToolCatalogue } from "#domain/review";
+import type { candidateReviewCallInput } from "#domain/review";
 import type { createForgejoClient } from "#forge/forge";
 import { boundForgeRepositoryFromURL } from "#forge/repository";
 import { CommandError } from "../../shared/command-error";
@@ -10,13 +10,7 @@ export type Database = ReturnType<typeof createDatabase>;
 export type ReviewForgeClient = ReturnType<typeof createForgejoClient>;
 export type ReviewCall = ReturnType<typeof candidateReviewCallInput.parse>;
 
-export type ReviewPhase =
-  | { kind: "primary" }
-  | { kind: "finding-check"; findingSourceID: string; focusReviewID: string | null };
-
-export type FindingCheckReviewPhase = Extract<ReviewPhase, { kind: "finding-check" }>;
-
-export type RawReviewScopeRow = {
+export type ReviewScope = {
   id: string;
   changeID: string;
   commitSHA: string;
@@ -24,28 +18,13 @@ export type RawReviewScopeRow = {
   repositoryURL: string;
   criteria: number;
   result: unknown;
-  findingSourceID: string | null;
-  focusReviewID?: string | null;
-  proposal: unknown;
   previousSHA: string | null;
   focusNeedsApp: boolean;
   attemptID: string;
   evidence: Array<Record<string, unknown>>;
 };
 
-export type ReviewScope = Omit<RawReviewScopeRow, "findingSourceID" | "focusReviewID"> & {
-  phase: ReviewPhase;
-};
-
 export type Inventory = Array<{ path: string; sha: string; size: number }>;
-
-export type ReviewScenarioRow = {
-  id: string;
-  criterion: number;
-  category: "normal" | "error" | "boundary";
-  status: "passed" | "failed" | "unverified" | null;
-  observationKind: "app" | "source" | null;
-};
 
 type ReviewForgeBinding = {
   apiURL: string;
@@ -53,50 +32,12 @@ type ReviewForgeBinding = {
   owner: string;
 };
 
-const PRIMARY_ONLY_TOOLS = new Set<string>([
-  "review_report",
-  "review_scenario",
-  "review_scenario_result",
-]);
-const FINDING_CHECK_ONLY_TOOLS = new Set<string>(["review_finding_report"]);
-
-export function deriveReviewPhase(
-  findingSourceID: string | null | undefined,
-  focusReviewID: string | null | undefined = null,
-): ReviewPhase {
-  return findingSourceID
-    ? { kind: "finding-check", findingSourceID, focusReviewID: focusReviewID ?? null }
-    : { kind: "primary" };
-}
-
-export function isToolAllowedInPhase(phase: ReviewPhase, toolName: string): boolean {
-  return phase.kind === "primary"
-    ? !FINDING_CHECK_ONLY_TOOLS.has(toolName)
-    : !PRIMARY_ONLY_TOOLS.has(toolName);
-}
-
-export function toolsForReviewPhase(phase: ReviewPhase) {
-  return candidateReviewToolCatalogue.filter((tool) => isToolAllowedInPhase(phase, tool.name));
-}
-
 export function actualAppObservation(item: Record<string, unknown>) {
   return item["kind"] === "browser" && item["call"] !== "browser_http_observations";
 }
 
 export function isCandidateSourceObservation(item: Record<string, unknown>) {
   return item["kind"] === "source" && (item["revision"] === "candidate" || item["diff"] === true);
-}
-
-export function hasCaseObservation(
-  evidence: ReviewScope["evidence"],
-  id: string,
-  kind: "app" | "source",
-) {
-  return evidence.some(
-    (item) =>
-      item["scenarioId"] === id &&
-      (kind === "app" ? actualAppObservation(item) : isCandidateSourceObservation(item)),
-  );
 }
 
 export function formatReviewTextResult(value: unknown): BuildBrowserResult {

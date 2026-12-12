@@ -4,7 +4,6 @@ import {
   change as changeTable,
   project,
   requirementRevision,
-  ticketRevision,
   ticket as ticketTable,
 } from "#db/schema";
 import { changeIdentity } from "#domain/change";
@@ -78,28 +77,7 @@ async function loadApprovedProjectInputIn(db: TransactionDB, ticketID: string) {
   return { ...input, approvalID: input.approvalID };
 }
 
-async function verifyBaseScopeIn(
-  db: TransactionDB,
-  approvalID: string,
-  baseHeadSha: string,
-  implementation: ImplementationAdmission,
-) {
-  const [technicalScope] = await db
-    .select({ sourceCommit: query<string>`${ticketRevision.meta}->>'sourceCommit'` })
-    .from(ticketTable)
-    .innerJoin(
-      ticketRevision,
-      and(
-        eq(ticketRevision.id, ticketTable.approvedTechnicalDesignRevisionId),
-        eq(ticketRevision.kind, "technical_design"),
-      ),
-    )
-    .where(eq(ticketTable.requirementApprovalId, approvalID));
-  if (technicalScope && technicalScope.sourceCommit !== baseHeadSha)
-    throw new CommandError(
-      "conflict",
-      "The source changed since Technical Planning. Review a new design before implementing.",
-    );
+function verifyBaseScope(baseHeadSha: string, implementation: ImplementationAdmission) {
   if (implementation.expectedBaseSHA && baseHeadSha !== implementation.expectedBaseSHA)
     throw new CommandError(
       "conflict",
@@ -214,9 +192,7 @@ export async function commissionChangeIn(
     if (!budget.allowed)
       throw new CommandError(
         "conflict",
-        budget.reason === "accounting-incomplete"
-          ? "Coding accounting is incomplete. Check Usage & limits before commissioning work."
-          : "The monthly Coding allowance is used. New work waits for a reset or allowance increase.",
+        "The monthly Coding allowance is used. New work waits for a reset or allowance increase.",
       );
     const input = await loadApprovedProjectInputIn(db, ticketID);
     const repository = validateForgeRepository(
@@ -229,7 +205,7 @@ export async function commissionChangeIn(
     const base = await forgeConfig.forge.getDefaultBranch(repository);
     if (base.name !== input.defaultBranch)
       throw new Error("Project default branch does not match Forge");
-    await verifyBaseScopeIn(db, input.approvalID, base.headSha, implementation);
+    verifyBaseScope(base.headSha, implementation);
     const changeID = await createCommissionedChangeIn(db, {
       projectID: ticket.projectID,
       ticketID,

@@ -5,7 +5,7 @@ import type { ProjectAgentChatMessage, ProjectAgentRunStep } from "#domain/proje
 import type { RuntimeHub } from "../../coding/runtime/api";
 import type { createWorkspaceCommands } from "../../coding/workspace/api";
 
-type WorkspaceAgentExecutionResult =
+export type WorkspaceAgentExecutionResult =
   | {
       executed: true;
       outputText: string;
@@ -16,7 +16,11 @@ type WorkspaceAgentExecutionResult =
       steps: ProjectAgentRunStep[];
       scorerResults?: Array<{ id: string; score: number; reason?: string | undefined }> | undefined;
     }
-  | { executed: false };
+  | {
+      executed: false;
+      reason?: "compile-error" | "not-found" | undefined;
+      error?: string | undefined;
+    };
 
 export type WorkspaceAgentExecutor = (input: {
   userID: string;
@@ -37,7 +41,7 @@ const TERMINAL_STATES = new Set(["exited", "failed", "cancelled", "interrupted",
  * Reads target agent & messages strictly from env vars (zero shell interpolation).
  */
 const WORKSPACE_AGENT_HARNESS = `
-import { readFileSync, realpathSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { resolve, sep } from "node:path";
 const marker = "${RESULT_MARKER}";
 const mastraRoot = process.env.KABIRO_AGENT_MASTRA_ROOT || "src/mastra";
@@ -54,16 +58,27 @@ try {
     resolve(process.cwd(), mastraRoot, "index.mjs"),
   ];
   let mod = null;
+  let importError = null;
   for (const path of candidates) {
+    if (!existsSync(path)) continue;
     try {
       mod = await import(path);
+      importError = null;
       break;
-    } catch {
-      /* Try next candidate */
+    } catch (err) {
+      importError = err instanceof Error ? err.message : String(err);
     }
   }
   if (!mod) {
-    console.log(marker + JSON.stringify({ found: false }));
+    if (importError) {
+      console.log(marker + JSON.stringify({
+        found: false,
+        reason: "compile-error",
+        error: String(importError).slice(0, 1500),
+      }));
+    } else {
+      console.log(marker + JSON.stringify({ found: false, reason: "not-found" }));
+    }
     process.exit(0);
   }
   const host = mod.mastra ?? mod.default;
@@ -95,7 +110,7 @@ try {
     }
   }
   if (!agent || typeof agent.generate !== "function") {
-    console.log(marker + JSON.stringify({ found: false }));
+    console.log(marker + JSON.stringify({ found: false, reason: "not-found" }));
     process.exit(0);
   }
   const messages = [...history.slice(-12), { role: "user", content: message }];
@@ -232,9 +247,10 @@ async function pollWorkspaceCommandOutput(
   userID: string,
   commandID: string,
   timeoutMs: number,
-): Promise<string | null> {
+): Promise<{ stdout: string; stderr: string } | null> {
   const deadline = Date.now() + timeoutMs;
   let stdout = "";
+  let stderr = "";
   let stdoutOffset = 0;
   let stderrOffset = 0;
 
@@ -244,9 +260,10 @@ async function pollWorkspaceCommandOutput(
       .catch(() => null);
     if (!page) return null;
     if (page.stdout) stdout += page.stdout;
+    if (page.stderr) stderr += page.stderr;
     if ("stdoutNext" in page && typeof page.stdoutNext === "number") stdoutOffset = page.stdoutNext;
     if ("stderrNext" in page && typeof page.stderrNext === "number") stderrOffset = page.stderrNext;
-    if (TERMINAL_STATES.has(page.state)) return stdout;
+    if (TERMINAL_STATES.has(page.state)) return { stdout, stderr };
     await new Promise((resolve) => setTimeout(resolve, 180));
   }
   return null;
@@ -309,10 +326,15 @@ function sanitizeWorkspaceSteps(rawSteps: unknown): ProjectAgentRunStep[] {
   return result;
 }
 
-function parseWorkspaceAgentStdout(stdout: string): WorkspaceAgentExecutionResult {
+export function parseWorkspaceAgentStdout(
+  stdout: string,
+  stderr = "",
+): WorkspaceAgentExecutionResult {
   const parsed = extractMarkedJson<{
     found?: boolean;
     ok?: boolean;
+    reason?: string;
+    error?: string;
     outputText?: string;
     modelId?: string;
     durationMs?: number;
@@ -321,7 +343,26 @@ function parseWorkspaceAgentStdout(stdout: string): WorkspaceAgentExecutionResul
     steps?: ProjectAgentRunStep[];
     scorerResults?: Array<{ id: string; score: number; reason?: string }>;
   }>(stdout, RESULT_MARKER);
-  if (!parsed?.found || !parsed.ok || typeof parsed.outputText !== "string") {
+  if (!parsed) {
+    const errText = stderr.trim();
+    if (errText) {
+      return {
+        executed: false,
+        reason: "compile-error",
+        error: errText.slice(0, 1500),
+      };
+    }
+    return { executed: false };
+  }
+  if (!parsed.found || !parsed.ok || typeof parsed.outputText !== "string") {
+    const errText = typeof parsed.error === "string" ? parsed.error.trim() : "";
+    if (parsed.reason === "compile-error" || (errText && parsed.reason !== "not-found")) {
+      return {
+        executed: false,
+        reason: "compile-error",
+        error: (errText || "Failed to load or compile workspace Mastra module.").slice(0, 1500),
+      };
+    }
     return { executed: false };
   }
   return {
@@ -391,7 +432,11 @@ async function runWorkspaceHarness(
     env: Record<string, string>;
     timeoutMs: number;
   },
-): Promise<{ status: "unavailable" } | { status: "timeout" } | { status: "done"; stdout: string }> {
+): Promise<
+  | { status: "unavailable" }
+  | { status: "timeout" }
+  | { status: "done"; stdout: string; stderr: string }
+> {
   const { database, workspaceCommands, runtimeHub } = dependencies;
   const workspaceID = await findAwakeWorkspaceID(
     database,
@@ -413,13 +458,13 @@ async function runWorkspaceHarness(
     return { status: "unavailable" };
   }
 
-  const stdout = await pollWorkspaceCommandOutput(
+  const output = await pollWorkspaceCommandOutput(
     workspaceCommands,
     input.userID,
     commandID,
     input.timeoutMs,
   );
-  if (stdout !== null) return { status: "done", stdout };
+  if (output !== null) return { status: "done", stdout: output.stdout, stderr: output.stderr };
 
   await workspaceCommands.cancel(input.userID, commandID, "shell").catch(() => undefined);
   return { status: "timeout" };
@@ -428,7 +473,7 @@ async function runWorkspaceHarness(
 /**
  * Executes a project's live repo Mastra agent inside an ALREADY-AWAKE Workspace so
  * repo `createTool()`, `processors/`, `scorers/`, and `@mastra/voice-*` run for real.
- * Never wakes paused compute; gracefully falls back to `{ executed: false }`.
+ * Never wakes paused compute; preserves TypeScript/import compile errors explicitly.
  */
 export function createWorkspaceAgentExecutor(
   dependencies: WorkspaceExecDeps,
@@ -448,7 +493,9 @@ export function createWorkspaceAgentExecutor(
       },
       timeoutMs: RUN_TIMEOUT_MS,
     });
-    return res.status === "done" ? parseWorkspaceAgentStdout(res.stdout) : { executed: false };
+    return res.status === "done"
+      ? parseWorkspaceAgentStdout(res.stdout, res.stderr)
+      : { executed: false };
   };
 }
 
