@@ -6,11 +6,17 @@ import {
   promptRecordedOpenCodeInput,
 } from "../../apps/kabiro/src/agents/agent/opencode-adapter";
 import { nativeSkillId, nativeSkillManifest } from "../../apps/kabiro/src/agents/skills/controller";
-import { requirementsInterviewSkill } from "../../apps/kabiro/src/agents/skills/reviewed";
+import { starterSkills } from "../../apps/kabiro/src/agents/skills/starters";
 import { runCommand } from "../../scripts/kubernetes/command";
 import upstream from "../../upstream.json";
 import { withOwnedResource } from "../fixtures/integration-helpers";
 import { observe, pinnedOpenCode } from "../fixtures/pinned-opencode";
+import { fixtureValue } from "../fixtures/value";
+
+const requirementsInterviewSkill = fixtureValue(
+  starterSkills.find((skill) => skill.content.key === "requirements-interview"),
+  "requirements-interview starter skill",
+).content;
 
 test("pinned native OpenCode discovers only admitted packages and retains explicit skill input without inference", async () => {
   const previous = process.env["KABIRO_OPENCODE_PACKAGED_SERVER"];

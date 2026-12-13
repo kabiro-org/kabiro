@@ -69,7 +69,6 @@ export const desktopDe: MatchingTranslations<typeof desktopEn> = {
   signOutFailed: "Abmeldung fehlgeschlagen.",
 
   // Wallpaper picker popover
-  selectProjectForBackground: "Wähle ein Projekt aus, um den Hintergrund zu ändern.",
   backgroundSharedWith: "Geteilt mit allen in {{ project }}.",
   backgroundManagersOnly: "Nur Projektmanager können das ändern.",
   showFewerBackgrounds: "Weniger Hintergründe anzeigen",
@@ -542,9 +541,7 @@ export const desktopDe: MatchingTranslations<typeof desktopEn> = {
   agentsVoiceSpeakStop: "Audio stoppen",
   agentsVoiceAutoSend: "Sprache direkt senden",
   agentsVoiceReplay: "Anhören",
-  agentsVoiceSourceMastra: "Mastra-Stimme · Stopp",
   agentsVoiceSourceBrowser: "Browser-Vorschau · Stopp",
-  agentsVoiceSynthesizing: "Stimme wird erzeugt…",
   agentsVoiceLiveBadge: "Live Voice",
   agentsVoiceLiveTitle: "{{ name }} Live-Sprachsitzung",
   agentsVoiceLiveEnd: "Beenden",

@@ -10,7 +10,7 @@ import {
 } from "../../apps/kabiro/src/agents/conversations/store";
 import { createProjectAgentController } from "../../apps/kabiro/src/agents/orchestrator/controller";
 import { createSkillController } from "../../apps/kabiro/src/agents/skills/controller";
-import { requirementsInterviewSkill } from "../../apps/kabiro/src/agents/skills/reviewed";
+import { starterSkills } from "../../apps/kabiro/src/agents/skills/starters";
 import type { ServerResult } from "../../apps/kabiro/src/platform/server-functions/result";
 import {
   fixture as buildFixture,
@@ -24,6 +24,11 @@ import {
   kabiroFunctionRequest,
 } from "../fixtures/server-functions";
 import { fixtureValue } from "../fixtures/value";
+
+const requirementsInterviewSkill = fixtureValue(
+  starterSkills.find((skill) => skill.content.key === "requirements-interview"),
+  "requirements-interview starter skill",
+).content;
 
 const uid = () => crypto.randomUUID();
 const must = <T>(v: T | undefined, label = "fixture") => fixtureValue(v, label);
@@ -74,6 +79,21 @@ async function reqSkill(
     admin,
   );
 }
+
+const loadedSkillIds = async (db: Db, turnId: string | null) =>
+  (
+    await db.client<
+      Array<{ ids: string[] }>
+    >`SELECT COALESCE(meta->'loadedSkillRevisionIds', '[]'::jsonb) AS ids FROM kabiro.agent_turn WHERE id=${turnId}`
+  )[0]?.ids;
+
+const sysPub = (content: SkillContent = requirementsInterviewSkill) => ({
+  libraryId: uid(),
+  revisionId: uid(),
+  scope: "system",
+  expectedRevision: 0,
+  content,
+});
 
 async function admitPlanTurn(
   db: Db,
@@ -257,12 +277,10 @@ async function createSkillFixture(live = false) {
   try {
     await proc.start();
     Object.assign(process.env, env);
-    const [u, pid] = [uid(), uid()];
+    const u = uid();
     await db.client`INSERT INTO auth."user"(id,name,email,email_verified) VALUES(${u},'Owned Skill Developer',${`skills-${u}@kabiro.local`},true)`;
-    await seedProjectGraph(db.client, {
+    const { projectId: pid } = await seedProjectGraph(db.client, {
       existingUserId: admin,
-      projectId: pid,
-      projectSlug: `skills-${pid.slice(0, 8)}`,
       projectName: "Owned Skill Project",
       repositoryUrl: "https://example.invalid/skill.git",
       membership: false,
@@ -304,12 +322,7 @@ async function createSkillFixture(live = false) {
       cmd,
       skills: createSkillController(db),
       agent: createProjectAgentController(db),
-      loaded: async (turnId: string | null) =>
-        (
-          await db.client<
-            Array<{ ids: string[] }>
-          >`SELECT COALESCE(meta->'loadedSkillRevisionIds', '[]'::jsonb) AS ids FROM kabiro.agent_turn WHERE id=${turnId}`
-        )[0]?.ids,
+      loaded: (turnId: string | null) => loadedSkillIds(db, turnId),
       dispose,
     };
   } catch (cause) {
@@ -348,22 +361,28 @@ describe("skill library", () => {
             });
             for (const user of [author, collaborator])
               await database.client`INSERT INTO kabiro.project_membership(project_id,user_id,role,manage_project,updated_by)
-              VALUES (${id},${user},'product-contributor',${user === collaborator},${admin})`;
+                VALUES (${id},${user},'product-contributor',${user === collaborator},${admin})`;
           }
           const skills = createSkillController(database);
           const resolvePlan = (projectID: string) =>
             database.client.begin((sql) =>
               skills.resolve("planning", sql, { projectID, userID: author }),
             );
+          const hasEntry = async (actor: string, id: string, proj = project, byRev = false) =>
+            (await skills.getLibrary(actor, proj)).entries.some((e) =>
+              byRev ? e.current.id === id : e.id === id,
+            );
           const choosePlan = (
             actor: string,
-            opts: {
-              libraryId: string;
-              scope: "personal" | "project";
-              state: "enable" | "disable" | "inherit" | "required";
-            },
+            libraryId: string,
+            scope: "personal" | "project",
+            state: "enable" | "disable" | "inherit" | "required",
           ) =>
-            skills.chooseLibrary({ ...opts, projectId: project, role: "planning" }, actor, project);
+            skills.chooseLibrary(
+              { libraryId, scope, state, projectId: project, role: "planning" },
+              actor,
+              project,
+            );
 
           expect((await skills.getLibrary(author, project)).entries).toHaveLength(7);
           expect(await resolvePlan(project)).toHaveLength(2);
@@ -379,16 +398,8 @@ describe("skill library", () => {
           const save = { libraryId, revisionId, expectedRevision: 0, scope: "personal", content };
           await skills.library.save(save, author);
           await skills.library.save(save, author);
-          expect(
-            (await skills.getLibrary(author, secondProject)).entries.some(
-              (e) => e.id === libraryId,
-            ),
-          ).toBe(true);
-          expect(
-            (await skills.getLibrary(collaborator, project)).entries.some(
-              (e) => e.id === libraryId,
-            ),
-          ).toBe(false);
+          expect(await hasEntry(author, libraryId, secondProject)).toBe(true);
+          expect(await hasEntry(collaborator, libraryId)).toBe(false);
           await expect(skills.library.inspect(revisionId, collaborator, project)).rejects.toThrow(
             "not found",
           );
@@ -408,7 +419,7 @@ describe("skill library", () => {
             ),
           ).rejects.toThrow("manager");
 
-          await choosePlan(author, { libraryId, scope: "personal", state: "enable" });
+          await choosePlan(author, libraryId, "personal", "enable");
           expect(await resolvePlan(project)).toContain(revisionId);
           expect(await resolvePlan(secondProject)).not.toContain(revisionId);
 
@@ -422,7 +433,7 @@ describe("skill library", () => {
 
           const ticketId = uid();
           await database.client`INSERT INTO kabiro.ticket(id,project_id,title,description,created_by)
-          VALUES (${ticketId},${project},'Shared Skill proof','Inspect exact shared guidance.',${author})`;
+            VALUES (${ticketId},${project},'Shared Skill proof','Inspect exact shared guidance.',${author})`;
           await admitPlanTurn(
             database,
             project,
@@ -467,34 +478,22 @@ describe("skill library", () => {
             (await skills.library.inspect(sharedRevision.id, collaborator, project)).content
               .instructions,
           ).toBe(content.instructions);
-          expect(
-            (await skills.getLibrary(collaborator, project)).entries.some(
-              (e) => e.id === libraryId,
-            ),
-          ).toBe(false);
+          expect(await hasEntry(collaborator, libraryId)).toBe(false);
           await expect(skills.library.inspect(nextRevision, collaborator, project)).rejects.toThrow(
             "not found",
           );
           expect(await resolvePlan(project)).toContain(nextRevision);
 
-          await choosePlan(collaborator, {
-            libraryId: sharedLibraryId,
-            scope: "project",
-            state: "required",
-          });
-          await expect(
-            choosePlan(author, { libraryId: sharedLibraryId, scope: "personal", state: "disable" }),
-          ).rejects.toThrow("required");
-          await choosePlan(author, { libraryId, scope: "personal", state: "inherit" });
+          await choosePlan(collaborator, sharedLibraryId, "project", "required");
+          await expect(choosePlan(author, sharedLibraryId, "personal", "disable")).rejects.toThrow(
+            "required",
+          );
+          await choosePlan(author, libraryId, "personal", "inherit");
           const effective = await resolvePlan(project);
           expect(effective).toContain(sharedRevision.id);
           expect(effective).not.toContain(revisionId);
           expect(effective).not.toContain(nextRevision);
-          expect(
-            (await skills.getLibrary(collaborator, project)).entries.some(
-              (e) => e.current.id === nextRevision,
-            ),
-          ).toBe(false);
+          expect(await hasEntry(collaborator, nextRevision, project, true)).toBe(false);
         } finally {
           await database.client.end();
         }
@@ -508,42 +507,38 @@ describe("skill planning", () => {
     "System publication is immutable, idempotent and role-scoped; Plan really loads the admitted revision",
     () =>
       withSkillFixture(async (o) => {
-        const id = uid();
-        const pub = {
-          libraryId: uid(),
-          scope: "system",
-          revisionId: id,
-          expectedRevision: 0,
-          content: requirementsInterviewSkill,
-        };
-        expect(
-          await o.cmd("saveSkill", [
-            { ...pub, content: { ...requirementsInterviewSkill, scripts: ["run.sh"] } },
-          ]),
-        ).toMatchObject({ ok: false, status: 400 });
-        expect(await o.cmd("saveSkill", [pub])).toMatchObject({ ok: true });
-        expect(await o.cmd("saveSkill", [pub])).toMatchObject({ ok: true });
-        expect(
-          await o.cmd("saveSkill", [
-            { ...pub, content: { ...requirementsInterviewSkill, name: "Different input" } },
-          ]),
-        ).toMatchObject({ ok: false, status: 409 });
-        await expect(
-          o.skills.library.save({ ...pub, libraryId: uid(), revisionId: uid() }, o.u),
-        ).rejects.toMatchObject({ code: "forbidden" });
+        const pub = sysPub();
         const choice = {
           libraryId: pub.libraryId,
           scope: "system",
           role: "planning",
           state: "required",
         };
+        for (const [name, arg, expected] of [
+          [
+            "saveSkill",
+            { ...pub, content: { ...requirementsInterviewSkill, scripts: ["run.sh"] } },
+            { ok: false, status: 400 },
+          ],
+          ["saveSkill", pub, { ok: true }],
+          ["saveSkill", pub, { ok: true }],
+          [
+            "saveSkill",
+            { ...pub, content: { ...requirementsInterviewSkill, name: "Different input" } },
+            { ok: false, status: 409 },
+          ],
+          ["saveSkillChoice", choice, { ok: true }],
+        ] as const)
+          expect(await o.cmd(name, [arg])).toMatchObject(expected);
+        await expect(
+          o.skills.library.save({ ...pub, libraryId: uid(), revisionId: uid() }, o.u),
+        ).rejects.toMatchObject({ code: "forbidden" });
         await expect(
           o.skills.chooseLibrary({ ...choice, role: "build" }, admin),
         ).rejects.toMatchObject({ code: "conflict" });
         await expect(o.skills.chooseLibrary(choice, o.u)).rejects.toMatchObject({
           code: "forbidden",
         });
-        expect(await o.cmd("saveSkillChoice", [choice])).toMatchObject({ ok: true });
 
         const cmdID = uid();
         await o.agent.message(
@@ -554,9 +549,9 @@ describe("skill planning", () => {
           cmdID,
         );
         const turn = await createAgentTurnStore(o.db).getByCommand(cmdID);
-        expect(turn?.authority.skillRevisionIds).toEqual([id]);
+        expect(turn?.authority.skillRevisionIds).toEqual([pub.revisionId]);
         if (turn?.authority.mode !== "build")
-          expect(turn?.authority.requiredSkillRevisionIds).toEqual([id]);
+          expect(turn?.authority.requiredSkillRevisionIds).toEqual([pub.revisionId]);
         expect(turn?.state).toBe("completed");
         const observed = (await o.agent.get(o.pid, undefined, o.u))?.turn;
         expect(observed).toMatchObject({
@@ -566,7 +561,14 @@ describe("skill planning", () => {
           mode: "plan",
           modelId: "controlled-skill-planning",
           state: "completed",
-          skills: [{ id, revision: 1, name: requirementsInterviewSkill.name, loaded: true }],
+          skills: [
+            {
+              id: pub.revisionId,
+              revision: 1,
+              name: requirementsInterviewSkill.name,
+              loaded: true,
+            },
+          ],
         });
         expect(observed).not.toHaveProperty("authority");
         expect(observed).not.toHaveProperty("ownerToken");
@@ -590,7 +592,7 @@ describe("skill planning", () => {
         expect(o.obs).toMatchObject([{ instructions: true, reference: true, replacement: false }]);
         expect(o.obs[0]?.tools).toContain("skill");
         expect(o.obs[0]?.tools).toContain("skill_read");
-        expect(await o.loaded(turn?.id ?? null)).toEqual([id]);
+        expect(await o.loaded(turn?.id ?? null)).toEqual([pub.revisionId]);
       }),
     30_000,
   );
@@ -660,25 +662,14 @@ describe("skill planning", () => {
     "canonical Skill commands enforce required baselines, per-library Reset, and membership",
     () =>
       withSkillFixture(async (o) => {
-        const pub = {
-          libraryId: uid(),
-          revisionId: uid(),
-          scope: "system",
-          expectedRevision: 0,
-          content: requirementsInterviewSkill,
-        };
+        const pub = sysPub();
         const choice = {
           libraryId: pub.libraryId,
           role: "planning",
           scope: "system",
           state: "required",
         };
-        const opt = {
-          ...pub,
-          libraryId: uid(),
-          revisionId: uid(),
-          content: { ...requirementsInterviewSkill, key: "owned-optional" },
-        };
+        const opt = sysPub({ ...requirementsInterviewSkill, key: "owned-optional" });
         const personal = { ...choice, scope: "personal", projectId: o.pid, state: "disable" };
         const own = { ...personal, libraryId: opt.libraryId, state: "enable" };
 
@@ -704,23 +695,20 @@ describe("skill planning", () => {
           ),
         ).toEqual([pub.revisionId]);
         const otherPid = uid();
-        expect(await o.cmd("getSkillLibrary", [otherPid], "developer")).toMatchObject({
-          ok: false,
-          status: 404,
-        });
-        expect(
-          await o.cmd("saveSkillChoice", [{ ...own, projectId: otherPid }], "developer"),
-        ).toMatchObject({ ok: false, status: 404 });
+        const expectNotFound = async (projectId: string, choiceArg: object) => {
+          for (const [name, args] of [
+            ["getSkillLibrary", [projectId]],
+            ["saveSkillChoice", [choiceArg]],
+          ] as const)
+            expect(await o.cmd(name, [...args], "developer")).toMatchObject({
+              ok: false,
+              status: 404,
+            });
+        };
+        await expectNotFound(otherPid, { ...own, projectId: otherPid });
         await o.db
           .client`DELETE FROM kabiro.project_membership WHERE project_id=${o.pid} AND user_id=${o.u}`;
-        expect(await o.cmd("getSkillLibrary", [o.pid], "developer")).toMatchObject({
-          ok: false,
-          status: 404,
-        });
-        expect(await o.cmd("saveSkillChoice", [own], "developer")).toMatchObject({
-          ok: false,
-          status: 404,
-        });
+        await expectNotFound(o.pid, own);
       }),
     30_000,
   );
@@ -808,13 +796,7 @@ describe("skill planning", () => {
             });
             expect((await cur.controller().get(cur.changeID)).turn).toEqual(observed);
             expect((await ctrl.get(cur.changeID, uid())).turn).toBeUndefined();
-            expect(
-              (
-                await cur.database.client<
-                  Array<{ ids: string[] }>
-                >`SELECT COALESCE(meta->'loadedSkillRevisionIds', '[]'::jsonb) AS ids FROM kabiro.agent_turn WHERE id=${turn?.id ?? null}`
-              )[0]?.ids,
-            ).toEqual([revID]);
+            expect(await loadedSkillIds(cur.database, turn?.id ?? null)).toEqual([revID]);
             expect(cur.commitCalls).toEqual(["git-prepare-commit", "git-push"]);
 
             const adm = createChangeAdmission(cur.database, must(turn?.authority.modelId));

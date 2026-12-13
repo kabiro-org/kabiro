@@ -122,13 +122,6 @@ export function decodeMCPTools(raw: BlobRef | MCPTool[]): Promise<MCPTool[]> {
   return readJsonBlob<MCPTool[]>(raw);
 }
 
-const mcpRevisionFields = {
-  id: expression<string>`rev.value->>'id'`,
-  revision: expression<number>`(rev.value->>'revision')::int`,
-  content: expression<unknown>`rev.value->'content'`,
-  digest: expression<string>`rev.value->>'contentDigest'`,
-};
-
 function hasScopeManagerAccess(
   access: MCPCapabilities,
   scope: "personal" | "project" | "system",
@@ -239,25 +232,29 @@ export async function connectionIn(sql: DatabaseTransaction, id: string): Promis
 }
 
 export async function revisionIn(sql: DatabaseTransaction, id: string) {
-  const [revision] = await drizzleTransaction(sql)
-    .select({
-      ...mcpRevisionFields,
-      libraryId: libraryItem.id,
-    })
+  const [item] = await drizzleTransaction(sql)
+    .select({ id: libraryItem.id, revisions: libraryItem.revisions })
     .from(libraryItem)
-    .innerJoin(
-      expression`LATERAL jsonb_array_elements(${libraryItem.revisions}) rev(value)`,
-      expression`true`,
-    )
     .where(
       and(
         eq(libraryItem.kind, "mcp"),
         expression`${libraryItem.revisions} @> ${JSON.stringify([{ id }])}::jsonb`,
-        expression`rev.value->>'id' = ${id}`,
       ),
-    );
-  if (!revision?.libraryId) throw new CommandError("not-found", "MCP revision not found");
-  return { ...mcpRevision.parse(revision), libraryId: revision.libraryId };
+    )
+    .limit(1);
+  const match = Array.isArray(item?.revisions)
+    ? item.revisions.find((rev) => rev.id === id)
+    : undefined;
+  if (!item || !match) throw new CommandError("not-found", "MCP revision not found");
+  return {
+    ...mcpRevision.parse({
+      id: match.id,
+      revision: match.revision,
+      content: match.content,
+      digest: match.contentDigest,
+    }),
+    libraryId: item.id,
+  };
 }
 
 export async function usableIn(

@@ -338,7 +338,7 @@ async function startKubernetesInstallation() {
     const database = createDatabase(1);
     try {
       console.log("Checking the installation's private object storage");
-      await requireObjectStorage(database, directory);
+      await requireObjectStorage(database);
       await finishInstallationMaintenance(database);
     } finally {
       await database.client.end();

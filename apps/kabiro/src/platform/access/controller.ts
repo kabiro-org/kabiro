@@ -72,41 +72,6 @@ export function createAccessController(database: Database) {
     await requireProject(userID, rows[0].projectID);
     return rows[0].projectID;
   }
-  async function authorizeAPI(request: Request, userID: string) {
-    const url = new URL(request.url);
-    let pathname: string;
-    try {
-      pathname = decodeURIComponent(url.pathname);
-    } catch {
-      throw new CommandError("invalid", "Invalid request path");
-    }
-    if (pathname === "/api/admin" || pathname.startsWith("/api/admin/")) {
-      await requireSystemManager(userID);
-    }
-    const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-    const requireValidUUID = (value: string, label: string) => {
-      if (!uuidPattern.test(value))
-        throw new CommandError("invalid", `Invalid ${label} identifier`);
-      return value;
-    };
-    const projectID = pathname.match(/^\/api\/projects\/([0-9a-f-]+)(?:\/|$)/i)?.[1];
-    if (projectID) {
-      await requireProject(userID, requireValidUUID(projectID, "project"));
-    }
-    const ticketID = pathname.match(/^\/api\/tickets\/([0-9a-f-]+)(?:\/|$)/i)?.[1];
-    if (ticketID) await requireTicket(userID, requireValidUUID(ticketID, "ticket"));
-    const changeID = pathname.match(/^\/api\/changes\/([0-9a-f-]+)(?:\/|$)/i)?.[1];
-    if (changeID) {
-      await requireChange(userID, requireValidUUID(changeID, "change"));
-    }
-    const attemptID = pathname.match(/^\/api\/runtime-attempts\/([a-z0-9-]+)(?:\/|$)/i)?.[1];
-    if (attemptID)
-      await requireRuntime(
-        userID,
-        requireValidUUID(attemptID, "runtime attempt"),
-        request.method === "GET" ? undefined : "ide",
-      );
-  }
   return {
     isSystemManager,
     requireSystemManager,
@@ -116,6 +81,5 @@ export function createAccessController(database: Database) {
     requireDevelopment,
     canDevelop,
     requireRuntime,
-    authorizeAPI,
   };
 }

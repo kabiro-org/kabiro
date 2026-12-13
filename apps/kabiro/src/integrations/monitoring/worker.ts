@@ -2,7 +2,6 @@ import { and, asc, eq, gt, lt, lte, sql as query, type SQL } from "drizzle-orm";
 import { drizzleTransaction } from "#db/client";
 import { notifyInvalidation } from "#db/invalidation";
 import { monitoringIncident, projectAgentRun } from "#db/schema";
-import type { BroadcastPhraser } from "../../agents/conversations/api";
 import {
   createModelConnections,
   createModelSettingsController,
@@ -63,22 +62,20 @@ export function createMonitoringWorker(
     modelSettings?: ReturnType<typeof createModelSettingsController>;
     modelConnections?: ReturnType<typeof createModelConnections>;
     modelAllowedOrigins?: readonly string[];
-    broadcastPhraser?: BroadcastPhraser;
     // Controlled controller tests replace inference, never production engines.
     prepare?: typeof clarifyProjectInput;
   },
 ) {
   const models = input.modelSettings ?? createModelSettingsController(database);
   const skills = createSkillController(database);
-  const allowedOrigins = input.modelAllowedOrigins
-    ? [...input.modelAllowedOrigins]
-    : (process.env["KABIRO_MODEL_ALLOWED_ORIGINS"]
-        ?.split(",")
-        .map((value) => value.trim())
-        .filter(Boolean) ?? []);
   const connections =
     input.modelConnections ??
-    createModelConnections(database, createOpenBaoModelSecrets(), input.signingKey, allowedOrigins);
+    createModelConnections(
+      database,
+      createOpenBaoModelSecrets(),
+      input.signingKey,
+      input.modelAllowedOrigins ? [...input.modelAllowedOrigins] : [],
+    );
   const diagnose = createIncidentDiagnoser(database, {
     mcp: input.mcp,
     code: input.code,
@@ -86,7 +83,6 @@ export function createMonitoringWorker(
     skills,
     connections,
     ...(input.prepare ? { prepare: input.prepare } : {}),
-    ...(input.broadcastPhraser ? { broadcastPhraser: input.broadcastPhraser } : {}),
   });
 
   const running = new Map<string, AbortController>();

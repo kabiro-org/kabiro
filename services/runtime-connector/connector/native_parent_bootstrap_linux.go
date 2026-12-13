@@ -63,7 +63,7 @@ func decodeSubstrateBootstrap(text string) (dynamicBootstrap, error) {
 }
 
 func fetchRuntimeBootstrap(ctx context.Context, cfg dynamicBootstrap, actorUID string, client *http.Client) (runtimeBootstrapResponse, error) {
-	if _, err := controlHTTPOrigin(cfg.ControlURL); err != nil || !nativeProjectActorUID.MatchString(actorUID) || !protocol.IdentityPattern.MatchString(cfg.ProjectID) {
+	if _, err := controlHTTPOrigin(cfg.ControlURL); err != nil || !protocol.UUIDPattern.MatchString(actorUID) || !protocol.IdentityPattern.MatchString(cfg.ProjectID) {
 		return runtimeBootstrapResponse{}, errors.New("native bootstrap identity is invalid")
 	}
 	result, err := fetchControlJSON[runtimeBootstrapResponse](

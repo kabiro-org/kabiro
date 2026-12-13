@@ -1,3 +1,4 @@
+import type { JSX } from "@solidjs/web";
 import { createEffect, createSignal, For, onCleanup, Show, untrack } from "solid-js";
 import type { StudioFocus } from "#domain/conversation";
 import { insertDictatedText, VoiceInputButton } from "../../integrations/voice/client";
@@ -14,17 +15,68 @@ import { Icon } from "../ui/icon";
 import { buildAgentHint } from "./kabiro-agent-state";
 import type { ComposerRequest, DesktopContext, InterviewReplyTarget } from "./kabiro-view-models";
 import { insertTicketIntoComposer } from "./orchestrator-objects";
+import { StudioFocusChip } from "./studio-focus-chip";
 import { DOCK_DRAG_MIME, readDockDragPayload } from "./top-dock";
 
-export { COMPOSER_FORM_CLASS, COMPOSER_PRIMARY_BUTTON_CLASS, COMPOSER_TEXTAREA_CLASS };
+export { COMPOSER_PRIMARY_BUTTON_CLASS, COMPOSER_TEXTAREA_CLASS };
 
-export const COMPOSER_INPUT_SHELL_BASE_CLASS = [
+const COMPOSER_INPUT_SHELL_BASE_CLASS = [
   "agent-input-shell pointer-events-auto flex flex-col shrink-0",
   "border border-glass-border-strong rounded-md bg-chrome [background-image:var(--glass-sheen)] shadow-float [backdrop-filter:var(--backdrop-popover)]",
   "transition-[border-color,background-color,box-shadow] duration-[var(--duration-fast)] ease-standard",
   "has-[textarea:focus-visible]:outline-2 has-[textarea:focus-visible]:outline-focus has-[textarea:focus-visible]:outline-offset-0",
   "has-[textarea:focus-visible]:border-line-accent has-[textarea:focus-visible]:bg-chrome-hover has-[textarea:focus-visible]:[box-shadow:var(--shadow-float),var(--shadow-selection-ring)]",
 ].join(" ");
+
+export function ComposerShell(props: { class?: string | undefined; children: JSX.Element }) {
+  return (
+    <div
+      class={`${COMPOSER_INPUT_SHELL_BASE_CLASS} overflow-hidden mt-0 mx-2.5 mb-2.5${props.class ? ` ${props.class}` : ""}`}
+    >
+      {props.children}
+    </div>
+  );
+}
+
+export function ComposerFocusStrip(props: {
+  focus: StudioFocus | undefined;
+  onClear?: (() => void) | undefined;
+}) {
+  return (
+    <Show when={props.focus}>
+      {(focus) => (
+        <div class="flex items-center gap-1.5 border-b border-line-subtle bg-[color-mix(in_srgb,var(--material-window)_42%,transparent)] px-3 py-1.5">
+          <StudioFocusChip focus={focus()} onClear={props.onClear} />
+        </div>
+      )}
+    </Show>
+  );
+}
+
+export function ComposerDropForm(props: {
+  desktop: DesktopContext;
+  class: string;
+  showDropHint?: boolean | undefined;
+  onSubmit: (event: SubmitEvent) => void;
+  children: JSX.Element;
+}) {
+  const drop = createComposerTicketDrop(() => props.desktop);
+  return (
+    <form
+      class={`agent-composer ${props.class} ${COMPOSER_FORM_CLASS}`}
+      data-drop-target={drop.dropTarget() ? "true" : undefined}
+      onDragEnter={drop.onDragEnter}
+      onDragOver={drop.onDragOver}
+      onDragLeave={drop.onDragLeave}
+      onDrop={drop.onDrop}
+      onSubmit={props.onSubmit}
+      onReset={handleComposerFormReset}
+    >
+      <ComposerDropHint visible={drop.dropTarget() && (props.showDropHint ?? true)} />
+      {props.children}
+    </form>
+  );
+}
 
 export function resizeIfMounted(element: HTMLTextAreaElement | undefined): void {
   if (element) resizeComposer(element);
@@ -91,7 +143,7 @@ export function dictateIntoTextarea(
   return undefined;
 }
 
-export function handleComposerFormReset(event: Event & { currentTarget: HTMLFormElement }): void {
+function handleComposerFormReset(event: Event & { currentTarget: HTMLFormElement }): void {
   const input = event.currentTarget.querySelector("textarea");
   queueMicrotask(() => {
     if (input) resizeComposer(input);
@@ -103,7 +155,7 @@ const hasDockDragType = (event: DragEvent): boolean =>
     event.dataTransfer?.types && Array.from(event.dataTransfer.types).includes(DOCK_DRAG_MIME),
   );
 
-export function createComposerTicketDrop(getDesktop: () => DesktopContext) {
+function createComposerTicketDrop(getDesktop: () => DesktopContext) {
   const [dropTarget, setDropTarget] = createSignal(false);
 
   const onDragEnter = (event: DragEvent) => {
@@ -152,7 +204,7 @@ export function findReviewTicketID(desktop: DesktopContext): string | undefined 
   return next && next.target === "review" && next.ticketId ? next.ticketId : undefined;
 }
 
-export function ComposerDropHint(props: { visible: boolean }) {
+function ComposerDropHint(props: { visible: boolean }) {
   return (
     <Show when={props.visible}>
       <span
@@ -443,10 +495,10 @@ export function createKeyedPromptQueue<T extends { readonly id: string }>(option
 
 const OUTBOX_STORAGE_KEY = "kabiro:chat-outbox:v1";
 
-type QueuedItem = { id: string; text: string; studioFocus?: StudioFocus | undefined };
-type QueuedMap = Record<string, ReadonlyArray<QueuedItem>>;
+export type StoredQueuedItem = { readonly id: string; readonly text: string };
+type QueuedItem = StoredQueuedItem & { readonly studioFocus?: StudioFocus | undefined };
 
-function isQueuedItem(item: unknown): item is QueuedItem {
+function isStoredQueuedItem(item: unknown): item is StoredQueuedItem {
   return (
     Boolean(item) &&
     typeof item === "object" &&
@@ -455,36 +507,53 @@ function isQueuedItem(item: unknown): item is QueuedItem {
   );
 }
 
-function readPersistedOutbox(): QueuedMap {
-  try {
-    const raw = localStorage.getItem(OUTBOX_STORAGE_KEY);
-    if (!raw) return {};
-    const parsed = JSON.parse(raw) as unknown;
-    if (!parsed || typeof parsed !== "object") return {};
-    const out: QueuedMap = {};
-    for (const [key, list] of Object.entries(parsed as Record<string, unknown>)) {
-      if (!Array.isArray(list)) continue;
-      const valid = list.filter(isQueuedItem);
-      if (valid.length > 0) out[key] = valid;
-    }
-    return out;
-  } catch {
-    return {};
-  }
+export function createPersistedQueueStorage<T extends StoredQueuedItem>(
+  storageKind: "local" | "session",
+  key: string,
+  isItem: (item: unknown) => item is T = isStoredQueuedItem as (item: unknown) => item is T,
+) {
+  const storage = () =>
+    typeof window === "undefined"
+      ? undefined
+      : storageKind === "local"
+        ? localStorage
+        : sessionStorage;
+  return {
+    read(): Record<string, readonly T[]> {
+      try {
+        const raw = storage()?.getItem(key);
+        if (!raw) return {};
+        const parsed = JSON.parse(raw) as unknown;
+        if (!parsed || typeof parsed !== "object") return {};
+        const out: Record<string, readonly T[]> = {};
+        for (const [entryKey, list] of Object.entries(parsed as Record<string, unknown>)) {
+          if (!Array.isArray(list)) continue;
+          const valid = list.filter(isItem);
+          if (valid.length > 0) out[entryKey] = valid;
+        }
+        return out;
+      } catch {
+        return {};
+      }
+    },
+    write(map: Record<string, readonly T[]>): void {
+      try {
+        const store = storage();
+        if (!store) return;
+        const cleaned: Record<string, readonly T[]> = {};
+        for (const [entryKey, list] of Object.entries(map)) {
+          if (list.length > 0) cleaned[entryKey] = list;
+        }
+        if (Object.keys(cleaned).length === 0) store.removeItem(key);
+        else store.setItem(key, JSON.stringify(cleaned));
+      } catch {
+        /* Queue remains active in memory. */
+      }
+    },
+  };
 }
 
-function persistOutbox(map: QueuedMap): void {
-  try {
-    const cleaned: QueuedMap = {};
-    for (const [key, list] of Object.entries(map)) {
-      if (list.length > 0) cleaned[key] = list;
-    }
-    if (Object.keys(cleaned).length === 0) localStorage.removeItem(OUTBOX_STORAGE_KEY);
-    else localStorage.setItem(OUTBOX_STORAGE_KEY, JSON.stringify(cleaned));
-  } catch {
-    /* Outbox remains active in memory. */
-  }
-}
+const outboxStorage = createPersistedQueueStorage<QueuedItem>("local", OUTBOX_STORAGE_KEY);
 
 function createBrowserOnlineSignal() {
   const [browserOnline, setBrowserOnline] = createSignal(
@@ -528,8 +597,8 @@ export function createConversationOutbox(getDesktop: () => DesktopContext) {
       !getDesktop().core.assistantPending() &&
       !getDesktop().core.assistantContextLoading() &&
       !dispatchingQueue(),
-    initial: readPersistedOutbox(),
-    onPersist: persistOutbox,
+    initial: outboxStorage.read(),
+    onPersist: outboxStorage.write,
     onDrain: (key, batch, restore) => {
       const taken = queue.take(batch.length, key);
       if (taken.length === 0) return;

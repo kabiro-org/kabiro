@@ -5,10 +5,7 @@ import { selectRuntimeEnvironment } from "./runtime";
 import {
   activeFilterCount,
   defaultVariableFilters,
-  environmentError,
-  environmentNotice,
   filterAndSortVariables,
-  isEnvironmentBusy,
   isEnvironmentDirty,
   isVariableChanged,
   mergeImportedVariables,
@@ -27,13 +24,6 @@ describe("environments settings, OpenBao validation, and runtime selection", () 
         { name: "BETA", runtime: false, verification: true },
       ],
     };
-    expect(isEnvironmentBusy({ kind: "loading" })).toBe(true);
-    expect(isEnvironmentBusy({ kind: "saving" })).toBe(true);
-    expect(isEnvironmentBusy({ kind: "ready" })).toBe(false);
-    expect(environmentError({ kind: "load-error", message: "boom" })).toBe("boom");
-    expect(environmentError({ kind: "ready", error: "save failed" })).toBe("save failed");
-    expect(environmentNotice({ kind: "ready", notice: "Saved." })).toBe("Saved.");
-    expect(environmentNotice({ kind: "loading" })).toBe("");
 
     expect(
       filterAndSortVariables(

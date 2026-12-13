@@ -47,13 +47,7 @@ export function createReleaseController(options: ReleaseControllerOptions) {
   const uncertainCooldowns = new Map<string, { failures: number; nextAt: number }>();
 
   async function configuration(repo: ForgeRepository, sha: string) {
-    const [source, workflowResult] = await Promise.all([
-      forge.getOptionalFile(repo, ".kabiro/release.json", sha),
-      forge.getOptionalFile(repo, publicationWorkflow, sha).then(
-        (value) => ({ ok: true as const, value }),
-        (error: unknown) => ({ ok: false as const, error }),
-      ),
-    ]);
+    const source = await forge.getOptionalFile(repo, ".kabiro/release.json", sha);
     if (source === null) return null;
     if (source.length > 65_536) throw new Error("Release contract is too large");
     const contract = releaseContract.parse(JSON.parse(source));
@@ -65,8 +59,7 @@ export function createReleaseController(options: ReleaseControllerOptions) {
         "unavailable",
         "Configure an HTTPS Forgejo public origin before publishing images or charts",
       );
-    if (!workflowResult.ok) throw workflowResult.error;
-    const workflow = workflowResult.value;
+    const workflow = await forge.getOptionalFile(repo, publicationWorkflow, sha);
     if (workflow === null)
       throw new Error("Add .forgejo/workflows/kabiro-release.yml through a reviewed Change");
     validatePublicationWorkflow(workflow);
@@ -364,7 +357,6 @@ export function createReleaseController(options: ReleaseControllerOptions) {
     createAccess: grants.createAccess,
     rotateAccess: grants.rotateAccess,
     revokeAccess: grants.revokeAccess,
-    resolvePackagePullCredential: grants.resolvePackagePullCredential,
     credentials,
     async recover(): Promise<boolean> {
       const db = database.db;
@@ -409,18 +401,13 @@ export function createReleaseController(options: ReleaseControllerOptions) {
           AND g->>'scope' <> 'publish'
       `;
       let revokedGrants = 0;
-      for (const grant of pendingGrants)
-        await lock(grant.projectID, async (sql) => {
-          const current = (
-            await readProjectReleaseGrants(drizzleTransaction(sql), grant.projectID)
-          ).find(
-            (g) => g.id === grant.id && ["pending", "revoking", "uncertain"].includes(g.state),
-          );
-          if (current) {
-            await revoke(grant.projectID, grant.id);
+      for (const grant of pendingGrants) {
+        await lock(grant.projectID, async () => {
+          if (await revoke(grant.projectID, grant.id, ["pending", "revoking", "uncertain"])) {
             revokedGrants += 1;
           }
         }).catch(reportFailure("Release access revocation"));
+      }
       return reconciledReleases > 0 || revokedGrants > 0;
     },
   };

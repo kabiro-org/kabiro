@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { and, desc, eq, isNull, sql as query } from "drizzle-orm";
 import { z } from "zod";
 import { change, ticket } from "#db/schema";
-import { type BroadcastPhraser, broadcastWorkerGateIn } from "../conversations/api";
+import { broadcastWorkerGateIn } from "../conversations/api";
 import type { Database } from "./controller-types";
 
 export const ORCHESTRATOR_FORGE_EVENTS = [
@@ -107,7 +107,6 @@ export function createOrchestratorTriggerRouter(deps: {
     userID: string,
     commandID: string,
   ) => Promise<unknown>;
-  broadcastPhraser?: BroadcastPhraser;
 }) {
   async function findSubscribedChange(
     projectID: string,
@@ -157,7 +156,7 @@ export function createOrchestratorTriggerRouter(deps: {
     summary: string;
   }) {
     await deps.database.client.begin(async (tx) => {
-      await broadcastWorkerGateIn(tx, input, deps.broadcastPhraser);
+      await broadcastWorkerGateIn(tx, input);
     });
     return { disposition: "broadcast" as const };
   }
@@ -190,17 +189,13 @@ export function createOrchestratorTriggerRouter(deps: {
     }
     if (!routedDirectly) {
       await deps.database.client.begin(async (tx) => {
-        await broadcastWorkerGateIn(
-          tx,
-          {
-            projectId: projectID,
-            ticketId: subscribed.ticketId,
-            gate: "needs-reply",
-            gateKey: `forge-feedback:${subscribed.changeId}:${dedupeKey}`,
-            summary: `${author} commented on PR #${prNumber ?? ""}: ${feedbackBody.slice(0, 120)}`,
-          },
-          deps.broadcastPhraser,
-        );
+        await broadcastWorkerGateIn(tx, {
+          projectId: projectID,
+          ticketId: subscribed.ticketId,
+          gate: "needs-reply",
+          gateKey: `forge-feedback:${subscribed.changeId}:${dedupeKey}`,
+          summary: `${author} commented on PR #${prNumber ?? ""}: ${feedbackBody.slice(0, 120)}`,
+        });
       });
     }
     return { disposition: routedDirectly ? "routed" : "broadcast" };

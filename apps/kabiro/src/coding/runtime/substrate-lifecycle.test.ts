@@ -20,31 +20,22 @@ import {
   requireDurableROOTFS,
   requireSubstrateActor,
   type SubstrateConfiguration,
-  substrateTemplateSHA256,
 } from "./substrate";
 import {
   absentBoundNativeResource,
   applyProjectExecutionPolicy,
   baseTagName,
-  boundNativeCreateRejected,
   buildDeclaredAppAssignment,
-  clearVerifiedSubstrateMetadataCache,
+  clearBaseTagCache,
   deleteNativeResource,
+  ensureActorEgressPolicy,
   ensureProjectBaseTag,
-  getCachedVerifiedProfile,
-  invalidateVerifiedSubstrateMetadata,
   resolveProjectBaseTag,
-  type SubstrateDatabase,
   type SubstrateWorkspaceConfiguration,
 } from "./substrate-configuration";
-import { createSubstrateExecContext, egress, profile } from "./substrate-exec-actor";
 import {
   type BoundNativeProvisioningFacts,
-  boundNativeProvisioningChecks,
-  boundNativeProvisioningKinds,
-  boundNativeProvisioningResource,
   provisionBoundNativeResources,
-  verifyRetainedWorkspaceResources,
 } from "./substrate-provisioning";
 import { substrateResourceReservation } from "./substrate-resources";
 import { renderSubstrateTemplate } from "./substrate-template";
@@ -55,7 +46,8 @@ import {
   substrateWorkspaceConfiguration,
 } from "./substrate-workspaces";
 
-type Kind = (typeof boundNativeProvisioningKinds)[number];
+type Kind = keyof BoundNativeProvisioningFacts;
+type BoundResource = NonNullable<BoundNativeProvisioningFacts[Kind]>;
 
 const EDITOR_PRINCIPAL = "user:system:serviceaccount:owned:kabiro-control";
 const WORKLOAD_IMAGE = `registry.test/native@sha256:${"a".repeat(64)}`;
@@ -65,12 +57,6 @@ const emptyFacts = (): BoundNativeProvisioningFacts => ({
   atespace: null,
   policy: null,
   template: null,
-  atespaceAttemptedAt: null,
-  policyAttemptedAt: null,
-  templateAttemptedAt: null,
-  atespaceRejected: false,
-  policyRejected: false,
-  templateRejected: false,
 });
 
 const renderTestTemplate = (
@@ -95,18 +81,11 @@ const renderTestTemplate = (
 
 const makeFactsStore = (
   facts: BoundNativeProvisioningFacts,
-  at = ATTEMPTED,
-  onRemember?: (k: Kind, val: typeof boundNativeProvisioningResource._output) => void,
+  onRemember?: (k: Kind, val: BoundResource) => void,
 ) => ({
   read: async () => structuredClone(facts),
   authorize: async () => {},
-  dispatch: async (k: Kind) => {
-    facts[`${k}AttemptedAt`] = at;
-  },
-  reject: async (k: Kind) => {
-    facts[`${k}Rejected`] = true;
-  },
-  remember: async (k: Kind, val: typeof boundNativeProvisioningResource._output) => {
+  remember: async (k: Kind, val: BoundResource) => {
     onRemember?.(k, val);
     facts[k] = val;
   },
@@ -145,17 +124,15 @@ describe("bound native provisioning", () => {
     "observes original %s without repeating Create or retaining secrets",
     async (failure) => {
       const facts = emptyFacts();
-      const checks = boundNativeProvisioningChecks(
-        "Workspace",
-        atespace,
-        EDITOR_PRINCIPAL,
-        template,
-        substrateTemplateSHA256(template),
-      );
-      const store = new Map<string, unknown>();
+      const store = new Map<string, ReturnType<typeof makeRes>>();
       const creates: string[] = [];
       const roles: string[] = [];
       let failing = true;
+      const names: Record<Kind, string> = {
+        atespace,
+        policy: "default",
+        template: template.metadata.name,
+      };
       const call = (role: string) => async (method: string) => {
         roles.push(`${role}:${method}`);
         const kind = kindForMethod(method);
@@ -164,9 +141,8 @@ describe("bound native provisioning", () => {
           if (!val) throw new SubstrateRPCError("NotFound", "absent");
           return structuredClone(val);
         }
-        expect(facts[`${kind}AttemptedAt`]).toEqual(ATTEMPTED);
         creates.push(method);
-        const val = makeRes(kind, checks(kind).name);
+        const val = makeRes(kind, names[kind]);
         store.set(kind, val);
         if (failing && failure === "lost-create") {
           failing = false;
@@ -175,11 +151,12 @@ describe("bound native provisioning", () => {
         return val;
       };
       const input = {
-        label: "Workspace",
-        checks,
+        atespace,
+        editorPrincipal: EDITOR_PRINCIPAL,
+        template,
         owner: call("owner"),
         editor: call("editor"),
-        ...makeFactsStore(facts, ATTEMPTED, () => {
+        ...makeFactsStore(facts, () => {
           if (failing && failure === "lost-outcome") {
             failing = false;
             throw new Error("lost local outcome write");
@@ -193,9 +170,11 @@ describe("bound native provisioning", () => {
         "CreateAtespaceAccessPolicy",
         "CreateActorTemplate",
       ]);
-      expect(done.template).toEqual({
-        metadata: boundNativeProvisioningResource.parse(store.get("template")).metadata,
-      });
+      const storedTemplate = store.get("template");
+      expect(storedTemplate).toBeDefined();
+      if (storedTemplate) {
+        expect(done.template).toEqual({ metadata: storedTemplate.metadata });
+      }
       expect(roles.slice(-2)).toEqual(["editor:GetActorTemplate", "editor:CreateActorTemplate"]);
       await provisionBoundNativeResources(input);
       expect(creates).toHaveLength(3);
@@ -207,86 +186,7 @@ describe("bound native provisioning", () => {
     },
   );
 
-  test("provisioning checks, definitive rejections, absence detection, and shared Atespace", async () => {
-    const sha = substrateTemplateSHA256(template);
-    for (const label of ["Workspace", "Verification", "isolated"] as const) {
-      const checks = boundNativeProvisioningChecks(
-        label,
-        atespace,
-        EDITOR_PRINCIPAL,
-        template,
-        sha,
-      );
-      for (const kind of boundNativeProvisioningKinds) {
-        const c = checks(kind);
-        const val = boundNativeProvisioningResource.parse(makeRes(kind, c.name));
-        c.requireOriginal(val, null, ATTEMPTED);
-        c.requireOriginal(structuredClone(val), val, ATTEMPTED);
-        expect(() => c.requireOriginal(val, null, null)).toThrow("original identity");
-        const near = {
-          ...val,
-          metadata: {
-            ...val.metadata,
-            createTime: new Date(ATTEMPTED.getTime() - 5_000).toISOString(),
-          },
-        };
-        c.requireOriginal(near, val, ATTEMPTED);
-        for (const md of [
-          { name: "foreign" },
-          { uid: crypto.randomUUID() },
-          { version: "2" },
-          { atespace: kind === "template" ? undefined : atespace },
-        ]) {
-          expect(() =>
-            c.requireOriginal({ ...val, metadata: { ...val.metadata, ...md } }, val, ATTEMPTED),
-          ).toThrow("original identity");
-        }
-        if (kind === "template")
-          expect(() => c.requireOriginal({ ...val, containers: [] }, val, ATTEMPTED)).toThrow(
-            "frozen intent",
-          );
-        if (kind === "policy")
-          expect(() => c.requireOriginal({ ...val, bindings: [] }, val, ATTEMPTED)).toThrow(
-            "grant differs",
-          );
-      }
-      expect(checks("atespace")).toMatchObject({
-        getMethod: "GetAtespace",
-        createMethod: "CreateAtespace",
-        getRequest: { atespace: { name: atespace } },
-        createRequest: { atespace: { metadata: { name: atespace } } },
-      });
-      expect(checks("policy")).toMatchObject({
-        getMethod: "GetAtespaceAccessPolicy",
-        createMethod: "CreateAtespaceAccessPolicy",
-        getRequest: { atespace: { name: atespace }, name: "default" },
-        createRequest: {
-          atespace: { name: atespace },
-          accessPolicy: {
-            metadata: { name: "default" },
-            bindings: [{ role: "editor", members: [EDITOR_PRINCIPAL] }],
-          },
-        },
-      });
-      expect(checks("template")).toMatchObject({
-        getMethod: "GetActorTemplate",
-        createMethod: "CreateActorTemplate",
-        getRequest: { actorTemplate: { atespace, name: "runtime" } },
-        createRequest: { actorTemplate: template },
-      });
-    }
-
-    for (const c of ["AlreadyExists", "InvalidArgument"])
-      expect(boundNativeCreateRejected(new SubstrateRPCError(c, "r"))).toBe(true);
-    for (const c of "Unauthenticated PermissionDenied Unavailable DeadlineExceeded Internal NotFound".split(
-      " ",
-    ))
-      expect(boundNativeCreateRejected(new SubstrateRPCError(c, "u"))).toBe(false);
-    expect([
-      boundNativeCreateRejected(new Error("bridge reply lost")),
-      boundNativeCreateRejected({ code: "AlreadyExists" }),
-    ]).toEqual([false, false]);
-
+  test("absence detection distinguishes NotFound from transport errors", async () => {
     expect(
       await absentBoundNativeResource(
         async () => {
@@ -306,93 +206,11 @@ describe("bound native provisioning", () => {
         {},
       ),
     ).rejects.toBe(unk);
-
-    // Shared installation Atespace uses editor only.
-    const sharedT = renderTestTemplate("kabiro", {
-      workloadImage: `registry.example/workload@${"a".repeat(64)}`,
-      workerSelector: { pool: "a" },
-      name: "runtime-0123456789abcdef0123456789abcdef",
-    });
-    const sChecks = boundNativeProvisioningChecks(
-      "Workspace",
-      "kabiro",
-      EDITOR_PRINCIPAL,
-      sharedT,
-      substrateTemplateSHA256(sharedT),
-    );
-    const oldTS = "2026-01-01T00:00:00.000Z";
-    const now = new Date("2026-11-30T12:00:00.000Z");
-    const st = emptyFacts();
-    let created: Record<string, unknown> | undefined;
-    const edCalls: string[] = [];
-    const ownCalls: string[] = [];
-    const res = await provisionBoundNativeResources({
-      label: "Workspace",
-      checks: sChecks,
-      sharedAtespace: true,
-      editor: async (m, req) => {
-        edCalls.push(m);
-        if (m === "GetAtespace")
-          return {
-            metadata: {
-              name: "kabiro",
-              uid: "00000000-0000-4000-8000-000000000010",
-              version: "1",
-              createTime: oldTS,
-            },
-          };
-        if (m === "GetAtespaceAccessPolicy")
-          return {
-            metadata: {
-              name: "default",
-              uid: "00000000-0000-4000-8000-000000000011",
-              version: "1",
-              createTime: oldTS,
-            },
-            bindings: [{ role: "editor", members: [EDITOR_PRINCIPAL] }],
-          };
-        if (m === "GetActorTemplate") {
-          if (!created) throw new SubstrateRPCError("NotFound", "absent");
-          return created;
-        }
-        if (m === "CreateActorTemplate") {
-          const spec = (req as { actorTemplate: Record<string, unknown> }).actorTemplate;
-          created = {
-            ...spec,
-            metadata: {
-              name: sharedT.metadata.name,
-              atespace: "kabiro",
-              uid: "00000000-0000-4000-8000-000000000012",
-              version: "1",
-              createTime: now.toISOString(),
-            },
-          };
-          return created;
-        }
-        throw new Error(`Unexpected ${m}`);
-      },
-      owner: async (m) => {
-        ownCalls.push(m);
-        throw new Error(`Owner forbidden: ${m}`);
-      },
-      ...makeFactsStore(st, now),
-    });
-    expect(ownCalls).toEqual([]);
-    expect(edCalls).toEqual([
-      "GetAtespace",
-      "GetAtespaceAccessPolicy",
-      "GetActorTemplate",
-      "CreateActorTemplate",
-    ]);
-    expect([res.atespace?.metadata.name, res.template?.metadata.name]).toEqual([
-      "kabiro",
-      "runtime-0123456789abcdef0123456789abcdef",
-    ]);
   });
 });
 
 describe("Substrate config, Actor/ROOTFS invariants, lock & lifecycle", () => {
-  test("Substrate installation/workspace configuration preserves immutable Project intent and egress", () => {
+  test("Substrate installation/workspace configuration preserves Project overrides and resource defaults", () => {
     const conn = (token: string) => ({
       bridge: "/usr/local/bin/kabiro-substrate-control",
       endpoint: "api.ate-system.svc:443",
@@ -464,35 +282,9 @@ describe("Substrate config, Actor/ROOTFS invariants, lock & lifecycle", () => {
     };
     expect(ret(rotated, kept)).toEqual({ ...rotated, connectorURL: kept.connectorURL });
     expect(() => ret(ws({ ...cfg, projectID: crypto.randomUUID() }), kept)).toThrow(
-      "immutable intent",
+      "differs from Project",
     );
     expect(() => ws(cfg)).toThrow();
-
-    const withEg = ws({
-      ...cfg,
-      projectID: crypto.randomUUID(),
-      egressHosts: ["mcr.microsoft.com"],
-    });
-    const added = {
-      ...withEg,
-      egressHosts: ["mcr.microsoft.com", "westeurope.data.mcr.microsoft.com"],
-    };
-    expect(ret(added, withEg)).toEqual(withEg);
-    for (const eg of [[], ["westeurope.data.mcr.microsoft.com"]])
-      expect(() => ret({ ...withEg, egressHosts: eg }, withEg)).toThrow("immutable intent");
-    expect(() =>
-      ret(
-        { ...added, connection: { ...added.connection, endpoint: "another-cluster.invalid:443" } },
-        withEg,
-      ),
-    ).toThrow("immutable intent");
-
-    expect(ret({ ...withEg, openRegistryEgress: true }, withEg)).toEqual(withEg);
-    const withOpenReg = ws({ ...withEg, openRegistryEgress: true });
-    expect(() => ret({ ...withOpenReg, openRegistryEgress: false }, withOpenReg)).toThrow(
-      "immutable intent",
-    );
-    expect(() => ret(withEg, withOpenReg)).toThrow("immutable intent");
   });
 
   test.each([
@@ -560,7 +352,7 @@ describe("Substrate config, Actor/ROOTFS invariants, lock & lifecycle", () => {
     },
   );
 
-  test("requireDurableROOTFS and requireSubstrateActor reject mutated or foreign snapshots/actors", () => {
+  test("requireDurableROOTFS and requireSubstrateActor validate actor identity and snapshot durability", () => {
     const uid = "7337c55b-11e7-4a63-ae8c-71c843037959";
     const tUid = "0c6c6151-3a4b-4533-996a-7fd86515452f";
     const sUid = "574de7b7-93a4-4c5a-9514-4f70e0a668b6";
@@ -573,7 +365,6 @@ describe("Substrate config, Actor/ROOTFS invariants, lock & lifecycle", () => {
       atespace: "owned",
       actorName: "original",
       actorUID: uid,
-      attemptedAt: "2026-11-09T11:59:59Z",
       intent,
     };
     const orig = () => ({
@@ -618,6 +409,9 @@ describe("Substrate config, Actor/ROOTFS invariants, lock & lifecycle", () => {
         a.metadata.uid = crypto.randomUUID();
       },
       (a) => {
+        a.status.state = "ACTOR_STATE_RUNNING";
+      },
+      (a) => {
         a.status.lastAssignedGeneration = 4;
       },
       (a) => {
@@ -625,16 +419,6 @@ describe("Substrate config, Actor/ROOTFS invariants, lock & lifecycle", () => {
       },
       (a) => {
         snap(a).durableSnapshot.state = "SNAPSHOT_STORAGE_STATE_PENDING";
-      },
-      (a) => {
-        snap(a).actorTemplateUid = crypto.randomUUID();
-      },
-      (a) => {
-        const attr = snap(a).sandboxRuntime.version.attributes[0];
-        if (attr) attr.value = "arm64";
-      },
-      (a) => {
-        snap(a).durableSnapshot.object.snapshotUri = "s3://owned/alien";
       },
       (a) => {
         a.status.snapshots = [];
@@ -648,35 +432,22 @@ describe("Substrate config, Actor/ROOTFS invariants, lock & lifecycle", () => {
     const pendingActor = orig();
     snap(pendingActor).durableSnapshot.state = "SNAPSHOT_STORAGE_STATE_PENDING";
     expect(
-      requireDurableROOTFS(pendingActor, b, undefined, { allowPendingDurable: true })
-        .durableSnapshot.state,
+      requireDurableROOTFS(pendingActor, b, { allowPendingDurable: true }).durableSnapshot.state,
     ).toBe("SNAPSHOT_STORAGE_STATE_PENDING");
     expect(
-      requireDurableROOTFS(orig(), b, undefined, { allowPendingDurable: true }).durableSnapshot
-        .state,
+      requireDurableROOTFS(orig(), b, { allowPendingDurable: true }).durableSnapshot.state,
     ).toBe("SNAPSHOT_STORAGE_STATE_COMPLETED");
     const failedActor = orig();
     snap(failedActor).durableSnapshot.state = "SNAPSHOT_STORAGE_STATE_FAILED";
-    expect(() =>
-      requireDurableROOTFS(failedActor, b, undefined, { allowPendingDurable: true }),
-    ).toThrow();
-    expect(() =>
-      requireDurableROOTFS(orig(), b, { uuid: crypto.randomUUID(), generation: 3 }),
-    ).toThrow();
+    expect(() => requireDurableROOTFS(failedActor, b, { allowPendingDurable: true })).toThrow();
 
-    const actor = { ...orig(), workerSelector: { matchLabels: intent.actorSelector } };
-    expect(requireSubstrateActor(actor, b).metadata.uid).toBe(uid);
-    expect(() =>
-      requireSubstrateActor({ ...actor, status: { state: "ACTOR_STATE_RUNNING" } }, b),
-    ).toThrow("runtime/profile");
+    expect(requireSubstrateActor(orig(), b).metadata.uid).toBe(uid);
     for (const bad of [
-      b,
       { ...b, actorUID: crypto.randomUUID() },
-      { ...b, attemptedAt: "2026-11-09T12:00:01Z" },
       { ...b, atespace: "alien" },
-      { ...b, attemptedAt: null },
+      { ...b, actorName: "other" },
     ])
-      expect(() => requireSubstrateActor(orig(), bad)).toThrow();
+      expect(() => requireSubstrateActor(orig(), bad)).toThrow("binding");
   });
 
   test("native operation lock drains/times out/releases on error and selectRuntimeOwner dispatches", async () => {
@@ -815,160 +586,69 @@ describe("Substrate config, Actor/ROOTFS invariants, lock & lifecycle", () => {
     expect(executionReviewMS({})).toBe(10 * 60_000);
   });
 
-  test("verified substrate metadata cache deduplicates immutable profile/egress RPCs and invalidates on delete", async () => {
-    clearVerifiedSubstrateMetadataCache();
-    const [projectID, workspaceID, atespaceUID, templateUID] = Array.from({ length: 4 }, () =>
-      crypto.randomUUID(),
-    ) as [string, string, string, string];
-    const atespace = "fa-cache-test-atespace";
-    const templateName = "runtime";
-    const template = renderTestTemplate(atespace, { name: templateName });
-    const fullTemplate = {
-      ...template,
-      metadata: {
-        atespace,
-        name: templateName,
-        uid: templateUID,
-        version: "1",
-        createTime: "2026-11-20T12:00:00Z",
-      },
-    };
-    const templateSHA = substrateTemplateSHA256(fullTemplate);
-    const space = {
-      metadata: {
-        name: atespace,
-        uid: atespaceUID,
-        version: "1",
-        createTime: "2026-11-20T12:00:00Z",
-      },
-    };
+  test("ensureActorEgressPolicy creates idempotently and deleteNativeResource deletes with preconditions", async () => {
+    const atespace = "proj-0123456789abcdef0123456789abcdef";
+    const actorName = "runtime-0123456789abcdef0123456789abcdef";
+    const templateName = "tpl-0123456789abcdef";
+    const templateUID = crypto.randomUUID();
     const calls: string[] = [];
-    const ctx = createSubstrateExecContext(
-      {} as SubstrateDatabase,
-      {} as never,
-      "owned-secret",
-      {
-        deployment: "fresh-workspaces",
-        database: "kabiro",
-        projectID,
-        workspaceID,
-        generation: 1,
-        connection: {
-          bridge: "/usr/local/bin/kabiro-substrate-control",
-          endpoint: "api.ate-system.svc:443",
-          serverName: "api.ate-system.svc",
-          caFile: "/run/kabiro/ca.pem",
-          tokenFile: "/run/kabiro/token",
-        },
-        connectorURL: "wss://kabiro.test/internal/runtime-connect",
-        atespace,
-        templateName,
-        atespaceUID,
-        templateUID,
-        templateVersion: "1",
-        templateSHA256: templateSHA,
-        profile: "test-profile",
-        runtime: fixtureRuntime,
-        egressHosts: [],
-      },
-      async () => {},
-      async (method) => {
-        calls.push(method);
-        if (method === "GetAtespace") return structuredClone(space);
-        if (method === "GetActorTemplate") return structuredClone(fullTemplate);
-        if (method === "GetActorEgressPolicy")
-          return {
-            metadata: {
-              atespace,
-              name: "default",
-              uid: crypto.randomUUID(),
-              version: "1",
-              createTime: "2026-11-20T12:00:00Z",
-            },
-            rules: ctx.egressRules,
-          };
-        if (method === "DeleteActorTemplate") return {};
-        throw new Error(`Unexpected ${method}`);
-      },
-    );
-
-    await profile(ctx);
-    await profile(ctx);
-    await egress(ctx);
-    await egress(ctx);
-    expect(calls).toEqual(["GetAtespace", "GetActorTemplate", "GetActorEgressPolicy"]);
-
-    const retainedCalls: string[] = [];
-    const policy = {
-      metadata: {
-        name: "default",
-        uid: crypto.randomUUID(),
-        version: "1",
-        createTime: ATTEMPTED.toISOString(),
-      },
-      bindings: [{ role: "editor", members: [EDITOR_PRINCIPAL] }],
+    let hasPolicy = false;
+    let templateDeleted = false;
+    const call = async (method: string) => {
+      calls.push(method);
+      if (method === "GetActorEgressPolicy") {
+        if (!hasPolicy) throw new SubstrateRPCError("NotFound", "absent");
+        return { metadata: { atespace, name: "default", uid: crypto.randomUUID(), version: "1" } };
+      }
+      if (method === "CreateActorEgressPolicy") {
+        if (hasPolicy) throw new SubstrateRPCError("AlreadyExists", "exists");
+        hasPolicy = true;
+        return { metadata: { atespace, name: "default", uid: crypto.randomUUID(), version: "1" } };
+      }
+      if (method === "GetActorTemplate") {
+        if (templateDeleted) throw new SubstrateRPCError("NotFound", "absent");
+        return {
+          metadata: {
+            atespace,
+            name: templateName,
+            uid: templateUID,
+            version: "1",
+            createTime: ATTEMPTED.toISOString(),
+          },
+        };
+      }
+      if (method === "DeleteActorTemplate") {
+        templateDeleted = true;
+        return {};
+      }
+      throw new Error(`Unexpected ${method}`);
     };
-    await verifyRetainedWorkspaceResources(
-      async (method) => {
-        retainedCalls.push(method);
-        if (method === "GetAtespaceAccessPolicy") return structuredClone(policy);
-        throw new Error(`Should not refetch cached ${method}`);
-      },
-      atespace,
-      EDITOR_PRINCIPAL,
-      templateSHA,
-      {
-        atespace: space,
-        policy,
-        template: { metadata: fullTemplate.metadata },
-        atespaceAttemptedAt: ATTEMPTED,
-        policyAttemptedAt: ATTEMPTED,
-        templateAttemptedAt: ATTEMPTED,
-        atespaceRejected: false,
-        policyRejected: false,
-        templateRejected: false,
-      },
-      { templateName },
-    );
-    expect(retainedCalls).toEqual(["GetAtespaceAccessPolicy"]);
-
-    const profileKey = {
-      atespace,
-      templateName,
-      templateVersion: "1",
-      atespaceUID,
-      templateUID,
-      templateSHA256: templateSHA,
-    };
-    expect(getCachedVerifiedProfile(profileKey)).toBeDefined();
-    await deleteNativeResource(ctx.call, "template", { atespace, name: templateName }, templateUID);
-    expect(getCachedVerifiedProfile(profileKey)).toBeUndefined();
-
-    const beforeCount = calls.length;
-    await profile(ctx);
-    await egress(ctx);
-    expect(calls.slice(beforeCount)).toEqual([
-      "GetAtespace",
-      "GetActorTemplate",
+    const rules = [{ tlsPassthrough: { hostnames: ["kabiro.test"], ports: { numbers: [443] } } }];
+    await ensureActorEgressPolicy(call, { atespace, name: actorName }, rules);
+    await ensureActorEgressPolicy(call, { atespace, name: actorName }, rules);
+    expect(calls).toEqual([
+      "GetActorEgressPolicy",
+      "CreateActorEgressPolicy",
       "GetActorEgressPolicy",
     ]);
-
-    invalidateVerifiedSubstrateMetadata(atespace);
-    clearVerifiedSubstrateMetadataCache();
+    expect(
+      await deleteNativeResource(call, "template", { atespace, name: templateName }, templateUID),
+    ).toBe(true);
+    expect(
+      await deleteNativeResource(call, "template", { atespace, name: templateName }, templateUID),
+    ).toBe(true);
   });
 
-  test("project-scoped atespace and content-addressed tpl- templates ensure once, recover AlreadyExists, and validate sourceTag", async () => {
+  test("project-scoped atespace and content-addressed tpl- templates ensure once and recover AlreadyExists", async () => {
     const projectID = crypto.randomUUID();
     const projAtespace = `proj-${projectID.replaceAll("-", "")}`;
     const tpl = renderTestTemplate(projAtespace, { projectId: projectID });
     expect(tpl.metadata.name).toMatch(/^tpl-[a-f0-9]{16}$/);
-    const checks = boundNativeProvisioningChecks(
-      "Workspace",
-      projAtespace,
-      EDITOR_PRINCIPAL,
-      tpl,
-      substrateTemplateSHA256(tpl),
-    );
+    const names: Record<Kind, string> = {
+      atespace: projAtespace,
+      policy: "default",
+      template: tpl.metadata.name,
+    };
     const store = new Map<string, Record<string, unknown>>();
     const creates: string[] = [];
     let simulateAlreadyExists = true;
@@ -987,7 +667,7 @@ describe("Substrate config, Actor/ROOTFS invariants, lock & lifecycle", () => {
           ? { bindings: [{ role: "editor", members: [EDITOR_PRINCIPAL] }] }
           : {}),
         metadata: {
-          name: checks(kind).name,
+          name: names[kind],
           uid: crypto.randomUUID(),
           version: "1",
           createTime: ATTEMPTED.toISOString(),
@@ -1005,8 +685,9 @@ describe("Substrate config, Actor/ROOTFS invariants, lock & lifecycle", () => {
 
     const runAttempt = () =>
       provisionBoundNativeResources({
-        label: "Workspace",
-        checks,
+        atespace: projAtespace,
+        editorPrincipal: EDITOR_PRINCIPAL,
+        template: tpl,
         projectID,
         editor: call,
         owner: call,
@@ -1021,49 +702,6 @@ describe("Substrate config, Actor/ROOTFS invariants, lock & lifecycle", () => {
     ]);
     expect(first.atespace?.metadata.uid).toBe(second.atespace?.metadata.uid);
     expect(first.template?.metadata.uid).toBe(second.template?.metadata.uid);
-
-    const actorUID = crypto.randomUUID();
-    const actorName = `runtime-${crypto.randomUUID().replaceAll("-", "")}`;
-    const sourceTag = { atespace: projAtespace, name: "base-0123456789abcdef" };
-    const baseActor = {
-      metadata: {
-        atespace: projAtespace,
-        name: actorName,
-        uid: actorUID,
-        version: "1",
-        createTime: ATTEMPTED.toISOString(),
-      },
-      actorTemplate: { atespace: projAtespace, name: tpl.metadata.name },
-      workerSelector: { matchLabels: { "kabiro.dev/deployment": "owned" } },
-      status: { state: "ACTOR_STATE_SUSPENDED" },
-    };
-    const bindingBase = {
-      atespace: projAtespace,
-      actorName,
-      actorUID,
-      attemptedAt: ATTEMPTED.toISOString(),
-      intent: {
-        templateName: tpl.metadata.name,
-        templateUID: first.template?.metadata.uid ?? crypto.randomUUID(),
-        runtime: fixtureRuntime,
-        actorSelector: { "kabiro.dev/deployment": "owned" },
-      },
-    };
-    expect(
-      requireSubstrateActor(
-        { ...baseActor, sourceTag },
-        { ...bindingBase, intent: { ...bindingBase.intent, sourceTag } },
-      ).metadata.uid,
-    ).toBe(actorUID);
-    expect(() => requireSubstrateActor({ ...baseActor, sourceTag }, bindingBase)).toThrow(
-      "immutable create binding",
-    );
-    expect(() =>
-      requireSubstrateActor(
-        { ...baseActor, sourceTag: { atespace: projAtespace, name: "base-ffffffffffffffff" } },
-        { ...bindingBase, intent: { ...bindingBase.intent, sourceTag } },
-      ),
-    ).toThrow("immutable create binding");
   });
 
   const cand = (
@@ -1189,7 +827,7 @@ describe("Substrate config, Actor/ROOTFS invariants, lock & lifecycle", () => {
   });
 
   test("createSubstrateControl tag/revert wrappers and ensureProjectBaseTag/resolveProjectBaseTag lifecycle", async () => {
-    clearVerifiedSubstrateMetadataCache();
+    clearBaseTagCache();
     let tagSnapshotState = "SNAPSHOT_STORAGE_STATE_COMPLETED";
     const store = createMockSubstrateStore(fixtureRuntime, {
       tagSnapshotState: () => tagSnapshotState,

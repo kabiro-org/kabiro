@@ -19,12 +19,10 @@ import { serverCall } from "../../platform/server-functions/result";
 import { APIRequestError } from "../../shared/api-client";
 import { plainErrorMessage } from "../../shared/command-error";
 import { LearningDashboard } from "./dashboard";
+import { focusElementById, WORK_NOTE_CLASS } from "./learning-proposals";
 
 type InsightsScope = "project" | "personal" | "system";
-type LearningTarget = {
-  readonly scope: InsightsScope;
-  readonly projectId: string | null;
-};
+type LearningTarget = { readonly scope: InsightsScope; readonly projectId: string | null };
 
 export function LearningSettings(props: {
   projectID?: string | undefined;
@@ -33,54 +31,17 @@ export function LearningSettings(props: {
   onOpenTicket?: ((id: string, projectId: string) => void) | undefined;
 }) {
   const effectiveProjectID = () => props.project?.id ?? props.projectID;
-  const scopes = createMemo((): SettingsScopeOption<InsightsScope>[] => {
-    const items: SettingsScopeOption<InsightsScope>[] = [];
-    if (effectiveProjectID()) {
-      items.push({ id: "project", label: t("knowledge.learningScopeTabProject") });
-      items.push({ id: "personal", label: t("knowledge.learningScopeTabPersonal") });
-    }
-    if (props.systemManager || !effectiveProjectID()) {
-      items.push({ id: "system", label: t("knowledge.learningScopeTabSystem") });
-    }
-    return items;
-  });
-
-  const authorityBadge = () => {
-    const current = view();
-    if (selectedScope() === "system") {
-      return {
-        label: t("knowledge.learningScopeTabSystem"),
-        tone: "system" as const,
-        detail: t("knowledge.learningAuthoritySystemDetail"),
-      };
-    }
-    if (personal()) {
-      return {
-        label: t("knowledge.learningAuthorityPrivateLabel"),
-        tone: "personal" as const,
-        detail: t("knowledge.learningAuthorityPrivateDetail"),
-      };
-    }
-    if (!current) {
-      return {
-        label: t("common.loading"),
-        tone: "readonly" as const,
-        detail: t("knowledge.learningAuthorityLoadingDetail"),
-      };
-    }
-    if (!current.canManage) {
-      return {
-        label: t("common.viewOnly"),
-        tone: "readonly" as const,
-        detail: t("knowledge.learningAuthorityViewOnlyDetail"),
-      };
-    }
-    return {
-      label: t("knowledge.learningAuthorityManagingProject"),
-      tone: "project" as const,
-      detail: t("knowledge.learningAuthorityManagingDetail"),
-    };
-  };
+  const scopes = createMemo((): SettingsScopeOption<InsightsScope>[] => [
+    ...(effectiveProjectID()
+      ? [
+          { id: "project" as const, label: t("knowledge.learningScopeTabProject") },
+          { id: "personal" as const, label: t("knowledge.learningScopeTabPersonal") },
+        ]
+      : []),
+    ...(props.systemManager || !effectiveProjectID()
+      ? [{ id: "system" as const, label: t("knowledge.learningScopeTabSystem") }]
+      : []),
+  ]);
 
   const [selectedScope, setSelectedScope] = createSignal<InsightsScope>(
     untrack(() => (effectiveProjectID() ? "project" : "system")),
@@ -88,15 +49,12 @@ export function LearningSettings(props: {
   createChangeEffect(
     () => scopes().map((item) => item.id),
     (available) => {
-      if (!available.includes(untrack(selectedScope))) {
-        setSelectedScope(available[0] ?? "system");
-      }
+      if (!available.includes(untrack(selectedScope))) setSelectedScope(available[0] ?? "system");
     },
   );
 
   const personal = () => selectedScope() === "personal";
   const activeProjectID = () => (selectedScope() === "system" ? undefined : effectiveProjectID());
-  const target = () => `${activeProjectID() ?? "kabiro"}:${personal()}`;
   const queryTarget = createMemo<LearningTarget>(() => ({
     scope: selectedScope(),
     projectId: activeProjectID() ?? null,
@@ -107,7 +65,6 @@ export function LearningSettings(props: {
   const [dismissedQueryError, setDismissedQueryError] = createSignal("");
   const [notice, setNotice] = createSignal("");
   let scopeAbort = new AbortController();
-
   onCleanup(() => scopeAbort.abort());
 
   const query = createLiveQuery<LearningView, LearningTarget>({
@@ -132,14 +89,45 @@ export function LearningSettings(props: {
     },
   });
   const view = query.data;
-  const visibleQueryError = () => {
-    const current = query.error();
-    return current && current !== dismissedQueryError() ? current : "";
+  const error = () =>
+    actionError() ||
+    (query.error() && query.error() !== dismissedQueryError() ? query.error() : "");
+
+  const authorityBadge = () => {
+    const current = view();
+    if (selectedScope() === "system")
+      return {
+        label: t("knowledge.learningScopeTabSystem"),
+        tone: "system" as const,
+        detail: t("knowledge.learningAuthoritySystemDetail"),
+      };
+    if (personal())
+      return {
+        label: t("knowledge.learningAuthorityPrivateLabel"),
+        tone: "personal" as const,
+        detail: t("knowledge.learningAuthorityPrivateDetail"),
+      };
+    if (!current)
+      return {
+        label: t("common.loading"),
+        tone: "readonly" as const,
+        detail: t("knowledge.learningAuthorityLoadingDetail"),
+      };
+    if (!current.canManage)
+      return {
+        label: t("common.viewOnly"),
+        tone: "readonly" as const,
+        detail: t("knowledge.learningAuthorityViewOnlyDetail"),
+      };
+    return {
+      label: t("knowledge.learningAuthorityManagingProject"),
+      tone: "project" as const,
+      detail: t("knowledge.learningAuthorityManagingDetail"),
+    };
   };
-  const error = () => actionError() || visibleQueryError();
 
   createChangeEffect(
-    target,
+    () => `${activeProjectID() ?? "kabiro"}:${personal()}`,
     () => {
       scopeAbort.abort();
       scopeAbort = new AbortController();
@@ -155,11 +143,6 @@ export function LearningSettings(props: {
     setActionError("");
     setDismissedQueryError("");
     void query.reload();
-  }
-
-  function dismissError() {
-    if (actionError()) setActionError("");
-    else if (query.error()) setDismissedQueryError(query.error());
   }
 
   async function command(
@@ -178,10 +161,7 @@ export function LearningSettings(props: {
       setNotice(options?.saved ?? t("common.saved"));
       const focusId = options?.focus?.(value);
       await query.reload();
-      if (signal.aborted || !focusId) return;
-      const element = document.getElementById(focusId);
-      element?.scrollIntoView({ block: "nearest", behavior: "instant" });
-      element?.focus({ preventScroll: true });
+      if (!signal.aborted && focusId) focusElementById(focusId, "nearest");
     } catch (cause) {
       if (!signal.aborted)
         setActionError(
@@ -193,6 +173,7 @@ export function LearningSettings(props: {
       if (!signal.aborted) setBusy(false);
     }
   }
+
   return (
     <div class="work-settings grid min-w-0 gap-4">
       <div class="settings-scope-bar">
@@ -201,7 +182,7 @@ export function LearningSettings(props: {
             label={t("knowledge.learningScopeTabsLabel")}
             options={scopes()}
             value={selectedScope()}
-            onChange={(next) => setSelectedScope(next)}
+            onChange={setSelectedScope}
           />
         </Show>
         <div class="settings-scope-bar-controls">
@@ -223,7 +204,13 @@ export function LearningSettings(props: {
               {t("knowledge.learningRefreshObservations")}
             </button>
             <Show when={Boolean(actionError()) || Boolean(view())}>
-              <button type="button" class="text-button" onClick={dismissError}>
+              <button
+                type="button"
+                class="text-button"
+                onClick={() =>
+                  actionError() ? setActionError("") : setDismissedQueryError(query.error())
+                }
+              >
                 {t("common.dismiss")}
               </button>
             </Show>
@@ -231,10 +218,7 @@ export function LearningSettings(props: {
         </div>
       </Show>
       <Show when={notice()}>
-        <p
-          class="work-note m-0 max-w-[72ch] text-xs leading-[var(--leading-body)] text-ink-muted"
-          role="status"
-        >
+        <p class={WORK_NOTE_CLASS} role="status">
           {notice()}
         </p>
       </Show>
@@ -279,12 +263,19 @@ export function LearningSettings(props: {
             onReviewNow={({ developerOnly, cases }) => {
               const projectId = activeProjectID();
               if (!projectId) return;
-              const scope = personal() ? "personal" : "project";
               void command(
                 (commandId) =>
                   serverCall(
                     reviewLearningNow({
-                      data: [{ commandId, projectId, scope, developerOnly, cases }],
+                      data: [
+                        {
+                          commandId,
+                          projectId,
+                          scope: personal() ? "personal" : "project",
+                          developerOnly,
+                          cases,
+                        },
+                      ],
                     }),
                   ),
                 { saved: t("knowledge.learningReviewRequestedNotice") },
@@ -322,13 +313,7 @@ export function LearningSettings(props: {
                 (commandId) =>
                   serverCall(
                     rollbackLearning({
-                      data: [
-                        {
-                          commandId,
-                          applicationId: id,
-                          expectedRevisionId: revisionId,
-                        },
-                      ],
+                      data: [{ commandId, applicationId: id, expectedRevisionId: revisionId }],
                     }),
                   ),
                 { focus: () => `work-application-${id}` },

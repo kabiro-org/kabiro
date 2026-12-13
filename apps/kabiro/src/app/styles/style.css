@@ -162,33 +162,9 @@
   }
 }
 
-@keyframes window-out {
-  to {
-    opacity: 0;
-    translate: 0 var(--motion-window-y);
-    scale: var(--motion-window-scale);
-  }
-}
-
-@keyframes panel-out {
-  to {
-    opacity: 0;
-    translate: var(--motion-enter-x) 0;
-    scale: var(--motion-window-scale);
-  }
-}
-
 @keyframes veil-in {
   from {
     opacity: 0;
-  }
-}
-
-@keyframes dialog-in {
-  from {
-    opacity: 0;
-    translate: 0 var(--motion-window-y);
-    scale: var(--motion-menu-scale);
   }
 }
 
@@ -427,11 +403,6 @@
   .kabiro-desktop:not([data-space]):has(> .workspace-window) > .workspace-window {
     flex: 1;
     min-height: 0;
-  }
-
-  .workspace-window[data-closing="true"] {
-    animation: window-out var(--duration-fast) var(--ease-exit) both;
-    pointer-events: none;
   }
 
   .workspace-view-body {

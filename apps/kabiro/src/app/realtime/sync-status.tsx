@@ -1,8 +1,8 @@
-import { createEffect, createMemo, createSignal, onCleanup } from "solid-js";
+import { type Accessor, createEffect, createMemo, createSignal, onCleanup } from "solid-js";
 import { t } from "../i18n/client";
 import { notify } from "../ui/toast";
 import type { PlanningQueryError } from "./planning-state";
-import { useKabiroReadConnection, useKabiroReadStatus } from "./reads";
+import { browserOnline, useKabiroReadConnection, useKabiroReadStatus } from "./reads";
 
 const SYNC_TOAST_ID = "kabiro:sync-status";
 
@@ -11,6 +11,19 @@ type QueryStatus = {
   error(): PlanningQueryError | undefined;
   retry(): void;
 };
+
+function createDebouncedFlag(active: Accessor<boolean>, delayMs: number): Accessor<boolean> {
+  const [flagged, setFlagged] = createSignal(false);
+  createEffect(active, (isActive) => {
+    if (!isActive) {
+      setFlagged(false);
+      return;
+    }
+    const timer = setTimeout(() => setFlagged(true), delayMs);
+    return () => clearTimeout(timer);
+  });
+  return flagged;
+}
 
 function resolveSyncErrorMessage(params: {
   state: string | undefined;
@@ -34,25 +47,9 @@ export function PlanningSyncStatus(props: {
 }) {
   const connection = useKabiroReadConnection();
   const reads = useKabiroReadStatus();
-  const [waited, setWaited] = createSignal(false);
-  const [errorWaited, setErrorWaited] = createSignal(false);
   const [retrying, setRetrying] = createSignal(false);
-  const [online, setOnline] = createSignal(typeof navigator === "undefined" || navigator.onLine);
-  // Some screens hold no shared query, so the connection state alone would stay silent offline.
-  createEffect(
-    () => undefined,
-    () => {
-      const update = () => setOnline(navigator.onLine);
-      window.addEventListener("online", update);
-      window.addEventListener("offline", update);
-      return () => {
-        window.removeEventListener("online", update);
-        window.removeEventListener("offline", update);
-      };
-    },
-  );
+
   // Automatically heal non-SSE query errors whenever the SSE stream returns to connected.
-  // KabiroReadProvider's resyncAll already heals every SSE observer on reconnect.
   let wasConnected = false;
   createEffect(
     () => connection.state()?.name,
@@ -70,6 +67,10 @@ export function PlanningSyncStatus(props: {
       }
     },
   );
+
+  const hasPartialErrors = () =>
+    props.queries.some((query) => Boolean(query.error())) || Boolean(reads?.errors().length);
+
   const progress = () => {
     const state = connection.state()?.name;
     if (connection.hiddenTabDisconnect()) return "";
@@ -77,46 +78,22 @@ export function PlanningSyncStatus(props: {
     if (props.queries.some((query) => query.loading())) return t("settingsOps.syncLoadingWork");
     return "";
   };
+
   const hasError = () => {
     const state = connection.state()?.name;
     if (state === "needs-auth" || connection.hiddenTabDisconnect()) return false;
-    return (
-      state === "error" ||
-      props.queries.some((query) => Boolean(query.error())) ||
-      Boolean(reads?.errors().length)
-    );
+    return state === "error" || hasPartialErrors();
   };
-  // Routine startup & brief reconnects stay invisible unless they genuinely stall (>5s).
-  createEffect(
-    () => progress() !== "",
-    (active) => {
-      if (!active) {
-        setWaited(false);
-        return;
-      }
-      const timer = setTimeout(() => setWaited(true), 5_000);
-      return () => clearTimeout(timer);
-    },
-  );
-  // Track sync errors with their own debounce independent of progress().
-  createEffect(
-    () => hasError(),
-    (active) => {
-      if (!active) {
-        setErrorWaited(false);
-        return;
-      }
-      const timer = setTimeout(() => setErrorWaited(true), 1_500);
-      return () => clearTimeout(timer);
-    },
-  );
+
+  // Routine startup & brief reconnects stay invisible unless they genuinely stall (>5s / >1.5s).
+  const waited = createDebouncedFlag(() => progress() !== "", 5_000);
+  const errorWaited = createDebouncedFlag(hasError, 1_500);
+
   async function retry() {
     if (retrying()) return;
     setRetrying(true);
     try {
-      if (connection.state()?.name !== "connected") {
-        connection.reconnectNow();
-      }
+      if (connection.state()?.name !== "connected") connection.reconnectNow();
       for (const query of props.queries) {
         if (query.error()) query.retry();
       }
@@ -128,27 +105,26 @@ export function PlanningSyncStatus(props: {
       setRetrying(false);
     }
   }
+
   const message = () => {
     const state = connection.state()?.name;
     if (state === "needs-auth") return t("settingsOps.syncSessionExpired");
-    // Background-tab sleep reconnects transparently when the tab regains focus.
     if (connection.hiddenTabDisconnect()) return "";
-    if (!online()) return t("settingsOps.syncOffline");
-    const hasPartialErrors =
-      props.queries.some((query) => Boolean(query.error())) || Boolean(reads?.errors().length);
+    if (!browserOnline()) return t("settingsOps.syncOffline");
     const errorMessage = resolveSyncErrorMessage({
       state,
       waited: waited(),
       errorWaited: errorWaited(),
-      hasPartialErrors,
+      hasPartialErrors: hasPartialErrors(),
       readError: props.readError,
     });
     if (errorMessage !== undefined) return errorMessage;
     return waited() ? progress() : "";
   };
+
   const showRetry = () => {
     const state = connection.state()?.name;
-    if (state === "needs-auth" || !online()) return false;
+    if (state === "needs-auth" || !browserOnline()) return false;
     return Boolean(props.readError) || (hasError() && errorWaited());
   };
 

@@ -58,7 +58,6 @@ export const knowledgeGenerationSchema = z.object({
   id: z.string(),
   state: z.enum(["pending", "running", "succeeded", "failed"]),
   pageCount: optionalNumber,
-  conflictCount: optionalNumber,
   failure: optionalString,
   progress: z.preprocess(
     (value) => (value === null ? undefined : value),

@@ -19,7 +19,6 @@ import { z } from "zod";
 import type { createDatabase } from "#db/client";
 import { notifyInvalidation, ticketInvalidationEvents } from "#db/invalidation";
 import {
-  accountAccess,
   epic,
   type KnowledgeRevisionRecord,
   knowledgePage,
@@ -31,6 +30,7 @@ import {
 import { createPlanningTicketIn } from "#db/ticket-authoring";
 import { canPlanTicket } from "#domain/ticket";
 import type { createAccessController } from "../../platform/access/api";
+import { requireActiveAccountIn } from "../../platform/access/authority";
 import { type BlobRef, readJsonBlob } from "../../platform/storage/objects";
 import { CommandError } from "../../shared/command-error";
 import {
@@ -86,21 +86,6 @@ function isAttachmentContextError(cause: unknown): cause is Error & { code: "235
   return (
     cause instanceof Error && "code" in cause && (cause as { code?: unknown }).code === "23514"
   );
-}
-
-async function isSystemManagerIn(db: PlanningTransaction, userID: string): Promise<boolean> {
-  const [account] = await db
-    .select({
-      disabledAt: accountAccess.disabledAt,
-      directoryDisabledAt: accountAccess.directoryDisabledAt,
-      administratorSince: accountAccess.administratorSince,
-    })
-    .from(accountAccess)
-    .where(eq(accountAccess.userId, userID));
-  if (!account || account.disabledAt || account.directoryDisabledAt) {
-    throw new CommandError("forbidden", "Account access is disabled");
-  }
-  return Boolean(account.administratorSince);
 }
 
 async function assertEditableTicket(
@@ -170,10 +155,11 @@ export function createPlanningService(
     userID: string,
     projectID: string,
     run: (tx: PlanningTransaction, uid: string) => Promise<T>,
+    manage = false,
   ): Promise<T> {
     const pid = z.uuid().parse(projectID);
     return withUserTx(userID, async (tx, uid) => {
-      await requireProjectAccess(tx, uid, pid);
+      await requireProjectAccess(tx, uid, pid, true, manage);
       return run(tx, uid);
     });
   }
@@ -192,10 +178,10 @@ export function createPlanningService(
   return {
     async listProjects(userID: string) {
       const uid = z.uuid().parse(userID);
-      const systemManager = access ? await access.isSystemManager(uid) : undefined;
+      const isManager = access
+        ? await access.isSystemManager(uid)
+        : (await requireActiveAccountIn(database.client, uid)).systemManager;
       return database.db.transaction(async (tx) => {
-        const isManager =
-          systemManager !== undefined ? systemManager : await isSystemManagerIn(tx, uid);
         const memberships = (
           await tx
             .select(membershipFields)
@@ -390,26 +376,21 @@ export function createPlanningService(
       rawInput: z.input<typeof projectBackgroundInput>,
     ): Promise<PlanningProject> {
       const args = projectBackgroundInput.parse(rawInput);
-      return withProjectTx(userID, args.projectId, async (tx, uid) => {
-        const managers = await tx.execute<{ allowed: boolean }>(sql`
-          WITH administrator AS (SELECT user_id FROM kabiro.account_access
-            WHERE user_id=${uid}::uuid AND administrator_since IS NOT NULL FOR SHARE)
-          SELECT EXISTS(SELECT 1 FROM administrator) OR EXISTS(
-            SELECT 1 FROM kabiro.project_membership
-            WHERE project_id=${args.projectId}::uuid AND user_id=${uid}::uuid AND manage_project
-          ) AS allowed`);
-        if (!managers[0]?.allowed) {
-          throw new CommandError("forbidden", "Project Manager access required");
-        }
-        const [updated] = await tx
-          .update(project)
-          .set({ desktopBackgroundKey: args.desktopBackgroundKey, updatedAt: new Date() })
-          .where(eq(project.id, args.projectId))
-          .returning(projectFields);
-        if (!updated) throw new CommandError("not-found", "Project not found");
-        await notifyInvalidation(tx, { projectId: args.projectId, scope: "projects" });
-        return mapProject(updated);
-      });
+      return withProjectTx(
+        userID,
+        args.projectId,
+        async (tx) => {
+          const [updated] = await tx
+            .update(project)
+            .set({ desktopBackgroundKey: args.desktopBackgroundKey, updatedAt: new Date() })
+            .where(eq(project.id, args.projectId))
+            .returning(projectFields);
+          if (!updated) throw new CommandError("not-found", "Project not found");
+          await notifyInvalidation(tx, { projectId: args.projectId, scope: "projects" });
+          return mapProject(updated);
+        },
+        true,
+      );
     },
 
     async createTicket(

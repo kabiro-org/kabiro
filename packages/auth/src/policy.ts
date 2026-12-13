@@ -38,7 +38,7 @@ export type IdentityPolicyStatus = {
   readonly companySignIn: boolean;
   readonly emergencyOnly: boolean;
 };
-export type AccountAccess = {
+type AccountAccess = {
   id: string;
   userId: string;
   disabledAt: Date | null;

@@ -66,13 +66,13 @@ func applyDefaultPackageCacheEnvironment(values map[string]string, cacheRoot str
 	return nil
 }
 
-func readNativeActorUID(path string) (string, error) {
-	uid, err := os.ReadFile(path)
+func readNativeActorUID() (string, error) {
+	uid, err := os.ReadFile(nativeActorUIDPath)
 	if err != nil {
 		return "", err
 	}
 	actorUID := strings.TrimSpace(string(uid))
-	if !nativeProjectActorUID.MatchString(actorUID) {
+	if !protocol.UUIDPattern.MatchString(actorUID) {
 		return "", errors.New("native Actor identity is invalid")
 	}
 	return actorUID, nil
@@ -103,81 +103,22 @@ func nativeProjectTrust() ([]byte, error) {
 	return content, nil
 }
 
-// waitForNativeProjectTrust waits for trustDir to publish a valid trust bundle
-// using Linux inotify (IN_MOVED_TO | IN_CREATE | IN_ATTRIB) with an immediate
-// check right after adding the watch to avoid any race, eliminating sleep loops.
-func waitForNativeProjectTrust(ctx context.Context, trustDir string, readTrust func() ([]byte, error)) ([]byte, error) {
-	if bundle, err := readTrust(); err == nil {
-		return bundle, nil
-	}
-	if err := ctx.Err(); err != nil {
-		if errors.Is(err, context.DeadlineExceeded) {
-			return nil, errors.New("native Project trust preparation is unconfirmed")
+// waitForNativeProjectTrust polls readTrust with a capped backoff (5ms -> 50ms)
+// until a valid trust bundle is published or ctx ends.
+func waitForNativeProjectTrust(ctx context.Context, readTrust func() ([]byte, error)) ([]byte, error) {
+	for delay := 5 * time.Millisecond; ; delay = min(delay*2, 50*time.Millisecond) {
+		if bundle, err := readTrust(); err == nil {
+			return bundle, nil
 		}
-		return nil, err
-	}
-	fd, err := unix.InotifyInit1(unix.IN_CLOEXEC | unix.IN_NONBLOCK)
-	if err != nil {
-		return nil, errors.New("native Project trust watcher is unavailable")
-	}
-	defer func() { _ = unix.Close(fd) }()
-	if _, err := unix.InotifyAddWatch(fd, trustDir, unix.IN_MOVED_TO|unix.IN_CREATE|unix.IN_ATTRIB); err != nil {
-		return nil, errors.New("native Project trust watch registration failed")
-	}
-	// Immediate check after watch registration closes the TOCTOU window where
-	// trust.pem was renamed into place before InotifyAddWatch completed.
-	if bundle, err := readTrust(); err == nil {
-		return bundle, nil
-	}
-	var wakePipe [2]int
-	if err := unix.Pipe2(wakePipe[:], unix.O_CLOEXEC|unix.O_NONBLOCK); err != nil {
-		return nil, errors.New("native Project trust wake pipe is unavailable")
-	}
-	defer func() { _ = unix.Close(wakePipe[0]) }()
-	stopWake := make(chan struct{})
-	wakeDone := make(chan struct{})
-	go func() {
-		defer close(wakeDone)
-		defer func() { _ = unix.Close(wakePipe[1]) }()
+		timer := time.NewTimer(delay)
 		select {
 		case <-ctx.Done():
-		case <-stopWake:
-		}
-	}()
-	defer func() {
-		close(stopWake)
-		<-wakeDone
-	}()
-	buffer := make([]byte, 4096)
-	for {
-		fds := []unix.PollFd{
-			{Fd: int32(fd), Events: unix.POLLIN},
-			{Fd: int32(wakePipe[0]), Events: unix.POLLIN},
-		}
-		_, pollErr := unix.Poll(fds, -1)
-		if pollErr != nil {
-			if errors.Is(pollErr, unix.EINTR) {
-				continue
-			}
-			return nil, errors.New("native Project trust preparation is unconfirmed")
-		}
-		if fds[1].Revents&(unix.POLLIN|unix.POLLHUP|unix.POLLERR) != 0 || ctx.Err() != nil {
-			if bundle, err := readTrust(); err == nil {
-				return bundle, nil
-			}
+			timer.Stop()
 			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 				return nil, errors.New("native Project trust preparation is unconfirmed")
 			}
 			return nil, ctx.Err()
-		}
-		for {
-			_, readErr := unix.Read(fd, buffer)
-			if readErr != nil {
-				break
-			}
-		}
-		if bundle, err := readTrust(); err == nil {
-			return bundle, nil
+		case <-timer.C:
 		}
 	}
 }
@@ -239,12 +180,12 @@ func RunSubstrateProject(ctx context.Context) error {
 	if _, _, errno := syscall.AllThreadsSyscall6(unix.SYS_PRCTL, unix.PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0, 0); errno != 0 {
 		return errors.New("native Project privileges could not be bounded")
 	}
-	actorUID, err := readNativeActorUID(nativeActorUIDPath)
+	actorUID, err := readNativeActorUID()
 	if err != nil {
 		return errors.New("native Project Actor identity is unavailable")
 	}
 	trustCtx, cancelTrust := context.WithTimeout(ctx, 120*time.Second)
-	bundle, err := waitForNativeProjectTrust(trustCtx, trust.ProjectTrustDirectory, nativeProjectTrust)
+	bundle, err := waitForNativeProjectTrust(trustCtx, nativeProjectTrust)
 	cancelTrust()
 	if err != nil {
 		return err
@@ -293,9 +234,7 @@ func RunSubstrateProject(ctx context.Context) error {
 	}
 	opts := childOptions{
 		preparation: entry.Preparation,
-		readActorUID: func() (string, error) {
-			return readNativeActorUID(nativeActorUIDPath)
-		},
+		readActorUID: readNativeActorUID,
 		onFork: func(forkCtx context.Context, newUID string) (protocol.Assignment, string, error) {
 			fetchCtx, cancelFetch := context.WithTimeout(forkCtx, 3*time.Minute)
 			resp, fetchErr := readNativeProjectEnvironmentByActor(fetchCtx, entry, newUID, client)

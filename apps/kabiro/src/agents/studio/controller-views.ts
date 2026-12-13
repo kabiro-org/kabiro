@@ -1,4 +1,3 @@
-import { Agent } from "@mastra/core/agent";
 import { createTool } from "@mastra/core/tools";
 import { and, eq } from "drizzle-orm";
 import { z } from "zod";
@@ -31,9 +30,8 @@ import {
   storeTextBlob,
 } from "../../platform/storage/objects";
 import { CommandError } from "../../shared/command-error";
-import { getKabiroMastraRuntime } from "../mastra/api";
 import type { createModelConnections, createModelSettingsController } from "../models/api";
-import { nativeAgentPolicy } from "../models/execution-policy";
+import { createNativeAgent } from "../models/execution-policy";
 import type { ResolvedModelConnection } from "../models/inference-contracts";
 import { modelProviderOptions, nativeModel } from "../models/native";
 import type { createWorkspaceAgentExecutor } from "./agent-workspace-exec";
@@ -44,68 +42,30 @@ export type EvalRow = typeof projectAgentEval.$inferSelect;
 export type RunRow = typeof projectAgentRun.$inferSelect;
 type DrizzleDB = ReturnType<typeof createDatabase>["db"] | ReturnType<typeof drizzleTransaction>;
 
-async function storeJsonColumn<T>(namespace: string, value: T): Promise<T> {
+export async function storeJsonColumn<T>(namespace: string, value: T): Promise<T> {
   // Drizzle types jsonb columns as their domain shape while runtime storage may
   // persist an S3 BlobRef envelope that readJsonColumn transparently decodes.
   const stored: BlobRef | T = await storeJsonBlob(namespace, value);
   return stored as unknown as T;
 }
 
-async function readJsonColumn<T>(stored: T | null | undefined, fallback: T): Promise<T> {
+export async function readJsonColumn<T>(stored: T | null | undefined, fallback: T): Promise<T> {
   if (stored === null || stored === undefined) return fallback;
   return readJsonBlob<T>(stored as BlobRef | T);
 }
 
-export function storeAgentSkills(skills: AgentRow["skills"]): Promise<AgentRow["skills"]> {
-  return storeJsonColumn("agent-skills", skills);
-}
-
-export function readAgentSkills(
-  stored: AgentRow["skills"] | null | undefined,
-): Promise<AgentRow["skills"]> {
-  return readJsonColumn(stored, []);
-}
-
-export function storeAgentKnowledgeDocs(
-  docs: AgentRow["knowledgeDocs"],
-): Promise<AgentRow["knowledgeDocs"]> {
-  return storeJsonColumn("agent-knowledge", docs);
-}
-
-export function readAgentKnowledgeDocs(
-  stored: AgentRow["knowledgeDocs"] | null | undefined,
-): Promise<AgentRow["knowledgeDocs"]> {
-  return readJsonColumn(stored, []);
-}
-
-function storeAgentRunSteps(steps: RunRow["steps"]): Promise<RunRow["steps"]> {
-  return storeJsonColumn("agent-run-steps", steps);
-}
-
-function readAgentRunSteps(stored: RunRow["steps"] | null | undefined): Promise<RunRow["steps"]> {
-  return readJsonColumn(stored, []);
-}
-
-function storeAgentRunOutput(outputText: string): Promise<string> {
-  return storeTextBlob("agent-run-output", outputText);
-}
-
-function readAgentRunOutput(stored: string): Promise<string> {
-  return readTextBlob(stored);
-}
-
 export async function hydrateAgentRow(row: AgentRow): Promise<AgentRow> {
   const [skills, knowledgeDocs] = await Promise.all([
-    readAgentSkills(row.skills),
-    readAgentKnowledgeDocs(row.knowledgeDocs),
+    readJsonColumn(row.skills, []),
+    readJsonColumn(row.knowledgeDocs, []),
   ]);
   return { ...row, skills, knowledgeDocs };
 }
 
 export async function hydrateRunRow(row: RunRow): Promise<RunRow> {
   const [outputText, steps] = await Promise.all([
-    readAgentRunOutput(row.outputText),
-    readAgentRunSteps(row.steps),
+    readTextBlob(row.outputText),
+    readJsonColumn(row.steps, []),
   ]);
   return { ...row, outputText, steps };
 }
@@ -224,12 +184,6 @@ export function stripModelProvider(model: string | null | undefined): string | n
   return model.includes("/") ? model.split("/").slice(1).join("/") : model;
 }
 
-function stripProviderPrefix(modelId: string, provider: string): string {
-  const trimmed = modelId.trim();
-  const prefix = `${provider.toLowerCase()}/`;
-  return trimmed.toLowerCase().startsWith(prefix) ? trimmed.slice(prefix.length) : trimmed;
-}
-
 function modelMatchesProvider(modelId: string, provider: string): boolean {
   const lower = modelId.trim().toLowerCase();
   const normalizedProvider = provider.toLowerCase();
@@ -249,7 +203,7 @@ export function resolveCompatibleModelId(
   for (const candidate of [preferredModelId, fallbackModelId]) {
     const trimmed = candidate?.trim();
     if (trimmed && modelMatchesProvider(trimmed, provider)) {
-      return stripProviderPrefix(trimmed, provider);
+      return stripModelProvider(trimmed);
     }
   }
   return null;
@@ -421,8 +375,8 @@ export async function recordAgentRun(
   },
 ): Promise<RunRow | undefined> {
   const [storedOutputText, storedSteps] = await Promise.all([
-    storeAgentRunOutput(values.outputText),
-    storeAgentRunSteps(values.steps),
+    storeTextBlob("agent-run-output", values.outputText),
+    storeJsonColumn("agent-run-steps", values.steps),
   ]);
   const [saved] = await db
     .insert(projectAgentRun)
@@ -553,38 +507,6 @@ function previewText(value: unknown, max = 500): string {
   return text.length > max ? `${text.slice(0, max - 1)}…` : text;
 }
 
-async function runStructuredMastraAgent<S extends z.ZodType>(params: {
-  id: string;
-  name: string;
-  instructions: string;
-  payload: unknown;
-  schema: S;
-  maxOutputTokens: number;
-  modelId: string;
-  connection: ResolvedModelConnection;
-  signal: AbortSignal;
-}): Promise<z.output<S>> {
-  const agent = new Agent({
-    id: params.id,
-    name: params.name,
-    model: await nativeModel(params.connection, params.modelId),
-    durable: false,
-    ...nativeAgentPolicy,
-    instructions: params.instructions,
-  });
-  const mastra = getKabiroMastraRuntime().createHost({ agents: { target: agent } });
-  const providerOptions = modelProviderOptions(params.connection, params.modelId);
-  const response = await mastra.getAgent("target").generate(JSON.stringify(params.payload), {
-    abortSignal: params.signal,
-    maxSteps: 1,
-    modelSettings: { maxRetries: 0, maxOutputTokens: params.maxOutputTokens },
-    ...(providerOptions ? { providerOptions } : {}),
-    structuredOutput: { schema: params.schema, jsonPromptInjection: "auto" },
-  });
-  if (response.error) throw response.error;
-  return params.schema.parse(response.object);
-}
-
 function resolveChatProviderOptions(
   connection: ResolvedModelConnection,
   modelId: string,
@@ -655,17 +577,14 @@ export async function executeProjectAgentChat(
   }
 
   const hasTools = Object.keys(mastraTools).length > 0;
-  const agent = new Agent({
+  const agent = createNativeAgent({
     id: `kabiro-project-agent-${input.agentId}`,
     name: input.name,
     model: await nativeModel(input.connection, input.modelId),
-    durable: false,
-    ...nativeAgentPolicy,
     instructions: composeAgentSystemInstructions(input),
     ...(hasTools ? { tools: mastraTools } : {}),
   });
 
-  const mastra = getKabiroMastraRuntime().createHost({ agents: { target: agent } });
   const messages: Array<
     { role: "user"; content: string } | { role: "assistant"; content: string }
   > = [
@@ -705,7 +624,7 @@ export async function executeProjectAgentChat(
     | undefined;
 
   if (input.onDelta) {
-    const stream = await mastra.getAgent("target").stream(messages, runOptions);
+    const stream = await agent.stream(messages, runOptions);
     for await (const chunk of stream.textStream) {
       if (chunk) {
         outputText += chunk;
@@ -719,7 +638,7 @@ export async function executeProjectAgentChat(
     if (streamError) throw streamError;
     usage = (await Promise.resolve(stream.usage).catch(() => undefined)) as typeof usage;
   } else {
-    const response = await mastra.getAgent("target").generate(messages, runOptions);
+    const response = await agent.generate(messages, runOptions);
     if (response.error) throw response.error;
     outputText = (response.text ?? "").trim();
     usage = response.usage as typeof usage;
@@ -762,21 +681,28 @@ export async function gradeAgentEvalResponse(input: {
   connection: ResolvedModelConnection;
   signal?: AbortSignal | undefined;
 }): Promise<{ pass: boolean; score: number; reason: string }> {
-  const signal = timeoutSignal(input.signal, 45_000);
-  return runStructuredMastraAgent({
+  const agent = createNativeAgent({
     id: "kabiro-agent-eval-judge-model",
     name: "Eval Judge",
+    model: await nativeModel(input.connection, input.modelId),
     instructions:
       "You are a strict, fair QA evaluator. Compare the actual agent answer against the expected criteria. Return pass=true only if the actual answer clearly satisfies the expected requirement, score between 0.0 and 1.0, and a short 1-sentence reason in the same language as the prompt/expected criteria.",
-    payload: {
+  });
+  const providerOptions = modelProviderOptions(input.connection, input.modelId);
+  const response = await agent.generate(
+    JSON.stringify({
       prompt: input.prompt,
       expected: input.expected,
       actualOutput: input.actualOutput,
+    }),
+    {
+      abortSignal: timeoutSignal(input.signal, 45_000),
+      maxSteps: 1,
+      modelSettings: { maxRetries: 0, maxOutputTokens: 600 },
+      ...(providerOptions ? { providerOptions } : {}),
+      structuredOutput: { schema: evalVerdictSchema, jsonPromptInjection: "auto" },
     },
-    schema: evalVerdictSchema,
-    maxOutputTokens: 600,
-    modelId: input.modelId,
-    connection: input.connection,
-    signal,
-  });
+  );
+  if (response.error) throw response.error;
+  return evalVerdictSchema.parse(response.object);
 }

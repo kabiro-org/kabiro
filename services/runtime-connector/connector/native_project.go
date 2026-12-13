@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"net/url"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"time"
 
@@ -17,8 +16,6 @@ import (
 	"kabiro.dev/services/runtime-connector/internal/protocol"
 	"kabiro.dev/services/runtime-connector/internal/repositoryurl"
 )
-
-var nativeProjectActorUID = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
 
 // Kabiro supplies this version: 2 entrypoint configuration; it is not Project
 // JSON and never contains a Parent/native provisioner capability or registry credentials.
@@ -195,7 +192,7 @@ func fetchControlJSON[T any](
 // live Assignment (processes + channels), and childToken for version: 2
 // native-project containers using /run/ate/identity/uid.
 func readNativeProjectEnvironmentByActor(ctx context.Context, entry nativeProject, actorUID string, client *http.Client) (runtimeEnvironmentByActorResponse, error) {
-	if _, err := controlHTTPOrigin(entry.ControlURL); err != nil || !nativeProjectActorUID.MatchString(actorUID) || !protocol.IdentityPattern.MatchString(entry.ProjectID) {
+	if _, err := controlHTTPOrigin(entry.ControlURL); err != nil || !protocol.UUIDPattern.MatchString(actorUID) || !protocol.IdentityPattern.MatchString(entry.ProjectID) {
 		return runtimeEnvironmentByActorResponse{}, errors.New("native Project admission identity is invalid")
 	}
 	result, err := fetchControlJSON[runtimeEnvironmentByActorResponse](

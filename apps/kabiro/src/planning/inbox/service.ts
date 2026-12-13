@@ -1,25 +1,8 @@
-import { and, eq, inArray, isNull, sql } from "drizzle-orm";
+import { eq, inArray, sql } from "drizzle-orm";
 import type { z } from "zod";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { notifyUserInboxInvalidation } from "#db/invalidation";
-import {
-  accountAccess,
-  agentTurn,
-  authUser,
-  candidateReview,
-  change,
-  conversationEntry,
-  inboxReceipt,
-  monitoringIncident,
-  project,
-  projectMembership,
-  reviewFeedback,
-  ticket,
-  ticketConversation,
-  ticketRevision,
-  verification,
-} from "#db/schema";
-import { UUID_RE } from "#domain/schema-primitives";
+import { accountAccess, authUser, inboxReceipt, project, projectMembership } from "#db/schema";
 import { receivesAttention } from "#domain/ticket";
 import { projectAuthorityIn, requireActiveAccountIn } from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";
@@ -31,7 +14,6 @@ import {
   collectPlanningSources,
   type InboxDatabase,
   type InboxQueryContext,
-  type InboxTransactionDB,
   type ProjectScope,
 } from "./attention-sources";
 import {
@@ -239,310 +221,15 @@ async function listPooled(database: InboxDatabase, userID: string): Promise<Inbo
   });
 }
 
-type ReceiptScope = { id: string; develop: boolean; manage: boolean };
-type ReceiptTicket = { id: string; projectId: string; state: string; responsibleId: string | null };
-type ProjectIdResolver = (db: InboxTransactionDB, targetId: string) => Promise<string | undefined>;
-type ReceiptSourceConfig = {
-  needsAction: boolean;
-  expectedParts: 2 | 3;
-  resolveProjectId: ProjectIdResolver;
-  collect: (context: InboxQueryContext) => Promise<AttentionSource[]>;
-};
-
-async function loadReceiptScope(
-  db: InboxTransactionDB,
-  userID: string,
-  systemManager: boolean,
-  projectId: string,
-): Promise<ReceiptScope | null> {
-  if (systemManager) return { id: projectId, develop: true, manage: true };
-  const [member] = await db
-    .select({ role: projectMembership.role, manage: projectMembership.manageProject })
-    .from(projectMembership)
-    .where(and(eq(projectMembership.projectId, projectId), eq(projectMembership.userId, userID)))
-    .for("share");
-  return member
-    ? { id: projectId, develop: member.role === "developer", manage: member.manage }
-    : null;
-}
-
-async function loadReceiptTicket(
-  db: InboxTransactionDB,
-  ticketId: string,
-): Promise<ReceiptTicket | null> {
-  const [row] = await db
-    .select({
-      id: ticket.id,
-      projectId: ticket.projectId,
-      state: ticket.state,
-      responsibleId: ticket.responsibleUserId,
-    })
-    .from(ticket)
-    .where(
-      and(eq(ticket.id, ticketId), isNull(ticket.trashedAt), isNull(ticket.convertedToEpicId)),
-    );
-  return row ?? null;
-}
-
-const projectIdOfConversation: ProjectIdResolver = async (db, id) =>
-  (
-    await db
-      .select({ projectId: ticketConversation.projectId })
-      .from(ticketConversation)
-      .where(eq(ticketConversation.id, id))
-  )[0]?.projectId;
-
-const projectIdOfTicket: ProjectIdResolver = async (db, id) =>
-  (await db.select({ projectId: ticket.projectId }).from(ticket).where(eq(ticket.id, id)))[0]
-    ?.projectId;
-
-const projectIdOfIncident: ProjectIdResolver = async (db, id) =>
-  (
-    await db
-      .select({ projectId: monitoringIncident.projectId })
-      .from(monitoringIncident)
-      .where(eq(monitoringIncident.id, id))
-  )[0]?.projectId;
-
-const projectIdOfPromptEntry: ProjectIdResolver = async (db, id) =>
-  (
-    await db
-      .select({ projectId: ticketConversation.projectId })
-      .from(conversationEntry)
-      .innerJoin(ticketConversation, eq(ticketConversation.id, conversationEntry.conversationId))
-      .where(eq(conversationEntry.id, id))
-  )[0]?.projectId;
-
-const projectIdOfDesign: ProjectIdResolver = async (db, id) =>
-  (
-    await db
-      .select({ projectId: ticket.projectId })
-      .from(ticketRevision)
-      .innerJoin(ticket, eq(ticket.id, ticketRevision.ticketId))
-      .where(eq(ticketRevision.id, id))
-  )[0]?.projectId;
-
-const projectIdOfTurn: ProjectIdResolver = async (db, id) =>
-  (
-    await db.select({ projectId: agentTurn.projectId }).from(agentTurn).where(eq(agentTurn.id, id))
-  )[0]?.projectId;
-
-const projectIdOfChange: ProjectIdResolver = async (db, id) =>
-  (await db.select({ projectId: change.projectId }).from(change).where(eq(change.id, id)))[0]
-    ?.projectId;
-
-const projectIdOfFeedback: ProjectIdResolver = async (db, id) =>
-  (
-    await db
-      .select({ projectId: change.projectId })
-      .from(reviewFeedback)
-      .innerJoin(change, eq(change.id, reviewFeedback.changeId))
-      .where(eq(reviewFeedback.id, id))
-  )[0]?.projectId;
-
-const projectIdOfReview: ProjectIdResolver = async (db, id) =>
-  (
-    await db
-      .select({ projectId: change.projectId })
-      .from(candidateReview)
-      .innerJoin(change, eq(change.id, candidateReview.changeId))
-      .where(eq(candidateReview.id, id))
-  )[0]?.projectId;
-
-const projectIdOfVerification: ProjectIdResolver = async (db, id) =>
-  (
-    await db
-      .select({ projectId: change.projectId })
-      .from(verification)
-      .innerJoin(change, eq(change.id, verification.changeId))
-      .where(eq(verification.id, id))
-  )[0]?.projectId;
-
-const RECEIPT_SOURCES: Record<string, ReceiptSourceConfig> = {
-  conversation: {
-    needsAction: false,
-    expectedParts: 3,
-    resolveProjectId: projectIdOfConversation,
-    collect: collectActivitySources,
-  },
-  coding: {
-    needsAction: false,
-    expectedParts: 3,
-    resolveProjectId: projectIdOfChange,
-    collect: collectActivitySources,
-  },
-  feedback: {
-    needsAction: false,
-    expectedParts: 2,
-    resolveProjectId: projectIdOfFeedback,
-    collect: collectActivitySources,
-  },
-  responsibility: {
-    needsAction: false,
-    expectedParts: 2,
-    resolveProjectId: projectIdOfTicket,
-    collect: collectActivitySources,
-  },
-  input: {
-    needsAction: false,
-    expectedParts: 2,
-    resolveProjectId: projectIdOfIncident,
-    collect: collectActivitySources,
-  },
-  question: {
-    needsAction: true,
-    expectedParts: 2,
-    resolveProjectId: projectIdOfPromptEntry,
-    collect: collectPlanningSources,
-  },
-  requirement: {
-    needsAction: true,
-    expectedParts: 2,
-    resolveProjectId: projectIdOfPromptEntry,
-    collect: collectPlanningSources,
-  },
-  design: {
-    needsAction: true,
-    expectedParts: 2,
-    resolveProjectId: projectIdOfDesign,
-    collect: collectPlanningSources,
-  },
-  turn: {
-    needsAction: true,
-    expectedParts: 2,
-    resolveProjectId: projectIdOfTurn,
-    collect: collectPlanningSources,
-  },
-  change: {
-    needsAction: true,
-    expectedParts: 2,
-    resolveProjectId: projectIdOfChange,
-    collect: collectChangeSources,
-  },
-  recheck: {
-    needsAction: true,
-    expectedParts: 2,
-    resolveProjectId: projectIdOfFeedback,
-    collect: collectChangeSources,
-  },
-  delivery: {
-    needsAction: true,
-    expectedParts: 2,
-    resolveProjectId: projectIdOfReview,
-    collect: collectDeliverySources,
-  },
-  review: {
-    needsAction: true,
-    expectedParts: 2,
-    resolveProjectId: projectIdOfReview,
-    collect: collectDeliverySources,
-  },
-  verification: {
-    needsAction: true,
-    expectedParts: 2,
-    resolveProjectId: projectIdOfVerification,
-    collect: collectDeliverySources,
-  },
-};
-
-function parseReceiptItem(itemId: string): { entry: ReceiptSourceConfig; targetId: string } {
-  const parts = itemId.split(":");
-  const entry = RECEIPT_SOURCES[parts[0] ?? ""];
-  const targetId = parts[1] ?? "";
-  if (
-    !entry ||
-    parts.length !== entry.expectedParts ||
-    !UUID_RE.test(targetId) ||
-    (entry.expectedParts === 3 && !parts[2])
-  ) {
-    throw new CommandError("conflict", ITEM_CHANGED_MESSAGE);
-  }
-  return { entry, targetId };
-}
-
-async function resolveLatestVisibleReceiptSource(params: {
-  db: InboxTransactionDB;
-  userID: string;
-  projectId: string;
-  scope: ReceiptScope;
-  itemId: string;
-  needsAction: boolean;
-  sources: readonly AttentionSource[];
-  tickets: ReadonlyMap<string, ReceiptTicket>;
-}): Promise<AttentionSource | undefined> {
-  const { db, userID, projectId, scope, itemId, needsAction, sources, tickets } = params;
-  let latestVisible: AttentionSource | undefined;
-  for (const source of sources) {
-    if (source.id !== itemId) continue;
-    const foundTicket = source.ticketId
-      ? needsAction
-        ? ((await loadReceiptTicket(db, source.ticketId)) ?? undefined)
-        : tickets.get(source.ticketId)
-      : undefined;
-    if (source.ticketId && !foundTicket) continue;
-    const responsibleByScope =
-      needsAction && foundTicket?.responsibleId
-        ? await responsibleMembersIn(db, [projectId], [foundTicket.responsibleId])
-        : new Map<string, { id: string; develop: boolean; manage: boolean }>();
-    if (
-      sourceIsVisibleToViewer({
-        source,
-        scope,
-        foundTicket,
-        needsAction,
-        userID,
-        responsibleByScope,
-      })
-    ) {
-      latestVisible = source;
-    }
-  }
-  return latestVisible;
-}
-
 async function saveReceiptIn(
   transaction: DatabaseTransaction,
   userID: string,
   input: z.output<typeof inboxReceiptInput>,
 ) {
-  const { systemManager } = await requireActiveAccountIn(transaction, userID);
-  const { entry, targetId } = parseReceiptItem(input.itemId);
-  const db = drizzleTransaction(transaction);
-  const projectId = await entry.resolveProjectId(db, targetId);
-  const scope = projectId ? await loadReceiptScope(db, userID, systemManager, projectId) : null;
-  if (!projectId || !scope) throw new CommandError("conflict", ITEM_CHANGED_MESSAGE);
-
-  const ticketRows = entry.needsAction ? [] : await ticketsIn(transaction, userID, [projectId]);
-  const tickets = new Map(ticketRows.map((row) => [row.id, row]));
-  const sources = await entry.collect({
-    db,
-    userID,
-    projectIDs: [projectId],
-    followedIDs: ticketRows.filter((row) => row.following).map((row) => row.id),
-    scopes: new Map([[projectId, { ...scope, name: "" }]]),
-    tickets,
-  });
-
-  const latestVisible = await resolveLatestVisibleReceiptSource({
-    db,
-    userID,
-    projectId,
-    scope,
-    itemId: input.itemId,
-    needsAction: entry.needsAction,
-    sources,
-    tickets,
-  });
-  if (!latestVisible || latestVisible.eventId !== input.eventId) {
-    throw new CommandError("conflict", ITEM_CHANGED_MESSAGE);
-  }
-  if (entry.needsAction && input.action === "archive") {
-    throw new CommandError("conflict", ACTION_ARCHIVE_MESSAGE);
-  }
-
+  await requireActiveAccountIn(transaction, userID);
   const seenEventId = input.action === "unread" ? null : input.eventId;
   const archived = input.action === "archive";
-  await db
+  await drizzleTransaction(transaction)
     .insert(inboxReceipt)
     .values({
       userId: userID,
@@ -592,6 +279,14 @@ export function createInboxService(database: InboxDatabase) {
       );
     },
     async receipt(userID: string, input: z.output<typeof inboxReceiptInput>) {
+      const { items } = await listPooled(database, userID);
+      const current = items.find((item) => item.id === input.itemId);
+      if (!current || current.eventId !== input.eventId) {
+        throw new CommandError("conflict", ITEM_CHANGED_MESSAGE);
+      }
+      if (current.needsAction && input.action === "archive") {
+        throw new CommandError("conflict", ACTION_ARCHIVE_MESSAGE);
+      }
       return database.client.begin((transaction) => saveReceiptIn(transaction, userID, input));
     },
   };

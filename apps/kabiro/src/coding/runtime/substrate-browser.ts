@@ -69,15 +69,15 @@ async function admitBrowserCall<T>(
   authorize: BrowserExecutionAuthority | undefined,
   send: () => Promise<T>,
 ): Promise<T> {
-  if (!authorize) return send();
-  let response: Promise<T> | undefined;
-  await authorize(() => {
-    if (response) throw new Error("Native Browser operation was already dispatched");
-    response = send();
-    void response.catch(() => {});
-  });
-  if (!response) throw new Error("Native Browser dispatch was not admitted");
-  return response;
+  if (authorize) {
+    let admitted = false;
+    await authorize(() => {
+      if (admitted) throw new Error("Native Browser operation was already dispatched");
+      admitted = true;
+    });
+    if (!admitted) throw new Error("Native Browser dispatch was not admitted");
+  }
+  return send();
 }
 
 export function createSubstrateBrowsers(
@@ -194,19 +194,20 @@ export function createSubstrateBrowsers(
     await opts.onPatch?.({ state: "active" });
     try {
       const authorize = opts.authorize;
-      const client = await connect(
-        buildBrowserConnectInput(
-          opts.installation,
-          opts.atespace,
-          opts.actorName,
-          actorUid,
-          opts.scope,
-          authToken,
-          opts.apps,
+      const client = await admitBrowserCall(authorize, () =>
+        connect(
+          buildBrowserConnectInput(
+            opts.installation,
+            opts.atespace,
+            opts.actorName,
+            actorUid,
+            opts.scope,
+            authToken,
+            opts.apps,
+          ),
+          createBrowserRelay(hub, opts.scope, opts.parentActorUID, opts.apps, authorize),
+          opts.signal,
         ),
-        createBrowserRelay(hub, opts.scope, opts.parentActorUID, opts.apps, authorize),
-        opts.signal,
-        authorize ? async (send) => authorize(() => send()) : undefined,
       );
       return { templateUid, actorUid, client };
     } catch (cause) {
@@ -485,7 +486,7 @@ export function createSubstrateBrowsers(
     async operation(
       scope: BrowserExecutionScope,
       operation: SubstrateBrowserOperation,
-      beforeSend: (send: () => void) => Promise<void>,
+      beforeSend?: (send: () => void) => Promise<void>,
     ) {
       const live = connections.get(scope.id);
       if (!live) {
@@ -497,8 +498,15 @@ export function createSubstrateBrowsers(
       }
       if (!sameBrowserScope(live.scope, scope))
         throw new Error("Native Browser operation changed owner");
+      if (beforeSend) {
+        let admitted = false;
+        await beforeSend(() => {
+          admitted = true;
+        });
+        if (!admitted) throw new Error("Native Browser dispatch was not admitted");
+      }
       try {
-        return await live.client.operation(operation, beforeSend);
+        return await live.client.operation(operation, async (send) => send());
       } catch (cause) {
         if (cause instanceof SubstrateBrowserOperationError)
           throw new RuntimeParentOperationError(cause.action, cause.message);

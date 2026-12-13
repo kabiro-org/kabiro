@@ -208,24 +208,69 @@ export async function readDeliveryChange(db: DrizzleDB, changeID: string) {
 export type DeliveryChangeRow = NonNullable<Awaited<ReturnType<typeof readDeliveryChange>>>;
 
 export async function isChangeBlockedForDelivery(
-  database: Database,
+  db: DrizzleDB,
   changeID: string,
-  commitSHA: string,
-) {
-  const [blocked] = await database.client`SELECT change.id AS change_id FROM kabiro.change change
-      LEFT JOIN kabiro.agent_turn turn ON turn.id=change.session_active_turn_id
-       WHERE change.id=${changeID} AND change.session_state IS NOT NULL AND (change.session_stop_pending OR (change.session_state IN ('failed','stopped','waiting') AND NOT (
-         change.meta->>'commitSource' = 'workspace' AND change.meta->'submission'->>'state' = 'succeeded'
-           AND change.meta->'submission'->>'commitSha' = change.head_sha))
-        OR (change.session_state IN ('starting','working') AND turn.authority->'review' IS NULL)
-        OR EXISTS(
-          SELECT 1 FROM kabiro.candidate_review review
-          JOIN kabiro.verification verification ON verification.id=review.verification_id
-          LEFT JOIN kabiro.agent_turn reviewer ON reviewer.id=review.turn_id
-          WHERE review.change_id=${changeID} AND verification.commit_sha=${commitSHA}
-            AND review.ordinal=(SELECT MAX(ordinal) FROM kabiro.candidate_review WHERE verification_id=verification.id)
-            AND (review.state='incomplete' OR reviewer.state IN ('failed','stopped','uncertain'))))`;
-  return Boolean(blocked);
+  options: { commitSHA?: string; includeSlotState?: boolean } = {},
+): Promise<boolean> {
+  const [row] = await db
+    .select({
+      state: changeTable.state,
+      headSha: changeTable.headSha,
+      deliveryWaitingSha: query<string | null>`${changeTable.meta}->>'deliveryWaitingSha'`,
+      sessionState: changeTable.sessionState,
+      sessionStopPending: changeTable.sessionStopPending,
+      trashedAt: ticket.trashedAt,
+      hasReviewAuthority: query<boolean>`(${agentTurn.authority}->'review') IS NOT NULL`,
+      workspaceSubmitted: query<boolean>`(
+        ${changeTable.meta}->>'commitSource' = 'workspace'
+        AND ${changeTable.meta}->'submission'->>'state' = 'succeeded'
+        AND ${changeTable.meta}->'submission'->>'commitSha' = ${changeTable.headSha}
+      )`,
+    })
+    .from(changeTable)
+    .innerJoin(ticket, eq(ticket.id, changeTable.ticketId))
+    .leftJoin(agentTurn, eq(agentTurn.id, changeTable.sessionActiveTurnId))
+    .where(eq(changeTable.id, changeID));
+  if (!row) return false;
+  if (
+    options.includeSlotState &&
+    (["cancelled", "cancelling", "failed", "delivered"].includes(row.state) ||
+      row.trashedAt !== null ||
+      (row.headSha !== null && row.deliveryWaitingSha === row.headSha))
+  ) {
+    return true;
+  }
+  const sessionBlocked =
+    (row.sessionStopPending && (options.includeSlotState || row.sessionState !== null)) ||
+    (row.sessionState !== null &&
+      ((["failed", "stopped", "waiting"].includes(row.sessionState) &&
+        (options.includeSlotState || !row.workspaceSubmitted)) ||
+        (["starting", "working"].includes(row.sessionState) && !row.hasReviewAuthority)));
+  if (sessionBlocked) return true;
+  if (options.includeSlotState) return hasOpenReviewThread(db, changeID);
+  if (row.sessionState === null || !options.commitSHA) return false;
+  const reviewer = alias(agentTurn, "reviewer");
+  const [latestReview] = await db
+    .select({
+      state: candidateReview.state,
+      turnState: reviewer.state,
+    })
+    .from(candidateReview)
+    .innerJoin(verificationTable, eq(verificationTable.id, candidateReview.verificationId))
+    .leftJoin(reviewer, eq(reviewer.id, candidateReview.turnId))
+    .where(
+      and(
+        eq(candidateReview.changeId, changeID),
+        eq(verificationTable.commitSha, options.commitSHA),
+      ),
+    )
+    .orderBy(desc(candidateReview.ordinal))
+    .limit(1);
+  return Boolean(
+    latestReview &&
+      (latestReview.state === "incomplete" ||
+        ["failed", "stopped", "uncertain"].includes(latestReview.turnState ?? "")),
+  );
 }
 
 export async function hasOpenReviewThread(db: DrizzleDB, changeID: string) {

@@ -11,7 +11,6 @@ import {
   saveProjectMonitoring,
 } from "../../platform/server-functions/integrations";
 import { serverCall } from "../../platform/server-functions/result";
-import { APIRequestError } from "../../shared/api-client";
 import { createSettingsAction } from "../../shared/settings-action";
 import {
   createMonitoringDraft,
@@ -78,32 +77,6 @@ function callMonitoringOperation(operation: MonitoringOperation) {
   return serverCall(
     rotateProjectMonitoring({ data: [operation.projectId, operation.id, operation.input] }),
   );
-}
-
-async function runOperationWithBackoff(
-  operation: MonitoringOperation,
-  isCurrentProject: () => boolean,
-): Promise<
-  | { status: "abandoned" }
-  | { status: "ok"; url?: string | null | undefined }
-  | { status: "failed"; cause: unknown }
-> {
-  const backoff = [500, 1_500, 3_000];
-  let lastCause: unknown;
-  for (let attempt = 0; attempt <= backoff.length; attempt++) {
-    if (!isCurrentProject()) return { status: "abandoned" };
-    try {
-      const value = await callMonitoringOperation(operation);
-      return isCurrentProject() ? { status: "ok", url: value.url } : { status: "abandoned" };
-    } catch (cause) {
-      lastCause = cause;
-      const isRetryable = !(cause instanceof APIRequestError && cause.status < 500);
-      const delay = backoff[attempt];
-      if (!isRetryable || delay === undefined) break;
-      await new Promise((resolve) => setTimeout(resolve, delay));
-    }
-  }
-  return { status: "failed", cause: lastCause };
 }
 
 export function createMonitoringSettingsState(props: {
@@ -272,25 +245,27 @@ export function createMonitoringSettingsState(props: {
     const isCurrent = () => operation.projectId === props.project?.id;
     await commandAction.run(
       async () => {
-        const outcome = await runOperationWithBackoff(operation, isCurrent);
-        if (outcome.status === "abandoned") return undefined;
-        if (outcome.status === "failed") {
+        let value: { url?: string | null | undefined };
+        try {
+          value = await callMonitoringOperation(operation);
+        } catch (cause) {
           if (isCurrent()) await load();
-          throw outcome.cause;
+          throw cause;
         }
+        if (!isCurrent()) return undefined;
         setScreen(
-          outcome.url
+          value.url
             ? {
                 kind: "secret",
                 projectId: operation.projectId,
-                url: outcome.url,
+                url: value.url,
                 rotated: operation.action === "rotate",
                 revealed: false,
               }
             : { kind: "list" },
         );
         await load();
-        if (outcome.url)
+        if (value.url)
           requestAnimationFrame(() => refs.setupHeading?.focus({ preventScroll: true }));
         return operation.notice;
       },

@@ -39,16 +39,24 @@ describe("native declared Apps and bootstrap", () => {
             void starting.catch(entered.reject);
             await entered.promise;
             const [saved] = await f.database.client<
-              { id: string; state: string; revision: string; apps: string[]; attempted: boolean }[]
+              {
+                id: string;
+                state: string;
+                revision: string;
+                apps: string[];
+                actorName: string | null;
+                actorUID: string | null;
+              }[]
             >`
               SELECT attempt.id,attempt.state,attempt.revision,attempt.declared_apps AS apps,
-                (attempt.meta->>'createAttemptedAt') IS NOT NULL AS attempted
+                attempt.meta->>'actorName' AS "actorName",attempt.actor_uid AS "actorUID"
               FROM kabiro.runtime_attempt attempt WHERE attempt.project_id=${f.projectID} AND attempt.atespace IS NOT NULL`;
             expect(saved).toMatchObject({
               state: "create-intended",
               revision: f.revision,
               apps: ["app", "app-editor", "app-api"],
-              attempted: true,
+              actorName: expect.stringMatching(/^runtime-/),
+              actorUID: null,
             });
             expect(f.calls.filter((call) => call.method === "ResumeActor")).toHaveLength(0);
             release.resolve();
@@ -122,14 +130,13 @@ describe("native declared Apps and bootstrap", () => {
         expect(attemptID).toBe(runtimeIdentity(f.workspaceID, 1).attemptID);
         const [saved] = await f.database.client`
           SELECT attempt.state,attempt.atespace,attempt.actor_uid,
-            attempt.meta->>'createAttemptedAt' AS attempted_at,(attempt.meta#>>'{environmentIntent,version}')::float8 AS version
+            (attempt.meta#>>'{environmentIntent,version}')::float8 AS version
           FROM kabiro.runtime_attempt attempt
           WHERE attempt.id=${attemptID} AND attempt.atespace IS NOT NULL AND NULLIF(attempt.meta->'environmentIntent', 'null'::jsonb) IS NOT NULL`;
         expect(saved).toMatchObject({
           state: "ready",
           atespace: `proj-${f.projectID.replaceAll("-", "")}`,
           actor_uid: null,
-          attempted_at: null,
           version: 0,
         });
         await expect(

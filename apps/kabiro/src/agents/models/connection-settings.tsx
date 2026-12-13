@@ -3,7 +3,6 @@ import { createEffect, createMemo, createSignal, For, onCleanup, Show, untrack }
 import {
   codingReasoningInput,
   type ModelConnectionView,
-  type ModelConnectionWrite,
   type ModelProbeResult,
   type ModelProvider,
   type ModelSettingsView,
@@ -24,41 +23,22 @@ import {
   selectModelRole,
 } from "../../platform/server-functions/agents";
 import { serverCall } from "../../platform/server-functions/result";
-import { APIRequestError } from "../../shared/api-client";
 import { plainErrorMessage } from "../../shared/command-error";
 import {
   availableModelsForRole,
   type Catalogue,
-  type ConnectionFormState,
+  type ConnectionDraft,
   connectionLabel,
   describeRoleAccessStatus,
   formatConnectionSaveError,
   initialRoleDraft,
-  isConnectionFormLocked,
   isFreshAuthRequiredError,
-  isProbingRole,
   type ModelRole,
   modelProbeExplanation,
-  nextPendingAdoption,
-  nextPendingCheck,
-  type PendingAdoption,
-  type PendingCheck,
-  type ProbeActivity,
-  patchConnectionForm,
   type RoleDraftState,
   type RoleSelection,
-  startEditingConnection,
   upsertCatalogueConnection,
 } from "./connection-state";
-
-type ActiveFormState = Extract<ConnectionFormState, { kind: "editing" | "saving" }>;
-
-function formatProbeError(cause: unknown, aborted: boolean): string {
-  if (aborted) return t("settingsCore.modelsCheckStoppedError");
-  return cause instanceof Error
-    ? plainErrorMessage(cause.message)
-    : t("settingsCore.modelsCheckFailed");
-}
 
 function ModelField(props: { for: string; label: string; children: JSX.Element }) {
   return (
@@ -74,7 +54,9 @@ function ModelField(props: { for: string; label: string; children: JSX.Element }
 function ModelConnectionCredentials(props: {
   active?: boolean;
   data: Catalogue;
-  form: ConnectionFormState;
+  draft: ConnectionDraft | null;
+  saving: boolean;
+  savedNotice: boolean;
   fresh: boolean;
   reauthKey: number;
   saveError?: string;
@@ -86,10 +68,7 @@ function ModelConnectionCredentials(props: {
   onPatch(patch: Partial<{ provider: ModelProvider; apiKey: string; endpoint: string }>): void;
   onSubmit(event: SubmitEvent): void;
 }) {
-  const locked = () => props.disabled || isConnectionFormLocked(props.form);
-  const activeForm = (): ActiveFormState | undefined =>
-    props.form.kind === "viewing" ? undefined : props.form;
-  const savedNotice = () => props.form.kind === "viewing" && props.form.saved;
+  const locked = () => props.disabled || props.saving;
   const configuredConnections = () => props.data.connections.filter((entry) => entry.configured);
 
   return (
@@ -99,12 +78,12 @@ function ModelConnectionCredentials(props: {
       class="model-credentials pt-0"
       ariaLabel={t("settingsCore.modelsApiConnectionsTitle")}
       footerHint={
-        <Show when={savedNotice()}>
+        <Show when={!props.draft && props.savedNotice}>
           <span role="status">{t("settingsCore.modelsConnectionSavedNotice")}</span>
         </Show>
       }
       footer={
-        <Show when={!activeForm()}>
+        <Show when={!props.draft}>
           <button type="button" class="quiet-button" disabled={locked()} onClick={props.onAdd}>
             {t("settingsCore.modelsAddConnection")}
           </button>
@@ -114,7 +93,7 @@ function ModelConnectionCredentials(props: {
       <Show
         when={configuredConnections().length}
         fallback={
-          <Show when={!activeForm()}>
+          <Show when={!props.draft}>
             <p class="model-settings-note m-0 text-xs leading-[var(--leading-body)] text-ink-muted">
               {t("settingsCore.modelsNoConnections")}
             </p>
@@ -150,7 +129,7 @@ function ModelConnectionCredentials(props: {
         </div>
       </Show>
 
-      <Show when={props.active !== false ? activeForm() : undefined}>
+      <Show when={props.active !== false ? props.draft : null}>
         {(form) => (
           <div class="mt-3 grid gap-3 [&>.access-reauth]:rounded-md [&>.access-reauth]:border [&>.access-reauth]:border-line-subtle [&>.access-reauth]:bg-[color-mix(in_srgb,var(--material-panel)_42%,transparent)] [&>.access-reauth]:p-4">
             <Show when={props.reauthKey} keyed>
@@ -164,9 +143,11 @@ function ModelConnectionCredentials(props: {
             >
               <div class="flex items-baseline justify-between gap-2">
                 <strong class="text-sm font-semibold text-ink">
-                  {form().target
-                    ? t("settingsCore.modelsUpdateConnectionKeyTitle")
-                    : t("settingsCore.modelsAddConnection")}
+                  {t(
+                    form().target
+                      ? "settingsCore.modelsUpdateConnectionKeyTitle"
+                      : "settingsCore.modelsAddConnection",
+                  )}
                 </strong>
                 <Show when={form().target}>
                   {(entry) => (
@@ -201,11 +182,11 @@ function ModelConnectionCredentials(props: {
                     spellcheck={false}
                     value={form().apiKey}
                     disabled={locked()}
-                    placeholder={
+                    placeholder={t(
                       form().target
-                        ? t("settingsCore.modelsReplacementKeyPlaceholder")
-                        : t("settingsCore.modelsApiKeyPlaceholder")
-                    }
+                        ? "settingsCore.modelsReplacementKeyPlaceholder"
+                        : "settingsCore.modelsApiKeyPlaceholder",
+                    )}
                     onValueChange={(apiKey) => props.onPatch({ apiKey })}
                   />
                 </ModelField>
@@ -227,11 +208,11 @@ function ModelConnectionCredentials(props: {
                   {props.saveError}
                 </p>
               </Show>
-              <footer class="model-settings-actions flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-line-subtle">
+              <footer class="model-settings-actions flex flex-wrap items-center justify-end gap-2 border-t border-line-subtle pt-2">
                 <button
                   type="button"
                   class="quiet-button"
-                  disabled={props.form.kind === "saving"}
+                  disabled={props.saving}
                   onClick={props.onCancel}
                 >
                   {t("common.cancel")}
@@ -239,15 +220,9 @@ function ModelConnectionCredentials(props: {
                 <button
                   type="submit"
                   class="primary-button"
-                  disabled={
-                    props.disabled || !props.fresh || (!form().apiKey.trim() && !form().pendingSave)
-                  }
+                  disabled={locked() || !props.fresh || !form().apiKey.trim()}
                 >
-                  {form().kind === "saving"
-                    ? t("common.saving")
-                    : form().pendingSave
-                      ? t("settingsCore.modelsRetrySameSave")
-                      : t("common.saveConnection")}
+                  {t(props.saving ? "common.saving" : "common.saveConnection")}
                 </button>
               </footer>
             </form>
@@ -275,8 +250,12 @@ export function ModelConnectionSettings(props: {
     staleCacheKey: () => "models:connections",
   });
   const data = connectionsQuery.data;
-  const [form, setForm] = createSignal<ConnectionFormState>({ kind: "viewing", saved: false });
-  const [probe, setProbe] = createSignal<ProbeActivity>({ kind: "idle" });
+  const [draft, setDraft] = createSignal<ConnectionDraft | null>(null);
+  const [saving, setSaving] = createSignal(false);
+  const [savedNotice, setSavedNotice] = createSignal(false);
+  const [probing, setProbing] = createSignal<{ role: ModelRole; abort: AbortController } | null>(
+    null,
+  );
   const [actionError, setActionError] = createSignal("");
   const [fresh, setFresh] = createSignal(true);
   const [reauthKey, setReauthKey] = createSignal(1);
@@ -285,22 +264,9 @@ export function ModelConnectionSettings(props: {
   let disposed = false;
 
   const error = () => actionError() || connectionsQuery.error();
-  const isBusy = () => form().kind === "saving" || probe().kind === "probing";
-  const disabled = () => props.disabled || isBusy();
-
-  function updateForm(next: ConnectionFormState) {
-    setForm(next);
-    props.onBusy(next.kind === "saving" || probe().kind === "probing");
-  }
-  function updateProbe(next: ProbeActivity) {
-    setProbe(next);
-    props.onBusy(form().kind === "saving" || next.kind === "probing");
-  }
-  function patchEditingForm(
-    patch: Partial<{ provider: ModelProvider; apiKey: string; endpoint: string }>,
-  ) {
-    setForm((current) => patchConnectionForm(current, patch));
-  }
+  const disabled = () => props.disabled || saving() || probing() !== null;
+  const syncBusy = (nextSaving = saving(), nextProbing = probing()) =>
+    props.onBusy(nextSaving || nextProbing !== null);
 
   let wasActive = untrack(() => props.active !== false);
   createEffect(
@@ -308,15 +274,11 @@ export function ModelConnectionSettings(props: {
     (active) => {
       const reopened = active && !wasActive;
       wasActive = active;
-      if (
-        reopened &&
-        untrack(() => data() && form().kind === "viewing" && probe().kind === "idle")
-      ) {
+      if (reopened && untrack(() => data() && !draft() && !probing())) {
         void connectionsQuery.reload();
       }
     },
   );
-
   createEffect(
     () => Boolean(props.settings),
     (hasSettings) => {
@@ -328,58 +290,90 @@ export function ModelConnectionSettings(props: {
 
   onCleanup(() => {
     disposed = true;
-    const currentProbe = probe();
-    if (currentProbe.kind === "probing") currentProbe.abort.abort();
-    setForm({ kind: "viewing", saved: false });
+    probing()?.abort.abort();
+    setDraft(null);
   });
 
   function beginEdit(target?: ModelConnectionView) {
-    setForm(startEditingConnection(target));
+    setDraft({
+      target,
+      provider: target?.provider ?? "openai",
+      apiKey: "",
+      endpoint: target?.endpoint ?? "",
+    });
+    setSavedNotice(false);
     setFresh(true);
     setNeedsFreshAuth(false);
     setActionError("");
   }
 
-  function handleFresh(nextFresh: boolean) {
-    setFresh(nextFresh);
-    if (nextFresh && needsFreshAuth()) {
-      setNeedsFreshAuth(false);
-      setActionError("");
-    }
-  }
-
   async function saveConnection(event: SubmitEvent) {
     event.preventDefault();
-    const current = form();
-    if (disabled() || current.kind !== "editing") return;
-    const write: ModelConnectionWrite = current.pendingSave ?? {
-      commandID: crypto.randomUUID(),
-      connectionID: current.target?.connectionID ?? crypto.randomUUID(),
-      version: current.target?.version ?? 0,
-      provider: current.provider,
-      endpoint: current.endpoint.trim() || null,
-      apiKey: current.apiKey,
-    };
+    const current = draft();
+    if (disabled() || !current) return;
     setActionError("");
     setNeedsFreshAuth(false);
-    updateForm({ ...current, kind: "saving", pendingSave: write });
+    setSaving(true);
+    syncBusy(true, probing());
     try {
-      await serverCall(saveModelConnection({ data: [write] }));
+      await serverCall(
+        saveModelConnection({
+          data: [
+            {
+              commandID: crypto.randomUUID(),
+              connectionID: current.target?.connectionID ?? crypto.randomUUID(),
+              version: current.target?.version ?? 0,
+              provider: current.provider,
+              endpoint: current.endpoint.trim() || null,
+              apiKey: current.apiKey,
+            },
+          ],
+        }),
+      );
       if (disposed) return;
       await connectionsQuery.reload();
       if (disposed) return;
-      updateForm({ kind: "viewing", saved: true });
+      setDraft(null);
+      setSavedNotice(true);
     } catch (cause) {
       if (disposed) return;
-      const unlock = cause instanceof APIRequestError && [400, 403, 409].includes(cause.status);
       if (isFreshAuthRequiredError(cause)) {
         setFresh(false);
         setNeedsFreshAuth(true);
         setReauthKey((value) => value + 1);
       }
       setActionError(formatConnectionSaveError(cause));
-      updateForm({ ...current, kind: "editing", pendingSave: unlock ? undefined : write });
+    } finally {
+      if (!disposed) {
+        setSaving(false);
+        syncBusy(false, probing());
+      }
     }
+  }
+
+  async function ensureConnection(
+    connectionID: string,
+    signal: AbortSignal,
+  ): Promise<ModelConnectionView> {
+    const existing = data()?.connections.find(
+      (entry) => entry.connectionID === connectionID && entry.configured,
+    );
+    if (existing) return existing;
+    const deployment = data()?.deployment.find(
+      (entry) => entry.connectionID === connectionID && entry.configured,
+    );
+    if (!deployment) throw new Error(t("settingsCore.modelsChooseSavedConnectionError"));
+    const version =
+      data()?.connections.find((entry) => entry.connectionID === deployment.connectionID)
+        ?.version ?? 0;
+    const adopted = await serverCall(
+      adoptDeploymentModelConnection({
+        signal,
+        data: [{ commandID: crypto.randomUUID(), role: deployment.role, version }],
+      }),
+    );
+    if (!disposed) connectionsQuery.mutate(upsertCatalogueConnection(untrack(data), adopted));
+    return adopted;
   }
 
   async function selectRole(
@@ -390,53 +384,53 @@ export function ModelConnectionSettings(props: {
     if (disabled() || !settings) return undefined;
     setActionError("");
     const abort = new AbortController();
-    let pendingAdoption: PendingAdoption | undefined = probe().pendingAdoption;
-    let pendingCheck: PendingCheck | undefined = probe().pendingCheck;
-    updateProbe({ kind: "probing", role, abort, pendingAdoption, pendingCheck });
+    const activeProbe = { role, abort };
+    setProbing(activeProbe);
+    syncBusy(saving(), activeProbe);
     try {
-      let selected = data()?.connections.find(
-        (entry) => entry.connectionID === selection.connectionID && entry.configured,
-      );
-      if (!selected) {
-        pendingAdoption = nextPendingAdoption(data(), selection.connectionID, pendingAdoption);
-        selected = await serverCall(
-          adoptDeploymentModelConnection({ signal: abort.signal, data: [pendingAdoption] }),
-        );
-        pendingAdoption = undefined;
-        if (!disposed) connectionsQuery.mutate(upsertCatalogueConnection(untrack(data), selected));
-      }
-      pendingCheck = nextPendingCheck(pendingCheck, {
-        settingsVersion: settings.version,
-        connectionID: selected.connectionID,
-        version: selected.version,
-        role,
-        modelId: selection.modelId,
-        confirmInference: true as const,
-        ...(selection.reasoningEffort ? { reasoningEffort: selection.reasoningEffort } : {}),
-      });
+      const selected = await ensureConnection(selection.connectionID, abort.signal);
       const result = await serverCall(
-        selectModelRole({ signal: abort.signal, data: [pendingCheck] }),
+        selectModelRole({
+          signal: abort.signal,
+          data: [
+            {
+              commandID: crypto.randomUUID(),
+              settingsVersion: settings.version,
+              connectionID: selected.connectionID,
+              version: selected.version,
+              role,
+              modelId: selection.modelId,
+              confirmInference: true as const,
+              ...(selection.reasoningEffort ? { reasoningEffort: selection.reasoningEffort } : {}),
+            },
+          ],
+        }),
       );
-      pendingCheck = undefined;
       if (!disposed) {
         await Promise.all([connectionsQuery.reload(), props.onChange()]);
         return result;
       }
     } catch (cause) {
-      if (!disposed) setActionError(formatProbeError(cause, abort.signal.aborted));
+      if (!disposed)
+        setActionError(
+          abort.signal.aborted
+            ? t("settingsCore.modelsCheckStoppedError")
+            : cause instanceof Error
+              ? plainErrorMessage(cause.message)
+              : t("settingsCore.modelsCheckFailed"),
+        );
     } finally {
-      if (!disposed) updateProbe({ kind: "idle", pendingAdoption, pendingCheck });
+      if (!disposed) {
+        setProbing(null);
+        syncBusy(saving(), null);
+      }
     }
     return undefined;
   }
 
-  const ready = createMemo(() => {
-    const currentData = data();
-    const currentSettings = props.settings;
-    return currentData && currentSettings
-      ? { data: currentData, settings: currentSettings }
-      : undefined;
-  });
+  const ready = createMemo(() =>
+    data() && props.settings ? { data: data() as Catalogue, settings: props.settings } : undefined,
+  );
 
   return (
     <section
@@ -467,13 +461,10 @@ export function ModelConnectionSettings(props: {
                     data={current().data}
                     settings={current().settings}
                     disabled={disabled()}
-                    checking={isProbingRole(probe(), role)}
+                    checking={probing()?.role === role}
                     resetDrafts={resetDrafts()}
                     onSave={(selection) => selectRole(role, selection)}
-                    onStop={() => {
-                      const currentProbe = probe();
-                      if (currentProbe.kind === "probing") currentProbe.abort.abort();
-                    }}
+                    onStop={() => probing()?.abort.abort()}
                   />
                 )}
               </For>
@@ -484,26 +475,34 @@ export function ModelConnectionSettings(props: {
             <ModelConnectionCredentials
               active={props.active !== false}
               data={current().data}
-              form={form()}
+              draft={draft()}
+              saving={saving()}
+              savedNotice={savedNotice()}
               fresh={fresh()}
               reauthKey={reauthKey()}
-              saveError={form().kind !== "viewing" ? error() : ""}
+              saveError={draft() ? error() : ""}
               disabled={disabled()}
-              onFresh={handleFresh}
+              onFresh={(nextFresh) => {
+                setFresh(nextFresh);
+                if (nextFresh && needsFreshAuth()) {
+                  setNeedsFreshAuth(false);
+                  setActionError("");
+                }
+              }}
               onAdd={() => beginEdit()}
-              onEdit={(entry) => beginEdit(entry)}
+              onEdit={beginEdit}
               onCancel={() => {
                 setActionError("");
                 setNeedsFreshAuth(false);
-                setForm({ kind: "viewing", saved: false });
+                setDraft(null);
               }}
-              onPatch={patchEditingForm}
+              onPatch={(patch) => setDraft((cur) => (cur ? { ...cur, ...patch } : cur))}
               onSubmit={(event) => void saveConnection(event)}
             />
           </>
         )}
       </Show>
-      <Show when={error() && form().kind === "viewing" && (props.settings || !props.settingsError)}>
+      <Show when={error() && !draft() && (props.settings || !props.settingsError)}>
         <div class="model-settings-error mt-4 text-sm text-danger">
           <p role="alert">{error()}</p>
           <button
@@ -513,9 +512,7 @@ export function ModelConnectionSettings(props: {
             onClick={() => {
               setActionError("");
               void Promise.all([connectionsQuery.reload(), props.onChange()]).then(() => {
-                if (!disposed && !connectionsQuery.error()) {
-                  setResetDrafts((value) => value + 1);
-                }
+                if (!disposed && !connectionsQuery.error()) setResetDrafts((v) => v + 1);
               });
             }}
           >
@@ -600,10 +597,8 @@ function ModelRoleSettingsCard(props: {
     },
   );
 
-  function updateDraft(patch: Partial<RoleDraftState>) {
+  const updateDraft = (patch: Partial<RoleDraftState>) =>
     setDraft((current) => ({ ...current, ...patch, dirty: true, result: undefined }));
-  }
-
   const supportsReasoning = () => connection()?.provider === "openai";
   const reasoningOptions = () =>
     props.role === "planning" ? planningReasoningInput.options : codingReasoningInput.options;
@@ -628,16 +623,6 @@ function ModelRoleSettingsCard(props: {
     }));
   }
 
-  const isAccessReady = () => !props.checking && active()?.check?.result?.status === "ready";
-
-  const accessStatus = () =>
-    describeRoleAccessStatus({
-      checking: props.checking,
-      active: active(),
-      deploymentConfigured: Boolean(deployment()),
-      endpoint: connection()?.endpoint,
-    });
-
   return (
     <section
       class="model-default-row grid min-w-0 grid-cols-[minmax(10rem,0.42fr)_minmax(0,1fr)] items-start gap-x-5 gap-y-3 px-4 py-3 max-[720px]:grid-cols-[minmax(0,1fr)] max-[720px]:gap-3"
@@ -646,12 +631,21 @@ function ModelRoleSettingsCard(props: {
       <header class="grid gap-1 pt-0.5">
         <h3 class="m-0 text-sm font-semibold text-ink">{label()}</h3>
         <p class="model-settings-note m-0 text-xs leading-[var(--leading-body)] text-ink-muted">
-          {props.role === "build"
-            ? t("settingsCore.modelsRoleCodingDescription")
-            : t("settingsCore.modelsRolePlanningDescription")}
+          {t(
+            props.role === "build"
+              ? "settingsCore.modelsRoleCodingDescription"
+              : "settingsCore.modelsRolePlanningDescription",
+          )}
         </p>
-        <small class={`text-xs ${isAccessReady() ? "font-medium text-success" : "text-ink-muted"}`}>
-          {accessStatus()}
+        <small
+          class={`text-xs ${!props.checking && active()?.check?.result?.status === "ready" ? "font-medium text-success" : "text-ink-muted"}`}
+        >
+          {describeRoleAccessStatus({
+            checking: props.checking,
+            active: active(),
+            deploymentConfigured: Boolean(deployment()),
+            endpoint: connection()?.endpoint,
+          })}
         </small>
       </header>
       <form class="grid grid-cols-[minmax(0,1fr)] gap-3" onSubmit={(event) => void save(event)}>
@@ -748,11 +742,13 @@ function ModelRoleSettingsCard(props: {
               class={needsPrimaryAction() ? "primary-button" : "quiet-button text-xs!"}
               disabled={props.disabled || !connection() || !draft().model.trim()}
             >
-              {props.checking
-                ? t("settingsCore.modelsChecking")
-                : needsPrimaryAction()
-                  ? t("settingsCore.modelsSaveAndCheck")
-                  : t("settingsCore.modelsReCheck")}
+              {t(
+                props.checking
+                  ? "settingsCore.modelsChecking"
+                  : needsPrimaryAction()
+                    ? "settingsCore.modelsSaveAndCheck"
+                    : "settingsCore.modelsReCheck",
+              )}
             </button>
           </div>
         </footer>

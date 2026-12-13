@@ -33,6 +33,9 @@ export const workspaceScheme = "kabiro-workspace";
 // is logged by the browser even when Theia handles it, so ask the parent listing first.
 const optionalConfiguration = /^\.(?:theia|vscode)\/(?:settings|tasks|launch)\.json$/;
 
+const fsError = (message: string, code: FileSystemProviderErrorCode) =>
+  createFileSystemProviderError(message, code);
+
 export function workspaceResource(resource: URI): {
   readonly workspaceID: string;
   readonly path: string;
@@ -47,10 +50,7 @@ export function workspaceResource(resource: URI): {
     name.includes("\\") ||
     name.length > 4096
   ) {
-    throw createFileSystemProviderError(
-      "Invalid Workspace source identity",
-      FileSystemProviderErrorCode.NoPermissions,
-    );
+    throw fsError("Invalid Workspace source identity", FileSystemProviderErrorCode.NoPermissions);
   }
   const path = name.slice(1);
   if (
@@ -66,10 +66,7 @@ export function workspaceResource(resource: URI): {
           part.startsWith(".kabiro-save-"),
       )
   ) {
-    throw createFileSystemProviderError(
-      "Source path is not accessible",
-      FileSystemProviderErrorCode.NoPermissions,
-    );
+    throw fsError("Source path is not accessible", FileSystemProviderErrorCode.NoPermissions);
   }
   return { workspaceID: resource.authority, path };
 }
@@ -91,10 +88,7 @@ function sourceStat(value: unknown): Stat {
     typeof value.ctime !== "number" ||
     !Number.isFinite(value.ctime)
   ) {
-    throw createFileSystemProviderError(
-      "Invalid source metadata",
-      FileSystemProviderErrorCode.Unavailable,
-    );
+    throw fsError("Invalid source metadata", FileSystemProviderErrorCode.Unavailable);
   }
   return {
     type: value.kind === "file" ? FileType.File : FileType.Directory,
@@ -116,17 +110,11 @@ function sourceFile(value: unknown): { readonly content: Uint8Array; readonly ve
     typeof value.version !== "string" ||
     !/^[a-f0-9]{64}$/.test(value.version)
   ) {
-    throw createFileSystemProviderError(
-      "Invalid source content",
-      FileSystemProviderErrorCode.Unavailable,
-    );
+    throw fsError("Invalid source content", FileSystemProviderErrorCode.Unavailable);
   }
   const decoded = atob(value.content);
   if (decoded.length > 2 << 20)
-    throw createFileSystemProviderError(
-      "Source file is too large",
-      FileSystemProviderErrorCode.FileTooLarge,
-    );
+    throw fsError("Source file is too large", FileSystemProviderErrorCode.FileTooLarge);
   return {
     content: Uint8Array.from(decoded, (character) => character.charCodeAt(0)),
     version: value.version,
@@ -234,16 +222,17 @@ export class KabiroWorkspaceFiles
     return false;
   }
 
+  private async ensurePresent(resource: URI): Promise<void> {
+    if (await this.absentConfiguration(resource))
+      throw fsError("Source entry was not found", FileSystemProviderErrorCode.FileNotFound);
+  }
+
   async stat(resource: URI): Promise<Stat> {
     // Metadata refresh must never replace the content version a dirty buffer read.
     const listed = this.directoryMetadata.get(resource.toString());
     this.directoryMetadata.delete(resource.toString());
     if (listed && listed.expires > performance.now()) return listed.stat;
-    if (await this.absentConfiguration(resource))
-      throw createFileSystemProviderError(
-        "Source entry was not found",
-        FileSystemProviderErrorCode.FileNotFound,
-      );
+    await this.ensurePresent(resource);
     return sourceStat(await this.request(resource, "stat"));
   }
 
@@ -282,11 +271,7 @@ export class KabiroWorkspaceFiles
   }
 
   async readFile(resource: URI): Promise<Uint8Array> {
-    if (await this.absentConfiguration(resource))
-      throw createFileSystemProviderError(
-        "Source entry was not found",
-        FileSystemProviderErrorCode.FileNotFound,
-      );
+    await this.ensurePresent(resource);
     const file = sourceFile(await this.request(resource, "read"));
     this.versions.set(resource.toString(), file.version);
     return file.content;
@@ -295,21 +280,12 @@ export class KabiroWorkspaceFiles
   async writeFile(resource: URI, content: Uint8Array, options: FileWriteOptions): Promise<void> {
     this.clearDirectoryMetadata(resource.authority);
     if (content.length > 2 << 20)
-      throw createFileSystemProviderError(
-        "Source file is too large",
-        FileSystemProviderErrorCode.FileTooLarge,
-      );
+      throw fsError("Source file is too large", FileSystemProviderErrorCode.FileTooLarge);
     const observed = this.versions.get(resource.toString());
     if (!observed && !options.create)
-      throw createFileSystemProviderError(
-        "Read the source before saving",
-        FileSystemProviderErrorCode.FileNotFound,
-      );
+      throw fsError("Read the source before saving", FileSystemProviderErrorCode.FileNotFound);
     if (observed && !options.overwrite)
-      throw createFileSystemProviderError(
-        "Source already exists",
-        FileSystemProviderErrorCode.FileExists,
-      );
+      throw fsError("Source already exists", FileSystemProviderErrorCode.FileExists);
     const file = sourceFile(
       await this.request(resource, "write", { content: base64(content), version: observed ?? "" }),
     );
@@ -332,7 +308,7 @@ export class KabiroWorkspaceFiles
     const original = workspaceResource(from);
     const destination = workspaceResource(to);
     if (original.workspaceID !== destination.workspaceID)
-      throw createFileSystemProviderError(
+      throw fsError(
         "Cannot move source across Workspaces",
         FileSystemProviderErrorCode.NoPermissions,
       );
@@ -402,10 +378,8 @@ export class KabiroWorkspaceFiles
 
   private clearDirectoryMetadata(workspaceID: string): void {
     const prefix = `${workspaceScheme}://${workspaceID}/`;
-    for (const key of this.configurationListings.keys())
-      if (key.startsWith(prefix)) this.configurationListings.delete(key);
-    for (const key of this.directoryMetadata.keys())
-      if (key.startsWith(prefix)) this.directoryMetadata.delete(key);
+    for (const cache of [this.configurationListings, this.directoryMetadata])
+      for (const key of cache.keys()) if (key.startsWith(prefix)) cache.delete(key);
   }
 
   dispose(): void {

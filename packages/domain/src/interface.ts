@@ -129,6 +129,22 @@ export const BOARD_STATUS_LABELS: Readonly<Record<TicketBoardStatusCode, string>
   idea: "Idea",
 };
 
+const HISTORY_STATUS_CODES = new Set<TicketBoardStatusCode>([
+  "delivered",
+  "cancelled",
+  "completed",
+]);
+const REVIEW_STATUS_CODES = new Set<TicketBoardStatusCode>([
+  "delivering",
+  "review-needs-attention",
+  "preparing-review",
+  "independent-review",
+  "verified",
+  "verification-running",
+  "verification-starting",
+  "verification-pending",
+]);
+
 const TERMINAL_CHANGE_CODES: Record<string, TicketBoardStatusCode> = {
   delivered: "delivered",
   cancelled: "cancelled",
@@ -162,21 +178,11 @@ function hasCurrentImplementation(input: TicketBoardInput) {
 }
 
 export function ticketBoardStage(input: TicketBoardInput): BoardStage | "history" {
-  if (
-    input.ticketState === "done" ||
-    input.ticketState === "cancelled" ||
-    input.changeState === "delivered" ||
-    input.changeState === "cancelled"
-  )
-    return "history";
-  if (input.changeState === "delivering") return "review";
-  if (hasCurrentImplementation(input)) return "implementation";
-  if (
-    ["pending", "runner-starting", "running", "succeeded"].includes(input.verificationState ?? "")
-  )
-    return "review";
-  if (input.changeState || input.ticketState === "in-progress") return "implementation";
-  return input.ticketState === "ready" ? "requirements" : "ideas";
+  const code = ticketBoardStatusCode(input);
+  if (HISTORY_STATUS_CODES.has(code)) return "history";
+  if (REVIEW_STATUS_CODES.has(code)) return "review";
+  if (code === "requirements") return "requirements";
+  return code === "idea" ? "ideas" : "implementation";
 }
 
 function reviewTurnStatusCode(
@@ -328,9 +334,7 @@ export type TicketProgressInput = {
 };
 
 const ACTIVE_STATES = new Set(["pending", "dispatching", "running"]);
-
 const STOPPED_OR_FAILED = new Set(["stopped", "failed"]);
-
 const INCOMPLETE_REVIEW = new Set(["failed", "stopped", "uncertain", "incomplete"]);
 
 const VERIFICATION_FAILURE_MESSAGES: Record<string, string> = {
@@ -341,48 +345,6 @@ const VERIFICATION_FAILURE_MESSAGES: Record<string, string> = {
   unavailable:
     "Verification failed, but the failed-step diagnosis is unavailable. Inspect the Forgejo run; no automatic code correction was started.",
 };
-
-function terminalOrPausedProgress(input: TicketProgressInput): string | undefined {
-  if (input.changeState === "delivered")
-    return (
-      deliveryCleanupProgress(input.cleanupError, input.cleanupPending) ??
-      "The verified version was delivered to Staging. No action needed."
-    );
-  if (input.ticketState === "cancelled" || input.changeState === "cancelled")
-    return "Work was cancelled. Source and history are retained; nothing restarts automatically.";
-  if (input.changeState === "cancelling")
-    return "Kabiro is stopping the work. Source and history are retained.";
-  if (input.turnState === "uncertain")
-    return "The last agent outcome is unconfirmed. Check the retained work before starting another request; Kabiro has not replayed it.";
-  if (input.checksPaused)
-    return "The submitted version is retained. Resume checks to continue without repeating implementation.";
-  return undefined;
-}
-
-function implementationIssueProgress(
-  input: TicketProgressInput,
-  implementationState: string | undefined,
-): string | undefined {
-  const isReviewTurn = input.turnPurpose === "review";
-  const activeImpl =
-    Boolean(input.building) && !isReviewTurn && ACTIVE_STATES.has(input.turnState ?? "");
-  if (
-    !isReviewTurn &&
-    (input.turnState === "stopped" || (implementationState === "stopped" && !activeImpl))
-  )
-    return "Implementation is stopped. Retained code is not lost; resume deliberately when ready.";
-  if (implementationState === "waiting")
-    return "Implementation needs an answer. Open the Coding conversation to continue.";
-  if (isReviewTurn && input.changeState === "failed")
-    return "Review preparation failed. The submitted version is retained. Retry review to continue without repeating implementation.";
-  if (
-    input.changeState === "failed" ||
-    (!isReviewTurn &&
-      (input.turnState === "failed" || (implementationState === "failed" && !activeImpl)))
-  )
-    return "Implementation could not finish. The Coding conversation shows the saved failure and offers Retry; retained work is kept.";
-  return undefined;
-}
 
 function activeWorkflowProgress(input: TicketProgressInput): string | undefined {
   if (input.changeState === "delivering") {
@@ -409,6 +371,47 @@ function activeWorkflowProgress(input: TicketProgressInput): string | undefined 
   return undefined;
 }
 
+function implementationIssueProgress(
+  input: TicketProgressInput,
+  implState: string | undefined,
+): string | undefined {
+  const isReviewTurn = input.turnPurpose === "review";
+  const activeImpl =
+    Boolean(input.building) && !isReviewTurn && ACTIVE_STATES.has(input.turnState ?? "");
+  if (!isReviewTurn && (input.turnState === "stopped" || (implState === "stopped" && !activeImpl)))
+    return "Implementation is stopped. Retained code is not lost; resume deliberately when ready.";
+  if (implState === "waiting")
+    return "Implementation needs an answer. Open the Coding conversation to continue.";
+  if (isReviewTurn && input.changeState === "failed")
+    return "Review preparation failed. The submitted version is retained. Retry review to continue without repeating implementation.";
+  if (
+    input.changeState === "failed" ||
+    (!isReviewTurn && (input.turnState === "failed" || (implState === "failed" && !activeImpl)))
+  )
+    return "Implementation could not finish. The Coding conversation shows the saved failure and offers Retry; retained work is kept.";
+  return activeWorkflowProgress(input);
+}
+
+function earlyProgress(
+  input: TicketProgressInput,
+  implState: string | undefined,
+): string | undefined {
+  if (input.changeState === "delivered")
+    return (
+      deliveryCleanupProgress(input.cleanupError, input.cleanupPending) ??
+      "The verified version was delivered to Staging. No action needed."
+    );
+  if (input.ticketState === "cancelled" || input.changeState === "cancelled")
+    return "Work was cancelled. Source and history are retained; nothing restarts automatically.";
+  if (input.changeState === "cancelling")
+    return "Kabiro is stopping the work. Source and history are retained.";
+  if (input.turnState === "uncertain")
+    return "The last agent outcome is unconfirmed. Check the retained work before starting another request; Kabiro has not replayed it.";
+  if (input.checksPaused)
+    return "The submitted version is retained. Resume checks to continue without repeating implementation.";
+  return implementationIssueProgress(input, implState);
+}
+
 function preChangeProgress(input: TicketProgressInput): string {
   if (input.awaitingAnswer)
     return "The Interview is waiting for your answer. Answer its question in the Assistant to continue; requirements are not ready to implement yet.";
@@ -425,9 +428,10 @@ function verificationSucceededProgress(input: TicketProgressInput): string {
   if (input.reviewState === "passed") {
     if (input.threads)
       return "Checks and independent review passed. Recheck and resolve the open Threads before Delivery.";
-    if (input.approved && input.deliveryBlock) return deliveryBlockMessage(input.deliveryBlock);
     if (input.approved)
-      return "Delivery is approved for the exact verified version. Kabiro is preparing its merge and Staging Preview.";
+      return input.deliveryBlock
+        ? deliveryBlockMessage(input.deliveryBlock)
+        : "Delivery is approved for the exact verified version. Kabiro is preparing its merge and Staging Preview.";
     return input.canDevelop
       ? "Checks and independent review passed. Review the result and approve Delivery when ready."
       : "Checks and independent review passed. A developer can review the result and approve Delivery.";
@@ -472,10 +476,7 @@ export function ticketProgress(input: TicketProgressInput): string {
     input.turnPurpose !== "review" && STOPPED_OR_FAILED.has(input.turnState ?? "")
       ? input.turnState
       : input.implementationState;
-  const early =
-    terminalOrPausedProgress(input) ??
-    implementationIssueProgress(input, implState) ??
-    activeWorkflowProgress(input);
+  const early = earlyProgress(input, implState);
   if (early) return early;
   if (!input.changeState) return preChangeProgress(input);
   if (

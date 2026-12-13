@@ -16,7 +16,7 @@ import { kabiroSchema } from "./namespaces";
 import { project } from "./projects";
 import { ticket } from "./tickets";
 
-export type LearningApplicationRecord = {
+type LearningApplicationRecord = {
   id: string;
   proposalId: string;
   target: unknown;

@@ -36,7 +36,7 @@
     "check:docs": "bun scripts/check-docs.ts",
     "format": "biome format --write .",
     "format:check": "biome format .",
-    "lint": "biome lint . && knip --no-progress && bun scripts/testing/architecture.ts && bun scripts/testing/hygiene.ts",
+    "lint": "biome lint . && knip --no-progress && knip --production --include files,dependencies,unlisted,binaries,unresolved --no-progress && bun scripts/testing/architecture.ts && bun scripts/testing/hygiene.ts",
     "typecheck": "bun scripts/testing/typecheck.ts",
     "db:migrate": "bun packages/db/src/migrate.ts",
     "db:migration:new": "bun packages/db/src/new-migration.ts",

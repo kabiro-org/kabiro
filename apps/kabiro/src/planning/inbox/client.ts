@@ -1,4 +1,5 @@
 import { createEffect, createMemo, createSignal, untrack } from "solid-js";
+import { t } from "../../app/i18n/client";
 import { createLiveQuery } from "../../app/realtime/reads";
 import { getInbox, markInboxItem } from "../../platform/server-functions/planning";
 import { serverCall } from "../../platform/server-functions/result";
@@ -8,6 +9,8 @@ import type { InboxItem, InboxView } from "./contracts";
 
 export type InboxMarkAction = "read" | "unread" | "archive";
 export type PendingInboxAction = { readonly eventId: string; readonly action: InboxMarkAction };
+
+const REFRESH_ERROR = "Your Inbox could not be refreshed. Check your connection, then refresh.";
 
 // Transport failures carry framework wording. People see a plain sentence instead.
 function failureMessage(cause: unknown, fallback: string) {
@@ -22,6 +25,12 @@ function applyOptimisticAction(item: InboxItem, action: InboxMarkAction): InboxI
   return { ...item, unread: true, archived: false };
 }
 
+function withMappedItems(base: InboxView, mapItem: (item: InboxItem) => InboxItem): InboxView {
+  const items = base.items.map(mapItem);
+  const count = items.filter((item) => item.needsAction || (!item.archived && item.unread)).length;
+  return { ...base, items, count };
+}
+
 export function createInboxClient() {
   const [pendingActions, setPendingActions] = createSignal<Record<string, PendingInboxAction>>({});
   const [actionError, setActionError] = createSignal("");
@@ -32,35 +41,35 @@ export function createInboxClient() {
     staleCacheKey: () => "inbox:main",
     readSource: () => "inbox",
     fetch: (_scope, signal) => serverCall(getInbox({ data: [], ...(signal ? { signal } : {}) })),
-    fallbackError: "Your Inbox could not be refreshed. Check your connection, then refresh.",
-    formatError: (cause) =>
-      failureMessage(
-        cause,
-        "Your Inbox could not be refreshed. Check your connection, then refresh.",
-      ),
+    fallbackError: REFRESH_ERROR,
+    formatError: (cause) => failureMessage(cause, REFRESH_ERROR),
     onSuccess: () => setActionError(""),
     onError: () => setActionError(""),
   });
 
   const view = createMemo<InboxView | undefined>(() => {
     const base = inbox.data();
-    if (!base) return undefined;
     const pending = pendingActions();
-    if (Object.keys(pending).length === 0) return base;
-    const items = base.items.map((item) => {
+    if (!base || Object.keys(pending).length === 0) return base;
+    return withMappedItems(base, (item) => {
       const override = pending[item.id];
-      if (!override || override.eventId !== item.eventId) return item;
-      return applyOptimisticAction(item, override.action);
+      return override && override.eventId === item.eventId
+        ? applyOptimisticAction(item, override.action)
+        : item;
     });
-    const count = items.filter(
-      (item) => item.needsAction || (!item.archived && item.unread),
-    ).length;
-    return { ...base, items, count };
   });
 
   const busy = () => Object.keys(pendingActions()).length > 0;
   const error = () => actionError() || inbox.error();
   const refresh = () => inbox.reload();
+
+  function clearPending(id: string) {
+    setPendingActions((current) => {
+      const next = { ...current };
+      delete next[id];
+      return next;
+    });
+  }
 
   async function mark(item: InboxItem, action: InboxMarkAction) {
     if (pendingActions()[item.id]) return;
@@ -69,41 +78,27 @@ export function createInboxClient() {
       [item.id]: { eventId: item.eventId, action },
     }));
     inbox.reset();
+    let succeeded = false;
     try {
       await serverCall(
         markInboxItem({ data: [{ itemId: item.id, eventId: item.eventId, action }] }),
       );
-      if (!disposed) {
-        const base = untrack(inbox.data);
-        if (base) {
-          const items = base.items.map((entry) =>
+      succeeded = true;
+      const base = !disposed ? untrack(inbox.data) : undefined;
+      if (base) {
+        inbox.mutate(
+          withMappedItems(base, (entry) =>
             entry.id === item.id && entry.eventId === item.eventId
               ? applyOptimisticAction(entry, action)
               : entry,
-          );
-          const count = items.filter(
-            (entry) => entry.needsAction || (!entry.archived && entry.unread),
-          ).length;
-          inbox.mutate({ ...base, items, count });
-        }
-      }
-      setPendingActions((current) => {
-        const next = { ...current };
-        delete next[item.id];
-        return next;
-      });
-      if (!disposed && Object.keys(pendingActions()).length === 0) {
-        void inbox.reload();
+          ),
+        );
       }
     } catch (cause) {
-      setPendingActions((current) => {
-        const next = { ...current };
-        delete next[item.id];
-        return next;
-      });
-      setActionError(
-        `${failureMessage(cause, "Your Inbox change could not be confirmed.")} Refresh the Inbox, then repeat the action if needed.`,
-      );
+      setActionError(failureMessage(cause, t("knowledge.inboxWriteFailed")));
+    } finally {
+      clearPending(item.id);
+      if (succeeded && !disposed && !busy()) void inbox.reload();
     }
   }
   createEffect(

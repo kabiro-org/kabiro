@@ -21,10 +21,7 @@ import { kabiroSchema } from "./namespaces";
 import { project } from "./projects";
 import { developmentWorkspace } from "./workspace";
 
-export type RuntimeComputeWaitReason =
-  | "compute-capacity"
-  | "accounting-incomplete"
-  | "coding-budget-used";
+type RuntimeComputeWaitReason = "compute-capacity" | "accounting-incomplete" | "coding-budget-used";
 
 export type RuntimeActorObservation = {
   state: string;
@@ -40,7 +37,7 @@ export type RuntimeActorObservation = {
   } | null;
 };
 
-export type BuildBrowserSessionMeta = {
+type BuildBrowserSessionMeta = {
   createConfirmedAt?: string | null;
   cleanupIntendedAt?: string | null;
   cleanupConfirmedAt?: string | null;
@@ -67,20 +64,16 @@ export type BuildBrowserNativeState = {
   completedAt?: string | null;
 };
 
-export type RuntimeAttemptMeta = {
+type RuntimeAttemptMeta = {
   parentConnectorTokenHash?: string | null;
   actorName?: string | null;
   bindingIntent?: Record<string, unknown> | null;
-  createAttemptedAt?: string | null;
-  createRejected?: boolean;
   checkpoint?: Record<string, unknown> | null;
   environmentIntent?: Record<string, unknown> | null;
   computeWaitReason?: RuntimeComputeWaitReason | null;
 };
 
-export type SubstrateProvisionResourceState = {
-  attemptedAt?: string | null;
-  rejected?: boolean;
+type SubstrateProvisionResourceState = {
   value?: Record<string, unknown> | null;
 };
 

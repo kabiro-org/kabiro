@@ -58,9 +58,27 @@ export function wikiHookSecret(key: string, projectID: string) {
   return createHmac("sha256", key).update(`kabiro-wiki-push:${projectID}`).digest("hex");
 }
 
-type SourceUpdateEntry = KnowledgeSourceUpdateRecord & {
-  configDigest?: string | null;
-};
+function nextSourceUpdate(
+  projectId: string,
+  existing: KnowledgeSourceUpdateRecord | undefined,
+  patch: Pick<KnowledgeSourceUpdateRecord, "state" | "targetUrl" | "error"> &
+    Partial<Pick<KnowledgeSourceUpdateRecord, "hookId" | "configDigest">>,
+): KnowledgeSourceUpdateRecord {
+  const now = new Date().toISOString();
+  return existing
+    ? { ...existing, ...patch, updatedAt: now }
+    : {
+        id: crypto.randomUUID(),
+        projectId,
+        hookId: null,
+        eventVersion: "0",
+        handledVersion: "0",
+        nextAttemptAt: now,
+        createdAt: now,
+        updatedAt: now,
+        ...patch,
+      };
+}
 
 export function sourceUpdateConfigDigest(
   target: string,
@@ -163,7 +181,7 @@ export function createWikiSourceUpdates(options: {
         const branchFilter = events.length > 1 ? "*" : current.branch;
         const configDigest = sourceUpdateConfigDigest(target, branchFilter, events, secret);
         const existingState = await readProjectKnowledgeState(db, projectID);
-        const existingLatest = existingState.sourceUpdates.at(-1) as SourceUpdateEntry | undefined;
+        const existingLatest = existingState.sourceUpdates.at(-1);
         const digestMatches = existingLatest?.configDigest === configDigest;
         const observed = matches[0];
         const id = observed
@@ -185,81 +203,37 @@ export function createWikiSourceUpdates(options: {
               events,
             );
         await mutateLatestSourceUpdate(projectID, (existing) => {
-          const currentEntry = existing as SourceUpdateEntry | undefined;
           if (
-            currentEntry &&
-            currentEntry.state === "ready" &&
-            currentEntry.targetUrl === target &&
-            currentEntry.hookId === id &&
-            currentEntry.configDigest === configDigest &&
-            currentEntry.error === null &&
-            currentEntry.leaseOwner === null &&
-            currentEntry.leaseExpiresAt === null
+            existing &&
+            existing.state === "ready" &&
+            existing.targetUrl === target &&
+            existing.hookId === id &&
+            existing.configDigest === configDigest &&
+            existing.error === null
           ) {
             return { skip: true, result: undefined };
           }
-          const now = new Date().toISOString();
-          const next: SourceUpdateEntry = currentEntry
-            ? {
-                ...currentEntry,
-                state: "ready",
-                targetUrl: target,
-                hookId: id,
-                configDigest,
-                error: null,
-                leaseOwner: null,
-                leaseExpiresAt: null,
-                updatedAt: now,
-              }
-            : {
-                id: crypto.randomUUID(),
-                projectId: projectID,
-                state: "ready",
-                targetUrl: target,
-                hookId: id,
-                configDigest,
-                eventVersion: "0",
-                handledVersion: "0",
-                nextAttemptAt: now,
-                error: null,
-                leaseOwner: null,
-                leaseExpiresAt: null,
-                createdAt: now,
-                updatedAt: now,
-              };
-          return { next, result: undefined };
+          return {
+            next: nextSourceUpdate(projectID, existing, {
+              state: "ready",
+              targetUrl: target,
+              hookId: id,
+              configDigest,
+              error: null,
+            }),
+            result: undefined,
+          };
         });
       } catch {
         // Never blind-retry an ambiguous create. The next ensure discovers the exact target first.
-        await mutateLatestSourceUpdate(projectID, (existing) => {
-          const now = new Date().toISOString();
-          const next: KnowledgeSourceUpdateRecord = existing
-            ? {
-                ...existing,
-                state: "failed",
-                targetUrl: target,
-                error: "Wiki source hook setup needs retry.",
-                leaseOwner: null,
-                leaseExpiresAt: null,
-                updatedAt: now,
-              }
-            : {
-                id: crypto.randomUUID(),
-                projectId: projectID,
-                state: "failed",
-                targetUrl: target,
-                hookId: null,
-                eventVersion: "0",
-                handledVersion: "0",
-                nextAttemptAt: now,
-                error: "Wiki source hook setup needs retry.",
-                leaseOwner: null,
-                leaseExpiresAt: null,
-                createdAt: now,
-                updatedAt: now,
-              };
-          return { next, result: undefined };
-        });
+        await mutateLatestSourceUpdate(projectID, (existing) => ({
+          next: nextSourceUpdate(projectID, existing, {
+            state: "failed",
+            targetUrl: target,
+            error: "Wiki source hook setup needs retry.",
+          }),
+          result: undefined,
+        }));
       }
     });
   }

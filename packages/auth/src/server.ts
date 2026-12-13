@@ -22,7 +22,7 @@ import {
   resolveIdentity,
 } from "./policy";
 import { createSessionAccessHelpers } from "./session-access";
-import { kabiroSigningSecret } from "./signing-secret";
+import { isDevelopmentOrigin, kabiroSigningSecret } from "./signing-secret";
 
 function createAuthDatabaseHooks(
   policy: IdentityPolicy,
@@ -178,9 +178,7 @@ export function createKabiroAuth(
   } = process.env;
   const baseURL = KABIRO_BASE_URL ?? "http://127.0.0.1:3000";
   const secret = kabiroSigningSecret();
-  const development =
-    process.env["NODE_ENV"] !== "production" &&
-    ["localhost", "127.0.0.1", "[::1]"].includes(new URL(baseURL).hostname);
+  const development = isDevelopmentOrigin(baseURL);
   const internalIssuer = requireLocalForgeIssuer(
     baseURL,
     process.env["KABIRO_FORGE_ISSUER_URL"],
@@ -192,8 +190,7 @@ export function createKabiroAuth(
   if (!development && new URL(baseURL).protocol !== "https:")
     throw new Error("Non-development installations require an HTTPS Kabiro URL");
   if (
-    (process.env["NODE_ENV"] === "production" ||
-      !["localhost", "127.0.0.1", "[::1]"].includes(new URL(baseURL).hostname)) &&
+    !development &&
     (!KABIRO_ADMIN_PASSWORD || KABIRO_ADMIN_PASSWORD === developmentAdministratorPassword)
   )
     throw new Error(

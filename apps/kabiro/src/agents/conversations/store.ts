@@ -1,4 +1,4 @@
-import { and, asc, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
+import { and, asc, eq, isNotNull, isNull, sql } from "drizzle-orm";
 import type { z } from "zod";
 import { bindAttachmentReferencesIn } from "#db/attachment-binding";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
@@ -148,31 +148,6 @@ export async function ensureConversationIn(
       .limit(1);
   const [existing] = await selectConversation();
   if (existing) return existing;
-  if (ticketID) {
-    const [unversioned] = await db
-      .select({ id: agentTurn.id })
-      .from(agentTurn)
-      .where(
-        and(
-          eq(agentTurn.ticketId, ticketID),
-          isNotNull(agentTurn.changeId),
-          isNull(agentTurn.conversationId),
-          inArray(agentTurn.state, ["pending", "dispatching", "running", "uncertain"]),
-        ),
-      )
-      .unionAll(
-        db
-          .select({ id: change.id })
-          .from(change)
-          .where(and(eq(change.ticketId, ticketID), eq(change.sessionStopPending, true))),
-      )
-      .limit(1);
-    if (unversioned)
-      throw new CommandError(
-        "conflict",
-        "This earlier Coding work must settle before shared conversations can be added. Its execution has not changed.",
-      );
-  }
   const [codingChange] = ticketID
     ? await db.select({ id: change.id }).from(change).where(eq(change.ticketId, ticketID)).limit(1)
     : [];

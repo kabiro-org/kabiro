@@ -1,19 +1,42 @@
-import { type Editor, type MarkdownToken, mergeAttributes, Node as TipTapNode } from "@tiptap/core";
+import {
+  type Editor,
+  type MarkdownLexerConfiguration,
+  type MarkdownToken,
+  mergeAttributes,
+  Node as TipTapNode,
+} from "@tiptap/core";
 import { TextSelection } from "@tiptap/pm/state";
 import { t } from "../../app/i18n/client";
 import {
-  matchBalancedDetails,
-  matchSpecBlockMarkdown,
+  CALLOUT_START_RE,
+  type CalloutKind,
+  normalizeCalloutKind,
   SPEC_BLOCK_START_RE,
   type SpecBlockKind,
+  TOGGLE_START_RE,
+  tokenizeCalloutBlock,
+  tokenizeSpecBlock,
+  tokenizeToggleBlock,
 } from "./markdown";
 
-type CalloutKind = "note" | "tip" | "warning";
 const CALLOUT_KINDS: readonly CalloutKind[] = ["note", "tip", "warning"];
 
-function normalizeCalloutKind(value: unknown): CalloutKind {
-  const lower = typeof value === "string" ? value.toLowerCase() : "";
-  return lower === "tip" || lower === "warning" ? lower : "note";
+function createBlockTokenizer(
+  name: string,
+  startRe: RegExp,
+  tokenizeBlock: (
+    src: string,
+    lexer: MarkdownLexerConfiguration,
+    type: string,
+  ) => MarkdownToken | undefined,
+) {
+  return {
+    name,
+    level: "block" as const,
+    start: (src: string) => src.search(startRe),
+    tokenize: (src: string, _tokens: MarkdownToken[], lexer: MarkdownLexerConfiguration) =>
+      tokenizeBlock(src, lexer, name),
+  };
 }
 
 function calloutKindLabel(kind: CalloutKind): string {
@@ -105,20 +128,7 @@ export const CalloutNode = TipTapNode.create({
       };
     };
   },
-  markdownTokenizer: {
-    name: "callout",
-    level: "block",
-    start: (src) => src.search(/^>[ \t]*\[!(?:NOTE|TIP|WARNING)\]/im),
-    tokenize(src, _tokens, lexer) {
-      const match =
-        /^(?:>[ \t]*\[!(NOTE|TIP|WARNING)\][ \t]*(?:\n|$))((?:>[ \t]?.*(?:\n|$))*)/i.exec(src);
-      if (!match) return undefined;
-      const kind = normalizeCalloutKind(match[1]);
-      const body = (match[2] ?? "").replace(/^>[ \t]?/gm, "").trimEnd();
-      const tokens = body ? lexer.blockTokens(body) : [];
-      return { type: "callout", raw: match[0], kind, tokens };
-    },
-  },
+  markdownTokenizer: createBlockTokenizer("callout", CALLOUT_START_RE, tokenizeCalloutBlock),
   parseMarkdown(token, helpers) {
     const kind = normalizeCalloutKind(token["kind"]);
     const content = token.tokens?.length
@@ -254,24 +264,7 @@ export const ToggleNode = TipTapNode.create({
       };
     };
   },
-  markdownTokenizer: {
-    name: "toggle",
-    level: "block",
-    start: (src) => src.search(/^<details(?:\s+open)?>/im),
-    tokenize(src, _tokens, lexer) {
-      const match = matchBalancedDetails(src);
-      if (!match) return undefined;
-      const summaryTokens = match.summaryText ? lexer.inlineTokens(match.summaryText) : [];
-      const bodyTokens = match.bodyText ? lexer.blockTokens(match.bodyText) : [];
-      return {
-        type: "toggle",
-        raw: match.raw,
-        open: match.open,
-        summaryTokens,
-        tokens: bodyTokens,
-      };
-    },
-  },
+  markdownTokenizer: createBlockTokenizer("toggle", TOGGLE_START_RE, tokenizeToggleBlock),
   parseMarkdown(token, helpers) {
     const open = Boolean(token["open"]);
     const summaryTokens = (token["summaryTokens"] as MarkdownToken[] | undefined) ?? [];
@@ -473,17 +466,7 @@ export const SpecBlockNode = TipTapNode.create({
       };
     };
   },
-  markdownTokenizer: {
-    name: "specBlock",
-    level: "block",
-    start: (src) => src.search(SPEC_BLOCK_START_RE),
-    tokenize(src, _tokens, lexer) {
-      const match = matchSpecBlockMarkdown(src);
-      if (!match) return undefined;
-      const tokens = match.body ? lexer.blockTokens(match.body) : [];
-      return { type: "specBlock", raw: match.raw, kind: match.kind, tokens };
-    },
-  },
+  markdownTokenizer: createBlockTokenizer("specBlock", SPEC_BLOCK_START_RE, tokenizeSpecBlock),
   parseMarkdown(token, helpers) {
     const kind = normalizeSpecBlockKind(token["kind"]);
     const content = token.tokens?.length

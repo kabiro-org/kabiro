@@ -314,30 +314,25 @@ test(
                   await checkGrant();
                   for (const [label, patch] of [
                     [
-                      "rejected-template",
+                      "missing-template",
                       () =>
-                        sql`UPDATE kabiro.runtime_attempt SET provision_resources = jsonb_set(provision_resources, '{template,rejected}', 'true'::jsonb) WHERE id=${provisioningAttemptID}`,
+                        sql`UPDATE kabiro.runtime_attempt SET provision_resources = provision_resources - 'template' WHERE id=${provisioningAttemptID}`,
                     ],
                     [
-                      "mismatched-jobHandle",
+                      "mismatched-revision",
                       () =>
-                        sql`UPDATE kabiro.runtime_attempt SET provision_intent = jsonb_set(provision_intent, '{jobHandle}', '"tampered-job"'::jsonb) WHERE id=${provisioningAttemptID}`,
-                    ],
-                    [
-                      "mismatched-projectID",
-                      () =>
-                        sql`UPDATE kabiro.runtime_attempt SET provision_intent = jsonb_set(provision_intent, '{configuration,projectID}', ${JSON.stringify(uid())}::jsonb) WHERE id=${provisioningAttemptID}`,
+                        sql`UPDATE kabiro.runtime_attempt SET revision = ${"f".repeat(40)} WHERE id=${provisioningAttemptID}`,
                     ],
                   ] as const) {
-                    const [snapshot] = await sql<{ intent: unknown; resources: unknown }[]>`
-                    SELECT provision_intent AS intent, provision_resources AS resources
+                    const [snapshot] = await sql<{ revision: string; resources: unknown }[]>`
+                    SELECT revision, provision_resources AS resources
                     FROM kabiro.runtime_attempt WHERE id=${provisioningAttemptID}`;
                     await patch();
                     await expect(checkGrant(), label).rejects.toThrow(
                       "Confirmed native Verification provisioning is required",
                     );
                     await sql`UPDATE kabiro.runtime_attempt
-                    SET provision_intent=${JSON.stringify(snapshot?.intent)}::jsonb,
+                    SET revision=${snapshot?.revision ?? distinctRevision},
                         provision_resources=${JSON.stringify(snapshot?.resources)}::jsonb
                     WHERE id=${provisioningAttemptID}`;
                   }

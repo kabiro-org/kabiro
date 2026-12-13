@@ -12,7 +12,7 @@ import {
 import { runtimeProjectEntryTokenV2 } from "#domain/runtime";
 import { json } from "../../platform/server/http";
 import { CommandError } from "../../shared/command-error";
-import { resolveActorEnvironmentEntryIn } from "../runtime/api";
+import { resolveActorEnvironmentEntryIn, waitForRuntimeCondition } from "../runtime/api";
 import {
   type EnvironmentSecrets,
   emptyEnvironment,
@@ -47,22 +47,20 @@ async function withTimeout<T>(promise: Promise<T>, timeoutMS: number): Promise<T
   }
 }
 
-async function waitForSourceConnected(
+function waitForSourceConnected(
   sourceTransport: SourceTransport | undefined,
   attemptID: string,
   signal: AbortSignal | undefined,
   timeoutMS = SOURCE_WAIT_TIMEOUT_MS,
 ): Promise<boolean> {
-  if (sourceTransport?.sourceConnected(attemptID)) return true;
-  if (!sourceTransport?.waitForUpdate) return false;
-  const deadline = Date.now() + timeoutMS;
-  while (!sourceTransport.sourceConnected(attemptID)) {
-    if (signal?.aborted) return false;
-    const remaining = deadline - Date.now();
-    if (remaining <= 0) return false;
-    await sourceTransport.waitForUpdate(attemptID, remaining, signal);
-  }
-  return true;
+  return waitForRuntimeCondition({
+    attemptID,
+    hub: sourceTransport,
+    timeoutMS,
+    signal,
+    requireWaiter: true,
+    check: () => (sourceTransport?.sourceConnected(attemptID) ? "done" : "wait"),
+  });
 }
 
 // Keep the native entry contract aligned with Go's nativeProjectVariable:

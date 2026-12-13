@@ -13,6 +13,7 @@ import { Icon } from "../ui/icon";
 import { AssistantComposer } from "./assistant-composer";
 import { AssistantThread } from "./assistant-thread";
 import { desktopSpaceLabel } from "./desktop-space-state";
+import { latestAgentToolActivity } from "./kabiro-agent-state";
 import {
   type DesktopContext,
   type InterviewReplyTarget,
@@ -77,19 +78,9 @@ function PinnedLiveStatusBar(props: {
     );
   });
 
-  const latestToolActivity = createMemo(() => {
-    if (!ticketRunning()) return undefined;
-    const messages = agentState.agent().messages;
-    for (let i = messages.length - 1; i >= 0; i--) {
-      const msg = messages[i];
-      if (msg?.role !== "tool") continue;
-      const name = msg.activity?.name?.toLowerCase() ?? "";
-      if (name === "todowrite" || name === "todo_write" || name === "update_plan") continue;
-      const text = msg.text.trim();
-      if (text) return text;
-    }
-    return undefined;
-  });
+  const latestToolActivity = createMemo(() =>
+    ticketRunning() ? latestAgentToolActivity(agentState.agent().messages) : undefined,
+  );
 
   const todos = () => (ticketRunning() ? (agentState.agent().todos ?? []) : []);
   const doneTodos = () => todos().filter((item) => item.status === "completed").length;
@@ -817,7 +808,7 @@ export function AssistantPanel(props: {
 
   return (
     <section
-      class={`agent-panel chat-surface ${threadTicketID() ? "chat-surface-ticket" : "chat-surface-full"} @container relative z-auto inset-auto flex size-full min-w-0 min-h-0 m-0 flex-col p-0 border-0 rounded-none text-ink bg-transparent shadow-none [backdrop-filter:none] transform-none animate-none selection:text-ink selection:bg-accent-strong data-[closing=true]:animate-[panel-out_var(--duration-fast)_var(--ease-exit)_both] data-[closing=true]:pointer-events-none`}
+      class={`agent-panel chat-surface ${threadTicketID() ? "chat-surface-ticket" : "chat-surface-full"} @container relative z-auto inset-auto flex size-full min-w-0 min-h-0 m-0 flex-col p-0 border-0 rounded-none text-ink bg-transparent shadow-none [backdrop-filter:none] transform-none animate-none selection:text-ink selection:bg-accent-strong`}
       aria-label={
         threadTicketID()
           ? t("desktop.ticketThreadAria", { ref: threadTicketRef() ?? "" })

@@ -1,5 +1,3 @@
-import { readdir } from "node:fs/promises";
-import { resolve } from "node:path";
 import { eq } from "drizzle-orm";
 import type { createDatabase } from "#db/client";
 import { attachment, installationSetting, reviewMedia } from "#db/schema";
@@ -8,19 +6,8 @@ import { createPrivateObjects, objectDigest, type PrivateObjects } from "./objec
 
 export async function requireObjectStorage(
   database: ReturnType<typeof createDatabase>,
-  stateDirectory: string,
   objects: PrivateObjects = createPrivateObjects(),
 ) {
-  const legacy = await readdir(resolve(stateDirectory, "review-media")).catch(
-    (cause: NodeJS.ErrnoException) => {
-      if (cause.code === "ENOENT") return [];
-      throw cause;
-    },
-  );
-  if (legacy.length)
-    throw new Error(
-      "Retained QA media still uses the old state volume. Transfer it explicitly before switching file storage; retained files were not changed.",
-    );
   const [storage] = await database.db
     .select({ key: installationSetting.key, payload: installationSetting.payload })
     .from(installationSetting)

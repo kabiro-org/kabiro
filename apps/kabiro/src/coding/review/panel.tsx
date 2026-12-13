@@ -94,26 +94,24 @@ function ReviewPanelHeader(props: {
 }) {
   const revisionActions = () => {
     const action = props.revision;
-    return action
-      ? [
-          {
-            id: "revision",
-            label: t(
-              action.sending ? "common.requestingChangesCount" : "common.requestChangesCount",
-              { count: action.count },
-            ),
-            disabled: action.disabled,
-            title:
-              action.disabledReason ??
-              formatPlural(action.count, {
-                one: "common.requestChangesTipOne",
-                other: "common.requestChangesTipOther",
-              }),
-            primary: true,
-            run: () => props.revision?.request(),
-          },
-        ]
-      : [];
+    if (!action) return [];
+    return [
+      {
+        id: "revision",
+        label: t(action.sending ? "common.requestingChangesCount" : "common.requestChangesCount", {
+          count: action.count,
+        }),
+        disabled: action.disabled,
+        title:
+          action.disabledReason ??
+          formatPlural(action.count, {
+            one: "common.requestChangesTipOne",
+            other: "common.requestChangesTipOther",
+          }),
+        primary: true,
+        run: () => props.revision?.request(),
+      },
+    ];
   };
   return (
     <header
@@ -176,23 +174,6 @@ function ReviewPanelHeader(props: {
         />
       </Show>
     </header>
-  );
-}
-
-function ReviewPanelStatus(props: { banner: ReviewBannerState }) {
-  return (
-    <>
-      <Show when={props.banner.error}>
-        <p role="alert" class="review-error m-0 text-danger">
-          {props.banner.error}
-        </p>
-      </Show>
-      <Show when={props.banner.notice}>
-        <p role="status" class="m-0">
-          {props.banner.notice}
-        </p>
-      </Show>
-    </>
   );
 }
 
@@ -332,8 +313,7 @@ export function ReviewPanel(props: {
   const loadState = createMemo<ReviewLoadState>(() => {
     const current = reviewQuery.data();
     if (current) return { kind: "loaded", view: current };
-    if (reviewQuery.error()) return { kind: "failed" };
-    return { kind: "loading" };
+    return reviewQuery.error() ? { kind: "failed" } : { kind: "loading" };
   });
   const view = () => {
     const state = loadState();
@@ -344,7 +324,6 @@ export function ReviewPanel(props: {
     feedback.filter((item) => item.kind === "thread" && item.state !== "resolved").length;
   const viewKey = () =>
     `${props.userID}:${props.changeID}:${props.compact ? (props.viewID ?? "preview") : "ticket"}`;
-  const mediaURL = (id: string) => reviewMediaURL(props.changeID, id);
   const readOnly = () => Boolean(props.readOnly || view()?.readOnly);
   const capturedBlob = createMemo(() => composerPhase().capture?.frame);
   const visibleFeedback = () =>
@@ -362,11 +341,9 @@ export function ReviewPanel(props: {
     },
   );
 
-  const refresh = async (fresh = false, changeID = props.changeID): Promise<void> => {
-    // Initial scope mount reads are driven by `reviewQuery` (with staleCacheKey warm paint).
-    if (!fresh) return;
+  const refresh = async (): Promise<void> => {
     await reviewQuery.reload({
-      changeID,
+      changeID: props.changeID,
       ...(props.attemptID ? { attemptID: props.attemptID } : {}),
     });
     const loadError = untrack(reviewQuery.error);
@@ -389,41 +366,26 @@ export function ReviewPanel(props: {
 
   createEffect(
     () => draft().body,
-    (value) => {
-      props.onDraftChange?.(Boolean(value.trim()));
-    },
+    (value) => props.onDraftChange?.(Boolean(value.trim())),
   );
 
   // Reset only for a new view identity, not when its current Change snapshot updates.
   createEffect(
     () => {
       const key = scopeIdentity();
-      return untrack(() => ({
-        key,
-        changeID: props.changeID,
-        compact: Boolean(props.compact),
-      }));
+      return untrack(() => ({ key, compact: Boolean(props.compact) }));
     },
     (scope) =>
-      mountReviewScope({
+      mountReviewScope(commandContext, {
         ...scope,
-        isActive: () => props.active !== false,
-        tracker,
-        getDraft: draft,
-        setDraft,
-        getComposerPhase: composerPhase,
-        setComposerPhase,
         getSelectedScenario: selectedScenario,
         setSelectedScenario,
-        setBusyAction,
-        setBanner,
         setResolvedOpen,
         getRecordingID: () => view()?.recording?.id,
         getStage: () => stage,
         clearStage: () => {
           stage = undefined;
         },
-        refresh,
       }),
   );
 
@@ -437,9 +399,7 @@ export function ReviewPanel(props: {
   );
   createChangeEffect(
     () => props.feedbackID,
-    () => {
-      setNotice("");
-    },
+    () => setNotice(""),
   );
   createEffect(capturedBlob, (value) => {
     if (!value) {
@@ -488,7 +448,7 @@ export function ReviewPanel(props: {
   async function reloadReview() {
     setError("");
     if (loadState().kind === "failed") reviewQuery.reset();
-    await refresh(true).catch(() => setError(t("workspace.reviewLoadFailed")));
+    await refresh().catch(() => setError(t("workspace.reviewLoadFailed")));
   }
 
   function focusActiveComposer() {
@@ -577,7 +537,16 @@ export function ReviewPanel(props: {
         onOpenPreview={props.onOpenPreview}
         onAddFeedback={addFeedback}
       />
-      <ReviewPanelStatus banner={banner()} />
+      <Show when={banner().error}>
+        <p role="alert" class="review-error m-0 text-danger">
+          {banner().error}
+        </p>
+      </Show>
+      <Show when={banner().notice}>
+        <p role="status" class="m-0">
+          {banner().notice}
+        </p>
+      </Show>
       <ReviewPanelBody
         changeID={props.changeID}
         state={{
@@ -600,7 +569,7 @@ export function ReviewPanel(props: {
         canDevelop={props.canDevelop}
         livePreview={props.livePreview}
         onOpenPreview={props.onOpenPreview}
-        mediaURL={mediaURL}
+        mediaURL={(id) => reviewMediaURL(props.changeID, id)}
         surfaceRect={() => surface?.getBoundingClientRect()}
         composer={composerPlacement}
         onSubmitGeneral={(event) => {

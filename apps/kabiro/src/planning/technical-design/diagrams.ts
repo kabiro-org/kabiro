@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { architectureDiagramInput, type TechnicalDesignContent } from "#domain/requirement";
+import { runBounded } from "../../shared/run-bounded";
 import { createIsolatedWorkerRunner } from "../isolated-worker";
 
 export const diagramRendererVersion = "plantuml-mcp-js@0.2.4/viz@3.31.0";
@@ -74,10 +75,6 @@ export async function renderArchitectureDiagrams(
   const diagrams = content.diagrams;
   if (diagrams.length === 0) return [];
   const renders = new Array<string | null>(diagrams.length);
-  let nextIndex = 0;
-  let failure: unknown;
-  let failed = false;
-
   const renderOne = async (diagram: TechnicalDesignContent["diagrams"][number]) => {
     try {
       return await renderArchitectureDiagram(diagram);
@@ -94,29 +91,12 @@ export async function renderArchitectureDiagrams(
     }
   };
 
-  const workerCount = Math.min(
+  await runBounded(
+    diagrams,
     Math.max(1, diagramWorker.maxConcurrent - diagramWorker.active),
-    diagrams.length,
+    async (diagram, index) => {
+      renders[index] = await renderOne(diagram);
+    },
   );
-  await Promise.all(
-    Array.from({ length: workerCount }, async () => {
-      while (!failed) {
-        const index = nextIndex++;
-        if (index >= diagrams.length) return;
-        const diagram = diagrams[index];
-        if (!diagram) return;
-        try {
-          renders[index] = await renderOne(diagram);
-        } catch (cause) {
-          if (!failed) {
-            failed = true;
-            failure = cause;
-          }
-          return;
-        }
-      }
-    }),
-  );
-  if (failed) throw failure;
   return renders;
 }

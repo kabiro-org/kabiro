@@ -213,7 +213,6 @@ export const settingsCoreEn = {
   modelsEndpointHint:
     "Works with OpenAI, Anthropic, DeepSeek, or any OpenAI-compatible endpoint (Azure OpenAI, OpenRouter, LiteLLM, vLLM).",
   modelsReCheck: "Re-check",
-  modelsRetrySameSave: "Retry same save",
 
   // Models — connection settings & roles
   modelsLoadConnectionsFailed: "Could not load connections",
@@ -328,10 +327,6 @@ export const settingsCoreEn = {
   setupInspecting: "Inspecting…",
   setupRetryInspection: "Retry setup inspection",
   setupInspectProject: "Inspect project setup",
-  setupSubmissionUnconfirmed:
-    "This submission is not confirmed. Your submitted answers are retained. Check its status or retry the same submission before editing.",
-  setupCheckInspectionStatus: "Check inspection status",
-  setupRetrySubmitted: "Retry submitted setup",
   setupCheckingInspection: "Checking inspection…",
   setupRetryInspectionStatus: "Retry inspection status",
   setupUnavailableDraftRetained: "Setup is unavailable. Your draft is retained.",

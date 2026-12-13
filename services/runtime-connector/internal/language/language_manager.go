@@ -52,10 +52,6 @@ func NewManager(ctx context.Context, assignment protocol.Assignment, send func(p
 	return &Manager{ctx: ctx, assignment: assignment, send: send, sessions: make(map[string]*languageSession), starting: make(map[string]struct{})}
 }
 
-func (manager *Manager) Assignment() protocol.Assignment {
-	return manager.assignment
-}
-
 // RegisterSession installs a pre-wired language input stream and starts its write loop.
 func (manager *Manager) RegisterSession(streamID, workspaceID, root string, command *exec.Cmd, input io.WriteCloser) {
 	session := &languageSession{

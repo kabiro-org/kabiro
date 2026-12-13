@@ -1,11 +1,15 @@
 import { mkdir } from "node:fs/promises";
 import { expect, type Locator } from "@playwright/test";
-import { createDatabase } from "#db/client";
 import { repositoryDocumentsSchema } from "../../apps/kabiro/src/planning/knowledge/contracts";
-import { openProjectMenu, test } from "../fixtures/browser-test";
-import { browserBootstrap, mockKabiroFunctions } from "../fixtures/server-functions";
-import { deleteKabiroProject, signIn } from "../support/kabiro-fixture";
-import { mockUnavailableWorkspaceRuntime, seedBrowserProject } from "./support/browser-seed";
+import { test } from "../fixtures/browser-test";
+import { mockKabiroFunctions } from "../fixtures/server-functions";
+import {
+  createBrowserSession,
+  expectNoHorizontalOverflow,
+  seedKnowledgeGeneration,
+  seedKnowledgePage,
+  selectProjectFromMenu,
+} from "./support/browser-seed";
 
 const evidence = ".kabiro/test-results/workspace-headings";
 test.use({ viewport: { width: 1440, height: 960 }, contextOptions: { reducedMotion: "reduce" } });
@@ -46,11 +50,6 @@ test("document titles share their action row and remain editable, wrapping and k
   page,
 }) => {
   test.setTimeout(90_000);
-  const database = createDatabase(1);
-  const projectID = crypto.randomUUID();
-  const slug = `heading-${projectID.slice(0, 8)}`;
-  const pageID = crypto.randomUUID();
-  const revisionID = crypto.randomUUID();
   const errors: string[] = [];
   let commissioned = 0;
   page.on("pageerror", (error) => errors.push(error.message));
@@ -63,87 +62,69 @@ test("document titles share their action row and remain editable, wrapping and k
     )
       commissioned++;
   });
-  await mockUnavailableWorkspaceRuntime(page, "Owned header fixture starts no runtime");
   await mockKabiroFunctions(page, {
     knowledge: {
       documents: async () =>
         repositoryDocumentsSchema.parse({ commitSha: "a".repeat(40), documents: [] }),
     },
   });
+  const session = await createBrowserSession(page, {
+    mockNoRuntime: "Owned header fixture starts no runtime",
+  });
   try {
     await mkdir(evidence, { recursive: true });
-    await signIn(page);
     await expect(page.locator(".dock-avatar-trigger")).toBeVisible();
-    const { session } = await browserBootstrap(page);
-    await database.client.begin(async (sql) => {
-      await seedBrowserProject(sql, session.user.id, {
-        id: projectID,
-        slug,
-        name: "Header layout",
-        repositoryUrl: "https://example.invalid/owned-headers.git",
-      });
-      const revisions = JSON.stringify([
-        {
-          id: revisionID,
-          ordinal: 1,
-          kind: "human",
-          title: "Onboarding guide",
-          body: "Saved guidance.",
-          sourceCommitSha: "a".repeat(40),
-          citations: [],
-          generationId: null,
-          createdBy: session.user.id,
-          createdAt: new Date().toISOString(),
-        },
-      ]);
-      await sql`INSERT INTO kabiro.knowledge_page(id,project_id,slug,title,current_revision_id,current_body,generated_body,source_commit_sha,revisions,created_by)
-        VALUES(${pageID},${projectID},'onboarding','Onboarding guide',${revisionID},'Saved guidance.','Saved guidance.',${"a".repeat(40)},${revisions}::jsonb,${session.user.id})`;
+    const { projectId: projectID, projectSlug: slug } = await session.addProject({
+      slugPrefix: "heading",
+      name: "Header layout",
+      repositoryUrl: "https://example.invalid/owned-headers.git",
     });
-    const generationID = crypto.randomUUID();
-    const nowIso = new Date().toISOString();
-    await database.client`UPDATE kabiro.project
-      SET knowledge_state = jsonb_build_object(
-        'generations', jsonb_build_array(
-          ${JSON.stringify({ id: generationID, projectId: projectID, state: "succeeded", sourceCommitSha: "a".repeat(40), pageCount: 1, conflictCount: 0, failure: null, createdBy: session.user.id, modelId: null, attemptId: null, modelConnectionId: null, modelConnectionVersion: null, progress: null, createdAt: nowIso, updatedAt: nowIso, completedAt: nowIso })}::jsonb
-        )
-      )
-      WHERE id = ${projectID}`;
-    await openProjectMenu(page);
-    await page.getByRole("button").filter({ hasText: slug }).click();
+    const { id: pageID } = await seedKnowledgePage(session.database.client, {
+      projectId: projectID,
+      userId: session.userID,
+      slug: "onboarding",
+      title: "Onboarding guide",
+      body: "Saved guidance.",
+    });
+    await seedKnowledgeGeneration(session.database.client, {
+      projectId: projectID,
+      userId: session.userID,
+      pageCount: 1,
+      conflictCount: 0,
+    });
+    const captureWidths = async (
+      prefix: string,
+      check: (width: number) => Promise<void>,
+      checkOverflow = true,
+    ) => {
+      for (const width of [1440, 1024, 760, 390, 320]) {
+        await page.setViewportSize({ width, height: 900 });
+        await check(width);
+        await page.mouse.move(0, 0);
+        await page.screenshot({ path: `${evidence}/${prefix}-${width}.png` });
+        if (checkOverflow) await expectNoHorizontalOverflow(page, width);
+      }
+      await page.setViewportSize({ width: 1440, height: 900 });
+    };
+    await selectProjectFromMenu(page, slug);
     await page.getByRole("button", { name: "New ticket", exact: true }).click();
     await page.getByLabel("Ticket title", { exact: true }).fill("Ship onboarding");
-    for (const width of [1440, 1024, 760, 390, 320]) {
-      await page.setViewportSize({ width, height: 900 });
-      await headerLayout(page.locator(".ticket-draft-workspace .workspace-heading"), width >= 760);
-      await page.mouse.move(0, 0);
-      await page.screenshot({ path: `${evidence}/draft-${width}.png` });
-    }
-    await page.setViewportSize({ width: 1440, height: 900 });
+    await captureWidths(
+      "draft",
+      (w) => headerLayout(page.locator(".ticket-draft-workspace .workspace-heading"), w >= 760),
+      false,
+    );
     await page.getByRole("button", { name: "Park in Ideas", exact: true }).click();
     const ticketDocument = page.getByRole("article", { name: "Ticket document", exact: true });
-    for (const width of [1440, 1024, 760, 390, 320]) {
-      await page.setViewportSize({ width, height: 900 });
-      const title = ticketDocument.getByRole("textbox", { name: "Ticket title", exact: true });
-      await expect(title).toHaveValue("Ship onboarding");
-      await page.mouse.move(0, 0);
-      await page.screenshot({ path: `${evidence}/ticket-${width}.png` });
-      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(
-        width,
-      );
-    }
-    await page.setViewportSize({ width: 1440, height: 900 });
+    await captureWidths("ticket", async () => {
+      await expect(
+        ticketDocument.getByRole("textbox", { name: "Ticket title", exact: true }),
+      ).toHaveValue("Ship onboarding");
+    });
     await page.getByRole("button", { name: "Wiki", exact: true }).click();
     await page.getByRole("button", { name: "Onboarding guide", exact: true }).click();
     const wiki = page.locator(".knowledge-document:visible");
-    for (const width of [1440, 1024, 760, 390, 320]) {
-      await page.setViewportSize({ width, height: 900 });
-      await headerLayout(wiki.locator(".workspace-heading"), width >= 760);
-      await page.mouse.move(0, 0);
-      await page.screenshot({ path: `${evidence}/wiki-${width}.png` });
-      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(
-        width,
-      );
-    }
+    await captureWidths("wiki", (w) => headerLayout(wiki.locator(".workspace-heading"), w >= 760));
     const longTitle =
       "Onboarding guide with a long but readable title for project contributors reviewing the exact implementation and delivery";
     await page.setViewportSize({ width: 1440, height: 900 });
@@ -151,7 +132,7 @@ test("document titles share their action row and remain editable, wrapping and k
     await titleField.fill(longTitle);
     await expect
       .poll(async () => {
-        const [saved] = await database.client<
+        const [saved] = await session.database.client<
           { title: string }[]
         >`SELECT title FROM kabiro.knowledge_page WHERE id=${pageID}`;
         return saved?.title;
@@ -180,7 +161,6 @@ test("document titles share their action row and remain editable, wrapping and k
     expect(commissioned).toBe(0);
     expect(errors).toEqual([]);
   } finally {
-    await deleteKabiroProject(projectID, database);
-    await database.client.end();
+    await session.dispose();
   }
 });

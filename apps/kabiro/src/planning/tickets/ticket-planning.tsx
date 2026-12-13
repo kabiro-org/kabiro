@@ -8,20 +8,9 @@ import type { TechnicalDesignRevision } from "../../coding/change/contracts";
 import { plainErrorMessage } from "../../shared/command-error";
 import { MarkdownReader } from "../editor/markdown-reader";
 import {
-  activeTechnicalDesignState,
-  appendEmptyDiagram,
   beginTechnicalDesignEdit,
-  clearTechnicalDesignDraft,
   formatTechnicalDesignHTML,
-  initialTechnicalDesignEditorState,
-  isTechnicalDesignEditing,
-  isTechnicalDesignSaving,
-  persistTechnicalDesignDraft,
-  removeDiagramAt,
   type TechnicalDesignEditorState,
-  technicalDesignError,
-  updateDiagramAt,
-  updateValidationCheck,
   validateTechnicalDesignForSave,
 } from "./ticket-planning-state";
 import { technicalDesignStale } from "./ticket-section-state";
@@ -373,8 +362,13 @@ function TechnicalDesignEditorForm(props: {
                     class={TEXTAREA_CLASS}
                     rows={2}
                     value={props.draft.validation[index]?.check ?? ""}
-                    onValueChange={(value) =>
-                      props.onChange(updateValidationCheck(props.draft, index, value))
+                    onValueChange={(check) =>
+                      props.onChange({
+                        ...props.draft,
+                        validation: props.draft.validation.map((value, i) =>
+                          i === index ? { ...value, check } : value,
+                        ),
+                      })
                     }
                   />
                 </label>
@@ -391,7 +385,12 @@ function TechnicalDesignEditorForm(props: {
                   class="font-normal"
                   value={props.draft.diagrams[index]?.title ?? ""}
                   onValueChange={(title) =>
-                    props.onChange(updateDiagramAt(props.draft, index, { title }))
+                    props.onChange({
+                      ...props.draft,
+                      diagrams: props.draft.diagrams.map((value, i) =>
+                        i === index ? { ...value, title } : value,
+                      ),
+                    })
                   }
                 />
               </label>
@@ -402,7 +401,12 @@ function TechnicalDesignEditorForm(props: {
                   rows={2}
                   value={props.draft.diagrams[index]?.description ?? ""}
                   onValueChange={(description) =>
-                    props.onChange(updateDiagramAt(props.draft, index, { description }))
+                    props.onChange({
+                      ...props.draft,
+                      diagrams: props.draft.diagrams.map((value, i) =>
+                        i === index ? { ...value, description } : value,
+                      ),
+                    })
                   }
                 />
               </label>
@@ -414,14 +418,24 @@ function TechnicalDesignEditorForm(props: {
                   spellcheck={false}
                   value={props.draft.diagrams[index]?.source ?? ""}
                   onValueChange={(source) =>
-                    props.onChange(updateDiagramAt(props.draft, index, { source }))
+                    props.onChange({
+                      ...props.draft,
+                      diagrams: props.draft.diagrams.map((value, i) =>
+                        i === index ? { ...value, source } : value,
+                      ),
+                    })
                   }
                 />
               </label>
               <button
                 type="button"
                 class="workspace-action"
-                onClick={() => props.onChange(removeDiagramAt(props.draft, index))}
+                onClick={() =>
+                  props.onChange({
+                    ...props.draft,
+                    diagrams: props.draft.diagrams.filter((_, i) => i !== index),
+                  })
+                }
               >
                 {t("tickets.designRemoveDiagram")}
               </button>
@@ -432,7 +446,15 @@ function TechnicalDesignEditorForm(props: {
           <button
             type="button"
             class="workspace-action"
-            onClick={() => props.onChange(appendEmptyDiagram(props.draft))}
+            onClick={() =>
+              props.onChange({
+                ...props.draft,
+                diagrams: [
+                  ...props.draft.diagrams,
+                  { title: "", description: "", source: "@startuml\n\n@enduml" },
+                ],
+              })
+            }
           >
             {t("tickets.designAddDiagram")}
           </button>
@@ -463,15 +485,21 @@ export function TechnicalDesignSections(props: TechnicalDesignSectionProps) {
 
 function TechnicalDesignDocument(props: TechnicalDesignSectionProps) {
   const formID = createUniqueId();
-  const [editorState, setEditorState] = createSignal<TechnicalDesignEditorState>(
-    initialTechnicalDesignEditorState(),
-  );
+  const [editorState, setEditorState] = createSignal<TechnicalDesignEditorState>({
+    kind: "viewing",
+  });
   const [confirmingCurrent, setConfirmingCurrent] = createSignal(false);
   const [staleError, setStaleError] = createSignal("");
-  const editing = () => isTechnicalDesignEditing(editorState());
-  const saving = () => isTechnicalDesignSaving(editorState());
-  const activeState = () => activeTechnicalDesignState(editorState());
-  const errorMessage = () => technicalDesignError(editorState()) || staleError();
+  const editing = () => editorState().kind !== "viewing";
+  const saving = () => editorState().kind === "saving";
+  const activeState = () => {
+    const state = editorState();
+    return state.kind === "viewing" ? undefined : state;
+  };
+  const errorMessage = () => {
+    const state = editorState();
+    return (state.kind === "editing" ? state.error : undefined) || staleError();
+  };
   const stale = () => technicalDesignStale(props.revision, props.productRevisionID);
 
   createChangeEffect(
@@ -501,7 +529,11 @@ function TechnicalDesignDocument(props: TechnicalDesignSectionProps) {
     const current = editorState();
     if (current.kind !== "editing") return;
     setEditorState({ ...current, draft: content });
-    persistTechnicalDesignDraft(props.storageKey, current.baseID, content);
+    try {
+      localStorage.setItem(props.storageKey, JSON.stringify({ id: current.baseID, content }));
+    } catch {
+      /* The mounted editor still retains the draft. */
+    }
   }
 
   function beginEdit() {
@@ -509,8 +541,8 @@ function TechnicalDesignDocument(props: TechnicalDesignSectionProps) {
   }
 
   function discardEdits() {
-    setEditorState(initialTechnicalDesignEditorState());
-    clearTechnicalDesignDraft(props.storageKey);
+    setEditorState({ kind: "viewing" });
+    localStorage.removeItem(props.storageKey);
   }
 
   onSettled(() => {
@@ -536,8 +568,8 @@ function TechnicalDesignDocument(props: TechnicalDesignSectionProps) {
       if (props.storageKey !== scopeKey || latest.kind !== "saving" || latest.baseID !== revisionID)
         return;
       if (saved) {
-        clearTechnicalDesignDraft(scopeKey);
-        setEditorState(initialTechnicalDesignEditorState());
+        localStorage.removeItem(scopeKey);
+        setEditorState({ kind: "viewing" });
       } else {
         setEditorState({
           kind: "editing",

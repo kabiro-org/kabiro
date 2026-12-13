@@ -141,14 +141,41 @@ export function matchesSource(current: ReadSource, payload: InvalidationPayload)
   return current.projectId === payload.projectId && current.resourceId === payload.resourceId;
 }
 
-function isUnauthorizedError(cause: unknown): boolean {
-  return (
-    typeof cause === "object" &&
-    cause !== null &&
-    "status" in cause &&
-    (cause as { status?: unknown }).status === 401
-  );
+export function isUnauthorizedError(cause: unknown): boolean {
+  if (typeof cause !== "object" || cause === null) return false;
+  if ("status" in cause && (cause as { status?: unknown }).status === 401) return true;
+  if ("code" in cause && (cause as { code?: unknown }).code === "unauthenticated") return true;
+  return false;
 }
+
+const [onlineSignal, setOnlineSignal] = createSignal(
+  typeof navigator === "undefined" || navigator.onLine !== false,
+);
+const onlineSubscribers = new Set<(online: boolean) => void>();
+let onlineListenerActive = false;
+
+const handleBrowserOnline = () => {
+  setOnlineSignal(true);
+  for (const subscriber of onlineSubscribers) subscriber(true);
+};
+
+const handleBrowserOffline = () => {
+  setOnlineSignal(false);
+  for (const subscriber of onlineSubscribers) subscriber(false);
+};
+
+function ensureOnlineListeners(): void {
+  if (onlineListenerActive || typeof window === "undefined") return;
+  onlineListenerActive = true;
+  window.addEventListener("online", handleBrowserOnline);
+  window.addEventListener("offline", handleBrowserOffline);
+}
+
+/** Shared reactive browser online/offline state backed by a single window listener pair. */
+export const browserOnline: Accessor<boolean> = () => {
+  ensureOnlineListeners();
+  return onlineSignal();
+};
 
 function isOffline(): boolean {
   return typeof navigator !== "undefined" && navigator.onLine === false;
@@ -312,14 +339,14 @@ function attachInvalidationStream(options: {
     stream.onerror = () => handleStreamError(stream);
   };
 
-  const onOffline = () => {
-    if (closed || options.isNeedsAuth()) return;
-    clearReconnect();
-    clearAuthProbe();
-    options.onConnectionChange({ name: "disconnected", reason: "offline" });
-  };
-
-  const onOnline = () => {
+  const handleOnlineChange = (online: boolean) => {
+    if (!online) {
+      if (closed || options.isNeedsAuth()) return;
+      clearReconnect();
+      clearAuthProbe();
+      options.onConnectionChange({ name: "disconnected", reason: "offline" });
+      return;
+    }
     if (closed || options.isNeedsAuth() || document.hidden) return;
     if (!isStreamOpen()) {
       reconnectDelayMs = SSE_RECONNECT_BASE_MS;
@@ -352,8 +379,8 @@ function attachInvalidationStream(options: {
   };
 
   connect();
-  window.addEventListener("online", onOnline);
-  window.addEventListener("offline", onOffline);
+  ensureOnlineListeners();
+  onlineSubscribers.add(handleOnlineChange);
   window.addEventListener("focus", wake);
   document.addEventListener("visibilitychange", onVisibilityChange);
 
@@ -372,8 +399,7 @@ function attachInvalidationStream(options: {
       closed = true;
       clearReconnect();
       clearAuthProbe();
-      window.removeEventListener("online", onOnline);
-      window.removeEventListener("offline", onOffline);
+      onlineSubscribers.delete(handleOnlineChange);
       window.removeEventListener("focus", wake);
       document.removeEventListener("visibilitychange", onVisibilityChange);
       closeStream();
@@ -631,6 +657,26 @@ function setStaleCache(key: string, value: unknown): void {
     const oldest = LIVE_QUERY_STALE_CACHE.keys().next().value;
     if (oldest !== undefined) LIVE_QUERY_STALE_CACHE.delete(oldest);
   }
+}
+
+export function getLiveQueryCache<T>(key: string): T | undefined {
+  if (!LIVE_QUERY_STALE_CACHE.has(key)) return undefined;
+  const value = LIVE_QUERY_STALE_CACHE.get(key) as T;
+  LIVE_QUERY_STALE_CACHE.delete(key);
+  LIVE_QUERY_STALE_CACHE.set(key, value);
+  return value;
+}
+
+export function seedLiveQueryCache(key: string, value: unknown): void {
+  setStaleCache(key, value);
+}
+
+export function deleteLiveQueryCache(key: string): void {
+  LIVE_QUERY_STALE_CACHE.delete(key);
+}
+
+export function clearLiveQueryCache(): void {
+  LIVE_QUERY_STALE_CACHE.clear();
 }
 
 function shallowEqual(left: unknown, right: unknown): boolean {

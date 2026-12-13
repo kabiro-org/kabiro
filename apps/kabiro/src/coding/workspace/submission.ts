@@ -212,29 +212,21 @@ export function createWorkspaceSubmission(
           "conflict",
           "Ticket branch changed outside this submission. Nothing was force-pushed.",
         );
-      const pushed = await hub.parentOperation(
-        saved.attemptID,
-        {
-          operationId: input.requestID,
-          action: "git-push",
-          expectedSha: input.expectedRemoteHead,
-          commitSha: commitSHA,
-          branch: saved.branch,
-          repositoryURL: cloneURL,
-          username: credentials.username,
-          password: credentials.password,
-          commitMessage: input.message,
-          authorName: saved.authorName,
-          authorEmail: saved.authorEmail,
-        },
-        async (send) => {
-          await writing.protect(saved.changeID, [credentials.username]);
-          await database.client.begin(async (sql) => {
-            await authorize(sql, saved, userID, cloneURL);
-            send();
-          });
-        },
-      );
+      await writing.protect(saved.changeID, [credentials.username]);
+      await database.client.begin((sql) => authorize(sql, saved, userID, cloneURL));
+      const pushed = await hub.parentOperation(saved.attemptID, {
+        operationId: input.requestID,
+        action: "git-push",
+        expectedSha: input.expectedRemoteHead,
+        commitSha: commitSHA,
+        branch: saved.branch,
+        repositoryURL: cloneURL,
+        username: credentials.username,
+        password: credentials.password,
+        commitMessage: input.message,
+        authorName: saved.authorName,
+        authorEmail: saved.authorEmail,
+      });
       remoteHead =
         pushed.remoteSHA === commitSHA
           ? pushed.remoteSHA
@@ -368,23 +360,15 @@ export function createWorkspaceSubmission(
       if (replayed.state === "succeeded" || replayed.state === "failed") return view(replayed);
     }
     try {
-      const prepared = await hub.parentOperation(
-        saved.attemptID,
-        {
-          operationId: input.requestID,
-          action: "git-prepare-commit",
-          expectedSha: input.expectedHead,
-          commitMessage: input.message,
-          authorName: saved.authorName,
-          authorEmail: saved.authorEmail,
-        },
-        async (send) => {
-          await database.client.begin(async (sql) => {
-            await authorize(sql, saved, userID, cloneURL);
-            send();
-          });
-        },
-      );
+      await database.client.begin((sql) => authorize(sql, saved, userID, cloneURL));
+      const prepared = await hub.parentOperation(saved.attemptID, {
+        operationId: input.requestID,
+        action: "git-prepare-commit",
+        expectedSha: input.expectedHead,
+        commitMessage: input.message,
+        authorName: saved.authorName,
+        authorEmail: saved.authorEmail,
+      });
       const commitSHA = sha.parse(prepared.commitSHA);
       await pushPreparedCommit(saved, userID, input, cloneURL, commitSHA);
       await recordSubmissionSuccess(saved, userID, input, cloneURL, commitSHA);
@@ -409,20 +393,11 @@ export function createWorkspaceSubmission(
   return {
     async inspect(userID: string, workspaceID: string) {
       const saved = await scope(userID, z.uuid().parse(workspaceID));
-      const status = await hub.parentOperation(
-        saved.attemptID,
-        {
-          operationId: crypto.randomUUID(),
-          action: "workspace-git",
-          data: JSON.stringify({ action: "status", branch: saved.branch }),
-        },
-        async (send) => {
-          await database.client.begin(async (sql) => {
-            await workspaceAuthorityIn(sql, workspaceID, userID, false);
-            send();
-          });
-        },
-      );
+      const status = await hub.parentOperation(saved.attemptID, {
+        operationId: crypto.randomUUID(),
+        action: "workspace-git",
+        data: JSON.stringify({ action: "status", branch: saved.branch }),
+      });
       const local = personalGitStatus.parse(JSON.parse(status.data ?? "null"));
       if (local.branch !== saved.branch)
         throw new CommandError("conflict", "Checkout branch differs from the Ticket branch");

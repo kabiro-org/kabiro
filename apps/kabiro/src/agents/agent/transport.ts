@@ -83,7 +83,6 @@ export function createChangeAgentTransport(
                 ownerToken,
                 turnStates: LIVE_TURN_STATES,
                 sessionStates: ["starting", "working", "failed"],
-                requireLiveLeaseWindow: true,
                 errorMessage: "Build runtime authority changed before dispatch",
               });
               send();

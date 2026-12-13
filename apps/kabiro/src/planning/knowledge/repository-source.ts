@@ -157,7 +157,6 @@ export type KnowledgeGenerationRecord = {
   state: KnowledgeGenerationState;
   sourceCommitSha: string;
   pageCount: number | null;
-  conflictCount: number | null;
   failure: string | null;
   createdBy: string;
   modelId: string | null;
@@ -171,7 +170,7 @@ export type KnowledgeGenerationRecord = {
   completedAt: string | null;
 };
 
-type KnowledgeSourceUpdateState = "create-intended" | "ready" | "failed";
+type KnowledgeSourceUpdateState = "ready" | "failed";
 
 export type KnowledgeSourceUpdateRecord = {
   id: string;
@@ -179,12 +178,11 @@ export type KnowledgeSourceUpdateRecord = {
   state: KnowledgeSourceUpdateState;
   targetUrl: string;
   hookId: number | null;
+  configDigest?: string | null;
   eventVersion: string;
   handledVersion: string;
   nextAttemptAt: string;
   error: string | null;
-  leaseOwner: string | null;
-  leaseExpiresAt: string | null;
   createdAt: string;
   updatedAt: string;
 };
@@ -254,7 +252,6 @@ function pruneSourceUpdates(
   return list.filter(
     (entry) =>
       keepIds.has(entry.id) ||
-      entry.state === "create-intended" ||
       BigInt(entry.handledVersion || "0") < BigInt(entry.eventVersion || "0"),
   );
 }

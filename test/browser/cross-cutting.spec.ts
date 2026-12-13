@@ -1,6 +1,6 @@
 import { expect } from "@playwright/test";
 import { test } from "../fixtures/browser-test";
-import { createBrowserSession } from "./support/browser-seed";
+import { createBrowserSession, waitTwoFrames } from "./support/browser-seed";
 
 test.use({ viewport: { width: 1440, height: 900 }, reducedMotion: "reduce" });
 test.setTimeout(120_000);
@@ -26,13 +26,16 @@ test.afterEach(async () => {
 test("the tab title, icon and project selector name follow the open workspace", async ({
   page,
 }) => {
-  await page.goto(`/projects/${projectID}`);
-  await expect(page).toHaveTitle("Cross cutting · Kabiro");
+  for (const [suffix, title] of [
+    ["", "Cross cutting · Kabiro"],
+    ["/settings", "Settings · Cross cutting · Kabiro"],
+  ] as const) {
+    await page.goto(`/projects/${projectID}${suffix}`);
+    await expect(page).toHaveTitle(title);
+  }
   await expect(page.locator("html")).toHaveAttribute("lang", "en");
   await expect(page.locator('link[rel="icon"]')).toHaveAttribute("href", "/favicon.svg");
   expect((await page.request.get("/favicon.svg")).ok()).toBe(true);
-  await page.goto(`/projects/${projectID}/settings`);
-  await expect(page).toHaveTitle("Settings · Cross cutting · Kabiro");
   const selector = page.getByRole("button", { name: /open project menu$/i });
   await expect(selector).toHaveAccessibleName("Cross cutting, open project menu");
   await expect(page.getByRole("button", { name: /choose settings page$/i })).toHaveCount(0);
@@ -41,8 +44,9 @@ test("the tab title, icon and project selector name follow the open workspace", 
 test("choosing a settings page with the keyboard keeps focus on that page", async ({ page }) => {
   await page.goto(`/projects/${projectID}/settings`);
   await page.waitForSelector(".settings-layout");
-  const nav = page.locator(".settings-navigation-groups");
-  const members = nav.getByRole("button", { name: "Members", exact: true });
+  const members = page
+    .locator(".settings-navigation-groups")
+    .getByRole("button", { name: "Members", exact: true });
   await members.focus();
   await page.keyboard.press("Enter");
   await expect(page.getByRole("heading", { name: "Members", level: 2 })).toBeVisible();
@@ -86,12 +90,7 @@ test("loading and sync notices do not shift the layout", async ({ page }) => {
     page.locator(".knowledge-workspace .empty-workspace .workspace-action"),
   ).toBeVisible();
   await page.waitForLoadState("networkidle");
-  await page.evaluate(
-    () =>
-      new Promise<void>((resolve) =>
-        requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
-      ),
-  );
+  await waitTwoFrames(page);
   const { cls, shifts } = await page.evaluate(() => {
     const w = window as unknown as { __cls: number; __shifts: string[] };
     return { cls: w.__cls, shifts: w.__shifts };
@@ -118,13 +117,12 @@ test("window close actions are at least 24 px", async ({ page }) => {
   await page.goto(`/projects/${projectID}/settings`);
   const close = page.locator(".window-close-button").first();
   await expect(close).toBeVisible();
-  const size = () =>
-    close.evaluate((element) => ({
-      width: (element as HTMLElement).offsetWidth,
-      height: (element as HTMLElement).offsetHeight,
-    }));
-  expect((await size()).width).toBeGreaterThanOrEqual(24);
-  expect((await size()).height).toBeGreaterThanOrEqual(24);
+  const size = await close.evaluate((element) => ({
+    width: (element as HTMLElement).offsetWidth,
+    height: (element as HTMLElement).offsetHeight,
+  }));
+  expect(size.width).toBeGreaterThanOrEqual(24);
+  expect(size.height).toBeGreaterThanOrEqual(24);
 });
 
 test("a failed start explains itself in plain words", async ({ page }) => {
@@ -151,7 +149,10 @@ test("choosing a page from the compact settings menu leaves focus on the title b
     page.evaluate(() =>
       Boolean(document.activeElement?.classList.contains("workspace-navigation-trigger")),
     );
-  for (const name of ["Environments", "Members"] as const) {
+  for (const [name, panelSelector] of [
+    ["Environments", ".environment-settings"],
+    ["Members", ".access-settings"],
+  ] as const) {
     await trigger.focus();
     await page.keyboard.press("Enter");
     await page
@@ -160,24 +161,12 @@ test("choosing a page from the compact settings menu leaves focus on the title b
       .focus();
     await page.keyboard.press("Enter");
     await expect.poll(onTitleButton).toBe(true);
-    // Late pages render their own header. Wait for the lazy panel and its initial read
-    // to settle, then confirm focus does not drop to the document afterwards.
-    const panel =
-      name === "Environments"
-        ? page.locator(".environment-settings")
-        : page.locator(".access-settings");
-    await expect(panel).toBeVisible();
+    await expect(page.locator(panelSelector)).toBeVisible();
     await expect(page.locator(".settings-content [aria-busy='true']")).toHaveCount(0);
     await expect(trigger).toContainText(name);
     await page.waitForLoadState("networkidle");
-    await page.evaluate(
-      () =>
-        new Promise<void>((resolve) =>
-          requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
-        ),
-    );
+    await waitTwoFrames(page);
     await expect.poll(onTitleButton).toBe(true);
-    expect(await onTitleButton()).toBe(true);
   }
 });
 
@@ -192,12 +181,7 @@ test("routine loading progress overlays the Board without moving it", async ({ p
     timeout: 15_000,
   });
   await expect.poll(async () => (await notice.boundingBox())?.y ?? 0).toBeGreaterThan(450);
-  await page.evaluate(
-    () =>
-      new Promise<void>((resolve) =>
-        requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
-      ),
-  );
+  await waitTwoFrames(page);
   expect((await board.boundingBox())?.y).toBe(before?.y);
   expect((await notice.boundingBox())?.y).toBeGreaterThan(450);
 });

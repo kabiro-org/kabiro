@@ -100,10 +100,6 @@ func NewManager(ctx context.Context, assignment protocol.Assignment, send func(p
 	}
 }
 
-func (manager *Manager) Assignment() protocol.Assignment {
-	return manager.assignment
-}
-
 func stopTerminalSession(session *terminalSession) {
 	_ = session.file.Close()
 	if session.command.Process != nil {
@@ -207,11 +203,7 @@ func (manager *Manager) Attach(message protocol.Message) {
 }
 
 func (manager *Manager) start(id string) (*terminalSession, error) {
-	shell := os.Getenv("SHELL")
-	if !strings.HasPrefix(shell, "/") {
-		shell = "/bin/sh"
-	}
-	command := exec.CommandContext(manager.ctx, shell, "-l")
+	command := exec.CommandContext(manager.ctx, procutil.DefaultShell(), "-l")
 	command.Dir = manager.assignment.WorkspaceFolder
 	command.Env = append(procutil.AssignedEnvironment(os.Environ(), manager.assignment.RuntimeEnvironment), "TERM=xterm-256color")
 	file, err := pty.StartWithSize(command, &pty.Winsize{Rows: 30, Cols: 100})
@@ -406,17 +398,4 @@ func (manager *Manager) CloseAll() {
 			<-ch
 		}
 	}
-}
-
-func (manager *Manager) SessionCount() int {
-	manager.mutex.Lock()
-	defer manager.mutex.Unlock()
-	return len(manager.sessions)
-}
-
-func (manager *Manager) HasSession(id string) bool {
-	manager.mutex.Lock()
-	defer manager.mutex.Unlock()
-	_, exists := manager.sessions[id]
-	return exists
 }

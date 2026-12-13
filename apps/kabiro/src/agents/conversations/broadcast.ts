@@ -1,9 +1,6 @@
-import { and, eq, inArray, isNull, sql } from "drizzle-orm";
-import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
-import { conversationInvalidationEvents, notifyInvalidation } from "#db/invalidation";
+import { and, eq, isNull, sql } from "drizzle-orm";
+import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { change, conversationEntry, ticket, ticketConversation } from "#db/schema";
-import type { ResolvedModelConnection } from "../models/inference-contracts";
-import { nativeModel } from "../models/native";
 import { appendConversationEntry, ensureConversationIn } from "./store";
 
 export type WorkerGateKind = "needs-reply" | "ready-for-review" | "blocked" | "delivered";
@@ -98,17 +95,6 @@ function composeChiefOfStaffBroadcast(
   return formatter(ref, title, cleanDetail);
 }
 
-export type BroadcastPhraser = (input: {
-  projectId: string;
-  userId: string;
-  ticketId: string;
-  gate: WorkerGateKind;
-  ref: string;
-  title: string;
-  summary?: string | undefined;
-  entryIds: readonly string[];
-}) => void;
-
 /**
  * Persists an idempotent real Orchestrator broadcast message into the project's
  * main Orchestrator conversation(s) when a Ticket worker hits one of the 4 human gates:
@@ -124,7 +110,6 @@ export async function broadcastWorkerGateIn(
     summary?: string | undefined;
     userId?: string | undefined;
   },
-  phraser?: BroadcastPhraser,
 ): Promise<void> {
   const db = drizzleTransaction(transaction);
   const [ticketRow] = await db
@@ -186,7 +171,6 @@ export async function broadcastWorkerGateIn(
     summary: input.summary?.trim() || title,
   };
 
-  const createdEntryIds: string[] = [];
   for (const conv of conversations) {
     const existing = await db
       .select({ id: conversationEntry.id })
@@ -203,7 +187,7 @@ export async function broadcastWorkerGateIn(
       .limit(1);
     if (existing.length > 0) continue;
 
-    const inserted = await appendConversationEntry(transaction, conv.id, {
+    await appendConversationEntry(transaction, conv.id, {
       kind: "agent-message",
       actor: "project-agent",
       mode: conv.mode,
@@ -212,27 +196,6 @@ export async function broadcastWorkerGateIn(
       citations: [],
       inReplyToEntryId: null,
       requirementRevisionId: null,
-    });
-    if (inserted?.id) createdEntryIds.push(inserted.id);
-  }
-
-  const phraserUserId = input.userId ?? conversations[0]?.createdBy;
-  if (createdEntryIds.length > 0 && phraser && phraserUserId) {
-    queueMicrotask(() => {
-      try {
-        phraser({
-          projectId: input.projectId,
-          userId: phraserUserId,
-          ticketId: input.ticketId,
-          gate: input.gate,
-          ref,
-          title,
-          summary: input.summary,
-          entryIds: createdEntryIds,
-        });
-      } catch {
-        // Non-blocking: the instant fallback message is already persisted.
-      }
     });
   }
 }
@@ -245,7 +208,6 @@ export async function broadcastWorkerGateForChangeIn(
     gateKey: string;
     summary?: string | undefined;
   },
-  phraser?: BroadcastPhraser,
 ): Promise<void> {
   const db = drizzleTransaction(transaction);
   const [row] = await db
@@ -254,116 +216,11 @@ export async function broadcastWorkerGateForChangeIn(
     .where(eq(change.id, input.changeId))
     .limit(1);
   if (!row) return;
-  await broadcastWorkerGateIn(
-    transaction,
-    {
-      projectId: row.projectId,
-      ticketId: row.ticketId,
-      gate: input.gate,
-      gateKey: input.gateKey,
-      summary: input.summary,
-    },
-    phraser,
-  );
-}
-
-const CHIEF_OF_STAFF_INSTRUCTIONS = [
-  "You are the calm, lively Chief-of-Staff Orchestrator inside Kabiro.",
-  "Write ONE short, natural team-chat check-in (1-2 sentences, max 35 words) about a Ticket update.",
-  "Match the language of the Ticket title/summary (German if German, English if English).",
-  "Lead directly with the outcome or concrete question. Sound like a capable staff engineer.",
-  "Never use robotic prefixes ('Update:', 'Notification:', 'Status:'), markdown headings, or fluff ('Hope this helps!', 'Sure!').",
-  "Output only the message text.",
-].join("\n");
-
-function buildGatePrompt(input: {
-  gate: WorkerGateKind;
-  ref: string;
-  title: string;
-  summary?: string | undefined;
-}): string {
-  const detail = input.summary?.trim();
-  return [
-    `Ticket: ${input.title} (${input.ref})`,
-    `Gate: ${input.gate}`,
-    ...(detail && detail.toLowerCase() !== input.title.toLowerCase()
-      ? [`Context: ${detail.slice(0, 260)}`]
-      : []),
-    "Write the short check-in message now:",
-  ].join("\n");
-}
-
-function sanitizePhrasedBody(raw: string): string | undefined {
-  const cleaned = raw
-    .trim()
-    .replace(/^["'“”]+|["'“”]+$/g, "")
-    .replace(/\s+/g, " ")
-    .trim();
-  if (!cleaned || cleaned.length < 12 || cleaned.length > 280) return undefined;
-  return cleaned;
-}
-
-/**
- * Non-blocking LLM phraser for Orchestrator worker-gate broadcasts.
- * Instant warm fallback copy is already persisted inside the transaction; this
- * refines the persisted body asynchronously when a planning model is configured.
- */
-export function createBroadcastPhraser(deps: {
-  database: ReturnType<typeof createDatabase>;
-  resolveModel: (
-    projectID: string,
-    userID: string,
-  ) => Promise<{ modelID: string; connection: ResolvedModelConnection } | undefined>;
-}): BroadcastPhraser {
-  return (input) => {
-    void (async () => {
-      try {
-        const resolved = await deps.resolveModel(input.projectId, input.userId);
-        if (!resolved?.connection || !resolved.modelID) return;
-        const model = await nativeModel(resolved.connection, resolved.modelID);
-        const { Agent } = await import("@mastra/core/agent");
-        const agent = new Agent({
-          id: "orchestrator-broadcast-phraser",
-          name: "Orchestrator Broadcast Phraser",
-          instructions: CHIEF_OF_STAFF_INSTRUCTIONS,
-          model,
-          durable: false,
-        });
-        const response = await agent.generate(buildGatePrompt(input), {
-          abortSignal: AbortSignal.timeout(5_000),
-          maxSteps: 1,
-        });
-        const phrased = sanitizePhrasedBody(response.text ?? "");
-        if (!phrased) return;
-        const updated = await deps.database.db
-          .update(conversationEntry)
-          .set({ body: phrased })
-          .where(inArray(conversationEntry.id, [...input.entryIds]))
-          .returning({ conversationId: conversationEntry.conversationId });
-        const conversationIds = [...new Set(updated.map((row) => row.conversationId))];
-        if (conversationIds.length > 0) {
-          const convs = await deps.database.db
-            .select({
-              projectId: ticketConversation.projectId,
-              ticketId: ticketConversation.ticketId,
-              createdBy: ticketConversation.createdBy,
-            })
-            .from(ticketConversation)
-            .where(inArray(ticketConversation.id, conversationIds));
-          await notifyInvalidation(
-            deps.database.db,
-            convs.flatMap((conv) =>
-              conversationInvalidationEvents({
-                projectId: conv.projectId,
-                ticketId: conv.ticketId,
-                audience: conv.ticketId === null ? conv.createdBy : "shared",
-              }),
-            ),
-          );
-        }
-      } catch {
-        // Keep the instant warm fallback copy already persisted in Postgres.
-      }
-    })();
-  };
+  await broadcastWorkerGateIn(transaction, {
+    projectId: row.projectId,
+    ticketId: row.ticketId,
+    gate: input.gate,
+    gateKey: input.gateKey,
+    summary: input.summary,
+  });
 }

@@ -219,51 +219,52 @@ function topDirOf(path: string, fallback: string): string {
   return parts.length > 1 ? `${parts[0]}/` : fallback;
 }
 
+type DeliveryArtifactRule = readonly [
+  RegExp,
+  SystemDeliveryArtifact["kind"],
+  string,
+  ((path: string) => string)?,
+];
+
+const DELIVERY_ARTIFACT_RULES: readonly DeliveryArtifactRule[] = [
+  [/^\.github\/workflows\/[^/]+\.ya?ml$/i, "ci", "GitHub Actions", () => ".github/workflows/"],
+  [/^\.gitlab-ci\.ya?ml$/i, "ci", "GitLab CI"],
+  [
+    /^\.(?:forgejo|gitea)\/workflows\/[^/]+\.ya?ml$/i,
+    "ci",
+    "Forgejo Actions",
+    (p) => `${p.split("/").slice(0, 2).join("/")}/`,
+  ],
+  [
+    /(?:^|\/)Chart\.ya?ml$|^(?:deploy\/)?helm\//i,
+    "iac",
+    "Helm",
+    (p) => {
+      const dir = p.includes("/") ? `${p.slice(0, p.lastIndexOf("/"))}/` : "helm/";
+      return dir.startsWith("helm/") ? "helm/" : dir;
+    },
+  ],
+  [
+    /^terraform\/|\.tf$/i,
+    "iac",
+    "Terraform / OpenTofu",
+    (p) => (/^terraform\//i.test(p) ? "terraform/" : topDirOf(p, p)),
+  ],
+  [
+    /(?:^|\/)Pulumi\.ya?ml$|^pulumi\//i,
+    "iac",
+    "Pulumi",
+    (p) => (/^pulumi\//i.test(p) ? "pulumi/" : topDirOf(p, p)),
+  ],
+  [/^(?:k8s|kubernetes)\//i, "iac", "Kubernetes", (p) => topDirOf(p, p)],
+  [/^infra\//i, "iac", "Infrastructure", () => "infra/"],
+  [/(?:^|\/)(?:docker-)?compose\.ya?ml$/i, "compose", "Docker Compose"],
+  [/(?:^|\/)(?:Dockerfile(?:\.[^/]+)?|[^/]+\.Dockerfile)$/i, "container", "Docker"],
+];
+
 function classifyDeliveryArtifact(path: string): SystemDeliveryArtifact | null {
-  if (/^\.github\/workflows\/[^/]+\.ya?ml$/i.test(path)) {
-    return { kind: "ci", tool: "GitHub Actions", path: ".github/workflows/" };
-  }
-  if (/^\.gitlab-ci\.ya?ml$/i.test(path)) {
-    return { kind: "ci", tool: "GitLab CI", path };
-  }
-  if (/^\.(?:forgejo|gitea)\/workflows\/[^/]+\.ya?ml$/i.test(path)) {
-    return {
-      kind: "ci",
-      tool: "Forgejo Actions",
-      path: `${path.split("/").slice(0, 2).join("/")}/`,
-    };
-  }
-  if (/(?:^|\/)Chart\.ya?ml$/i.test(path) || /^(?:deploy\/)?helm\//i.test(path)) {
-    const dir = path.includes("/") ? `${path.slice(0, path.lastIndexOf("/"))}/` : "helm/";
-    return { kind: "iac", tool: "Helm", path: dir.startsWith("helm/") ? "helm/" : dir };
-  }
-  if (/^terraform\//i.test(path) || /\.tf$/i.test(path)) {
-    return {
-      kind: "iac",
-      tool: "Terraform / OpenTofu",
-      path: /^terraform\//i.test(path) ? "terraform/" : topDirOf(path, path),
-    };
-  }
-  if (/(?:^|\/)Pulumi\.ya?ml$/i.test(path) || /^pulumi\//i.test(path)) {
-    return {
-      kind: "iac",
-      tool: "Pulumi",
-      path: /^pulumi\//i.test(path) ? "pulumi/" : topDirOf(path, path),
-    };
-  }
-  if (/^(?:k8s|kubernetes)\//i.test(path)) {
-    return { kind: "iac", tool: "Kubernetes", path: topDirOf(path, path) };
-  }
-  if (/^infra\//i.test(path)) {
-    return { kind: "iac", tool: "Infrastructure", path: "infra/" };
-  }
-  if (/(?:^|\/)(?:docker-)?compose\.ya?ml$/i.test(path)) {
-    return { kind: "compose", tool: "Docker Compose", path };
-  }
-  if (/(?:^|\/)(?:Dockerfile(?:\.[^/]+)?|[^/]+\.Dockerfile)$/i.test(path)) {
-    return { kind: "container", tool: "Docker", path };
-  }
-  return null;
+  const rule = DELIVERY_ARTIFACT_RULES.find(([re]) => re.test(path));
+  return rule ? { kind: rule[1], tool: rule[2], path: rule[3] ? rule[3](path) : path } : null;
 }
 
 export function detectRepoDeliveryArtifacts(

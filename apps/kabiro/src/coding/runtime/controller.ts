@@ -288,9 +288,7 @@ async function stopRuntimeAttempt(
         ),
       ),
     );
-  const codingStop = coding
-    ? createChangeAgentStop(database, hub, (id) => deps.get(id))
-    : undefined;
+  const codingStop = coding ? createChangeAgentStop(database, hub) : undefined;
   if (coding && codingStop) {
     if (deps.stopCoding) await deps.stopCoding(coding.changeID);
     else {

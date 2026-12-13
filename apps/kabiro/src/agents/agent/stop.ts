@@ -8,12 +8,10 @@ import {
 } from "#db/invalidation";
 import { agentTurn, change as changeTable, runtimeAttempt, ticket } from "#db/schema";
 import type { RuntimeHub } from "../../coding/runtime/api";
-import type { RuntimeAttemptView } from "../../coding/runtime/types";
 import { createRecordedOpenCodeUsage } from "../../platform/usage/record-opencode";
 import { CommandError } from "../../shared/command-error";
 import {
   cancelQueuedOpenCodeInput,
-  confirmEmptyOpenCodeSession,
   confirmSettledOpenCodeInput,
   createOpenCodeClient,
   interruptOpenCodeSession,
@@ -23,7 +21,6 @@ import { createStopTransport } from "./transport";
 type Database = ReturnType<typeof createDatabase>;
 type SqlExecutor = Database["client"] | DatabaseTransaction;
 type StopOrigin = "user" | "authority-loss";
-type StopConfirmMode = "interrupt" | "observe";
 type OpenCodeUsageRecorder = ReturnType<typeof createRecordedOpenCodeUsage>;
 
 const ACTIVE_TURN_STATES = ["pending", "dispatching", "running", "uncertain"] as const;
@@ -38,29 +35,12 @@ type StopCandidate = {
   promptID: string | null;
   intentAttemptID: string | null;
   currentAttemptID: string | null;
-  bootstrap: boolean | null;
-  intendedSessionID: string | null;
-  sessionConfirmed: boolean;
-  implementationConfirmed: boolean;
   turnState: string | null;
 };
-
-type StopSettlement = "live" | "offline" | "unsubmitted-bootstrap" | "paused-bootstrap";
-
-// Caller attribution exists only while its publication is in flight;
-// recovery after a restart stays neutral.
-const publishingOrigins = new Map<string, { changeID: string; origin: StopOrigin }>();
 
 const STOP_OUTCOME_SUMMARIES: Record<StopOrigin, string> = {
   user: "Stopped by the user",
   "authority-loss": "Stopped because execution authority could not be renewed",
-};
-
-const ALLOWED_SETTLEMENT_STATES: Record<StopSettlement, readonly string[] | null> = {
-  live: null,
-  offline: ["stopped", "paused"],
-  "unsubmitted-bootstrap": ["stopped"],
-  "paused-bootstrap": ["paused"],
 };
 
 function stopOutcomeSummary(origin?: StopOrigin): string {
@@ -77,12 +57,6 @@ const pendingStopWhere = (
     eq(changeTable.sessionStopPending, true),
     ...extra,
   );
-
-function getPublishingOrigin(stopID: string | null, changeID: string): StopOrigin | undefined {
-  if (!stopID) return undefined;
-  const caller = publishingOrigins.get(stopID);
-  return caller?.changeID === changeID ? caller.origin : undefined;
-}
 
 async function settleStopTurnIn(
   sql: SqlExecutor,
@@ -217,8 +191,7 @@ async function publishStopBarrierIn(
 }
 
 // Substrate teardown must not turn a lost/queued OpenCode input into apparent
-// cancellation. A fresh bootstrap whose native confirmation was fenced cannot
-// have submitted input; every confirmed/reused Session needs actual settlement.
+// cancellation. Active turns or pending stops must settle before stopping compute.
 export async function requireStoppedAgentInputsIn(sql: SqlExecutor, attemptID: string) {
   const [unsettled] = await sql`
     SELECT attempt.id FROM kabiro.runtime_attempt attempt
@@ -228,19 +201,7 @@ export async function requireStoppedAgentInputsIn(sql: SqlExecutor, attemptID: s
       OR EXISTS(SELECT 1 FROM kabiro.change session
         WHERE session.id = attempt.change_id AND session.session_runtime_attempt_id = attempt.id
           AND session.session_state IS NOT NULL
-          AND NOT (session.session_state IN ('committed','stopped') AND NOT session.session_stop_pending)
-          AND NOT (
-            session.session_state = 'stopped' AND session.session_stop_pending
-            AND (session.meta->>'sessionNativeSessionConfirmedAt') IS NULL
-            AND (session.meta->>'sessionImplementationSessionConfirmedAt') IS NULL
-            AND EXISTS(SELECT 1 FROM kabiro.agent_turn stopped
-              WHERE stopped.id = (session.meta->>'sessionStopTurnId')::uuid
-                AND (stopped.meta->>'codingBootstrap')::boolean
-                AND stopped.coding_prompt_id IS NOT NULL
-                AND stopped.coding_runtime_attempt_id = attempt.id
-                AND stopped.coding_session_id = session.opencode_session_id
-                AND stopped.state IN ('stopped','failed','completed'))
-          ))
+          AND NOT (session.session_state IN ('committed','stopped') AND NOT session.session_stop_pending))
     )`;
   if (unsettled) {
     throw new CommandError(
@@ -266,10 +227,6 @@ async function readPendingStopCandidate(
       promptID: agentTurn.codingPromptId,
       intentAttemptID: agentTurn.codingRuntimeAttemptId,
       currentAttemptID: changeTable.runtimeAttemptId,
-      bootstrap: query<boolean | null>`(${agentTurn.meta}->>'codingBootstrap')::boolean`,
-      intendedSessionID: agentTurn.codingSessionId,
-      sessionConfirmed: query<boolean>`(${changeTable.meta}->>'sessionNativeSessionConfirmedAt') IS NOT NULL`,
-      implementationConfirmed: query<boolean>`(${changeTable.meta}->>'sessionImplementationSessionConfirmedAt') IS NOT NULL`,
       turnState: agentTurn.state,
     })
     .from(changeTable)
@@ -337,10 +294,8 @@ async function confirmLiveStop(
   usage: OpenCodeUsageRecorder,
   changeID: string,
   current: StopCandidate,
-  mode: StopConfirmMode,
 ): Promise<boolean> {
   if (
-    (mode === "observe" && !current.dispatched) ||
     !current.stopID ||
     !current.sessionID ||
     current.runtimeState !== "ready" ||
@@ -349,26 +304,23 @@ async function confirmLiveStop(
     return false;
   }
 
-  const transport = createStopTransport(database, hub, {
-    changeID,
-    stopID: current.stopID,
-    attemptID: current.attemptID,
-    sessionID: current.sessionID,
-  });
-  const client = createOpenCodeClient((request, path) => {
-    if (mode === "observe" && !["GET", "HEAD"].includes(request.method)) {
-      throw new Error("Stop confirmation cannot mutate OpenCode");
-    }
-    return transport(request, path);
-  });
+  const client = createOpenCodeClient(
+    createStopTransport(database, hub, {
+      changeID,
+      stopID: current.stopID,
+      attemptID: current.attemptID,
+      sessionID: current.sessionID,
+    }),
+  );
 
   let absent = false;
   if (current.dispatched) {
-    const settled =
-      (await confirmEmptyOpenCodeSession(client, current.sessionID)) ||
-      (current.promptID &&
-        current.intentAttemptID &&
-        (await confirmSettledOpenCodeInput(client, current.sessionID, current.promptID)));
+    const settled = await confirmSettledOpenCodeInput(
+      client,
+      current.sessionID,
+      current.promptID ?? "",
+      { requireEmpty: !(current.promptID && current.intentAttemptID) },
+    );
     if (!settled) return false;
   } else {
     const result = await interruptAndSettleLiveStop(database, client, changeID, {
@@ -391,22 +343,17 @@ async function commitStopConfirmation(
   database: Database,
   changeID: string,
   current: StopCandidate,
-  settlement: StopSettlement,
+  offline: boolean,
 ): Promise<boolean> {
   return database.client.begin(async (sql) => {
-    const [locked] = await sql<{ runtimeState: string; attemptChangeId: string | null }[]>`
-      SELECT ra.state AS "runtimeState", ra.change_id AS "attemptChangeId"
+    const [locked] = await sql<{ runtimeState: string }[]>`
+      SELECT ra.state AS "runtimeState"
       FROM kabiro.change c
       INNER JOIN kabiro.runtime_attempt ra ON ra.id = c.runtime_attempt_id
       WHERE c.id = ${changeID} AND c.runtime_attempt_id = ${current.attemptID}
       FOR UPDATE OF c`;
     if (!locked) return false;
-    const allowedStates = ALLOWED_SETTLEMENT_STATES[settlement];
-    if (
-      allowedStates &&
-      (!allowedStates.includes(locked.runtimeState) ||
-        (settlement === "paused-bootstrap" && locked.attemptChangeId !== changeID))
-    ) {
+    if (offline && locked.runtimeState !== "stopped" && locked.runtimeState !== "paused") {
       return false;
     }
 
@@ -423,12 +370,6 @@ async function commitStopConfirmation(
           query`(${changeTable.meta}->>'sessionStopId')::uuid IS NOT DISTINCT FROM ${current.stopID ?? null}::uuid`,
           eq(changeTable.sessionRuntimeAttemptId, current.attemptID),
           query`${changeTable.opencodeSessionId} IS NOT DISTINCT FROM ${current.sessionID ?? null}`,
-          settlement === "unsubmitted-bootstrap" || settlement === "paused-bootstrap"
-            ? query`(${changeTable.meta}->>'sessionNativeSessionConfirmedAt') IS NULL`
-            : undefined,
-          settlement === "paused-bootstrap"
-            ? query`(${changeTable.meta}->>'sessionImplementationSessionConfirmedAt') IS NULL`
-            : undefined,
         ),
       )
       .returning({ id: changeTable.id });
@@ -437,105 +378,18 @@ async function commitStopConfirmation(
   });
 }
 
-async function confirmUndispatchedReviewStop(
-  database: Database,
-  changeID: string,
-  stopID: string,
-): Promise<boolean> {
-  const confirmed = await database.client<{ id: string }[]>`
-    UPDATE kabiro.change c
-    SET session_stop_pending = false,
-        meta = c.meta || jsonb_build_object('sessionStopDispatched', false, 'sessionLastError', NULL::text),
-        session_updated_at = now()
-    FROM kabiro.agent_turn t
-    WHERE c.id = ${changeID}
-      AND c.runtime_attempt_id = c.session_runtime_attempt_id
-      AND c.session_state = 'stopped'
-      AND c.session_stop_pending
-      AND NOT COALESCE((c.meta->>'sessionStopDispatched')::boolean, false)
-      AND (c.meta->>'sessionStopId')::uuid = ${stopID}::uuid
-      AND (c.meta->>'sessionNativeSessionConfirmedAt') IS NULL
-      AND c.opencode_session_id IS NOT NULL
-      AND (c.meta->>'sessionImplementationSessionId') IS DISTINCT FROM c.opencode_session_id
-      AND t.id = (c.meta->>'sessionStopTurnId')::uuid
-      AND t.change_id = c.id
-      AND t.state IN ('stopped', 'failed')
-      AND t.input->>'kind' = 'change-review'
-      AND t.coding_runtime_attempt_id = c.session_runtime_attempt_id
-      AND t.coding_session_id = c.opencode_session_id
-      AND NOT EXISTS (
-        SELECT 1 FROM kabiro.agent_turn other
-        WHERE other.change_id = c.id
-          AND other.id <> t.id
-          AND other.state IN ('pending', 'dispatching', 'running', 'uncertain')
-      )
-    RETURNING c.id`;
-  if (confirmed[0]) await notifyChangeById(database.client, changeID);
-  return confirmed.length === 1;
-}
-
-function isSuspendedTicketActor(
-  view: RuntimeAttemptView | null | undefined,
-  attemptID: string,
-  changeID: string,
-): boolean {
-  return Boolean(
-    view?.id === attemptID &&
-      view.changeId === changeID &&
-      view.workspaceKind === "ticket" &&
-      view.state === "paused" &&
-      view.native?.engine === "substrate" &&
-      view.native.actorUID &&
-      view.native.state === "ACTOR_STATE_SUSPENDED",
-  );
-}
-
-export function createChangeAgentStop(
-  database: Database,
-  hub: RuntimeHub,
-  observeRuntime?: (attemptID: string) => Promise<RuntimeAttemptView | null>,
-) {
+export function createChangeAgentStop(database: Database, hub: RuntimeHub) {
   const usage = createRecordedOpenCodeUsage(database);
-
-  async function resolveOfflineSettlement(
-    changeID: string,
-    current: StopCandidate,
-    mode: StopConfirmMode,
-  ): Promise<StopSettlement | null> {
-    if (mode === "interrupt") {
-      if (current.turnID && current.turnState === "stopped") {
-        await usage.settle(current.turnID, "interrupted");
-      }
-      return "offline";
-    }
-    const freshBootstrap =
-      current.bootstrap === true &&
-      !current.sessionConfirmed &&
-      current.sessionID === current.intendedSessionID;
-    if (current.runtimeState === "stopped") {
-      if (!current.intentAttemptID) return "offline";
-      return freshBootstrap ? "unsubmitted-bootstrap" : null;
-    }
-    if (!freshBootstrap || current.implementationConfirmed) return null;
-    const paused = await observeRuntime?.(current.attemptID);
-    return isSuspendedTicketActor(paused, current.attemptID, changeID) ? "paused-bootstrap" : null;
-  }
 
   return {
     async persist(changeID: string, origin: StopOrigin = "user") {
       const stopID = crypto.randomUUID();
-      publishingOrigins.set(stopID, { changeID, origin });
-      try {
-        const target = await database.client.begin((sql) =>
-          publishStopBarrierIn(sql, changeID, stopID, origin),
-        );
-        const targetOrigin = target.stopID ? getPublishingOrigin(target.stopID, changeID) : origin;
-        await settleStopTurnIn(database.client, changeID, target.turnID, targetOrigin);
-        if (target.pendingTurnID && target.pendingTurnID !== target.turnID) {
-          await settleStopTurnIn(database.client, changeID, target.pendingTurnID, origin);
-        }
-      } finally {
-        publishingOrigins.delete(stopID);
+      const target = await database.client.begin((sql) =>
+        publishStopBarrierIn(sql, changeID, stopID, origin),
+      );
+      await settleStopTurnIn(database.client, changeID, target.turnID, origin);
+      if (target.pendingTurnID && target.pendingTurnID !== target.turnID) {
+        await settleStopTurnIn(database.client, changeID, target.pendingTurnID, origin);
       }
     },
 
@@ -559,8 +413,6 @@ export function createChangeAgentStop(
                   THEN 'The OpenCode Session is not yet identifiable; its create outcome still needs confirmation.'
                 WHEN ra.state <> 'ready' OR NOT ${hub.connected(target.attemptID)}
                   THEN 'Live Workspace status is unavailable; execution and queued input still need confirmation.'
-                WHEN NOT COALESCE((c.meta->>'sessionStopDispatched')::boolean, false)
-                  THEN 'Interruption has not been dispatched. A read-only check will not send it.'
                 ELSE 'Ordered history has not proved that execution and queued input are settled.'
               END
             ),
@@ -579,33 +431,22 @@ export function createChangeAgentStop(
       await notifyChangeById(database.client, changeID);
     },
 
-    async confirm(changeID: string, expectedStopID?: string, mode: StopConfirmMode = "interrupt") {
+    async confirm(changeID: string, expectedStopID?: string) {
       const current = await readPendingStopCandidate(database, changeID, expectedStopID);
       if (!current) return true;
-      await settleStopTurnIn(
-        database.client,
-        changeID,
-        current.turnID,
-        getPublishingOrigin(current.stopID, changeID),
-      );
-      if (
-        !current.sessionConfirmed &&
-        !current.dispatched &&
-        current.stopID &&
-        (await confirmUndispatchedReviewStop(database, changeID, current.stopID))
-      ) {
-        return true;
-      }
+      await settleStopTurnIn(database.client, changeID, current.turnID);
       if (current.currentAttemptID !== current.attemptID) return false;
       if (current.intentAttemptID && current.intentAttemptID !== current.attemptID) return false;
 
       if (current.runtimeState === "stopped" || current.runtimeState === "paused") {
-        const settlement = await resolveOfflineSettlement(changeID, current, mode);
-        return settlement ? commitStopConfirmation(database, changeID, current, settlement) : false;
+        if (current.turnID && current.turnState === "stopped") {
+          await usage.settle(current.turnID, "interrupted");
+        }
+        return commitStopConfirmation(database, changeID, current, true);
       }
 
-      if (!(await confirmLiveStop(database, hub, usage, changeID, current, mode))) return false;
-      return commitStopConfirmation(database, changeID, current, "live");
+      if (!(await confirmLiveStop(database, hub, usage, changeID, current))) return false;
+      return commitStopConfirmation(database, changeID, current, false);
     },
   };
 }

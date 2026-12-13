@@ -2,7 +2,6 @@ import { eq } from "drizzle-orm";
 import type { createDatabase } from "#db/client";
 import { project } from "#db/schema";
 import { forgeRepositoryFromURL } from "#forge/repository";
-import type { createBroadcastPhraser } from "../../agents/conversations/api";
 import {
   createExternalKabiroMCP,
   type ExternalMCPReleasesPort,
@@ -36,36 +35,32 @@ export async function wireMonitoring({
   runtimeSecret,
   platform,
   runtime,
-  hooks,
   knowledgeController,
-  broadcastPhraser,
 }: {
   config: ServerConfig;
   database: Database;
   runtimeSecret: string;
   platform: PlatformSubsystem;
   runtime: RuntimeSubsystem;
-  hooks: WiringHooks;
+  hooks?: WiringHooks;
   knowledgeController: ReturnType<typeof createKnowledgeController>;
-  broadcastPhraser: ReturnType<typeof createBroadcastPhraser>;
 }) {
+  let monitoringWorker: ReturnType<typeof createMonitoringWorker> | undefined;
   const monitoringController = createMonitoringController(
     database,
     runtimeSecret,
     config.kabiroOrigin,
-    (projectID) => hooks.onMonitoringTrigger(projectID),
+    (projectID) => {
+      void monitoringWorker?.project(projectID).catch(reportFailure("Monitoring project run"));
+    },
   );
-  const monitoringWorker = createMonitoringWorker(database, {
+  monitoringWorker = createMonitoringWorker(database, {
     mcp: platform.mcpConnections,
     code: knowledgeController,
     signingKey: runtimeSecret,
     modelSettings: platform.modelSettingsController,
     modelConnections: platform.modelConnections,
     modelAllowedOrigins: config.modelAllowedOrigins,
-    broadcastPhraser,
-  });
-  hooks.registerMonitoringTrigger((projectID) => {
-    void monitoringWorker.project(projectID).catch(reportFailure("Monitoring project run"));
   });
   const monitoringRoutes = createMonitoringRoutes(monitoringController);
   await Promise.all([monitoringWorker.recover(), runtime.accessRevocation.start()]);

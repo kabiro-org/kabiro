@@ -1,7 +1,7 @@
 import { useShortcut } from "@ui-sdk/solid/shortcuts";
 import { createMemo, createSignal, For, onCleanup, Show } from "solid-js";
 import type { Change, Ticket } from "../../coding/change/contracts";
-import { insertDictatedText, VoiceInputButton } from "../../integrations/voice/client";
+import { VoiceInputButton } from "../../integrations/voice/client";
 import { TextareaAttachments } from "../../planning/attachments/ui";
 import { ticketReference } from "../../planning/projects/contracts";
 import { TicketBoardContents } from "../../planning/tickets/ticket-board";
@@ -11,8 +11,11 @@ import { Dialog, DialogBackdrop, DialogContent } from "../ui/dialog";
 import { Icon } from "../ui/icon";
 import { Textarea } from "../ui/input";
 import { type ContextMenuItem, ContextMenuPopover, createContextMenu } from "../ui/menu";
+import { notify } from "../ui/toast";
 import { DesktopEmpty } from "../ui/workspace-chrome";
 import type { DesktopBackground } from "./artworks";
+import { dictateIntoTextarea } from "./assistant-composer-shared";
+import { composerKeyDown, resizeComposer } from "./assistant-interaction";
 import { useDesktopWorkspace } from "./kabiro-view-models";
 import { RunningTasksFooter } from "./orchestrator-chrome";
 import { writeDockDragPayload } from "./top-dock";
@@ -61,92 +64,83 @@ function WallpaperPickerPopover() {
         id="wallpaper-popover"
         aria-label={t("desktop.projectBackground")}
       >
-        <Show when={open()}>
-          <Show
-            when={board.selectedProject()}
-            fallback={
+        <Show when={open() ? board.selectedProject() : undefined}>
+          {(project) => (
+            <fieldset
+              class="background-picker m-0 grid min-w-0 gap-2 border-0 p-0"
+              aria-busy={saving() ? "true" : "false"}
+            >
+              <legend class="mb-1 px-1 font-mono text-xs font-medium tracking-[var(--tracking-label)] text-ink-muted uppercase">
+                {t("desktop.projectBackground")}
+              </legend>
               <p class="background-hint m-0 mb-1.5 px-1 text-xs leading-[1.6] text-ink-muted">
-                {t("desktop.selectProjectForBackground")}
-              </p>
-            }
-          >
-            {(project) => (
-              <fieldset
-                class="background-picker m-0 grid min-w-0 gap-2 border-0 p-0"
-                aria-busy={saving() ? "true" : "false"}
-              >
-                <legend class="mb-1 px-1 font-mono text-xs font-medium tracking-[var(--tracking-label)] text-ink-muted uppercase">
-                  {t("desktop.projectBackground")}
-                </legend>
-                <p class="background-hint m-0 mb-1.5 px-1 text-xs leading-[1.6] text-ink-muted">
-                  {t("desktop.backgroundSharedWith", { project: project().name })}
-                  <Show when={!permissions.canManageProject()}>
-                    {" "}
-                    {t("desktop.backgroundManagersOnly")}
-                  </Show>
-                </p>
-                <div class="background-options grid gap-1.5" id="background-options">
-                  <For each={windowState.backgroundChoices()}>
-                    {(background, index) => (
-                      <button
-                        type="button"
-                        class={`background-option background-${background.key} group grid min-h-[3.25rem] w-full grid-cols-[4.5rem_minmax(0,1fr)_auto] items-center gap-2 rounded-popover-item border border-transparent p-1.5 text-left transition-[translate,scale,color,border-color,background-color,box-shadow] duration-150 ease-standard hover:not-disabled:not-aria-disabled:border-line-accent hover:not-disabled:not-aria-disabled:bg-accent aria-pressed:border-line-accent aria-pressed:bg-accent [&[hidden]]:hidden`}
-                        hidden={!windowState.backgroundPickerExpanded() && index() >= 2}
-                        aria-pressed={
-                          windowState.desktopBackgroundKey() === background.key ? "true" : "false"
-                        }
-                        disabled={!permissions.canManageProject()}
-                        aria-disabled={saving() ? "true" : undefined}
-                        onClick={() => void windowState.chooseDesktopBackground(background.key)}
-                      >
-                        <WallpaperOptionBody background={background} />
-                        <span
-                          class="background-selection size-2 rounded-full border border-line-strong group-aria-pressed:border-river-deep group-aria-pressed:bg-river-deep group-aria-pressed:shadow-[var(--shadow-accent-ring)]"
-                          aria-hidden="true"
-                        />
-                      </button>
-                    )}
-                  </For>
-                </div>
-                <button
-                  type="button"
-                  class="background-expand group w-full rounded-popover-item bg-transparent p-0 text-left hover:bg-transparent aria-expanded:[&_svg]:rotate-180"
-                  aria-expanded={windowState.backgroundPickerExpanded() ? "true" : "false"}
-                  aria-controls="background-options"
-                  onClick={() => windowState.setBackgroundPickerExpanded((expanded) => !expanded)}
-                >
-                  <Show when={!windowState.backgroundPickerExpanded()}>
-                    <span
-                      class="background-peek block h-8 overflow-hidden [mask-image:linear-gradient(#000,transparent)]"
-                      aria-hidden="true"
-                    >
-                      <span
-                        class={`background-option background-${windowState.backgroundChoices()[2]?.key} grid min-h-[3.25rem] w-full grid-cols-[4.5rem_minmax(0,1fr)_auto] items-center gap-2 rounded-popover-item border border-transparent p-1.5 text-left`}
-                      >
-                        <WallpaperOptionBody background={windowState.backgroundChoices()[2]} />
-                      </span>
-                    </span>
-                  </Show>
-                  <span class="background-expand-label flex min-h-9 items-center justify-center gap-2 rounded-popover-item p-1.5 font-medium group-hover:bg-accent">
-                    {windowState.backgroundPickerExpanded()
-                      ? t("desktop.showFewerBackgrounds")
-                      : t("desktop.showAllBackgrounds", {
-                          count: windowState.backgroundChoices().length,
-                        })}
-                    <Icon name="chevron" />
-                  </span>
-                </button>
-                <Show when={saving()}>
-                  <p
-                    class="background-hint m-0 mb-1.5 px-1 text-xs leading-[1.6] text-ink-muted"
-                    role="status"
-                  >
-                    {t("desktop.savingProjectBackground")}
-                  </p>
+                {t("desktop.backgroundSharedWith", { project: project().name })}
+                <Show when={!permissions.canManageProject()}>
+                  {" "}
+                  {t("desktop.backgroundManagersOnly")}
                 </Show>
-              </fieldset>
-            )}
-          </Show>
+              </p>
+              <div class="background-options grid gap-1.5" id="background-options">
+                <For each={windowState.backgroundChoices()}>
+                  {(background, index) => (
+                    <button
+                      type="button"
+                      class={`background-option background-${background.key} group grid min-h-[3.25rem] w-full grid-cols-[4.5rem_minmax(0,1fr)_auto] items-center gap-2 rounded-popover-item border border-transparent p-1.5 text-left transition-[translate,scale,color,border-color,background-color,box-shadow] duration-150 ease-standard hover:not-disabled:not-aria-disabled:border-line-accent hover:not-disabled:not-aria-disabled:bg-accent aria-pressed:border-line-accent aria-pressed:bg-accent [&[hidden]]:hidden`}
+                      hidden={!windowState.backgroundPickerExpanded() && index() >= 2}
+                      aria-pressed={
+                        windowState.desktopBackgroundKey() === background.key ? "true" : "false"
+                      }
+                      disabled={!permissions.canManageProject()}
+                      aria-disabled={saving() ? "true" : undefined}
+                      onClick={() => void windowState.chooseDesktopBackground(background.key)}
+                    >
+                      <WallpaperOptionBody background={background} />
+                      <span
+                        class="background-selection size-2 rounded-full border border-line-strong group-aria-pressed:border-river-deep group-aria-pressed:bg-river-deep group-aria-pressed:shadow-[var(--shadow-accent-ring)]"
+                        aria-hidden="true"
+                      />
+                    </button>
+                  )}
+                </For>
+              </div>
+              <button
+                type="button"
+                class="background-expand group w-full rounded-popover-item bg-transparent p-0 text-left hover:bg-transparent aria-expanded:[&_svg]:rotate-180"
+                aria-expanded={windowState.backgroundPickerExpanded() ? "true" : "false"}
+                aria-controls="background-options"
+                onClick={() => windowState.setBackgroundPickerExpanded((expanded) => !expanded)}
+              >
+                <Show when={!windowState.backgroundPickerExpanded()}>
+                  <span
+                    class="background-peek block h-8 overflow-hidden [mask-image:linear-gradient(#000,transparent)]"
+                    aria-hidden="true"
+                  >
+                    <span
+                      class={`background-option background-${windowState.backgroundChoices()[2]?.key} grid min-h-[3.25rem] w-full grid-cols-[4.5rem_minmax(0,1fr)_auto] items-center gap-2 rounded-popover-item border border-transparent p-1.5 text-left`}
+                    >
+                      <WallpaperOptionBody background={windowState.backgroundChoices()[2]} />
+                    </span>
+                  </span>
+                </Show>
+                <span class="background-expand-label flex min-h-9 items-center justify-center gap-2 rounded-popover-item p-1.5 font-medium group-hover:bg-accent">
+                  {windowState.backgroundPickerExpanded()
+                    ? t("desktop.showFewerBackgrounds")
+                    : t("desktop.showAllBackgrounds", {
+                        count: windowState.backgroundChoices().length,
+                      })}
+                  <Icon name="chevron" />
+                </span>
+              </button>
+              <Show when={saving()}>
+                <p
+                  class="background-hint m-0 mb-1.5 px-1 text-xs leading-[1.6] text-ink-muted"
+                  role="status"
+                >
+                  {t("desktop.savingProjectBackground")}
+                </p>
+              </Show>
+            </fieldset>
+          )}
         </Show>
       </DialogContent>
     </Dialog>
@@ -161,12 +155,7 @@ export function ProjectBoard(props: { visible?: boolean }) {
     derived,
   } = useDesktopWorkspace();
   const contextMenu = createContextMenu();
-  const [copyFeedback, setCopyFeedback] = createSignal<
-    { id: number; message: string; kind: "accent" | "danger" } | undefined
-  >();
   const [exitingTicketIDs, setExitingTicketIDs] = createSignal<ReadonlySet<string>>(new Set());
-  let copyFeedbackTimer: ReturnType<typeof setTimeout> | undefined;
-  onCleanup(() => clearTimeout(copyFeedbackTimer));
 
   async function trashWithHitstop(ticket: Ticket) {
     if (exitingTicketIDs().has(ticket.id)) return;
@@ -188,18 +177,14 @@ export function ProjectBoard(props: { visible?: boolean }) {
   }
 
   function copyWithFeedback(text: string, label: string) {
-    const show = (message: string, kind: "accent" | "danger") => {
-      clearTimeout(copyFeedbackTimer);
-      setCopyFeedback({ id: Date.now(), message, kind });
-      copyFeedbackTimer = setTimeout(() => setCopyFeedback(undefined), 1_800);
-    };
+    const toastOptions = { id: "kabiro:copy-feedback", duration: 1_800 } as const;
     if (!navigator.clipboard?.writeText) {
-      show(t("common.copyFailed"), "danger");
+      notify.error(t("common.copyFailed"), toastOptions);
       return;
     }
     void navigator.clipboard.writeText(text).then(
-      () => show(`${t("common.copied")} · ${label}`, "accent"),
-      () => show(t("common.copyFailed"), "danger"),
+      () => notify.info(`${t("common.copied")} · ${label}`, toastOptions),
+      () => notify.error(t("common.copyFailed"), toastOptions),
     );
   }
 
@@ -416,8 +401,6 @@ export function ProjectBoard(props: { visible?: boolean }) {
               busy={pending()}
               tickets={board.scopedTickets()}
               changes={signals.changes()}
-              needsYouCount={derived.needsYouItems().length}
-              onOpenOrchestrator={() => void spaceActions.openOrchestrator(true)}
               onOpenTicket={(ticketID, beside) => {
                 if (beside) derived.openTicketBeside(ticketID);
                 else workspaceActions.selectTicket(ticketID);
@@ -445,26 +428,6 @@ export function ProjectBoard(props: { visible?: boolean }) {
           </div>
         </Show>
       </Show>
-      <Show when={copyFeedback()}>
-        {(feedback) => (
-          <div
-            class="pointer-events-none fixed bottom-20 left-1/2 z-[var(--layer-toast)] -translate-x-1/2"
-            role="status"
-            aria-live="polite"
-          >
-            <span
-              class={`glass-chrome inline-flex items-center gap-1.5 rounded-pill px-3 py-1 text-xs font-medium ${
-                feedback().kind === "danger"
-                  ? "border-line-danger text-danger"
-                  : "border-line-accent text-river-deep"
-              }`}
-              data-impact={feedback().kind}
-            >
-              {feedback().message}
-            </span>
-          </div>
-        )}
-      </Show>
       <ContextMenuPopover state={contextMenu.state} onClose={contextMenu.close} />
     </section>
   );
@@ -476,8 +439,6 @@ interface HomeBrainDumpProps {
   busy: boolean;
   tickets: readonly Ticket[];
   changes?: readonly Change[] | undefined;
-  needsYouCount?: number | undefined;
-  onOpenOrchestrator?: (() => void) | undefined;
   onOpenTicket: (ticketID: string, beside?: boolean) => void;
   onOpenThread?: ((ticketID: string) => void) | undefined;
   onAskOrchestrator: (message: string) => Promise<void>;
@@ -521,25 +482,23 @@ function HomeBrainDump(props: HomeBrainDumpProps) {
       setMultiline(false);
       return;
     }
-    const maxHeight = 200;
-    target.style.height = "auto";
+    resizeComposer(target);
     const measured = target.scrollHeight;
-    const nextHeight = Math.min(maxHeight, Math.max(36, measured));
+    const nextHeight = Math.min(200, Math.max(36, measured));
     target.style.height = `${nextHeight}px`;
-    target.style.overflowY = measured > maxHeight ? "auto" : "hidden";
+    target.style.overflowY = measured > 200 ? "auto" : "hidden";
     setMultiline(nextHeight > 44 || target.value.includes("\n"));
   }
 
   function handleVoiceTranscript(transcript: string) {
     setInterimTranscript("");
-    if (textareaRef) {
-      const next = insertDictatedText(textareaRef, transcript);
-      setText(next);
-      syncHeight(textareaRef);
-    } else {
-      const base = text().trim();
-      setText(base ? `${base} ${transcript}` : transcript);
-    }
+    dictateIntoTextarea(textareaRef, transcript, {
+      fallback: text(),
+      onValue: (next) => {
+        setText(next);
+        syncHeight(textareaRef);
+      },
+    });
   }
 
   function resetInput() {
@@ -601,14 +560,6 @@ function HomeBrainDump(props: HomeBrainDumpProps) {
     ranked.sort((a, b) => a.score - b.score);
     return ranked.slice(0, 4).map((entry) => entry.ticket);
   });
-
-  function handleKeyDown(event: KeyboardEvent) {
-    if (event.key !== "Enter" || event.isComposing) return;
-    if (event.metaKey || event.ctrlKey || !event.shiftKey) {
-      event.preventDefault();
-      void submitToOrchestrator();
-    }
-  }
 
   return (
     <div class="home-brain-dump-shell pointer-events-auto flex w-full min-w-0 flex-col items-center gap-2">
@@ -689,7 +640,7 @@ function HomeBrainDump(props: HomeBrainDumpProps) {
                 setText(next);
                 if (textareaRef) syncHeight(textareaRef);
               }}
-              onKeyDown={handleKeyDown}
+              onKeyDown={composerKeyDown}
             />
           </TextareaAttachments>
 

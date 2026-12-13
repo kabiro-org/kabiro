@@ -21,7 +21,7 @@ import {
   type Database,
   type ExecuteTurn,
   type MonitorTurn,
-  markSessionFailed,
+  markSessionFailedIn,
   type RenewExecution,
   type RuntimeController,
   readCurrentChange,
@@ -331,13 +331,31 @@ export function createAgentDispatcher(deps: AgentDispatchDeps): {
     cause: unknown,
   ) {
     if (activity.isClosed() || !owned?.ownerToken || !("changeId" in owned.command)) return;
+    const changeID = owned.command.changeId;
     const summary = bounded(readableError(cause), 2_000);
+    const lastError = dispatched
+      ? `Execution outcome uncertain. Stop or resolve this turn before new Build work. ${summary}`
+      : summary;
+    const markFailedIn = (sql: Parameters<typeof markSessionFailedIn>[0]) =>
+      markSessionFailedIn(
+        sql,
+        changeID,
+        lastError,
+        and(
+          eq(changeTable.id, changeID),
+          eq(changeTable.sessionActiveTurnId, turnID),
+          inArray(changeTable.sessionState, ["starting", "working"]),
+        ),
+        true,
+      );
     let changed = dispatched
-      ? await turns.settle(turnID, owned.ownerToken, "uncertain", summary)
-      : (await turns.failPending(turnID, owned.ownerToken, summary)) ||
-        (await turns.settle(turnID, owned.ownerToken, "failed", summary));
-    if (!changed && startupRejected)
+      ? await turns.settle(turnID, owned.ownerToken, "uncertain", summary, undefined, markFailedIn)
+      : (await turns.failPending(turnID, owned.ownerToken, summary, markFailedIn)) ||
+        (await turns.settle(turnID, owned.ownerToken, "failed", summary, undefined, markFailedIn));
+    if (!changed && startupRejected) {
       changed = await turns.failUnboundStartup(turnID, owned.ownerToken, summary);
+      if (changed) await markFailedIn(database.client);
+    }
     if (!changed) return;
     // A pre-prompt failure never reaches the review tools or native
     // finish path. Settle only this still-current, unreported review.
@@ -352,7 +370,7 @@ export function createAgentDispatcher(deps: AgentDispatchDeps): {
             eq(candidateReview.id, owned.authority.review.reviewId),
             eq(candidateReview.turnId, turnID),
             eq(candidateReview.changeId, changeTable.id),
-            eq(changeTable.id, owned.command.changeId),
+            eq(changeTable.id, changeID),
             inArray(candidateReview.state, ["pending", "running"]),
             isNull(candidateReview.result),
             isNull(candidateReview.completedAt),
@@ -367,19 +385,6 @@ export function createAgentDispatcher(deps: AgentDispatchDeps): {
           ),
         );
     }
-    const lastError = dispatched
-      ? `Execution outcome uncertain. Stop or resolve this turn before new Build work. ${summary}`
-      : summary;
-    await markSessionFailed(
-      database,
-      owned.command.changeId,
-      lastError,
-      and(
-        eq(changeTable.sessionActiveTurnId, turnID),
-        inArray(changeTable.sessionState, ["starting", "working"]),
-      ),
-      true,
-    );
   }
 
   async function ensureRuntimeAttemptStarted(

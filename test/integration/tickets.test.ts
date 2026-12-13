@@ -13,12 +13,14 @@ import { requireDeliveredPrerequisites } from "../../apps/kabiro/src/coding/chan
 import { createChangeController } from "../../apps/kabiro/src/coding/change/controller";
 import { createTicketDocumentController } from "../../apps/kabiro/src/coding/change/document";
 import { createTicketTrashController } from "../../apps/kabiro/src/coding/change/trash";
-import { createPlanningService } from "../../apps/kabiro/src/planning/board/api";
+import { createPlanningService } from "../../apps/kabiro/src/planning/board/service";
 import { buildModelID, fixture } from "../fixtures/change-agent-turns";
 import { envForgejoClient } from "../fixtures/forge";
 import {
   type SqlExecutor,
+  seedMember,
   seedProjectGraph,
+  seedUser,
   withMockHttpServer,
   withOwnedResource,
 } from "../fixtures/integration-helpers";
@@ -177,9 +179,8 @@ async function createDependencyFixture() {
   const proc = await kabiroProcess();
   const db = proc.connect();
   try {
-    await proc.start();
-    const [pid, otherPid, u] = [uid(), uid(), uid()];
-    await db.client`INSERT INTO auth."user"(id,name,email,email_verified) VALUES(${u},'Owned Dependency Developer',${`dependency-${u}@kabiro.local`},true)`;
+    const [pid, otherPid] = [uid(), uid()];
+    const u = await seedUser(db.client, { name: "Owned Dependency Developer" });
     for (const id of [pid, otherPid])
       await seedProjectGraph(db.client, {
         existingUserId: admin,
@@ -189,7 +190,7 @@ async function createDependencyFixture() {
         repositoryUrl: "http://127.0.0.1:9/owned-process-fixture/dependencies.git",
         membership: false,
       });
-    await db.client`INSERT INTO kabiro.project_membership(project_id,user_id,role,updated_by) VALUES(${pid},${u},'developer',${admin})`;
+    await seedMember(db.client, pid, u, { updatedBy: admin });
     const planning = createPlanningService(db);
     return {
       db,
@@ -523,8 +524,7 @@ describe("ticket document", () => {
         await expect(
           documents.save(owned.ticketID, owned.userID, { ...input, title: "Command collision" }),
         ).rejects.toThrow("another document");
-        const strangerID = uid();
-        await db.client`INSERT INTO auth."user"(id, name, email) VALUES (${strangerID}, 'Not a member', ${`${strangerID}@kabiro.local`})`;
+        const strangerID = await seedUser(db.client, { name: "Not a member" });
         await expect(documents.save(owned.ticketID, strangerID, input)).rejects.toThrow(
           "Project not found",
         );
@@ -896,8 +896,7 @@ describe("ticket trash", () => {
       withTicketDb(async ({ db, owned, trackTrash: track }) => {
         let confirm = false;
         const stopped: string[] = [];
-        const otherID = uid();
-        await db.client`INSERT INTO auth."user"(id,name,email) VALUES(${otherID},'Unrelated author',${`${otherID}@trash.test`})`;
+        const otherID = await seedUser(db.client, { name: "Unrelated author" });
         await db.client`UPDATE kabiro.runtime_attempt SET state='failed' WHERE id=${owned.attemptID}`;
         const controller = track(
           createTicketTrashController(
@@ -1124,8 +1123,7 @@ describe("ticket dependencies", () => {
           code: "conflict",
           message: expect.stringContaining("Prerequisites must be delivered"),
         });
-        const outsider = uid();
-        await db.client`INSERT INTO auth."user"(id,name,email,email_verified) VALUES(${outsider},'Owned non-member',${`${outsider}@dependencies.test`},true)`;
+        const outsider = await seedUser(db.client, { name: "Owned non-member" });
         await expect(startSecond(outsider)).rejects.toMatchObject({ code: "not-found" });
         await expect(startSecond(uid())).rejects.toThrow("Account access is disabled");
         await expect(
@@ -1371,6 +1369,175 @@ describe("ticket dependencies", () => {
             }
           },
         );
+      }),
+    30_000,
+  );
+});
+
+async function withEpicFixture<T>(
+  run: (f: {
+    database: Db;
+    planning: ReturnType<typeof createPlanningService>;
+    userId: string;
+    projectId: string;
+    otherProjectId: string;
+    create: (title: string, parentId?: string | null, targetProjectId?: string) => Promise<string>;
+    move: (epicId: string, parentId: string | null, expectedVersion?: number) => Promise<unknown>;
+    assign: (ticketId: string, epicId: string | null, expectedVersion: number) => Promise<unknown>;
+  }) => Promise<T>,
+) {
+  return withOwnedResource(kabiroProcess, async (proc) => {
+    const database = proc.connect();
+    try {
+      const { userId, projectId } = await seedProjectGraph(database.client, {
+        userName: "Owned Epic Developer",
+        projectName: "Owned Epic Project",
+        membership: { role: "developer", manageProject: false, updatedBy: admin },
+      });
+      const { projectId: otherProjectId } = await seedProjectGraph(database.client, {
+        existingUserId: admin,
+        projectName: "Owned Epic Project",
+        membership: false,
+      });
+      const planning = createPlanningService(database);
+      return await run({
+        database,
+        planning,
+        userId,
+        projectId,
+        otherProjectId,
+        async create(title, parentId = null, targetProjectId = projectId) {
+          const id = uid();
+          await planning.createEpic(userId, {
+            id,
+            projectId: targetProjectId,
+            title,
+            description: "",
+            parentId,
+          });
+          return id;
+        },
+        move: (epicId, parentId, expectedVersion = 1) =>
+          planning.updateEpic(userId, { projectId, epicId, expectedVersion, parentId }),
+        assign: (ticketId, epicId, expectedVersion) =>
+          planning.assignTicketEpic(userId, { projectId, ticketId, epicId, expectedVersion }),
+      });
+    } finally {
+      await database.client.end();
+    }
+  });
+}
+
+describe("ticket epics", () => {
+  test(
+    "Epic planning enforces Project scope, immutable approvals, membership and version conflicts",
+    () =>
+      withEpicFixture(
+        async ({ planning, userId, database, projectId, otherProjectId, create, move, assign }) => {
+          const root = await create("Release");
+          const child = await create("Onboarding", root);
+          const otherRoot = await create("Other group");
+          const ticketId = uid();
+          await planning.createTicket(userId, {
+            id: ticketId,
+            projectId,
+            title: "Deliver onboarding",
+            description: "",
+          });
+          const content = JSON.stringify({ summary: "Keep the approved onboarding intent" });
+          const revisionId = await seedRequirement(database.client, ticketId, userId, content);
+          await database.client`UPDATE kabiro.ticket SET approved_requirement_revision_id=${revisionId},requirement_approved_by=${userId},requirement_approved_at=now() WHERE id=${ticketId}`;
+          await assign(ticketId, child, 1);
+          await move(child, otherRoot);
+          const [membership] = await database.client<
+            Array<{ epicId: string; state: string; version: number }>
+          >`SELECT epic_id AS "epicId",state,version::float8 AS version FROM kabiro.ticket WHERE id=${ticketId}`;
+          expect(membership).toEqual({ epicId: child, state: "inbox", version: 2 });
+          const [revision] = await database.client<Array<{ content: string; revisionId: string }>>`
+          SELECT canonical_content AS content,ticket.approved_requirement_revision_id AS "revisionId"
+          FROM kabiro.ticket_revision revision JOIN kabiro.ticket ticket ON ticket.approved_requirement_revision_id=revision.id
+          WHERE revision.id=${revisionId} AND revision.kind='requirement'`;
+          expect(revision).toEqual({ content, revisionId });
+          expect(
+            (await planning.getProjectBoard(userId, projectId)).epics.map((e) => e.id).sort(),
+          ).toEqual([root, child, otherRoot].sort());
+
+          await expect(move(child, null)).rejects.toThrow("Epic version conflict");
+          await move(child, null, 2);
+          await expect(assign(ticketId, null, 1)).rejects.toThrow("Ticket version conflict");
+          await assign(ticketId, null, 2);
+          const [unassigned] = await database.client<
+            Array<{ epic_id: string | null; state: string }>
+          >`SELECT epic_id,state FROM kabiro.ticket WHERE id=${ticketId}`;
+          expect(unassigned).toEqual({ epic_id: null, state: "inbox" });
+
+          const foreign = uid();
+          await database.client`INSERT INTO kabiro.epic(id,project_id,title,created_by) VALUES (${foreign},${otherProjectId},'Private Epic',${admin})`;
+          await expect(planning.getProjectBoard(userId, otherProjectId)).rejects.toThrow(
+            "Project not found",
+          );
+          await expect(create("Cross-Project", foreign)).rejects.toThrow("Parent Epic not found");
+          await expect(move(root, foreign)).rejects.toThrow("Parent Epic not found");
+          await expect(assign(ticketId, foreign, 3)).rejects.toThrow("Epic not found");
+          await expect(create("Denied", null, otherProjectId)).rejects.toThrow("Project not found");
+
+          await database.client`DELETE FROM kabiro.project_membership WHERE project_id=${projectId} AND user_id=${userId}`;
+          for (const op of [
+            () => planning.getProjectBoard(userId, projectId),
+            () => create("Revoked"),
+            () => move(root, null),
+            () => assign(ticketId, root, 3),
+          ])
+            await expect(op()).rejects.toThrow("Project not found");
+        },
+      ),
+    30_000,
+  );
+
+  test(
+    "concurrent Epic moves and direct database writes cannot create hierarchy cycles",
+    () =>
+      withEpicFixture(async ({ database, projectId, otherProjectId, create, move }) => {
+        const root = await create("Root");
+        const child = await create("Child", root);
+        const leaf = await create("Leaf", child);
+        await expect(move(root, leaf)).rejects.toThrow();
+        await expect(move(root, root)).rejects.toThrow();
+        expect(
+          (
+            await database.client<
+              Array<{ parent_id: string | null }>
+            >`SELECT parent_id FROM kabiro.epic WHERE id=${root}`
+          )[0]?.parent_id,
+        ).toBeNull();
+
+        const [first, second] = [await create("First"), await create("Second")];
+        const simultaneous = await Promise.allSettled([move(first, second), move(second, first)]);
+        expect(simultaneous.map((r) => r.status).sort()).toEqual(["fulfilled", "rejected"]);
+        const rows = await database.client<
+          Array<{ id: string; parent: string | null }>
+        >`SELECT id,parent_id AS parent FROM kabiro.epic WHERE id IN (${first},${second})`;
+        expect(rows.filter((r) => r.parent !== null)).toHaveLength(1);
+
+        const [directA, directB] = [await create("Direct A"), await create("Direct B")];
+        const direct = await Promise.allSettled([
+          database.client`UPDATE kabiro.epic SET parent_id=${directB} WHERE id=${directA}`,
+          database.client`UPDATE kabiro.epic SET parent_id=${directA} WHERE id=${directB}`,
+        ]);
+        expect(direct.map((r) => r.status).sort()).toEqual(["fulfilled", "rejected"]);
+        await expect(
+          database.client`UPDATE kabiro.epic SET project_id=${otherProjectId} WHERE id=${directA}`.execute(),
+        ).rejects.toThrow("immutable");
+        const other = uid();
+        await database.client`INSERT INTO kabiro.epic(id,project_id,title,created_by) VALUES (${other},${otherProjectId},'Other',${admin})`;
+        await expect(
+          database.client`UPDATE kabiro.epic SET parent_id=${other} WHERE id=${root}`.execute(),
+        ).rejects.toThrow();
+        const [insertA, insertB] = [uid(), uid()];
+        await expect(
+          database.client`INSERT INTO kabiro.epic(id,project_id,parent_id,title,created_by)
+          VALUES (${insertA},${projectId},${insertB},'Insert A',${admin}),(${insertB},${projectId},${insertA},'Insert B',${admin})`.execute(),
+        ).rejects.toThrow("cycle");
       }),
     30_000,
   );

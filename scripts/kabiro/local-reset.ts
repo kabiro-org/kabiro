@@ -3,20 +3,21 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   localBaseURL as baseURL,
+  elapsedSeconds,
+  kubectl,
+  kubectlPsql,
   namespace,
   release,
   run as runLocal,
   runStreaming,
 } from "./local-kube";
 
-const run = async (command: string[], allowFailure = false) =>
-  (await runLocal(command, { allowFailure })).stdout;
-
-const startedAt = Date.now();
+const startedAt = performance.now();
 const workDir = await mkdtemp(join(tmpdir(), "kabiro-local-reset-"));
 try {
   console.log(`[local-reset] Saving Helm values for ${namespace}/${release}…`);
-  const values = await run(["helm", "-n", namespace, "get", "values", release, "-o", "yaml"]);
+  const values = (await runLocal(["helm", "-n", namespace, "get", "values", release, "-o", "yaml"]))
+    .stdout;
   const valuesFile = join(workDir, "values.yaml");
   await writeFile(valuesFile, values);
 
@@ -25,41 +26,13 @@ try {
   // and exhaust compute capacity.
   console.log("[local-reset] Cleaning up owned Substrate Actors before uninstall…");
   const [actorRows, browserRows] = await Promise.all([
-    run(
-      [
-        "kubectl",
-        "-n",
-        namespace,
-        "exec",
-        `${release}-postgres-0`,
-        "--",
-        "psql",
-        "-U",
-        "kabiro",
-        "-d",
-        "kabiro",
-        "-tAc",
-        "SELECT atespace || '|' || (meta->>'actorName') FROM kabiro.runtime_attempt WHERE atespace IS NOT NULL AND (meta->>'actorName') IS NOT NULL AND deleted_at IS NULL;",
-      ],
-      true,
+    kubectlPsql(
+      "SELECT atespace || '|' || (meta->>'actorName') FROM kabiro.runtime_attempt WHERE atespace IS NOT NULL AND (meta->>'actorName') IS NOT NULL AND deleted_at IS NULL;",
+      { allowFailure: true },
     ),
-    run(
-      [
-        "kubectl",
-        "-n",
-        namespace,
-        "exec",
-        `${release}-postgres-0`,
-        "--",
-        "psql",
-        "-U",
-        "kabiro",
-        "-d",
-        "kabiro",
-        "-tAc",
-        "SELECT (native->>'atespace') || '|' || (native->>'actorName') FROM kabiro.browser_session WHERE state <> 'closed' AND native IS NOT NULL AND (native->>'actorDeletedAt') IS NULL AND (native->>'atespace') IS NOT NULL AND (native->>'actorName') IS NOT NULL;",
-      ],
-      true,
+    kubectlPsql(
+      "SELECT (native->>'atespace') || '|' || (native->>'actorName') FROM kabiro.browser_session WHERE state <> 'closed' AND native IS NOT NULL AND (native->>'actorDeletedAt') IS NULL AND (native->>'atespace') IS NOT NULL AND (native->>'actorName') IS NOT NULL;",
+      { allowFailure: true },
     ),
   ]);
   const actorTargets = [
@@ -78,10 +51,7 @@ try {
       method,
       request,
     })}\n`;
-  const controlCmd = [
-    "kubectl",
-    "-n",
-    namespace,
+  const controlArgs = [
     "exec",
     "-i",
     `deployment/${release}`,
@@ -94,7 +64,7 @@ try {
     actorTargets.map(async (line) => {
       const [atespace, actorName] = line.split("|");
       if (!atespace || !actorName) return;
-      const getResult = await runLocal(controlCmd, {
+      const getResult = await kubectl(controlArgs, {
         allowFailure: true,
         captureStderr: true,
         stdin: controlReq("GetActor", { actor: { atespace, name: actorName } }),
@@ -107,7 +77,7 @@ try {
         const uid = parsed.metadata?.uid;
         const version = parsed.metadata?.version;
         if (!uid || !version) return;
-        const delResult = await runLocal(controlCmd, {
+        const delResult = await kubectl(controlArgs, {
           allowFailure: true,
           captureStderr: true,
           stdin: controlReq("DeleteActor", {
@@ -125,25 +95,13 @@ try {
   );
 
   console.log("[local-reset] Uninstalling release and clearing stateful application PVCs…");
-  await run(
-    [
-      "kubectl",
-      "-n",
-      namespace,
-      "delete",
-      "job",
-      "-l",
-      `app.kubernetes.io/instance=${release}`,
-      "--ignore-not-found",
-    ],
-    true,
+  await kubectl(
+    ["delete", "job", "-l", `app.kubernetes.io/instance=${release}`, "--ignore-not-found"],
+    { allowFailure: true },
   );
   await runStreaming(["helm", "uninstall", release, "-n", namespace, "--wait"]);
-  await run(
+  await kubectl(
     [
-      "kubectl",
-      "-n",
-      namespace,
       "delete",
       "pvc",
       `data-${release}-postgres-0`,
@@ -156,20 +114,11 @@ try {
       "--wait=true",
       "--timeout=90s",
     ],
-    true,
+    { allowFailure: true },
   );
-  await run(
-    [
-      "kubectl",
-      "-n",
-      namespace,
-      "delete",
-      "secret",
-      `${release}-backup-openbao`,
-      "--ignore-not-found",
-    ],
-    true,
-  );
+  await kubectl(["delete", "secret", `${release}-backup-openbao`, "--ignore-not-found"], {
+    allowFailure: true,
+  });
 
   console.log(
     "[local-reset] Installing fresh Greenfield release (preserving voice cache & TLS/Substrate secrets)…",
@@ -189,7 +138,7 @@ try {
   ]);
   await runStreaming(["helm", "test", release, "-n", namespace]);
   console.log(
-    `[local-reset] Fresh Greenfield install ready in ${((Date.now() - startedAt) / 1000).toFixed(1)}s — ${baseURL}`,
+    `[local-reset] Fresh Greenfield install ready in ${elapsedSeconds(startedAt)} — ${baseURL}`,
   );
 } finally {
   await rm(workDir, { recursive: true, force: true });

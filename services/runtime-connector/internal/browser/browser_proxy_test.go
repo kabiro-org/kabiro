@@ -27,11 +27,11 @@ func testBrowserProxy(t *testing.T, ctx context.Context, app *httptest.Server) *
 	t.Helper()
 	target, err := url.Parse(app.URL)
 	mustOK(t, err)
-	proxy, err := newBrowserLoopbackAppProxy(ctx, []protocol.Channel{
+	proxy, err := newBrowserAppProxy(ctx, []protocol.Channel{
 		{Name: "web", Kind: "app", Target: app.URL},
 		{Name: "ide", Kind: "ide", Target: "http://127.0.0.1:15100"},
 		{Name: "agent", Kind: "agent", Target: "http://127.0.0.1:15101"},
-	})
+	}, nil)
 	mustOK(t, err)
 	dial := func(ctx context.Context, network, addr string) (net.Conn, error) {
 		if addr != net.JoinHostPort("127.0.0.1", target.Port()) {
@@ -39,7 +39,8 @@ func testBrowserProxy(t *testing.T, ctx context.Context, app *httptest.Server) *
 		}
 		return (&net.Dialer{}).DialContext(ctx, network, target.Host)
 	}
-	proxy.transport.ordinary.DialContext, proxy.transport.read.DialContext = dial, dial
+	tr := proxy.transport.(*browserHTTPTransport)
+	tr.ordinary.DialContext, tr.read.DialContext = dial, dial
 	t.Cleanup(proxy.close)
 	return proxy
 }
@@ -57,7 +58,7 @@ func serveProxy(proxy http.Handler, method, target string, body io.Reader, heade
 func TestBrowserLoopbackProxyReachesAnAppBoundOnlyToLocalhost(t *testing.T) {
 	app := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, "loopback-only App") }))
 	defer app.Close()
-	proxy, err := newBrowserLoopbackAppProxy(context.Background(), []protocol.Channel{{Name: "web", Kind: "app", Target: app.URL}})
+	proxy, err := newBrowserAppProxy(context.Background(), []protocol.Channel{{Name: "web", Kind: "app", Target: app.URL}}, nil)
 	mustOK(t, err)
 	defer proxy.close()
 	rec := serveProxy(proxy, "GET", "http://web.kabiro.invalid/", nil)
@@ -78,11 +79,12 @@ func TestBrowserColdReadHeaderAllowanceDoesNotExtendOrReplayWrites(t *testing.T)
 	}))
 	defer app.Close()
 	proxy := testBrowserProxy(t, context.Background(), app)
-	check(t, proxy.transport.ordinary.ResponseHeaderTimeout == 5*time.Second && proxy.transport.read.ResponseHeaderTimeout == 20*time.Second, "read/write deadlines not bounded")
+	tr := proxy.transport.(*browserHTTPTransport)
+	check(t, tr.ordinary.ResponseHeaderTimeout == 5*time.Second && tr.read.ResponseHeaderTimeout == 20*time.Second, "read/write deadlines not bounded")
 	_, bridge := newBrowserLoopbackBridge(filepath.Join(t.TempDir(), "app.sock"))
 	defer bridge.CloseIdleConnections()
 	check(t, bridge.ordinary.ResponseHeaderTimeout == 6*time.Second && bridge.read.ResponseHeaderTimeout == 21*time.Second, "Unix bridge deadline mismatch")
-	proxy.transport.ordinary.ResponseHeaderTimeout, proxy.transport.read.ResponseHeaderTimeout = 20*time.Millisecond, 2*time.Second
+	tr.ordinary.ResponseHeaderTimeout, tr.read.ResponseHeaderTimeout = 20*time.Millisecond, 2*time.Second
 	for _, tc := range []struct {
 		method string
 		want   int
@@ -104,7 +106,8 @@ func TestBrowserProxyPinsAppDestinationAndDoesNotUseEnvironmentProxy(t *testing.
 	}))
 	defer app.Close()
 	proxy := testBrowserProxy(t, context.Background(), app)
-	check(t, proxy.transport.ordinary.Proxy == nil && proxy.transport.read.Proxy == nil, "env proxy controls routing")
+	tr := proxy.transport.(*browserHTTPTransport)
+	check(t, tr.ordinary.Proxy == nil && tr.read.Proxy == nil, "env proxy controls routing")
 	for _, origin := range []string{"http://web.kabiro.invalid", app.URL} {
 		rec := serveProxy(proxy, http.MethodGet, origin+"/screen?q=1", nil, [2]string{"Proxy-Authorization", "must-not-leave-browser"}, [2]string{"X-Forwarded-Host", "another-project.invalid"})
 		checkf(t, rec.Code == 200 && rec.Body.String() == "/screen?q=1", "declared App failed: %d %q", rec.Code, rec.Body.String())
@@ -254,7 +257,7 @@ func TestBrowserProxyRefusesInvalidOrAmbiguousChannels(t *testing.T) {
 		{{Name: "web", Kind: "app", Target: "http://localhost:70000"}},
 		{{Name: "web", Kind: "app", Target: "http://localhost:4300"}, {Name: "other", Kind: "app", Target: "http://localhost:4300"}},
 	} {
-		_, err := newBrowserLoopbackAppProxy(context.Background(), ch)
+		_, err := newBrowserAppProxy(context.Background(), ch, nil)
 		check(t, err != nil, "accepted invalid or ambiguous App channels")
 	}
 }
@@ -298,9 +301,9 @@ func TestBrowserProxyAllowsEightAppsAndNamesTheLimitInApps(t *testing.T) {
 		}
 		return out
 	}
-	_, err := newBrowserLoopbackAppProxy(context.Background(), channels(browserMaxApps))
+	_, err := newBrowserAppProxy(context.Background(), channels(browserMaxApps), nil)
 	mustOK(t, err)
-	_, err = newBrowserLoopbackAppProxy(context.Background(), channels(browserMaxApps+1))
+	_, err = newBrowserAppProxy(context.Background(), channels(browserMaxApps+1), nil)
 	checkf(t, err != nil && err.Error() == "browser requires between one and 8 declared Apps", "nine Apps produced %v", err)
 }
 
@@ -435,7 +438,7 @@ func TestBrowserToolAllowlistAndFixedBounds(t *testing.T) {
 		{"browser_press_key", `{"key":"Tab"}`, "press_key", func(c browserToolDispatch) bool { return c.Arguments["key"] == "Tab" }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			call, err := resolveBrowserTool(channels, 2, browserToolCall{Name: tc.name, Arguments: json.RawMessage(tc.args)})
+			call, err := resolveBrowserTool(channels, 2, ToolCall{Name: tc.name, Arguments: json.RawMessage(tc.args)})
 			checkf(t, err == nil && call.Name == tc.upstream && call.Arguments["pageId"] == 2 && (tc.verify == nil || tc.verify(call)), "unexpected dispatch: %+v %v", call, err)
 		})
 	}
@@ -459,11 +462,11 @@ func TestBrowserToolsRejectURLsFilesScriptsUnknownArgumentsAndPages(t *testing.T
 		{"browser_press_key", `{"key":"Enter","text":"script"}`}, {"browser_snapshot", `null`}, {"browser_snapshot", `{} {}`},
 	} {
 		t.Run(tc.name+tc.args, func(t *testing.T) {
-			call, err := resolveBrowserTool(channels, 2, browserToolCall{Name: tc.name, Arguments: json.RawMessage(tc.args)})
+			call, err := resolveBrowserTool(channels, 2, ToolCall{Name: tc.name, Arguments: json.RawMessage(tc.args)})
 			checkf(t, err != nil, "unsupported authority reached upstream: %+v", call)
 		})
 	}
-	for _, call := range []browserToolCall{
+	for _, call := range []ToolCall{
 		{Name: "browser_snapshot", Arguments: json.RawMessage(`{}`)}, {Name: "browser_resize", Arguments: json.RawMessage(`{"width":390,"height":720}`)},
 		{Name: "browser_press_key", Arguments: json.RawMessage(`{"key":"Enter"}`)}, {Name: "browser_http_observations", Arguments: json.RawMessage(`{}`)},
 	} {

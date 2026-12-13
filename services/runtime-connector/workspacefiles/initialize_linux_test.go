@@ -13,24 +13,74 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
+
+	"kabiro.dev/services/runtime-connector/internal/testutil"
 )
+
+func commitTestFiles(t *testing.T, repo string, files map[string]string, message string) string {
+	t.Helper()
+	ctx := context.Background()
+	for name, content := range files {
+		testutil.Must(t, os.WriteFile(filepath.Join(repo, name), []byte(content), 0644))
+	}
+	for _, args := range [][]string{{"add", "."}, {"commit", "-m", message}} {
+		_, err := initGit(ctx, repo, args...)
+		testutil.Must(t, err)
+	}
+	rev, err := initGit(ctx, repo, "rev-parse", "HEAD")
+	testutil.Must(t, err)
+	return rev
+}
+
+func initTestRepoAt(t *testing.T, repo string, files map[string]string) string {
+	t.Helper()
+	ctx := context.Background()
+	for _, args := range [][]string{{"init", "--initial-branch=main"}, {"config", "user.name", "Fixture"}, {"config", "user.email", "fixture@kabiro.invalid"}} {
+		_, err := initGit(ctx, repo, args...)
+		testutil.Must(t, err)
+	}
+	return commitTestFiles(t, repo, files, "Source fixture")
+}
 
 func initTestRepo(t *testing.T, filename, content string) (string, string) {
 	t.Helper()
 	repo := t.TempDir()
-	ctx := context.Background()
-	for _, args := range [][]string{{"init", "--initial-branch=main"}, {"config", "user.name", "Fixture"}, {"config", "user.email", "fixture@kabiro.invalid"}} {
-		_, err := initGit(ctx, repo, args...)
-		must(t, err)
+	return repo, initTestRepoAt(t, repo, map[string]string{filename: content})
+}
+
+func publicTempDir(t *testing.T, prefix string) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("", prefix)
+	testutil.Must(t, err)
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	testutil.Must(t, os.Chmod(dir, 0755))
+	return dir
+}
+
+func assertNoCloneURLLeak(t *testing.T, canonical, repoURL string) {
+	t.Helper()
+	testutil.Must(t, filepath.WalkDir(filepath.Join(canonical, ".git"), func(name string, entry os.DirEntry, err error) error {
+		if err != nil || !entry.Type().IsRegular() {
+			return err
+		}
+		if b, err := os.ReadFile(name); err == nil && strings.Contains(string(b), repoURL) {
+			t.Errorf("clone-only URL leaked into Git metadata: %s", name)
+		}
+		return err
+	}))
+}
+
+func chownTree(t *testing.T, root string, uid, gid int) {
+	t.Helper()
+	if os.Geteuid() != 0 {
+		return
 	}
-	must(t, os.WriteFile(filepath.Join(repo, filename), []byte(content), 0644))
-	for _, args := range [][]string{{"add", filename}, {"commit", "-m", "Source fixture"}} {
-		_, err := initGit(ctx, repo, args...)
-		must(t, err)
-	}
-	rev, err := initGit(ctx, repo, "rev-parse", "HEAD")
-	must(t, err)
-	return repo, rev
+	testutil.Must(t, filepath.WalkDir(root, func(p string, _ os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		return os.Lchown(p, uid, gid)
+	}))
 }
 
 func initializerFixture(t *testing.T) (string, Initialization) {
@@ -49,7 +99,7 @@ func checkoutTransportGit(t *testing.T, message string, failures int) (string, I
 	t.Helper()
 	parent, intent := initializerFixture(t)
 	git, err := exec.LookPath("git")
-	must(t, err)
+	testutil.Must(t, err)
 	dir := t.TempDir()
 	attempts, arguments := filepath.Join(dir, "attempts"), filepath.Join(dir, "arguments")
 	quote := func(v string) string { return "'" + strings.ReplaceAll(v, "'", "'\\''") + "'" }
@@ -73,7 +123,7 @@ if [ "$clone" = true ]; then
 fi
 exec %s "$@"
 `, quote(attempts), quote(arguments), quote(attempts), failures, quote(filepath.Join(parent, "transport-started")), quote(message), quote(git))
-	must(t, os.WriteFile(filepath.Join(dir, "git"), []byte(script), 0700))
+	testutil.Must(t, os.WriteFile(filepath.Join(dir, "git"), []byte(script), 0700))
 	t.Setenv("PATH", dir+":/usr/bin:/bin")
 	orig := sourceConnectDelays
 	sourceConnectDelays = []time.Duration{time.Millisecond, time.Millisecond}
@@ -83,59 +133,108 @@ exec %s "$@"
 		if os.IsNotExist(err) {
 			return 0
 		}
-		must(t, err)
+		testutil.Must(t, err)
 		count := strings.Count(string(content), "attempt\n")
 		args, err := os.ReadFile(arguments)
-		must(t, err)
+		testutil.Must(t, err)
 		observed := strings.Split(strings.TrimSuffix(string(args), "\x00"), "\x00")
 		expected := []string{"-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "core.logAllRefUpdates=false", "-c", "safe.directory=",
 			"clone", "--no-checkout", "--no-hardlinks", "--single-branch", "--", intent.RepositoryURL, filepath.Join(parent, ".kabiro-source-init-"+intent.WorkspaceID, "checkout")}
 		for range count {
-			check(t, len(observed) >= len(expected) && reflect.DeepEqual(observed[:len(expected)], expected), "retry changed clone request")
+			testutil.Check(t, len(observed) >= len(expected) && reflect.DeepEqual(observed[:len(expected)], expected), "retry changed clone request")
 			observed = observed[len(expected):]
 		}
-		check(t, len(observed) == 0, "unexpected clone arguments")
+		testutil.Check(t, len(observed) == 0, "unexpected clone arguments")
 		return count
 	}
 }
 
-func TestSourceInitializationPublishesOnceAndRetainsHumanWork(t *testing.T) {
-	parent, intent := initializerFixture(t)
-	ctx := context.Background()
-	must(t, Initialize(ctx, parent, intent))
-	canonical := filepath.Join(parent, "project")
-	var info unix.Stat_t
-	check(t, unix.Stat(canonical, &info) == nil && info.Uid == 1000 && info.Gid == 1000, "wrong owner")
-	must(t, os.WriteFile(filepath.Join(canonical, "source.txt"), []byte("human edit"), 0644))
-	must(t, Initialize(ctx, parent, intent))
-	c, _ := os.ReadFile(filepath.Join(canonical, "source.txt"))
-	origin, err := initGit(ctx, canonical, "remote", "get-url", "origin")
-	check(t, string(c) == "human edit" && err == nil && origin == intent.OriginURL, "recovery overwrote work or retained clone URL")
-	must(t, filepath.WalkDir(filepath.Join(canonical, ".git"), func(name string, entry os.DirEntry, err error) error {
-		if err != nil || !entry.Type().IsRegular() {
-			return err
-		}
-		if b, err := os.ReadFile(name); err == nil && strings.Contains(string(b), intent.RepositoryURL) {
-			t.Errorf("clone-only URL leaked into Git metadata: %s", name)
-		}
-		return err
-	}))
-	intent.ProjectID = "another-project"
-	check(t, Initialize(ctx, parent, intent) != nil, "initializer adopted unrelated source")
+func TestSourceInitializationLifecycleAndRecovery(t *testing.T) {
+	t.Run("publishes-once-retains-work-and-recovers-host-url", func(t *testing.T) {
+		parent, intent := initializerFixture(t)
+		ctx := context.Background()
+		testutil.Must(t, Initialize(ctx, parent, intent))
+		canonical := filepath.Join(parent, "project")
+		var info unix.Stat_t
+		testutil.Check(t, unix.Stat(canonical, &info) == nil && info.Uid == 1000 && info.Gid == 1000, "wrong owner")
+		testutil.Must(t, os.WriteFile(filepath.Join(canonical, "source.txt"), []byte("human edit"), 0644))
+		testutil.Must(t, Initialize(ctx, parent, intent))
+		c, _ := os.ReadFile(filepath.Join(canonical, "source.txt"))
+		origin, err := initGit(ctx, canonical, "remote", "get-url", "origin")
+		testutil.Check(t, string(c) == "human edit" && err == nil && origin == intent.OriginURL, "recovery overwrote work or retained clone URL")
+		assertNoCloneURLLeak(t, canonical, intent.RepositoryURL)
+
+		intent.RepositoryURL = "http://192.168.139.2:3000/internal/workspace-source/owned-capability"
+		intent.OriginURL = "http://192.168.139.2:3001/kabiro/project.git"
+		testutil.Must(t, Initialize(ctx, parent, intent))
+		c, err = os.ReadFile(filepath.Join(canonical, "source.txt"))
+		testutil.Check(t, err == nil && string(c) == "human edit", "host recovery changed retained candidate", err)
+
+		intent.ProjectID = "another-project"
+		testutil.Check(t, Initialize(ctx, parent, intent) != nil, "initializer adopted unrelated source")
+	})
+
+	t.Run("named-branch-sets-upstream", func(t *testing.T) {
+		parent, intent := initializerFixture(t)
+		intent.Branch = "main"
+		testutil.Must(t, Initialize(context.Background(), parent, intent))
+		canonical := filepath.Join(parent, "project")
+		branch, e1 := initGit(context.Background(), canonical, "symbolic-ref", "--short", "HEAD")
+		upstream, e2 := initGit(context.Background(), canonical, "rev-parse", "--abbrev-ref", "@{upstream}")
+		testutil.Check(t, e1 == nil && branch == intent.Branch && e2 == nil && upstream == "origin/main", "wrong branch/upstream", branch, upstream)
+	})
+
+	t.Run("recovers-only-private-partial-clone", func(t *testing.T) {
+		parent, intent := initializerFixture(t)
+		intent.Revision = strings.Repeat("a", 40)
+		testutil.Check(t, Initialize(context.Background(), parent, intent) != nil, "missing revision succeeded")
+		_, sErr := os.Stat(filepath.Join(parent, "project"))
+		testutil.Check(t, os.IsNotExist(sErr) && Initialize(context.Background(), parent, intent) != nil, "partial source became canonical")
+		intent.RepositoryURL += "/unused"
+		err := Initialize(context.Background(), parent, intent)
+		testutil.Check(t, err != nil && !strings.Contains(err.Error(), "staging identity"), "changed capability blocked staging recovery", err)
+		intent.ProjectID = "other-project"
+		testutil.Check(t, Initialize(context.Background(), parent, intent) != nil, "foreign staging adopted")
+	})
+
+	t.Run("lock-symlinks-and-cancellation", func(t *testing.T) {
+		parent, intent := initializerFixture(t)
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		err := Initialize(ctx, parent, intent)
+		entries, rErr := os.ReadDir(parent)
+		testutil.Check(t, err == context.Canceled && rErr == nil && len(entries) == 0, "canceled init created state")
+
+		lockPath := filepath.Join(parent, ".kabiro-source-init-lock")
+		testutil.Must(t, os.Symlink(filepath.Join(t.TempDir(), "foreign"), lockPath))
+		testutil.Check(t, Initialize(context.Background(), parent, intent) != nil, "followed lock symlink")
+		testutil.Must(t, os.Remove(lockPath))
+		lock, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0600)
+		testutil.Must(t, err)
+		defer lock.Close()
+		testutil.Must(t, unix.Flock(int(lock.Fd()), unix.LOCK_EX))
+		testutil.Check(t, Initialize(ctx, parent, intent) == context.Canceled, "locked initializer ignored cancellation")
+	})
+
+	t.Run("rejects-canonical-symlink", func(t *testing.T) {
+		parent, intent := initializerFixture(t)
+		testutil.Must(t, os.Symlink(t.TempDir(), filepath.Join(parent, "project")))
+		testutil.Check(t, Initialize(context.Background(), parent, intent) != nil, "canonical symlink adopted")
+	})
 }
 
 func TestActorCheckoutRequiresItsNativeControllerIdentity(t *testing.T) {
-	check(t, ValidateActorSourceIdentity(t.TempDir()) != nil, "ordinary test process acquired controller authority")
+	testutil.Check(t, ValidateActorSourceIdentity(t.TempDir()) != nil, "ordinary test process acquired controller authority")
 	parent := t.TempDir()
 	repo, rev := initTestRepo(t, "source", "initial")
 	ctx := context.Background()
 	intent := Initialization{WorkspaceID: "owned-workspace", ProjectID: "owned-project", Revision: rev, RepositoryURL: "file://" + repo, OriginURL: "https://kabiro.example/owned.git", Branch: "main"}
-	must(t, initialize(ctx, parent, intent, os.Geteuid(), os.Getegid(), nil))
+	testutil.Must(t, initialize(ctx, parent, intent, os.Geteuid(), os.Getegid(), nil))
 	source := filepath.Join(parent, "project", "source")
-	must(t, os.WriteFile(source, []byte("dirty private Source"), 0600))
-	must(t, initialize(ctx, parent, intent, os.Geteuid(), os.Getegid(), nil))
+	testutil.Must(t, os.WriteFile(source, []byte("dirty private Source"), 0600))
+	testutil.Must(t, initialize(ctx, parent, intent, os.Geteuid(), os.Getegid(), nil))
 	c, _ := os.ReadFile(source)
-	check(t, string(c) == "dirty private Source" && InitializeActor(ctx, parent, intent, nil) != nil, "native recovery overwrote Source or accepted arbitrary parent")
+	testutil.Check(t, string(c) == "dirty private Source" && InitializeActor(ctx, parent, intent, nil) != nil, "native recovery overwrote Source or accepted arbitrary parent")
 }
 
 func TestSourceInitializationVerifyFailureIsAtomicAndPublishedMarkerRefusesLoss(t *testing.T) {
@@ -146,158 +245,51 @@ func TestSourceInitializationVerifyFailureIsAtomicAndPublishedMarkerRefusesLoss(
 		WorkspaceID: "workspace-atomic", ProjectID: "project-atomic", Revision: rev,
 		RepositoryURL: "file://" + repo, OriginURL: "https://kabiro.example/atomic.git",
 	}
-	// Case 1: identity.json exists with no checkout and no published marker (failed cold clone before checkout creation).
 	staging := filepath.Join(parent, ".kabiro-source-init-"+intent.WorkspaceID)
-	must(t, os.Mkdir(staging, 0700))
-	must(t, os.WriteFile(filepath.Join(staging, "identity.json"),
+	testutil.Must(t, os.Mkdir(staging, 0700))
+	testutil.Must(t, os.WriteFile(filepath.Join(staging, "identity.json"),
 		[]byte(fmt.Sprintf(`{"workspaceId":%q,"projectId":%q,"revision":%q,"originUrl":%q}`, intent.WorkspaceID, intent.ProjectID, intent.Revision, intent.OriginURL)), 0600))
 
-	// Case 2: pre-publish verify failure must prevent atomic rename so retries still enforce verification.
-	verifyCalls := 0
-	verifyErr := errors.New("imported Project ActorTemplate differs from admitted configuration")
+	verifyCalls, verifyErr := 0, errors.New("imported Project ActorTemplate differs from admitted configuration")
 	err := initialize(ctx, parent, intent, os.Geteuid(), os.Getegid(), func(checkoutDir string) error {
 		verifyCalls++
 		content, rErr := os.ReadFile(filepath.Join(checkoutDir, "source.txt"))
-		check(t, rErr == nil && string(content) == "verified-content", "verify did not see staged checkout")
+		testutil.Check(t, rErr == nil && string(content) == "verified-content", "verify did not see staged checkout")
 		return verifyErr
 	})
-	check(t, errors.Is(err, verifyErr) && verifyCalls == 1, "verify failure was not returned", err)
 	_, canonicalErr := os.Lstat(filepath.Join(parent, "project"))
 	_, publishedErr := os.Lstat(filepath.Join(staging, "published"))
-	check(t, os.IsNotExist(canonicalErr) && os.IsNotExist(publishedErr), "failed verify published canonical checkout or marker")
+	testutil.Check(t, errors.Is(err, verifyErr) && verifyCalls == 1 && os.IsNotExist(canonicalErr) && os.IsNotExist(publishedErr), "failed verify published canonical checkout or marker", err)
 
-	// Retry still runs verify before publishing; once verify passes, checkout and published marker are created.
-	err = initialize(ctx, parent, intent, os.Geteuid(), os.Getegid(), func(checkoutDir string) error {
-		verifyCalls++
-		return nil
-	})
-	must(t, err)
-	check(t, verifyCalls == 2, "retry skipped pre-publish verification")
+	testutil.Must(t, initialize(ctx, parent, intent, os.Geteuid(), os.Getegid(), func(string) error { verifyCalls++; return nil }))
 	_, canonicalErr = os.Lstat(filepath.Join(parent, "project"))
 	_, publishedErr = os.Lstat(filepath.Join(staging, "published"))
-	check(t, canonicalErr == nil && publishedErr == nil, "successful init missing canonical checkout or published marker")
+	testutil.Check(t, verifyCalls == 2 && canonicalErr == nil && publishedErr == nil, "retry skipped verification or missed published marker")
 
-	// Warm restart skips verify once published.
-	must(t, initialize(ctx, parent, intent, os.Geteuid(), os.Getegid(), func(string) error {
-		t.Fatal("warm restart re-verified already published checkout")
-		return nil
-	}))
+	testutil.Must(t, initialize(ctx, parent, intent, os.Geteuid(), os.Getegid(), func(string) error { t.Fatal("warm restart re-verified already published checkout"); return nil }))
 
-	// Case 3: Deleting canonical checkout after published marker exists must refuse reinitialization.
-	must(t, os.RemoveAll(filepath.Join(parent, "project")))
+	testutil.Must(t, os.RemoveAll(filepath.Join(parent, "project")))
 	err = initialize(ctx, parent, intent, os.Geteuid(), os.Getegid(), nil)
-	check(t, err != nil && strings.Contains(err.Error(), "original Actor Source is missing"), "reinitialized over deleted published checkout", err)
-}
-
-func TestPersonalSourceStartsOnANamedBranchWithoutChangingTicketInitialization(t *testing.T) {
-	parent, intent := initializerFixture(t)
-	intent.Branch = "main"
-	must(t, Initialize(context.Background(), parent, intent))
-	canonical := filepath.Join(parent, "project")
-	branch, e1 := initGit(context.Background(), canonical, "symbolic-ref", "--short", "HEAD")
-	upstream, e2 := initGit(context.Background(), canonical, "rev-parse", "--abbrev-ref", "@{upstream}")
-	check(t, e1 == nil && branch == intent.Branch && e2 == nil && upstream == "origin/main", "wrong branch/upstream", branch, upstream)
-}
-
-func TestSourceInitializationRecoversRetainedCheckoutThroughLinuxHost(t *testing.T) {
-	parent, intent := initializerFixture(t)
-	ctx := context.Background()
-	must(t, Initialize(ctx, parent, intent))
-	canonical := filepath.Join(parent, "project")
-	must(t, os.WriteFile(filepath.Join(canonical, "source.txt"), []byte("retained candidate"), 0644))
-	intent.RepositoryURL = "http://192.168.139.2:3000/internal/workspace-source/owned-capability"
-	intent.OriginURL = "http://192.168.139.2:3001/kabiro/project.git"
-	must(t, Initialize(ctx, parent, intent))
-	c, err := os.ReadFile(filepath.Join(canonical, "source.txt"))
-	check(t, err == nil && string(c) == "retained candidate", "recovery changed retained candidate", err)
+	testutil.Check(t, err != nil && strings.Contains(err.Error(), "original Actor Source is missing"), "reinitialized over deleted published checkout", err)
 }
 
 func TestSourceRepositoryURLAllowsPrivateLinuxEndpointsOnly(t *testing.T) {
 	for _, v := range []string{"http://192.168.139.2:3000/source", "http://10.0.0.2:3000/source", "http://172.20.0.2:3000/source", "http://127.0.0.1:3000/source", "http://[fd00::2]:3000/source"} {
-		checkf(t, sourceRepositoryURL(v), "local Linux endpoint rejected: %q", v)
+		testutil.Checkf(t, sourceRepositoryURL(v), "local Linux endpoint rejected: %q", v)
 	}
-	for _, v := range []string{"http://8.8.8.8/source", "http://example.com/source", "http://169.254.169.254/source", "http://0.0.0.0/source", "http://[::]/source", "http://[ff02::1]/source", "http://secret@192.168.139.2/source", "http://192.168.139.2/\nsource"} {
-		checkf(t, !sourceRepositoryURL(v), "unsafe endpoint admitted: %q", v)
+	for _, v := range []string{
+		"http://8.8.8.8/source", "http://example.com/source", "http://169.254.169.254/source", "http://0.0.0.0/source",
+		"http://[::]/source", "http://[ff02::1]/source", "http://secret@192.168.139.2/source", "http://192.168.139.2/\nsource",
+		"ext::touch /tmp/bypass", "ssh://forge.kabiro.invalid/project", "https://secret@forge.kabiro.invalid/project", "https://forge.kabiro.invalid/\nproject",
+	} {
+		testutil.Checkf(t, !sourceRepositoryURL(v), "unsafe endpoint/protocol admitted: %q", v)
 	}
-}
-
-func TestSourceInitializationRecoversOnlyItsPrivatePartialClone(t *testing.T) {
-	parent, intent := initializerFixture(t)
-	intent.Revision = strings.Repeat("a", 40)
-	check(t, Initialize(context.Background(), parent, intent) != nil, "missing revision succeeded")
-	_, sErr := os.Stat(filepath.Join(parent, "project"))
-	check(t, os.IsNotExist(sErr) && Initialize(context.Background(), parent, intent) != nil, "partial source became canonical")
-	intent.RepositoryURL += "/unused"
-	err := Initialize(context.Background(), parent, intent)
-	check(t, err != nil && !strings.Contains(err.Error(), "staging identity"), "changed capability blocked staging recovery", err)
-	intent.ProjectID = "other-project"
-	check(t, Initialize(context.Background(), parent, intent) != nil, "foreign staging adopted")
-}
-
-func TestSourceInitializationLockCannotFollowLinksAndHonorsCancellation(t *testing.T) {
-	parent, intent := initializerFixture(t)
-	lockPath := filepath.Join(parent, ".kabiro-source-init-lock")
-	must(t, os.Symlink(filepath.Join(t.TempDir(), "foreign"), lockPath))
-	check(t, Initialize(context.Background(), parent, intent) != nil, "followed lock symlink")
-	must(t, os.Remove(lockPath))
-	lock, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0600)
-	must(t, err)
-	defer lock.Close()
-	must(t, unix.Flock(int(lock.Fd()), unix.LOCK_EX))
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	check(t, Initialize(ctx, parent, intent) == context.Canceled, "locked initializer ignored cancellation")
-}
-
-func TestCanceledSourceInitializationDoesNotCreateWork(t *testing.T) {
-	parent, intent := initializerFixture(t)
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	err := Initialize(ctx, parent, intent)
-	entries, rErr := os.ReadDir(parent)
-	check(t, err == context.Canceled && rErr == nil && len(entries) == 0, "canceled init created state")
-}
-
-func TestSourceInitializationRejectsLinkAndExecutableCloneProtocols(t *testing.T) {
-	parent, intent := initializerFixture(t)
-	must(t, os.Symlink(t.TempDir(), filepath.Join(parent, "project")))
-	check(t, Initialize(context.Background(), parent, intent) != nil, "canonical symlink adopted")
-	for _, v := range []string{"ext::touch /tmp/bypass", "ssh://forge.kabiro.invalid/project", "https://secret@forge.kabiro.invalid/project", "https://forge.kabiro.invalid/\nproject"} {
-		checkf(t, !sourceRepositoryURL(v), "unsafe protocol admitted: %q", v)
-	}
-}
-
-func TestRetryTransientSourceWaitsOutConnectionRaces(t *testing.T) {
-	calls := 0
-	err := retryTransientSource(context.Background(), []time.Duration{time.Millisecond, time.Millisecond}, func() error {
-		calls++
-		if calls < 3 {
-			return &transientSourceError{"source checkout preparation failed: Failed to connect"}
-		}
-		return nil
-	})
-	checkf(t, err == nil && calls == 3, "got %v after %d calls", err, calls)
-}
-
-func TestRetryTransientSourceStopsOnPermanentFailureAndExhaustion(t *testing.T) {
-	permanent := errors.New("source checkout preparation failed: 403")
-	calls := 0
-	err := retryTransientSource(context.Background(), []time.Duration{time.Millisecond}, func() error { calls++; return permanent })
-	checkf(t, err == permanent && calls == 1, "permanent retried: %v (%d)", err, calls)
-	calls = 0
-	err = retryTransientSource(context.Background(), []time.Duration{time.Millisecond}, func() error { calls++; return &transientSourceError{"Failed to connect"} })
-	checkf(t, err != nil && calls == 2, "exhausted: %v (%d)", err, calls)
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	calls = 0
-	err = retryTransientSource(ctx, []time.Duration{time.Hour}, func() error { calls++; return &transientSourceError{"Failed to connect"} })
-	checkf(t, err != nil && calls == 1, "canceled waited: %v (%d)", err, calls)
 }
 
 func TestSourceInitializationGitScrubsAmbientEnvironment(t *testing.T) {
 	dir := t.TempDir()
 	git := filepath.Join(dir, "git")
-	must(t, os.WriteFile(git, []byte("#!/bin/sh\n/usr/bin/env -0 > \"$0.environment\"\nprintf '%s\\000' \"$@\" > \"$0.arguments\"\nprintf '%s\\n' \"$GIT_CONFIG_VALUE_0\" >&2\nexit 128\n"), 0700))
+	testutil.Must(t, os.WriteFile(git, []byte("#!/bin/sh\n/usr/bin/env -0 > \"$0.environment\"\nprintf '%s\\000' \"$@\" > \"$0.arguments\"\nprintf '%s\\n' \"$GIT_CONFIG_VALUE_0\" >&2\nexit 128\n"), 0700))
 	t.Setenv("PATH", dir+":/usr/bin:/bin")
 	for name, val := range map[string]string{
 		"GIT_CONFIG_COUNT": "2", "GIT_CONFIG_KEY_0": "http.extraHeader", "GIT_CONFIG_VALUE_0": "Authorization: Basic AMBIENT",
@@ -311,20 +303,19 @@ func TestSourceInitializationGitScrubsAmbientEnvironment(t *testing.T) {
 	} {
 		t.Setenv(name, val)
 	}
-	const repoURL = "https://forge.kabiro.invalid/owned.git"
 	for _, op := range []struct {
 		name string
 		args []string
 	}{
-		{"actor-clone", []string{"clone", "--no-checkout", "--no-hardlinks", "--", repoURL, "/owned/staging"}},
+		{"actor-clone", []string{"clone", "--no-checkout", "--no-hardlinks", "--", "https://forge.kabiro.invalid/owned.git", "/owned/staging"}},
 		{"local-config", []string{"config", "--local", "--get", "kabiro.repositoryIdentity"}},
 		{"checkout", []string{"checkout", "--detach", strings.Repeat("a", 40)}},
 	} {
 		t.Run(op.name, func(t *testing.T) {
 			_, err := initGit(t.Context(), "", op.args...)
-			check(t, err != nil && err.Error() == "source checkout preparation failed", "Git failure leaked diagnostics")
+			testutil.Check(t, err != nil && err.Error() == "source checkout preparation failed", "Git failure leaked diagnostics")
 			encoded, err := os.ReadFile(git + ".environment")
-			must(t, err)
+			testutil.Must(t, err)
 			env := make(map[string]string)
 			for _, e := range strings.Split(string(encoded), "\x00") {
 				if k, v, ok := strings.Cut(e, "="); ok {
@@ -333,401 +324,262 @@ func TestSourceInitializationGitScrubsAmbientEnvironment(t *testing.T) {
 			}
 			for _, name := range []string{"GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_SYSTEM", "GIT_CONFIG_KEY_1", "GIT_CONFIG_VALUE_1", "GIT_TEMPLATE_DIR", "GIT_ASKPASS", "GIT_SSL_NO_VERIFY", "KABIRO_CONNECTOR_TOKEN"} {
 				_, ok := env[name]
-				checkf(t, !ok, "Git inherited %s", name)
+				testutil.Checkf(t, !ok, "Git inherited %s", name)
 			}
 			for _, name := range []string{"HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy", "GIT_SSL_CAINFO", "GIT_SSL_CAPATH"} {
-				checkf(t, env[name] == os.Getenv(name), "Git lost %s", name)
+				testutil.Checkf(t, env[name] == os.Getenv(name), "Git lost %s", name)
 			}
-			check(t, env["GIT_CONFIG_NOSYSTEM"] == "1" && env["GIT_CONFIG_GLOBAL"] == "/dev/null" && env["GIT_TERMINAL_PROMPT"] == "0", "Git lost safety env")
+			testutil.Check(t, env["GIT_CONFIG_NOSYSTEM"] == "1" && env["GIT_CONFIG_GLOBAL"] == "/dev/null" && env["GIT_TERMINAL_PROMPT"] == "0", "Git lost safety env")
 		})
 	}
 }
 
-func TestSourceInitializationRetriesResetTransport(t *testing.T) {
-	for _, f := range []struct{ name, message string }{
-		{"openssl-read-reset", "fatal: unable to access 'https://forge.kabiro.invalid/project.git/': OpenSSL SSL_read: SSL_ERROR_SYSCALL, errno 104"},
-		{"curl-recv-reset", "error: RPC failed; curl 56 Recv failure: Connection reset by peer\nfatal: expected flush after ref listing"},
-		{"existing-connect-retry", "fatal: unable to access 'https://forge.kabiro.invalid/project.git/': Failed to connect to forge.kabiro.invalid port 443: Connection refused"},
-		{"native-proxy-connect", "fatal: unable to access 'https://forge.kabiro.invalid/project.git/': CONNECT tunnel failed, response 500"},
-	} {
-		t.Run(f.name, func(t *testing.T) {
-			parent, intent, calls := checkoutTransportGit(t, f.message, 1)
-			must(t, Initialize(context.Background(), parent, intent))
-			canonical := filepath.Join(parent, "project")
-			c, err := os.ReadFile(filepath.Join(canonical, "source.txt"))
-			_, pErr := os.Lstat(filepath.Join(canonical, "partial-transport"))
-			check(t, calls() == 2 && err == nil && string(c) == "original" && os.IsNotExist(pErr), "retry publication mismatch")
-			must(t, os.WriteFile(filepath.Join(canonical, "source.txt"), []byte("retained human edit"), 0644))
-			must(t, Initialize(context.Background(), parent, intent))
-			c, err = os.ReadFile(filepath.Join(canonical, "source.txt"))
-			check(t, calls() == 2 && err == nil && string(c) == "retained human edit", "recovery changed retained source")
-		})
-	}
-}
-
-func TestSourceInitializationDoesNotRetryPermanentSSLOrDenial(t *testing.T) {
-	for _, f := range []struct{ name, message string }{
-		{"generic-ssl", "SSL connection error"},
-		{"unspecified-syscall", "OpenSSL SSL_read: SSL_ERROR_SYSCALL, errno 0"},
-		{"untrusted-certificate", "SSL certificate problem: unable to get local issuer certificate"},
-		{"hostname", "SSL: no alternative certificate subject name matches target hostname"},
-		{"missing-ca", "error setting certificate verify locations: CAfile: /missing/ca.pem"},
-		{"peer-verification", "SSL peer certificate or SSH remote key was not OK"},
-		{"tls-alert", "OpenSSL SSL_connect: SSL_ERROR_SSL: tlsv1 alert unknown ca"},
-		{"authentication", "fatal: Authentication failed for 'https://forge.kabiro.invalid/project.git/'"},
-		{"http-401", "fatal: unable to access remote: The requested URL returned error: 401"},
-		{"http-403", "fatal: unable to access remote: The requested URL returned error: 403"},
-		{"proxy-auth", "fatal: CONNECT tunnel failed, response 407"},
-		{"permission", "fatal: Permission denied"},
-		{"egress-reset", "fatal: egress policy denied: Connection reset by peer"},
-		{"certificate-reset", "fatal: SSL certificate problem: Connection reset by peer"},
-		{"auth-reset", "fatal: Authentication failed\nRecv failure: Connection reset by peer"},
-		{"proxy-denial-reset", "fatal: CONNECT tunnel failed, response 403\nRecv failure: Connection reset by peer"},
-		{"proxy-connect-policy", "CONNECT tunnel failed, response 500\nPermission denied"},
-		{"proxy-connect-trust", "CONNECT tunnel failed, response 500\nSSL certificate problem"},
-		{"protocol-reset", "OpenSSL SSL_read: SSL_ERROR_SSL\nRecv failure: Connection reset by peer"},
-		{"connect-certificate", "Failed to connect: SSL certificate problem"},
-	} {
-		t.Run(f.name, func(t *testing.T) {
-			parent, intent, calls := checkoutTransportGit(t, f.message, 100)
-			err := Initialize(context.Background(), parent, intent)
-			var transient *transientSourceError
-			_, sErr := os.Lstat(filepath.Join(parent, "project"))
-			check(t, err != nil && !errors.As(err, &transient) && calls() == 1 && !strings.Contains(err.Error(), "https://") && !strings.Contains(err.Error(), "/missing/") && os.IsNotExist(sErr), "permanent refusal retried/leaked", err)
-		})
-	}
-}
-
-func TestSourceInitializationResetExhaustionDoesNotPublish(t *testing.T) {
-	parent, intent, calls := checkoutTransportGit(t, "OpenSSL SSL_read: SSL_ERROR_SYSCALL, errno 104", 100)
-	err := Initialize(context.Background(), parent, intent)
-	var transient *transientSourceError
-	_, sErr := os.Lstat(filepath.Join(parent, "project"))
-	check(t, errors.As(err, &transient) && calls() == len(sourceConnectDelays)+1 && os.IsNotExist(sErr), "exhaustion mismatch", err)
-}
-
-func TestSourceInitializationReportsCredentialFreeTransportCategories(t *testing.T) {
-	for _, f := range []struct {
-		name, message, category string
-		transient               bool
-	}{
-		{"certificate", "SSL certificate problem: unable to get local issuer certificate", "TLS verification", false},
-		{"hostname", "SSL: no alternative certificate subject name matches target hostname", "TLS verification", false},
-		{"trust", "OpenSSL SSL_connect: tlsv1 alert unknown ca", "TLS verification", false},
-		{"ca-file", "error setting certificate verify locations: CAfile: /private/ca.pem", "TLS verification", false},
-		{"reset", "OpenSSL SSL_read: SSL_ERROR_SYSCALL, errno 104", "connection reset", true},
-		{"proxy-connect", "CONNECT tunnel failed, response 500", "proxy connection unavailable", true},
-		{"unknown-ssl", "SSL connection error", "SSL", false},
-	} {
-		t.Run(f.name, func(t *testing.T) {
-			parent, intent, calls := checkoutTransportGit(t, "fatal: unable to access 'https://fixture:DO_NOT_LOG@forge.kabiro.invalid/PRIVATE_DETAIL': "+f.message, 100)
-			err := Initialize(context.Background(), parent, intent)
-			var transient *transientSourceError
-			want := 1
-			if f.transient {
-				want += len(sourceConnectDelays)
-			}
-			check(t, err != nil && err.Error() == "source checkout preparation failed: "+f.category && errors.As(err, &transient) == f.transient && calls() == want, "category/retry mismatch", err)
-		})
-	}
-}
-
-func TestSourceInitializationResetWaitHonorsCancellation(t *testing.T) {
-	parent, intent, calls := checkoutTransportGit(t, "Recv failure: Connection reset by peer", 100)
-	sourceConnectDelays = []time.Duration{time.Hour}
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	started, done := filepath.Join(parent, "transport-started"), make(chan error, 1)
-	go func() { done <- Initialize(ctx, parent, intent) }()
-	deadline := time.NewTimer(5 * time.Second)
-	defer deadline.Stop()
-	ticker := time.NewTicker(time.Millisecond)
-	defer ticker.Stop()
-	for {
-		if _, err := os.Stat(started); err == nil {
-			break
+func TestSourceConnectionFailureAndRetry(t *testing.T) {
+	t.Run("retry-policy", func(t *testing.T) {
+		permanent := errors.New("source checkout preparation failed: 403")
+		for _, tc := range []struct {
+			name      string
+			delays    []time.Duration
+			cancelCtx bool
+			fn        func(int) error
+			wantCalls int
+			wantErr   error
+			anyErr    bool
+		}{
+			{"recovers-after-races", []time.Duration{time.Millisecond, time.Millisecond}, false, func(c int) error {
+				if c < 3 {
+					return &transientSourceError{"source checkout preparation failed: Failed to connect"}
+				}
+				return nil
+			}, 3, nil, false},
+			{"permanent-stops-immediately", []time.Duration{time.Millisecond}, false, func(int) error { return permanent }, 1, permanent, true},
+			{"exhausts-retries", []time.Duration{time.Millisecond}, false, func(int) error { return &transientSourceError{"Failed to connect"} }, 2, nil, true},
+			{"canceled-context", []time.Duration{time.Hour}, true, func(int) error { return &transientSourceError{"Failed to connect"} }, 1, nil, true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				ctx := context.Background()
+				if tc.cancelCtx {
+					var cancel context.CancelFunc
+					ctx, cancel = context.WithCancel(ctx)
+					cancel()
+				}
+				calls := 0
+				err := retryTransientSource(ctx, tc.delays, func() error { calls++; return tc.fn(calls) })
+				testutil.Checkf(t, calls == tc.wantCalls && (err != nil) == tc.anyErr && (tc.wantErr == nil || err == tc.wantErr), "got err=%v calls=%d", err, calls)
+			})
 		}
+	})
+
+	t.Run("transport-classification", func(t *testing.T) {
+		const credPrefix = "fatal: unable to access 'https://fixture:DO_NOT_LOG@forge.kabiro.invalid/PRIVATE_DETAIL': "
+		for _, tc := range []struct {
+			name, message, category string
+			failures                int
+			transient, wrapCred     bool
+		}{
+			{"retry-openssl-read-reset", "fatal: unable to access 'https://forge.kabiro.invalid/project.git/': OpenSSL SSL_read: SSL_ERROR_SYSCALL, errno 104", "", 1, true, false},
+			{"retry-curl-recv-reset", "error: RPC failed; curl 56 Recv failure: Connection reset by peer\nfatal: expected flush after ref listing", "", 1, true, false},
+			{"retry-existing-connect", "fatal: unable to access 'https://forge.kabiro.invalid/project.git/': Failed to connect to forge.kabiro.invalid port 443: Connection refused", "", 1, true, false},
+			{"retry-native-proxy-connect", "fatal: unable to access 'https://forge.kabiro.invalid/project.git/': CONNECT tunnel failed, response 500", "", 1, true, false},
+			{"exhaust-reset", "OpenSSL SSL_read: SSL_ERROR_SYSCALL, errno 104", "connection reset", 100, true, true},
+			{"exhaust-proxy-connect", "CONNECT tunnel failed, response 500", "proxy connection unavailable", 100, true, true},
+			{"generic-ssl", "SSL connection error", "SSL", 100, false, true},
+			{"unspecified-syscall", "OpenSSL SSL_read: SSL_ERROR_SYSCALL, errno 0", "", 100, false, false},
+			{"untrusted-certificate", "SSL certificate problem: unable to get local issuer certificate", "TLS verification", 100, false, true},
+			{"hostname", "SSL: no alternative certificate subject name matches target hostname", "TLS verification", 100, false, true},
+			{"missing-ca", "error setting certificate verify locations: CAfile: /missing/ca.pem", "TLS verification", 100, false, true},
+			{"peer-verification", "SSL peer certificate or SSH remote key was not OK", "", 100, false, false},
+			{"tls-alert", "OpenSSL SSL_connect: SSL_ERROR_SSL: tlsv1 alert unknown ca", "TLS verification", 100, false, true},
+			{"authentication", "fatal: Authentication failed for 'https://forge.kabiro.invalid/project.git/'", "", 100, false, false},
+			{"http-401", "fatal: unable to access remote: The requested URL returned error: 401", "", 100, false, false},
+			{"http-403", "fatal: unable to access remote: The requested URL returned error: 403", "", 100, false, false},
+			{"proxy-auth", "fatal: CONNECT tunnel failed, response 407", "", 100, false, false},
+			{"permission", "fatal: Permission denied", "", 100, false, false},
+			{"egress-reset", "fatal: egress policy denied: Connection reset by peer", "", 100, false, false},
+			{"certificate-reset", "fatal: SSL certificate problem: Connection reset by peer", "", 100, false, false},
+			{"auth-reset", "fatal: Authentication failed\nRecv failure: Connection reset by peer", "", 100, false, false},
+			{"proxy-denial-reset", "fatal: CONNECT tunnel failed, response 403\nRecv failure: Connection reset by peer", "", 100, false, false},
+			{"proxy-connect-policy", "CONNECT tunnel failed, response 500\nPermission denied", "", 100, false, false},
+			{"proxy-connect-trust", "CONNECT tunnel failed, response 500\nSSL certificate problem", "", 100, false, false},
+			{"protocol-reset", "OpenSSL SSL_read: SSL_ERROR_SSL\nRecv failure: Connection reset by peer", "", 100, false, false},
+			{"connect-certificate", "Failed to connect: SSL certificate problem", "", 100, false, false},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				msg := tc.message
+				if tc.wrapCred {
+					msg = credPrefix + msg
+				}
+				parent, intent, calls := checkoutTransportGit(t, msg, tc.failures)
+				canonical := filepath.Join(parent, "project")
+				if tc.failures == 1 {
+					testutil.Must(t, Initialize(context.Background(), parent, intent))
+					c, err := os.ReadFile(filepath.Join(canonical, "source.txt"))
+					_, pErr := os.Lstat(filepath.Join(canonical, "partial-transport"))
+					testutil.Check(t, calls() == 2 && err == nil && string(c) == "original" && os.IsNotExist(pErr), "retry publication mismatch")
+					testutil.Must(t, os.WriteFile(filepath.Join(canonical, "source.txt"), []byte("retained human edit"), 0644))
+					testutil.Must(t, Initialize(context.Background(), parent, intent))
+					c, err = os.ReadFile(filepath.Join(canonical, "source.txt"))
+					testutil.Check(t, calls() == 2 && err == nil && string(c) == "retained human edit", "recovery changed retained source")
+					return
+				}
+				err := Initialize(context.Background(), parent, intent)
+				var transient *transientSourceError
+				_, sErr := os.Lstat(canonical)
+				wantCalls := 1
+				if tc.transient {
+					wantCalls += len(sourceConnectDelays)
+				}
+				testutil.Check(t, err != nil && errors.As(err, &transient) == tc.transient && calls() == wantCalls && os.IsNotExist(sErr), "retry/publish mismatch", err)
+				testutil.Check(t, !strings.Contains(err.Error(), "https://") && !strings.Contains(err.Error(), "DO_NOT_LOG") && !strings.Contains(err.Error(), "/missing/"), "error leaked diagnostics", err)
+				testutil.Check(t, tc.category == "" || err.Error() == "source checkout preparation failed: "+tc.category, "category mismatch", err)
+			})
+		}
+	})
+
+	t.Run("wait-honors-cancellation", func(t *testing.T) {
+		parent, intent, calls := checkoutTransportGit(t, "Recv failure: Connection reset by peer", 100)
+		sourceConnectDelays = []time.Duration{time.Hour}
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		started, done := filepath.Join(parent, "transport-started"), make(chan error, 1)
+		go func() { done <- Initialize(ctx, parent, intent) }()
+		testutil.WaitUntil(t, 5*time.Second, time.Millisecond, func() bool {
+			select {
+			case err := <-done:
+				t.Fatalf("returned before probe: %v", err)
+			default:
+			}
+			_, err := os.Stat(started)
+			return err == nil
+		}, "fake Git did not start")
+		cancel()
 		select {
 		case err := <-done:
-			t.Fatal("returned before probe", err)
-		case <-deadline.C:
-			t.Fatal("fake Git did not start")
-		case <-ticker.C:
+			_, sErr := os.Lstat(filepath.Join(parent, "project"))
+			testutil.Check(t, errors.Is(err, context.Canceled) && calls() == 1 && os.IsNotExist(sErr), "cancellation mismatch", err)
+		case <-time.After(5 * time.Second):
+			t.Fatal("canceled transport retry did not settle")
 		}
-	}
-	cancel()
-	select {
-	case err := <-done:
-		_, sErr := os.Lstat(filepath.Join(parent, "project"))
-		check(t, errors.Is(err, context.Canceled) && calls() == 1 && os.IsNotExist(sErr), "cancellation mismatch", err)
-	case <-time.After(5 * time.Second):
-		t.Fatal("canceled transport retry did not settle")
-	}
+	})
 }
 
-func TestSourceInitializationFullCloneAndFallbackCheckout(t *testing.T) {
+func TestSourceInitializationCloneDepthAndFallbackCheckout(t *testing.T) {
 	ctx := context.Background()
 	repo, firstRev := initTestRepo(t, "source.txt", "commit-0")
-	// Add 55 commits so history exceeds old shallow boundaries and push/merge ancestry is preserved.
+	var tipRev string
 	for i := 1; i <= 55; i++ {
-		must(t, os.WriteFile(filepath.Join(repo, "source.txt"), fmt.Appendf(nil, "commit-%d", i), 0644))
-		_, err := initGit(ctx, repo, "add", "source.txt")
-		must(t, err)
-		_, err = initGit(ctx, repo, "commit", "-m", fmt.Sprintf("Commit %d", i))
-		must(t, err)
+		tipRev = commitTestFiles(t, repo, map[string]string{"source.txt": fmt.Sprintf("commit-%d", i)}, fmt.Sprintf("Commit %d", i))
 	}
-	tipRev, err := initGit(ctx, repo, "rev-parse", "HEAD")
-	must(t, err)
-
-	// Add a non-default branch with its own commit to verify detached fallback.
-	_, err = initGit(ctx, repo, "checkout", "-b", "feature/side")
-	must(t, err)
-	must(t, os.WriteFile(filepath.Join(repo, "source.txt"), []byte("side-branch"), 0644))
-	_, err = initGit(ctx, repo, "add", "source.txt")
-	must(t, err)
-	_, err = initGit(ctx, repo, "commit", "-m", "Side branch commit")
-	must(t, err)
-	sideRev, err := initGit(ctx, repo, "rev-parse", "HEAD")
-	must(t, err)
+	_, err := initGit(ctx, repo, "checkout", "-b", "feature/side")
+	testutil.Must(t, err)
+	sideRev := commitTestFiles(t, repo, map[string]string{"source.txt": "side-branch"}, "Side branch commit")
 	_, err = initGit(ctx, repo, "checkout", "main")
-	must(t, err)
+	testutil.Must(t, err)
 
 	for _, tc := range []struct {
-		name            string
-		revision        string
-		branch          string
-		expectedContent string
+		name, revision, branch, wantContent string
+		shallow, wantShallowMarker          bool
 	}{
-		{"tip-full-detached", tipRev, "", "commit-55"},
-		{"tip-full-branch", tipRev, "main", "commit-55"},
-		{"deep-history-present", firstRev, "", "commit-0"},
-		{"non-default-branch-detached-fallback", sideRev, "", "side-branch"},
+		{"tip-full-detached", tipRev, "", "commit-55", false, false},
+		{"tip-full-branch", tipRev, "main", "commit-55", false, false},
+		{"deep-history-present", firstRev, "", "commit-0", false, false},
+		{"non-default-branch-detached-fallback", sideRev, "", "side-branch", false, false},
+		{"shallow-tip-depth-1", tipRev, "", "commit-55", true, true},
+		{"shallow-non-tip-fallback", firstRev, "", "commit-0", true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			parent := t.TempDir()
 			intent := Initialization{
-				WorkspaceID:   "ws-" + tc.name,
-				ProjectID:     "project-full-history",
-				Revision:      tc.revision,
-				RepositoryURL: "file://" + repo,
-				OriginURL:     "https://forge.kabiro.invalid/full-history.git",
-				Branch:        tc.branch,
+				WorkspaceID: "ws-" + tc.name, ProjectID: "project-history", Revision: tc.revision,
+				RepositoryURL: "file://" + repo, OriginURL: "https://forge.kabiro.invalid/history.git",
+				Branch: tc.branch, Shallow: tc.shallow,
 			}
-			must(t, initialize(ctx, parent, intent, os.Geteuid(), os.Getegid(), nil))
+			testutil.Must(t, initialize(ctx, parent, intent, os.Geteuid(), os.Getegid(), nil))
 			canonical := filepath.Join(parent, "project")
 			content, rErr := os.ReadFile(filepath.Join(canonical, "source.txt"))
-			check(t, rErr == nil && string(content) == tc.expectedContent, "unexpected checkout content", string(content))
 			head, hErr := initGit(ctx, canonical, "rev-parse", "HEAD")
-			check(t, hErr == nil && head == tc.revision, "unexpected HEAD", head)
+			testutil.Check(t, rErr == nil && string(content) == tc.wantContent && hErr == nil && head == tc.revision, "checkout mismatch", string(content), head)
 			_, shallowErr := os.Lstat(filepath.Join(canonical, ".git", "shallow"))
-			check(t, os.IsNotExist(shallowErr), "unexpected shallow clone marker", shallowErr)
-			// Verify clone-only URL never leaks into .git metadata (including after fallback fetches).
-			must(t, filepath.WalkDir(filepath.Join(canonical, ".git"), func(name string, entry os.DirEntry, err error) error {
-				if err != nil || !entry.Type().IsRegular() {
-					return err
-				}
-				if b, err := os.ReadFile(name); err == nil && strings.Contains(string(b), intent.RepositoryURL) {
-					t.Errorf("clone-only URL leaked into Git metadata: %s", name)
-				}
-				return err
-			}))
+			if tc.wantShallowMarker {
+				count, cErr := initGit(ctx, canonical, "rev-list", "--count", "HEAD")
+				testutil.Check(t, shallowErr == nil && cErr == nil && count == "1", "shallow clone depth mismatch", count, shallowErr)
+			} else if !tc.shallow {
+				testutil.Check(t, os.IsNotExist(shallowErr), "unexpected shallow clone marker", shallowErr)
+			}
+			assertNoCloneURLLeak(t, canonical, intent.RepositoryURL)
 		})
 	}
 }
 
 func TestReconcileForkedCheckoutAndUpdateCheckout(t *testing.T) {
 	ctx := context.Background()
-	// Make test repo readable by UID 1000 when running as root in Linux CI.
-	repoBase, err := os.MkdirTemp("", "kabiro-fork-repo-")
-	must(t, err)
-	t.Cleanup(func() { _ = os.RemoveAll(repoBase) })
-	must(t, os.Chmod(repoBase, 0755))
-	repo := filepath.Join(repoBase, "origin")
-	must(t, os.Mkdir(repo, 0755))
-	for _, args := range [][]string{{"init", "--initial-branch=main"}, {"config", "user.name", "Fixture"}, {"config", "user.email", "fixture@kabiro.invalid"}} {
-		_, err := initGit(ctx, repo, args...)
-		must(t, err)
-	}
-	must(t, os.WriteFile(filepath.Join(repo, ".gitignore"), []byte("node_modules/\n"), 0644))
-	must(t, os.WriteFile(filepath.Join(repo, "app.txt"), []byte("v1"), 0644))
-	must(t, os.WriteFile(filepath.Join(repo, "package-lock.json"), []byte(`{"v":1}`), 0644))
-	for _, args := range [][]string{{"add", "."}, {"commit", "-m", "v1"}} {
-		_, err := initGit(ctx, repo, args...)
-		must(t, err)
-	}
-	rev1, err := initGit(ctx, repo, "rev-parse", "HEAD")
-	must(t, err)
-
-	// Commit v2 on main (same lockfile) and v3 on feature/fork (mutated lockfile).
-	must(t, os.WriteFile(filepath.Join(repo, "app.txt"), []byte("v2"), 0644))
-	for _, args := range [][]string{{"add", "app.txt"}, {"commit", "-m", "v2"}} {
-		_, err := initGit(ctx, repo, args...)
-		must(t, err)
-	}
-	rev2, err := initGit(ctx, repo, "rev-parse", "HEAD")
-	must(t, err)
-
-	_, err = initGit(ctx, repo, "checkout", "-b", "feature/fork")
-	must(t, err)
-	must(t, os.WriteFile(filepath.Join(repo, "app.txt"), []byte("v3-fork"), 0644))
-	must(t, os.WriteFile(filepath.Join(repo, "package-lock.json"), []byte(`{"v":3}`), 0644))
-	for _, args := range [][]string{{"add", "."}, {"commit", "-m", "v3"}} {
-		_, err := initGit(ctx, repo, args...)
-		must(t, err)
-	}
-	rev3, err := initGit(ctx, repo, "rev-parse", "HEAD")
-	must(t, err)
+	repo := filepath.Join(publicTempDir(t, "kabiro-fork-repo-"), "origin")
+	testutil.Must(t, os.Mkdir(repo, 0755))
+	rev1 := initTestRepoAt(t, repo, map[string]string{".gitignore": "node_modules/\n", "app.txt": "v1", "package-lock.json": `{"v":1}`})
+	rev2 := commitTestFiles(t, repo, map[string]string{"app.txt": "v2"}, "v2")
+	_, err := initGit(ctx, repo, "checkout", "-b", "feature/fork")
+	testutil.Must(t, err)
+	rev3 := commitTestFiles(t, repo, map[string]string{"app.txt": "v3-fork", "package-lock.json": `{"v":3}`}, "v3")
 	_, err = initGit(ctx, repo, "checkout", "main")
-	must(t, err)
+	testutil.Must(t, err)
 
-	parent, err := os.MkdirTemp("", "kabiro-fork-parent-")
-	must(t, err)
-	t.Cleanup(func() { _ = os.RemoveAll(parent) })
-	must(t, os.Chmod(parent, 0755))
-
+	parent := publicTempDir(t, "kabiro-fork-parent-")
 	uid, gid := os.Geteuid(), os.Getegid()
 	if uid == 0 {
 		uid, gid = 1000, 1000
 	}
-	initIntent := Initialization{
-		WorkspaceID: "ws-base", ProjectID: "proj-fork", Revision: rev1,
-		RepositoryURL: "file://" + repo, OriginURL: "https://forge.kabiro.invalid/proj-fork.git",
-	}
-	must(t, initialize(ctx, parent, initIntent, uid, gid, nil))
+	initIntent := Initialization{WorkspaceID: "ws-base", ProjectID: "proj-fork", Revision: rev1, RepositoryURL: "file://" + repo, OriginURL: "https://forge.kabiro.invalid/proj-fork.git"}
+	testutil.Must(t, initialize(ctx, parent, initIntent, uid, gid, nil))
 	checkout := filepath.Join(parent, "project")
-	if os.Geteuid() == 0 {
-		must(t, filepath.WalkDir(repo, func(p string, _ os.DirEntry, wErr error) error {
-			if wErr != nil {
-				return wErr
-			}
-			return os.Lchown(p, 1000, 1000)
-		}))
-	}
+	chownTree(t, repo, 1000, 1000)
 
-	// Seed an untracked cache file (like node_modules) that must survive both fork reconcile and source-update.
 	cacheDir := filepath.Join(checkout, "node_modules")
-	must(t, os.Mkdir(cacheDir, 0755))
 	cacheFile := filepath.Join(cacheDir, "cached.txt")
-	must(t, os.WriteFile(cacheFile, []byte("keep-me"), 0644))
-	if os.Geteuid() == 0 {
-		must(t, os.Chown(cacheDir, 1000, 1000))
-		must(t, os.Chown(cacheFile, 1000, 1000))
-	}
+	testutil.Must(t, os.Mkdir(cacheDir, 0755))
+	testutil.Must(t, os.WriteFile(cacheFile, []byte("keep-me"), 0644))
+	chownTree(t, cacheDir, 1000, 1000)
 
 	hash1, err := ComputeLockfileHash(checkout)
-	must(t, err)
+	testutil.Must(t, err)
 
-	// 1. UpdateCheckout (source-update): v1 -> v2 (detached, same lockfile, preserves caches).
 	hash2, err := UpdateCheckout(ctx, checkout, rev2, "file://"+repo)
-	must(t, err)
-	check(t, hash2 == hash1, "unchanged lockfile produced different hash", hash1, hash2)
+	testutil.Must(t, err)
 	content, err := os.ReadFile(filepath.Join(checkout, "app.txt"))
-	check(t, err == nil && string(content) == "v2", "source-update did not update worktree", string(content))
-	cached, err := os.ReadFile(cacheFile)
-	check(t, err == nil && string(cached) == "keep-me", "source-update removed cached dependencies")
-	origin, err := initGit(ctx, checkout, "remote", "get-url", "origin")
-	check(t, err == nil && origin == initIntent.OriginURL, "source-update leaked repository URL", origin)
+	cached, cErr := os.ReadFile(cacheFile)
+	origin, oErr := initGit(ctx, checkout, "remote", "get-url", "origin")
+	testutil.Check(t, hash2 == hash1 && err == nil && string(content) == "v2" && cErr == nil && string(cached) == "keep-me" && oErr == nil && origin == initIntent.OriginURL, "source-update mismatch")
 
-	// 2. ReconcileForkedCheckout: v2 -> v3 on named branch feature/fork (mutated lockfile, verifies callback,
-	// removes untracked files and source OpenCode SQLite DB files while preserving .gitignore'd node_modules/).
-	untrackedFile := filepath.Join(checkout, "untracked-user-file.txt")
-	untrackedDir := filepath.Join(checkout, "untracked-dir")
-	must(t, os.WriteFile(untrackedFile, []byte("source-untracked"), 0644))
-	must(t, os.Mkdir(untrackedDir, 0755))
-	must(t, os.WriteFile(filepath.Join(untrackedDir, "nested.txt"), []byte("nested"), 0644))
-	dbFiles := []string{
-		filepath.Join(checkout, ".git", "kabiro-opencode.db"),
-		filepath.Join(checkout, ".git", "kabiro-opencode.db-wal"),
-		filepath.Join(checkout, ".git", "kabiro-opencode.db-shm"),
-	}
+	untrackedFile, untrackedDir := filepath.Join(checkout, "untracked-user-file.txt"), filepath.Join(checkout, "untracked-dir")
+	testutil.Must(t, os.WriteFile(untrackedFile, []byte("source-untracked"), 0644))
+	testutil.Must(t, os.Mkdir(untrackedDir, 0755))
+	testutil.Must(t, os.WriteFile(filepath.Join(untrackedDir, "nested.txt"), []byte("nested"), 0644))
+	dbFiles := []string{filepath.Join(checkout, ".git", "kabiro-opencode.db"), filepath.Join(checkout, ".git", "kabiro-opencode.db-wal"), filepath.Join(checkout, ".git", "kabiro-opencode.db-shm")}
 	for _, dbFile := range dbFiles {
-		must(t, os.WriteFile(dbFile, []byte("source-session-db"), 0600))
+		testutil.Must(t, os.WriteFile(dbFile, []byte("source-session-db"), 0600))
 	}
-	if os.Geteuid() == 0 {
-		for _, p := range append([]string{untrackedFile, untrackedDir, filepath.Join(untrackedDir, "nested.txt")}, dbFiles...) {
-			must(t, os.Chown(p, 1000, 1000))
-		}
-	}
+	chownTree(t, checkout, 1000, 1000)
+
 	verifyCalled := false
-	forkIntent := Initialization{
-		WorkspaceID: "ws-forked", ProjectID: "proj-fork", Revision: rev3,
-		RepositoryURL: "file://" + repo, OriginURL: "https://forge.kabiro.invalid/proj-fork.git",
-		Branch: "feature/fork",
-	}
-	must(t, ReconcileForkedCheckout(ctx, checkout, forkIntent, func(dir string) error {
+	forkIntent := Initialization{WorkspaceID: "ws-forked", ProjectID: "proj-fork", Revision: rev3, RepositoryURL: "file://" + repo, OriginURL: "https://forge.kabiro.invalid/proj-fork.git", Branch: "feature/fork"}
+	testutil.Must(t, ReconcileForkedCheckout(ctx, checkout, forkIntent, func(dir string) error {
 		verifyCalled = true
-		check(t, dir == checkout, "verify received wrong checkout dir", dir)
+		testutil.Check(t, dir == checkout, "verify received wrong checkout dir", dir)
 		return nil
 	}))
-	check(t, verifyCalled, "ReconcileForkedCheckout skipped verify callback")
-	branch, err := initGit(ctx, checkout, "symbolic-ref", "--short", "HEAD")
-	check(t, err == nil && branch == "feature/fork", "fork reconcile did not switch to branch", branch)
-	head, err := initGit(ctx, checkout, "rev-parse", "HEAD")
-	check(t, err == nil && head == rev3, "fork reconcile HEAD mismatch", head)
-	origin, err = initGit(ctx, checkout, "remote", "get-url", "origin")
-	check(t, err == nil && origin == forkIntent.OriginURL, "fork reconcile leaked clone URL", origin)
-	cached, err = os.ReadFile(cacheFile)
-	check(t, err == nil && string(cached) == "keep-me", "fork reconcile removed gitignored node_modules cache")
-	_, err = os.Stat(untrackedFile)
-	check(t, os.IsNotExist(err), "fork reconcile left untracked file behind")
-	_, err = os.Stat(untrackedDir)
-	check(t, os.IsNotExist(err), "fork reconcile left untracked directory behind")
-	for _, dbFile := range dbFiles {
-		_, err = os.Stat(dbFile)
-		check(t, os.IsNotExist(err), "fork reconcile left source OpenCode DB file behind", dbFile)
+	branch, bErr := initGit(ctx, checkout, "symbolic-ref", "--short", "HEAD")
+	head, hErr := initGit(ctx, checkout, "rev-parse", "HEAD")
+	origin, oErr = initGit(ctx, checkout, "remote", "get-url", "origin")
+	cached, cErr = os.ReadFile(cacheFile)
+	testutil.Check(t, verifyCalled && bErr == nil && branch == "feature/fork" && hErr == nil && head == rev3 && oErr == nil && origin == forkIntent.OriginURL && cErr == nil && string(cached) == "keep-me", "fork reconcile mismatch")
+	for _, removed := range append([]string{untrackedFile, untrackedDir}, dbFiles...) {
+		_, err = os.Stat(removed)
+		testutil.Check(t, os.IsNotExist(err), "fork reconcile left file behind", removed)
 	}
 	hash3, err := ComputeLockfileHash(checkout)
-	must(t, err)
-	check(t, hash3 != hash1, "mutated lockfile produced identical hash")
+	testutil.Must(t, err)
+	testutil.Check(t, hash3 != hash1, "mutated lockfile produced identical hash")
 
-	// 3. ReconcileForkedCheckout rejects mismatched project identity.
 	badProject := forkIntent
 	badProject.ProjectID = "other-project"
-	check(t, ReconcileForkedCheckout(ctx, checkout, badProject, nil) != nil, "fork reconcile adopted wrong project")
-}
-
-func TestSourceInitializationShallowCloneAndNonTipFallback(t *testing.T) {
-	ctx := context.Background()
-	repo, firstRev := initTestRepo(t, "source.txt", "commit-0")
-	for i := 1; i <= 5; i++ {
-		must(t, os.WriteFile(filepath.Join(repo, "source.txt"), fmt.Appendf(nil, "commit-%d", i), 0644))
-		_, err := initGit(ctx, repo, "add", "source.txt")
-		must(t, err)
-		_, err = initGit(ctx, repo, "commit", "-m", fmt.Sprintf("Commit %d", i))
-		must(t, err)
-	}
-	tipRev, err := initGit(ctx, repo, "rev-parse", "HEAD")
-	must(t, err)
-
-	t.Run("tip-stays-shallow-depth-1", func(t *testing.T) {
-		parent := t.TempDir()
-		intent := Initialization{
-			WorkspaceID: "ws-shallow-tip", ProjectID: "proj-shallow", Revision: tipRev,
-			RepositoryURL: "file://" + repo, OriginURL: "https://forge.kabiro.invalid/shallow.git",
-			Shallow: true,
-		}
-		must(t, initialize(ctx, parent, intent, os.Geteuid(), os.Getegid(), nil))
-		canonical := filepath.Join(parent, "project")
-		_, shallowErr := os.Lstat(filepath.Join(canonical, ".git", "shallow"))
-		check(t, shallowErr == nil, "shallow clone missing .git/shallow marker", shallowErr)
-		count, cErr := initGit(ctx, canonical, "rev-list", "--count", "HEAD")
-		check(t, cErr == nil && count == "1", "shallow clone commit count mismatch", count, cErr)
-		content, rErr := os.ReadFile(filepath.Join(canonical, "source.txt"))
-		check(t, rErr == nil && string(content) == "commit-5", "shallow checkout content mismatch", string(content))
-	})
-
-	t.Run("non-tip-falls-back-cleanly", func(t *testing.T) {
-		parent := t.TempDir()
-		intent := Initialization{
-			WorkspaceID: "ws-shallow-old", ProjectID: "proj-shallow", Revision: firstRev,
-			RepositoryURL: "file://" + repo, OriginURL: "https://forge.kabiro.invalid/shallow.git",
-			Shallow: true,
-		}
-		must(t, initialize(ctx, parent, intent, os.Geteuid(), os.Getegid(), nil))
-		canonical := filepath.Join(parent, "project")
-		head, hErr := initGit(ctx, canonical, "rev-parse", "HEAD")
-		check(t, hErr == nil && head == firstRev, "shallow non-tip HEAD mismatch", head, hErr)
-		content, rErr := os.ReadFile(filepath.Join(canonical, "source.txt"))
-		check(t, rErr == nil && string(content) == "commit-0", "shallow non-tip content mismatch", string(content))
-	})
+	testutil.Check(t, ReconcileForkedCheckout(ctx, checkout, badProject, nil) != nil, "fork reconcile adopted wrong project")
 }

@@ -84,13 +84,24 @@ const TERMINAL_EVENT_TYPES = new Set([
   "session.failed",
   "session.error",
   "session.aborted",
+  "session.execution.succeeded",
+  "session.execution.failed",
+  "session.execution.interrupted",
 ]);
-
 const FORM_EVENT_TYPES = new Set(["form.created", "form.replied", "form.cancelled"]);
 const PROGRESS_EVENT_TYPES = new Set([
   "message.part.updated",
+  "session.text.delta",
+  "session.text.ended",
+  "session.reasoning.delta",
+  "session.step.started",
+  "session.step.ended",
+  "session.step.failed",
   "session.tool.called",
+  "session.tool.progress",
   "session.tool.completed",
+  "session.tool.success",
+  "session.tool.failed",
 ]);
 const PROGRESS_NOTIFY_THROTTLE_MS = 1_200;
 const FILESYSTEM_NOTIFY_THROTTLE_MS = 1_500;
@@ -101,13 +112,12 @@ export type WatcherScope = {
   userID: string;
 };
 
-function mapFormOptions(options: ReadonlyArray<FormOption>): PersonalCodingFormOption[] {
-  return options.map((opt) => ({
-    value: opt.value,
-    label: opt.label,
-    ...(opt.description !== undefined ? { description: opt.description } : {}),
+const mapFormOptions = (options: ReadonlyArray<FormOption>): PersonalCodingFormOption[] =>
+  options.map(({ value, label, description }) => ({
+    value,
+    label,
+    ...(description !== undefined && { description }),
   }));
-}
 
 function mapFormField(field: FormField): PersonalCodingFormField | null {
   if (field.type === "external" || field.hidden) return null;
@@ -117,34 +127,38 @@ function mapFormField(field: FormField): PersonalCodingFormField | null {
     ...(field.description !== undefined && { description: field.description }),
     ...(field.required !== undefined && { required: field.required }),
   };
-  if (field.type === "string") {
-    return {
-      ...base,
-      type: "string",
-      ...(field.options && { options: mapFormOptions(field.options) }),
-      ...(field.default !== undefined && { default: field.default }),
-      ...(field.placeholder !== undefined && { placeholder: field.placeholder }),
-      ...(field.custom !== undefined && { custom: field.custom }),
-    };
+  switch (field.type) {
+    case "string":
+      return {
+        ...base,
+        type: "string",
+        ...(field.options && { options: mapFormOptions(field.options) }),
+        ...(field.default !== undefined && { default: field.default }),
+        ...(field.placeholder !== undefined && { placeholder: field.placeholder }),
+        ...(field.custom !== undefined && { custom: field.custom }),
+      };
+    case "multiselect":
+      return {
+        ...base,
+        type: "multiselect",
+        options: mapFormOptions(field.options),
+        ...(field.default !== undefined && { default: [...field.default] }),
+        ...(field.custom !== undefined && { custom: field.custom }),
+      };
+    case "boolean":
+      return {
+        ...base,
+        type: "boolean",
+        ...(field.default !== undefined && { default: field.default }),
+      };
+    default:
+      return {
+        ...base,
+        type: field.type,
+        ...(typeof field.default === "number" &&
+          Number.isFinite(field.default) && { default: field.default }),
+      };
   }
-  if (field.type === "multiselect") {
-    return {
-      ...base,
-      type: "multiselect",
-      options: mapFormOptions(field.options),
-      ...(field.default !== undefined && { default: [...field.default] }),
-      ...(field.custom !== undefined && { custom: field.custom }),
-    };
-  }
-  const hasFiniteNum = typeof field.default === "number" && Number.isFinite(field.default);
-  if (field.type === "boolean") {
-    return {
-      ...base,
-      type: "boolean",
-      ...(field.default !== undefined && { default: field.default }),
-    };
-  }
-  return { ...base, type: field.type, ...(hasFiniteNum && { default: field.default as number }) };
 }
 
 export function mapPendingForm(form: FormInfo): PersonalCodingPendingForm | null {
@@ -175,41 +189,54 @@ export async function readPendingForm(
 }
 
 function eventMatchesSession(event: unknown, opencodeSessionID: string): boolean {
-  if (!event || typeof event !== "object") return true;
-  const data = (event as { data?: Record<string, unknown> }).data;
+  const data =
+    event && typeof event === "object"
+      ? (event as { data?: Record<string, unknown> }).data
+      : undefined;
   if (!data || typeof data !== "object") return true;
   for (const candidate of [data, data["form"], data["part"]]) {
-    if (candidate && typeof candidate === "object") {
-      const id = (candidate as { sessionID?: unknown }).sessionID;
-      if (typeof id === "string") return id === opencodeSessionID;
-    }
+    const id =
+      candidate && typeof candidate === "object"
+        ? (candidate as { sessionID?: unknown }).sessionID
+        : undefined;
+    if (typeof id === "string") return id === opencodeSessionID;
   }
   return true;
 }
 
-async function notifyPersonalCodingInvalidation(database: Database, scope: WatcherScope) {
+async function notifyWatcherInvalidation(
+  database: Database,
+  events: Parameters<typeof notifyInvalidation>[1],
+  label: string,
+) {
   try {
-    await notifyInvalidation(database.client, {
+    await notifyInvalidation(database.client, events);
+  } catch (cause) {
+    console.warn(`personal-coding: ${label} read invalidation failed`, cause);
+  }
+}
+
+const notifyPersonalCodingInvalidation = (database: Database, scope: WatcherScope) =>
+  notifyWatcherInvalidation(
+    database,
+    {
       projectId: scope.projectID,
       scope: "personal-coding",
       resourceId: scope.workspaceID,
       audience: scope.userID,
-    });
-  } catch (cause) {
-    console.warn("personal-coding: personal-coding read invalidation failed", cause);
-  }
-}
+    },
+    "personal-coding",
+  );
 
-async function notifyStudioInvalidation(database: Database, projectID: string) {
-  try {
-    await notifyInvalidation(database.client, [
+const notifyStudioInvalidation = (database: Database, projectID: string) =>
+  notifyWatcherInvalidation(
+    database,
+    [
       { projectId: projectID, scope: "agents" },
       { projectId: projectID, scope: "system" },
-    ]);
-  } catch (cause) {
-    console.warn("personal-coding: studio read invalidation failed", cause);
-  }
-}
+    ],
+    "studio",
+  );
 
 function extractToolCall(
   part: Record<string, unknown>,
@@ -290,9 +317,10 @@ function projectMessages(
     .slice(-50);
 }
 
-function parseCachedMessages(raw: unknown): PersonalCodingMessage[] {
-  if (!Array.isArray(raw)) return [];
-  return raw
+async function readCachedMessages(raw: unknown): Promise<PersonalCodingMessage[]> {
+  const value = await readJsonBlob(raw);
+  if (!Array.isArray(value)) return [];
+  return value
     .filter((item): item is PersonalCodingMessage => {
       if (!item || typeof item !== "object") return false;
       const m = item as Record<string, unknown>;
@@ -303,10 +331,6 @@ function parseCachedMessages(raw: unknown): PersonalCodingMessage[] {
       );
     })
     .slice(-50);
-}
-
-async function readCachedMessages(raw: unknown): Promise<PersonalCodingMessage[]> {
-  return parseCachedMessages(await readJsonBlob(raw));
 }
 
 export function deriveSessionTitle(text: string, focus?: StudioFocus): string {
@@ -545,18 +569,17 @@ export async function ensureOpenCodeSession(
   }
 }
 
-async function markSessionIdleFallback(database: Database, rowID: string) {
-  try {
-    const [idled] = await database.db
-      .update(workspaceCodingSession)
-      .set({ state: "idle", activePromptId: null, updatedAt: query`now()` })
-      .where(eq(workspaceCodingSession.id, rowID))
-      .returning({ workspaceId: workspaceCodingSession.workspaceId });
-    if (idled) {
-      await notifyPersonalWorkspaceInvalidation(database.db, { workspaceId: idled.workspaceId });
-    }
-  } catch (cause) {
-    console.warn("personal-coding: fallback idle update failed", cause);
+async function markSessionIdle(database: Database, rowID: string, onlyWorking = false) {
+  const whereClause = onlyWorking
+    ? and(eq(workspaceCodingSession.id, rowID), eq(workspaceCodingSession.state, "working"))
+    : eq(workspaceCodingSession.id, rowID);
+  const [idled] = await database.db
+    .update(workspaceCodingSession)
+    .set({ state: "idle", activePromptId: null, updatedAt: query`now()` })
+    .where(whereClause)
+    .returning({ workspaceId: workspaceCodingSession.workspaceId });
+  if (idled) {
+    await notifyPersonalWorkspaceInvalidation(database.db, { workspaceId: idled.workspaceId });
   }
 }
 
@@ -613,7 +636,11 @@ export async function syncSessionMessages(
     }
     return { messages: nextCached, checkpoint: nextCheckpoint };
   } catch {
-    if (options.markIdle) await markSessionIdleFallback(database, rowID);
+    if (options.markIdle) {
+      await markSessionIdle(database, rowID).catch((cause) => {
+        console.warn("personal-coding: fallback idle update failed", cause);
+      });
+    }
     return { messages: cached, checkpoint: fallbackCheckpoint };
   }
 }
@@ -642,21 +669,7 @@ export function createPersonalCodingStream(
         signal: AbortSignal.timeout(4_000),
       });
       if (active[opencodeSessionID]) return "working";
-      const [idled] = await database.db
-        .update(workspaceCodingSession)
-        .set({ state: "idle", activePromptId: null, updatedAt: query`now()` })
-        .where(
-          and(
-            eq(workspaceCodingSession.id, sessionRowID),
-            eq(workspaceCodingSession.state, "working"),
-          ),
-        )
-        .returning({ workspaceId: workspaceCodingSession.workspaceId });
-      if (idled) {
-        await notifyPersonalWorkspaceInvalidation(database.db, {
-          workspaceId: idled.workspaceId,
-        });
-      }
+      await markSessionIdle(database, sessionRowID, true);
       return "idle";
     } catch {
       return "working";
@@ -668,45 +681,11 @@ export function createPersonalCodingStream(
     opencodeSessionID: string;
     client: OpenCodeClient;
     cached: PersonalCodingMessage[];
-    lastProgressNotifyAt: number;
-    lastStudioNotifyAt: number;
+    lastNotifyAt: { progress: number; studio: number };
     scope: WatcherScope | undefined;
   };
 
-  async function handleProgressEvent(event: { type?: unknown }, state: WatcherState) {
-    if (!state.scope || !eventMatchesSession(event, state.opencodeSessionID)) return;
-    const timestamp = now();
-    if (timestamp - state.lastProgressNotifyAt < PROGRESS_NOTIFY_THROTTLE_MS) return;
-    state.lastProgressNotifyAt = timestamp;
-    await notifyPersonalCodingInvalidation(database, state.scope);
-  }
-
-  async function handleWatcherEvent(
-    event: { type?: unknown },
-    state: WatcherState,
-  ): Promise<boolean> {
-    const type = typeof event.type === "string" ? event.type : "";
-    if (FORM_EVENT_TYPES.has(type)) {
-      if (state.scope && eventMatchesSession(event, state.opencodeSessionID))
-        await notifyPersonalCodingInvalidation(database, state.scope);
-      return false;
-    }
-    if (PROGRESS_EVENT_TYPES.has(type)) {
-      await handleProgressEvent(event, state);
-      return false;
-    }
-    if (type === "filesystem.changed") {
-      if (state.scope) {
-        const ts = now();
-        if (ts - state.lastStudioNotifyAt >= FILESYSTEM_NOTIFY_THROTTLE_MS) {
-          state.lastStudioNotifyAt = ts;
-          await notifyStudioInvalidation(database, state.scope.projectID);
-        }
-      }
-      return false;
-    }
-    if (!TERMINAL_EVENT_TYPES.has(type) || !eventMatchesSession(event, state.opencodeSessionID))
-      return false;
+  async function settleTerminal(state: WatcherState) {
     state.cached = (
       await syncSessionMessages(
         database,
@@ -714,15 +693,52 @@ export function createPersonalCodingStream(
         state.rowID,
         state.opencodeSessionID,
         state.cached,
-        {
-          markIdle: true,
-        },
+        { markIdle: true },
       )
     ).messages;
     if (state.scope) {
       await notifyPersonalCodingInvalidation(database, state.scope);
       await notifyStudioInvalidation(database, state.scope.projectID);
     }
+  }
+
+  async function notifyThrottled(
+    state: WatcherState,
+    slot: "progress" | "studio",
+    intervalMs: number,
+    fn: (scope: WatcherScope) => Promise<void>,
+  ) {
+    if (!state.scope) return;
+    const ts = now();
+    if (ts - state.lastNotifyAt[slot] < intervalMs) return;
+    state.lastNotifyAt[slot] = ts;
+    await fn(state.scope);
+  }
+
+  async function handleWatcherEvent(
+    event: { type?: unknown },
+    state: WatcherState,
+  ): Promise<boolean> {
+    const type = typeof event.type === "string" ? event.type : "";
+    if (type === "filesystem.changed") {
+      await notifyThrottled(state, "studio", FILESYSTEM_NOTIFY_THROTTLE_MS, (scope) =>
+        notifyStudioInvalidation(database, scope.projectID),
+      );
+      return false;
+    }
+    if (!eventMatchesSession(event, state.opencodeSessionID)) return false;
+    if (FORM_EVENT_TYPES.has(type)) {
+      if (state.scope) await notifyPersonalCodingInvalidation(database, state.scope);
+      return false;
+    }
+    if (PROGRESS_EVENT_TYPES.has(type)) {
+      await notifyThrottled(state, "progress", PROGRESS_NOTIFY_THROTTLE_MS, (scope) =>
+        notifyPersonalCodingInvalidation(database, scope),
+      );
+      return false;
+    }
+    if (!TERMINAL_EVENT_TYPES.has(type)) return false;
+    await settleTerminal(state);
     return true;
   }
 
@@ -740,24 +756,30 @@ export function createPersonalCodingStream(
       opencodeSessionID,
       client: clientFor(attemptID),
       cached: [...previousCached],
-      lastProgressNotifyAt: Number.NEGATIVE_INFINITY,
-      lastStudioNotifyAt: Number.NEGATIVE_INFINITY,
+      lastNotifyAt: { progress: Number.NEGATIVE_INFINITY, studio: Number.NEGATIVE_INFINITY },
       scope,
     };
+    const settleIfIdle = async () => {
+      if ((await syncRunningState(rowID, attemptID, opencodeSessionID)) !== "idle") return false;
+      await settleTerminal(state);
+      return true;
+    };
+    const stream = state.client.event.subscribe({ signal: controller.signal });
+    // Guard against fast terminal events emitted between session.prompt() and event.subscribe().
+    const initialCheck = setTimeout(() => {
+      if (controller.signal.aborted) return;
+      void settleIfIdle().then((done) => {
+        if (done) controller.abort();
+      });
+    }, 1_500);
     try {
-      for await (const event of state.client.event.subscribe({ signal: controller.signal })) {
+      for await (const event of stream) {
         if (controller.signal.aborted || (await handleWatcherEvent(event, state))) break;
       }
     } catch {
-      if (!controller.signal.aborted) {
-        const finalState = await syncRunningState(rowID, attemptID, opencodeSessionID);
-        await syncSessionMessages(database, state.client, rowID, opencodeSessionID, state.cached, {
-          markIdle: finalState === "idle",
-        });
-        if (finalState === "idle" && scope)
-          await notifyStudioInvalidation(database, scope.projectID);
-      }
+      if (!controller.signal.aborted) await settleIfIdle();
     } finally {
+      clearTimeout(initialCheck);
       clearTimeout(deadline);
       if (watchers.get(rowID) === controller) watchers.delete(rowID);
     }

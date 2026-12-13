@@ -132,7 +132,6 @@ func recordingArguments(arguments []string, cpus int) ([]string, bool) {
 	threads := encoderThreads(cpus)
 	args = append([]string{"-threads", threads, "-filter_threads", threads}, filtered...)
 	last := args[len(args)-1]
-	args = append(args[:len(args)-1], "-threads", threads, "-stats_period", "0.1",
-		"-progress", "/tmp/kabiro-recording-progress.txt", last)
+	args = append(args[:len(args)-1], "-threads", threads, last)
 	return args, true
 }

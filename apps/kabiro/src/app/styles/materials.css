@@ -160,87 +160,16 @@
 }
 
 @layer components {
-  /* 1. Floating Popovers, Menus & Toolbars — elevated Liquid Glass with specular rim */
-  .floating-menu,
-  .ticket-action-menu,
-  .specification-command-menu,
-  .chat-skill-picker,
-  .runtime-context-popover,
-  .chat-object-picker,
-  .chat-thread-switcher,
-  .running-tasks-popover {
-    @apply glass-document-popover;
-    background-color: var(--material-popover);
-  }
-
-  .selection-toolbar,
   .editor-source-status,
   .runtime-app-notice,
-  .editor-recovery,
-  .wiki-search-dialog,
-  .knowledge-page-menu,
-  .page-organization-menu,
-  .document-table-menu,
-  .knowledge-navigation[data-navigation-open="true"] {
+  .editor-recovery {
     @apply glass-document-popover;
   }
 
-  /* 2. Native Modal Dialogs — luminous Liquid Glass sheets */
-  dialog.settings-dialog,
-  .ticket-create-dialog,
-  .epic-editor,
-  .epic-folder,
-  .command-palette {
-    border: 1px solid var(--glass-border);
-    background-image: var(--glass-sheen);
-    box-shadow: var(--shadow-window);
-    backdrop-filter: var(--backdrop-popover);
-  }
-
-  dialog.settings-dialog {
-    background-color: var(--material-popover);
-  }
-
-  /* 3. Top Dock & Floating Chrome Controls — crisp translucent glass pills */
-  .top-dock-pill,
-  .dock-icon-pill,
-  .dock-project-trigger,
-  .dock-avatar-trigger,
-  .board-utility-button,
-  .board-new-epic,
-  .home-brain-dump,
-  .home-dump-spotlight,
-  .home-history-bar,
-  .home-dump-interim-pill {
-    border-color: var(--glass-border);
-    backdrop-filter: var(--backdrop-chrome);
-  }
-
-  .top-dock-pill,
-  .home-brain-dump {
-    border-color: var(--glass-border-strong);
-  }
-
-  /* 4. Windows, Cards & Workspace Surfaces — calm optical Liquid Glass */
-  .tiled-split-pane:not(.is-solo-board),
-  .signin-form,
-  .ticket-archive {
+  .tiled-split-pane:not(.is-solo-board) {
     border-color: var(--glass-border);
     box-shadow: var(--shadow-window);
     backdrop-filter: var(--backdrop-window);
-  }
-
-  .ticket-card,
-  .epic-stack {
-    border-color: var(--glass-border);
-    box-shadow: var(--shadow-card);
-    backdrop-filter: var(--backdrop-card);
-  }
-
-  .lane-heading {
-    border-color: var(--glass-border);
-    box-shadow: var(--shadow-control);
-    backdrop-filter: var(--backdrop-chrome);
   }
 }
 
@@ -255,7 +184,6 @@
   .dock-ticket-pill,
   .home-dump-send,
   .home-dump-spotlight-chip,
-  .board-utility-button,
   .lane-add-ticket,
   .primary-button,
   .quiet-button,
@@ -411,6 +339,7 @@
 }
 
 [data-slot="toast-region"].kabiro-toast-region {
+  z-index: var(--layer-toast);
   width: min(376px, calc(100vw - 24px));
   height: var(--toast-front-height, 0px);
   margin: 0 14px 14px 0;

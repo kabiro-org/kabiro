@@ -79,7 +79,8 @@ func TestRecordingArgumentsKeepPresentationFramesAndVersionProbe(t *testing.T) {
 	args, rec := recordingArguments([]string{"-avioflags", "direct", "-fflags", "nobuffer", "-framerate", "15", "-f", "image2pipe", "-vcodec", "png", "-i", "pipe:0", "-an", "-vcodec", "vp9", "-f", "webm", "-vf", "crop=1280:720:0:0", "pipe:1"}, 2)
 	joined := strings.Join(args, " ")
 	if !rec || slices.Contains(args, "nobuffer") || slices.Contains(args, "direct") || args[len(args)-1] != "pipe:1" ||
-		!slices.Contains(args, "/tmp/kabiro-recording-progress.txt") || !strings.Contains(joined, "scale=1280:720") || !strings.Contains(joined, "-threads 2 -filter_threads 2") {
+		slices.Contains(args, "-progress") || slices.Contains(args, "-stats_period") ||
+		!strings.Contains(joined, "scale=1280:720") || !strings.Contains(joined, "-threads 2 -filter_threads 2") {
 		t.Fatal("recording arguments shifted frames or lost dynamic thread sizing", args)
 	}
 	for _, tc := range []struct {

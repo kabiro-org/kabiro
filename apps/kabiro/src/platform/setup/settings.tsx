@@ -11,11 +11,7 @@ export function ProjectSetupSettings(props: {
   return (
     <section class="setup-settings grid gap-5" aria-label={t("settingsCore.setupSettingsAria")}>
       <Show when={props.canManage}>
-        <SetupInspection
-          active={props.active}
-          projectID={props.projectID}
-          storageKey={`project-setup:${props.userID}:draft:answers:${props.projectID}`}
-        />
+        <SetupInspection active={props.active} projectID={props.projectID} />
       </Show>
       <SetupReadiness
         active={props.active}

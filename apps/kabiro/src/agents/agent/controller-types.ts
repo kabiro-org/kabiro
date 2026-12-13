@@ -237,14 +237,14 @@ export async function awaitReadyChange(
   );
 }
 
-export async function markSessionFailed(
-  database: Database,
+export async function markSessionFailedIn(
+  sql: Database["client"] | DatabaseTransaction,
   changeID: string,
   lastError: string,
   where: SQL | undefined,
   notifyAlways = false,
 ) {
-  const updated = await database.db
+  const updated = await drizzleTransaction(sql)
     .update(changeTable)
     .set({
       sessionState: "failed",
@@ -253,7 +253,7 @@ export async function markSessionFailed(
     })
     .where(where)
     .returning({ id: changeTable.id });
-  if (notifyAlways || updated.length > 0) await notifyChangeById(database.db, changeID);
+  if (notifyAlways || updated.length > 0) await notifyChangeById(sql, changeID);
 }
 
 export async function recordNativeSkillLoads(

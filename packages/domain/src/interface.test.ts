@@ -12,100 +12,136 @@ import {
 } from "./interface";
 
 type BoardIn = Parameters<typeof ticketBoardStage>[0];
+type Stage = ReturnType<typeof ticketBoardStage>;
+type PresenceIn = Parameters<typeof workspacePresence>[0];
+type In = Partial<TicketProgressInput>;
 
 const act = (o: Partial<BoardIn> = {}): BoardIn => ({
   ticketState: "in-progress",
   changeState: "active",
   ...o,
 });
+const rv = (o: Partial<BoardIn>) =>
+  act({ verificationState: "succeeded", buildTurnPurpose: "review", ...o });
+const sc = (o: Partial<BoardIn>) =>
+  act({ buildTurnState: "pending", implementationState: "stopped", ...o });
 
-const chk = (inp: BoardIn, st: ReturnType<typeof ticketBoardStage>, lb?: string) => {
-  expect(ticketBoardStage(inp)).toBe(st);
-  if (lb) expect(ticketBoardStatus(inp)).toBe(lb);
+const sub: TicketProgressInput = {
+  ticketState: "in-progress",
+  changeState: "active",
+  implementationState: "committed",
+};
+const tp = (o: In = {}) => ticketProgress({ ...sub, ...o });
+const vf = (k: string, o: In = {}): In => ({
+  verificationState: "failed",
+  verificationFailureKind: k,
+  ...o,
+});
+const vp = (reviewState: string, o: In = {}): In => ({
+  verificationState: "succeeded",
+  reviewState,
+  ...o,
+});
+const has = (t: string, ...ps: string[]) => {
+  for (const s of ps) expect(t).toContain(s);
+};
+const lacks = (t: string, ...ps: string[]) => {
+  for (const s of ps) expect(t).not.toContain(s);
 };
 
-test("ticket board, groups, workspace presence, backgrounds, and assistant context", () => {
-  chk({ ticketState: "inbox" }, "ideas");
-  chk({ ticketState: "ready" }, "requirements", "Requirements");
-  chk(act(), "implementation", "Implementation");
-  chk(act({ verificationState: "running" }), "review", "Verification running");
-  chk(act({ verificationState: "failed" }), "implementation");
-  chk({ ticketState: "done", changeState: "delivered" }, "history", "Delivered");
-  chk({ ticketState: "cancelled", changeState: "cancelled" }, "history", "Cancelled");
-  chk(act({ changeState: "cancelled" }), "history", "Cancelled");
-  chk(act({ changeState: "delivered" }), "history", "Delivered");
-  const chS = [
-    ["cancelling", "Cancelling"],
-    ["starting", "Change starting"],
-    ["failed", "Change failed"],
-  ] as const;
-  for (const [cs, lb] of chS)
-    chk(act({ changeState: cs, verificationState: "succeeded" }), "implementation", lb);
-
-  const rv = (o: Partial<BoardIn>) =>
-    act({ verificationState: "succeeded", buildTurnPurpose: "review", ...o });
-  chk(
+test.each<[BoardIn, Stage, string | undefined]>([
+  [{ ticketState: "inbox" }, "ideas", undefined],
+  [{ ticketState: "ready" }, "requirements", "Requirements"],
+  [act(), "implementation", "Implementation"],
+  [act({ verificationState: "running" }), "review", "Verification running"],
+  [act({ verificationState: "failed" }), "implementation", undefined],
+  [{ ticketState: "done", changeState: "delivered" }, "history", "Delivered"],
+  [{ ticketState: "cancelled", changeState: "cancelled" }, "history", "Cancelled"],
+  [act({ changeState: "cancelled" }), "history", "Cancelled"],
+  [act({ changeState: "delivered" }), "history", "Delivered"],
+  [
+    act({ changeState: "cancelling", verificationState: "succeeded" }),
+    "implementation",
+    "Cancelling",
+  ],
+  [
+    act({ changeState: "starting", verificationState: "succeeded" }),
+    "implementation",
+    "Change starting",
+  ],
+  [
+    act({ changeState: "failed", verificationState: "succeeded" }),
+    "implementation",
+    "Change failed",
+  ],
+  [
     rv({ changeState: "failed", buildTurnState: "failed", implementationState: "failed" }),
     "review",
     "Review needs attention",
-  );
-  chk(
+  ],
+  [
     rv({ changeState: "starting", buildTurnState: "pending", implementationState: "starting" }),
     "review",
     "Preparing independent review",
-  );
-  chk(
+  ],
+  [
     rv({ changeState: "starting", buildTurnState: "stopped", implementationState: "stopped" }),
     "review",
     "Review needs attention",
-  );
-  for (const s of "pending dispatching running failed stopped completed".split(" ")) {
+  ],
+  [
+    act({ buildTurnState: "uncertain", implementationState: "working" }),
+    "implementation",
+    "Needs attention",
+  ],
+  [
+    act({ buildTurnState: "failed", implementationState: "working" }),
+    "implementation",
+    "Implementation paused",
+  ],
+  [act({ buildTurnState: "stopped", implementationState: "working" }), "implementation", "Stopped"],
+  [sc({ changeState: "cancelled" }), "history", "Cancelled"],
+  [sc({ changeState: "delivered" }), "history", "Delivered"],
+  [sc({ changeState: "delivering" }), "review", "Delivering"],
+  [sc({ changeState: "cancelling" }), "implementation", "Cancelling"],
+  [sc({ ticketState: "done" }), "history", "Completed"],
+  [sc({ ticketState: "cancelled" }), "history", "Cancelled"],
+  [
+    sc({ verificationState: "succeeded", buildTurnPurpose: "review" }),
+    "review",
+    "Independent review",
+  ],
+])("ticketBoardStage & ticketBoardStatus map %j -> %s", (inp, st, lb) => {
+  expect(ticketBoardStage(inp)).toBe(st);
+  if (lb) expect(ticketBoardStatus(inp)).toBe(lb);
+});
+
+test("ticket board review/turn precedence, groups, backgrounds, and assistant context", () => {
+  for (const s of ["pending", "dispatching", "running", "failed", "stopped", "completed"]) {
     const inp = rv({
       buildTurnState: s,
       implementationState: s === "completed" ? "committed" : "working",
     });
-    chk(inp, "review", s === "completed" ? "Verified" : undefined);
+    expect(ticketBoardStage(inp)).toBe("review");
+    if (s === "completed") expect(ticketBoardStatus(inp)).toBe("Verified");
     expect(ticketBoardStatus(inp)).not.toBe("Implementation");
   }
-  for (const ts of "pending dispatching running uncertain".split(" ")) {
+  for (const ts of ["pending", "dispatching", "running", "uncertain"]) {
     const inp = act({ verificationState: "succeeded", buildTurnState: ts });
-    chk(inp, "implementation");
+    expect(ticketBoardStage(inp)).toBe("implementation");
     expect(ticketBoardStatus(inp)).not.toBe("Verified");
   }
-  const lat = [
-    ["uncertain", "Needs attention"],
-    ["failed", "Implementation paused"],
-    ["stopped", "Stopped"],
-  ] as const;
-  for (const [ts, lb] of lat)
-    chk(act({ buildTurnState: ts, implementationState: "working" }), "implementation", lb);
   for (const imp of ["stopped", "failed"]) {
     for (const ts of ["pending", "dispatching", "running"])
-      chk(
-        act({ buildTurnState: ts, implementationState: imp }),
-        "implementation",
-        "Implementation",
-      );
+      expect([
+        ticketBoardStage(act({ buildTurnState: ts, implementationState: imp })),
+        ticketBoardStatus(act({ buildTurnState: ts, implementationState: imp })),
+      ]).toEqual(["implementation", "Implementation"]);
     for (const ts of [undefined, "completed"])
-      chk(
-        act({ buildTurnState: ts, implementationState: imp }),
-        "implementation",
+      expect(ticketBoardStatus(act({ buildTurnState: ts, implementationState: imp }))).toBe(
         imp === "stopped" ? "Stopped" : "Implementation paused",
       );
   }
-  const sc = (o: Partial<BoardIn>) =>
-    act({ buildTurnState: "pending", implementationState: "stopped", ...o });
-  chk(sc({ changeState: "cancelled" }), "history", "Cancelled");
-  chk(sc({ changeState: "delivered" }), "history", "Delivered");
-  chk(sc({ changeState: "delivering" }), "review", "Delivering");
-  chk(sc({ changeState: "cancelling" }), "implementation", "Cancelling");
-  chk(sc({ ticketState: "done" }), "history", "Completed");
-  chk(sc({ ticketState: "cancelled" }), "history", "Cancelled");
-  chk(
-    sc({ verificationState: "succeeded", buildTurnPurpose: "review" }),
-    "review",
-    "Independent review",
-  );
 
   const tk = [
     { id: "one", epicId: "r" },
@@ -120,17 +156,18 @@ test("ticket board, groups, workspace presence, backgrounds, and assistant conte
     { kind: "ticket", ticket: tk[3] },
   ]);
   expect(boardGroups([], [rel])).toEqual([]);
-  const two = boardGroups(
-    [
-      { id: "1", epicId: "a" },
-      { id: "2", epicId: "b" },
-    ],
-    [
-      { id: "a", title: "A" },
-      { id: "b", title: "B" },
-    ],
-  );
-  expect(two.map((g) => g.kind)).toEqual(["epic", "epic"]);
+  expect(
+    boardGroups(
+      [
+        { id: "1", epicId: "a" },
+        { id: "2", epicId: "b" },
+      ],
+      [
+        { id: "a", title: "A" },
+        { id: "b", title: "B" },
+      ],
+    ).map((g) => g.kind),
+  ).toEqual(["epic", "epic"]);
   const ep = [
     { id: "r", title: "R", parentId: null },
     { id: "o", title: "O", parentId: "r" },
@@ -144,46 +181,6 @@ test("ticket board, groups, workspace presence, backgrounds, and assistant conte
     { kind: "epic", epic: ep[0], tickets: nt.slice(0, 2) },
     { kind: "ticket", ticket: nt[2] },
   ]);
-
-  const wp = (o: Parameters<typeof workspacePresence>[0], want: string) =>
-    expect(workspacePresence(o)).toBe(want);
-  wp({ runtimeState: "starting", connectionInterrupted: true }, "Workspace reconnecting");
-  wp({ runtimeState: "ready", connectionInterrupted: true }, "Workspace reconnecting");
-  wp({ runtimeState: "stopped", connectionInterrupted: true }, "Workspace stopped");
-  wp(
-    { changeState: "cancelled", runtimeState: "starting", connectionInterrupted: true },
-    "Change cancelled",
-  );
-  const rtRows = [
-    ["create-intended", "Workspace starting"],
-    ["starting", "Workspace starting"],
-    ["ready", "Workspace ready"],
-    ["failed", "Workspace failed"],
-    ["stopping", "Workspace stopping"],
-    ["stopped", "Workspace stopped"],
-    ["pausing", "Workspace pausing"],
-    ["paused", "Workspace paused"],
-    ["resuming", "Workspace resuming"],
-  ] as const;
-  for (const [rs, lb] of rtRows) wp({ changeState: "active", runtimeState: rs }, lb);
-  const awp = (o: Parameters<typeof workspacePresence>[0], w: string) =>
-    wp({ changeState: "active", ...o }, w);
-  awp({ runtimeState: "stopped", implementationState: "working" }, "Workspace stopped");
-  awp({ implementationState: "working" }, "Workspace status unavailable");
-  awp({ runtimeState: "ready", implementationState: "working" }, "Implementation running");
-  awp({ runtimeState: "ready", implementationState: "committed" }, "Workspace ready");
-  awp({ implementationState: "committed" }, "Workspace status unavailable");
-  awp({ implementationState: "idle" }, "Workspace starts with implementation");
-  const csRows = [
-    ["delivered", "Delivered"],
-    ["cancelled", "Change cancelled"],
-    ["cancelling", "Change cancelling"],
-    ["delivering", "Delivery in progress"],
-  ] as const;
-  for (const [cs, lb] of csRows)
-    wp({ changeState: cs, runtimeState: "ready", implementationState: "working" }, lb);
-  wp({ changeState: "starting" }, "Workspace starting");
-  wp({ changeState: "failed" }, "Change failed");
 
   expect([B.desktopBackgroundKeys.length, new Set(B.desktopBackgroundKeys).size]).toEqual([6, 6]);
   expect(B.desktopBackgroundKeys).toContain(B.defaultDesktopBackgroundKey);
@@ -199,39 +196,108 @@ test("ticket board, groups, workspace presence, backgrounds, and assistant conte
   ]).toEqual(["build", "plan"]);
 });
 
-type In = Partial<TicketProgressInput>;
-
-const sub: TicketProgressInput = {
-  ticketState: "in-progress",
-  changeState: "active",
-  implementationState: "committed",
-};
-
-const tp = (o: In = {}) => ticketProgress({ ...sub, ...o });
-
-const has = (t: string, ...ps: string[]) => {
-  for (const s of ps) expect(t).toContain(s);
-};
-
-const lacks = (t: string, ...ps: string[]) => {
-  for (const s of ps) expect(t).not.toContain(s);
-};
-
-const chkProgress = (o: In, want: string) => has(tp(o), want);
-
-const vf = (k: string, o: In = {}): In => ({
-  verificationState: "failed",
-  verificationFailureKind: k,
-  ...o,
+test.each<[PresenceIn, string]>([
+  [{ runtimeState: "starting", connectionInterrupted: true }, "Workspace reconnecting"],
+  [{ runtimeState: "ready", connectionInterrupted: true }, "Workspace reconnecting"],
+  [{ runtimeState: "stopped", connectionInterrupted: true }, "Workspace stopped"],
+  [
+    { changeState: "cancelled", runtimeState: "starting", connectionInterrupted: true },
+    "Change cancelled",
+  ],
+  [{ changeState: "active", runtimeState: "create-intended" }, "Workspace starting"],
+  [{ changeState: "active", runtimeState: "starting" }, "Workspace starting"],
+  [{ changeState: "active", runtimeState: "ready" }, "Workspace ready"],
+  [{ changeState: "active", runtimeState: "failed" }, "Workspace failed"],
+  [{ changeState: "active", runtimeState: "stopping" }, "Workspace stopping"],
+  [{ changeState: "active", runtimeState: "stopped" }, "Workspace stopped"],
+  [{ changeState: "active", runtimeState: "pausing" }, "Workspace pausing"],
+  [{ changeState: "active", runtimeState: "paused" }, "Workspace paused"],
+  [{ changeState: "active", runtimeState: "resuming" }, "Workspace resuming"],
+  [
+    { changeState: "active", runtimeState: "stopped", implementationState: "working" },
+    "Workspace stopped",
+  ],
+  [{ changeState: "active", implementationState: "working" }, "Workspace status unavailable"],
+  [
+    { changeState: "active", runtimeState: "ready", implementationState: "working" },
+    "Implementation running",
+  ],
+  [
+    { changeState: "active", runtimeState: "ready", implementationState: "committed" },
+    "Workspace ready",
+  ],
+  [{ changeState: "active", implementationState: "committed" }, "Workspace status unavailable"],
+  [{ changeState: "active", implementationState: "idle" }, "Workspace starts with implementation"],
+  [
+    { changeState: "delivered", runtimeState: "ready", implementationState: "working" },
+    "Delivered",
+  ],
+  [
+    { changeState: "cancelled", runtimeState: "ready", implementationState: "working" },
+    "Change cancelled",
+  ],
+  [
+    { changeState: "cancelling", runtimeState: "ready", implementationState: "working" },
+    "Change cancelling",
+  ],
+  [
+    { changeState: "delivering", runtimeState: "ready", implementationState: "working" },
+    "Delivery in progress",
+  ],
+  [{ changeState: "starting" }, "Workspace starting"],
+  [{ changeState: "failed" }, "Change failed"],
+])("workspacePresence(%j) -> %s", (inp, want) => {
+  expect(workspacePresence(inp)).toBe(want);
 });
 
-const vp = (reviewState: string, o: In = {}): In => ({
-  verificationState: "succeeded",
-  reviewState,
-  ...o,
+test.each<[In, string[], string[]?]>([
+  [{ verificationState: "running" }, ["running fresh checks"]],
+  [vp("running"), ["Independent review"]],
+  [vf("execution-failed"), ["runner or job setup"]],
+  [vf("execution-failed", { checksRetryable: true }), ["Fix its setup, then Retry checks"]],
+  [vf("cancelled"), ["no application defect"]],
+  [vf("skipped"), ["no code correction"]],
+  [vf("unavailable"), ["diagnosis is unavailable"]],
+  [{ verificationState: "failed", correctionState: "running" }, ["Automatic correction"]],
+  [
+    vf("check-failed", {
+      verificationSummary: "Verification failed in Project checks: Validate invoice.",
+      correctionState: "running",
+    }),
+    ["Validate invoice. Automatic correction"],
+  ],
+  [vp("incomplete"), ["explicitly retrying review"]],
+  [vp("passed", { threads: 1 }), ["resolve the open Threads"]],
+  [vp("passed", { canDevelop: true }), ["approve Delivery"]],
+  [vp("passed", { canDevelop: false }), ["A developer"]],
+  [vp("passed", { implementationState: "working" }), ["not submitted"], ["approve Delivery"]],
+  [{ turnState: "uncertain", building: true }, ["has not replayed"]],
+  [{ checksPaused: true }, ["without repeating implementation"]],
+  [{ implementationState: "working", building: true }, ["being implemented"]],
+  [{ implementationState: "waiting", building: true }, ["needs an answer"]],
+  [{ changeState: "failed", turnState: "failed" }, ["Coding conversation", "Retry"]],
+  [{ ticketState: "cancelled", turnState: "pending", building: true }, ["Work was cancelled"]],
+  [
+    {
+      ...vp("failed"),
+      changeState: "failed",
+      implementationState: "failed",
+      turnState: "failed",
+      turnPurpose: "review",
+    },
+    ["Review preparation failed", "Retry review", "without repeating implementation"],
+    ["Implementation could not finish"],
+  ],
+  [{ changeState: "delivering" }, ["existing Staging Preview"]],
+  [{ changeState: "delivering", promotionState: "failed" }, ["merged, but Main Preview failed"]],
+  [{ changeState: "delivered", cleanupError: "r" }, ["cleanup needs attention"]],
+])("ticketProgress(%j) contains expected guidance", (o, want, forbid = []) => {
+  const out = tp(o);
+  has(out, ...want);
+  lacks(out, ...forbid);
 });
 
-test("ticket progress precedence, verification waits, saved states, cleanup, and delivery queue", () => {
+test("ticket progress precedence, verification waits, cleanup, and delivery queue", () => {
   const unfin = ticketProgress({
     ticketState: "ready",
     technicalPlanningOutstanding: true,
@@ -250,7 +316,8 @@ test("ticket progress precedence, verification waits, saved states, cleanup, and
     }),
     "waiting for your answer",
   );
-  has(tp({ changeState: "failed", turnState: "failed" }), "Coding conversation", "Retry");
+  has(ticketProgress({ ticketState: "ready" }), "Requirements are saved");
+  has(ticketProgress({ ticketState: "ready", planning: true }), "Planning is in progress");
 
   const runMsg =
     "The approved requirements are being implemented. Checks and independent review follow submission. No action needed.";
@@ -268,48 +335,34 @@ test("ticket progress precedence, verification waits, saved states, cleanup, and
         }),
       ).toBe(ts === "running" ? runMsg : prepMsg);
     for (const ts of [undefined, "completed"])
-      chkProgress(
-        { ...bld, implementationState: imp, turnState: ts },
+      has(
+        tp({ ...bld, implementationState: imp, turnState: ts }),
         imp === "stopped" ? "Implementation is stopped" : "Implementation could not finish",
       );
-    chkProgress(
-      {
+    has(
+      tp({
         ...bld,
         ...vp("failed"),
         implementationState: imp,
         turnPurpose: "review",
         turnState: "failed",
-      },
+      }),
       "independent review is incomplete",
     );
   }
-  const stale = [
+  for (const [ts, msg] of [
     ["stopped", "Implementation is stopped"],
     ["failed", "Implementation could not finish"],
     ["uncertain", "outcome is unconfirmed"],
-  ] as const;
-  for (const [ts, msg] of stale)
+  ] as const)
     for (const imp of ["working", "waiting", "stopped", "failed"])
-      chkProgress({ ...bld, turnState: ts, implementationState: imp }, msg);
+      has(tp({ ...bld, turnState: ts, implementationState: imp }), msg);
 
   for (const cs of ["cancelled", "cancelling", "delivering", "delivered"] as const) {
     const inp = { ...sub, ...bld, changeState: cs, turnState: "pending" };
     expect(ticketProgress(inp)).toBe(ticketProgress({ ...inp, building: false, preparing: false }));
     lacks(ticketProgress(inp), "preparing the implementation");
   }
-  chkProgress(
-    { ticketState: "cancelled", turnState: "pending", building: true },
-    "Work was cancelled",
-  );
-  const rf = tp({
-    ...vp("failed"),
-    changeState: "failed",
-    implementationState: "failed",
-    turnState: "failed",
-    turnPurpose: "review",
-  });
-  has(rf, "Review preparation failed", "Retry review", "without repeating implementation");
-  lacks(rf, "Implementation could not finish");
 
   for (const vs of ["pending", "runner-starting"]) {
     const t = tp({ verificationState: vs });
@@ -345,52 +398,15 @@ test("ticket progress precedence, verification waits, saved states, cleanup, and
   const prep: In = { verificationState: "runner-starting", verificationPreparationFailure: "Cap" };
   has(tp(prep), "Check preparation needs attention");
   lacks(tp(prep), "running fresh checks", "verification check failed");
-  chkProgress({ ...prep, verificationState: "running" }, "running fresh checks");
+  has(tp({ ...prep, verificationState: "running" }), "running fresh checks");
   lacks(tp({ ...prep, ...vp("passed") }), "preparation");
-
-  const rows: [In, string][] = [
-    [{ verificationState: "running" }, "running fresh checks"],
-    [vp("running"), "Independent review"],
-    [vf("execution-failed"), "runner or job setup"],
-    [vf("execution-failed", { checksRetryable: true }), "Fix its setup, then Retry checks"],
-    [vf("cancelled"), "no application defect"],
-    [vf("skipped"), "no code correction"],
-    [vf("unavailable"), "diagnosis is unavailable"],
-    [{ verificationState: "failed", correctionState: "running" }, "Automatic correction"],
-    [vp("incomplete"), "explicitly retrying review"],
-    [vp("passed", { threads: 1 }), "resolve the open Threads"],
-    [vp("passed", { canDevelop: true }), "approve Delivery"],
-    [vp("passed", { canDevelop: false }), "A developer"],
-    [{ turnState: "uncertain", building: true }, "has not replayed"],
-    [{ checksPaused: true }, "without repeating implementation"],
-    [{ implementationState: "working", building: true }, "being implemented"],
-    [{ implementationState: "waiting", building: true }, "needs an answer"],
-    [{ changeState: "delivering" }, "existing Staging Preview"],
-    [{ changeState: "delivering", promotionState: "failed" }, "merged, but Main Preview failed"],
-    [{ changeState: "delivered", cleanupError: "r" }, "cleanup needs attention"],
-  ];
-  for (const [o, want] of rows) chkProgress(o, want);
-  has(ticketProgress({ ticketState: "ready" }), "Requirements are saved");
-  has(ticketProgress({ ticketState: "ready", planning: true }), "Planning is in progress");
-  const unsub = tp(vp("passed", { implementationState: "working" }));
-  has(unsub, "not submitted");
-  lacks(unsub, "approve Delivery");
-  chkProgress(
-    vf("check-failed", {
-      verificationSummary: "Verification failed in Project checks: Validate invoice.",
-      correctionState: "running",
-    }),
-    "Validate invoice. Automatic correction",
-  );
 
   const del = (cleanupError?: string, cleanupPending?: boolean) =>
     ticketProgress({ ticketState: "done", changeState: "delivered", cleanupError, cleanupPending });
-  const pend = del("Delivery cleanup pending");
-  has(pend, "Delivery is complete", "cleaning up temporary resources", "No action needed");
-  lacks(pend, "needs attention");
-  const pendFlag = del(undefined, true);
-  has(pendFlag, "Delivery is complete", "cleaning up temporary resources", "No action needed");
-  lacks(pendFlag, "needs attention");
+  for (const out of [del("Delivery cleanup pending"), del(undefined, true)]) {
+    has(out, "Delivery is complete", "cleaning up temporary resources", "No action needed");
+    lacks(out, "needs attention");
+  }
   for (const e of [
     "Original Actor Delete remains unconfirmed",
     "Delivery cleanup failed",

@@ -1,24 +1,20 @@
-import { createWorkflow } from "@mastra/core/workflows";
-import { z } from "zod";
 import {
   documentationLanguage,
   type WikiGenerationOutput,
   type WikiGenerationProgress,
-  wikiGenerationOutput,
 } from "#domain/knowledge";
-import { getKabiroMastraRuntime } from "../../agents/mastra/api";
 import { modelProviderOptions } from "../../agents/models/native";
 import { installationPlanningConnection } from "../../agents/models/resolver";
 import {
   createAsk,
   createFileCache,
-  createPlanningStep,
+  planWikiTopics,
   type SourceFile,
   sourceScope,
 } from "./generation-planning";
 import { createWikiMetrics, type WikiGenerationInput } from "./generation-prompts";
 import { repositoryMap } from "./generation-support";
-import { createPackagesStep } from "./generation-topic-runner";
+import { writeAndPublishTopics } from "./generation-topic-runner";
 
 export { maximumTopicConcurrency } from "./generation-prompts";
 
@@ -27,10 +23,6 @@ export async function generateWiki(input: WikiGenerationInput): Promise<WikiGene
   const publish = input.publish;
   const connection = input.connection ?? installationPlanningConnection();
   const providerOptions = modelProviderOptions(connection, input.modelId);
-  let failure: unknown;
-  const onFailure = (cause: unknown) => {
-    failure = cause;
-  };
   const stop = new AbortController();
   const relayAbort = () => stop.abort(input.signal.reason);
   if (input.signal.aborted) relayAbort();
@@ -69,28 +61,19 @@ export async function generateWiki(input: WikiGenerationInput): Promise<WikiGene
   const openSourceScope = (seed?: SourceFile[]) =>
     sourceScope({ input, activeSignal, known, cachedFiles }, seed);
   const ask = createAsk({ input, connection, providerOptions, activeSignal, rateLimit, metrics });
-  const workflow = createWorkflow({
-    id: "kabiro-wiki-generation",
-    retryConfig: { attempts: 0 },
-    inputSchema: z.object({}),
-    outputSchema: wikiGenerationOutput,
-  })
-    .then(
-      createPlanningStep({
-        input,
-        repository,
-        getPages,
-        known,
-        completedPageIDs,
-        emptyWiki,
-        metrics,
-        onFailure,
-        openSourceScope,
-        ask,
-      }),
-    )
-    .then(
-      createPackagesStep({
+  try {
+    const plan = await planWikiTopics({
+      input,
+      repository,
+      getPages,
+      known,
+      completedPageIDs,
+      emptyWiki,
+      openSourceScope,
+      ask,
+    });
+    return await writeAndPublishTopics(
+      {
         input,
         publish,
         repository,
@@ -99,33 +82,20 @@ export async function generateWiki(input: WikiGenerationInput): Promise<WikiGene
         emptyWiki,
         stop,
         activeSignal,
-        metrics,
-        onFailure,
         getPages,
         setPages,
         report,
         openSourceScope,
         ask,
-      }),
-    )
-    .commit();
-  const runtime = getKabiroMastraRuntime();
-  const mastra = runtime.createHost({
-    workflows: { generation: workflow },
-  });
-  try {
-    const run = await mastra
-      .getWorkflow("generation")
-      .createRun(input.runId ? { runId: input.runId } : undefined);
-    const result = await run.start({ inputData: {} });
-    if (result.status !== "success") throw failure ?? new Error("Wiki workflow did not complete");
-    return result.result;
+      },
+      plan,
+    );
   } finally {
     input.signal.removeEventListener("abort", relayAbort);
     report({});
     const totals = metrics.totals();
     console.info(
-      `[kabiro] Wiki generation elapsed=${(metrics.elapsedMs() / 1000).toFixed(1)}s modelSteps=${totals.modelSteps} toolRounds=${totals.toolRounds} paused=${(totals.pausedMs / 1000).toFixed(1)}s planner=${metrics.stageSeconds("plan", "planner")} ${metrics.roleLines().join(" | ")}`,
+      `[kabiro] Wiki generation elapsed=${(metrics.elapsedMs() / 1000).toFixed(1)}s modelSteps=${totals.modelSteps} toolRounds=${totals.toolRounds} paused=${(totals.pausedMs / 1000).toFixed(1)}s`,
     );
     await progressWrites;
   }

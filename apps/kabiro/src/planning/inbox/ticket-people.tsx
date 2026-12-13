@@ -3,7 +3,6 @@ import { t } from "../../app/i18n/client";
 import { createChangeEffect, createLiveQuery } from "../../app/realtime/reads";
 import { Icon } from "../../app/ui/icon";
 import { Input } from "../../app/ui/input";
-import { navigatePopoverList, Popover, PopoverContent, PopoverTrigger } from "../../app/ui/popover";
 import {
   getTicketAttention,
   setTicketFollowing,
@@ -45,7 +44,10 @@ function TicketPeoplePickerBody(props: {
   );
 
   return (
-    <div class="ticket-person-picker-body grid min-w-0 gap-1">
+    <fieldset
+      class="ticket-person-picker-body m-0 grid min-w-0 gap-1 border-0 p-0"
+      aria-label={t("knowledge.inboxAssignResponsibility")}
+    >
       <div class="ticket-picker-search mx-1 flex min-w-0 items-center gap-2 rounded-menu-item border border-line-subtle bg-input px-2.5 py-1 text-ink-muted focus-within:border-focus [&_svg]:size-3.5 [&_svg]:flex-none [&_svg]:text-ink-muted">
         <Icon name="search" />
         <Input
@@ -125,15 +127,11 @@ function TicketPeoplePickerBody(props: {
           </Show>
         </button>
       </div>
-    </div>
+    </fieldset>
   );
 }
 
-function PersonTriggerContent(props: {
-  responsibleId: string | null | undefined;
-  name: string;
-  nameClass?: string | undefined;
-}) {
+function PersonTriggerContent(props: { responsibleId: string | null | undefined; name: string }) {
   return (
     <>
       <Show when={props.responsibleId} fallback={<Icon name="plus" />}>
@@ -144,9 +142,7 @@ function PersonTriggerContent(props: {
           {props.name.trim().slice(0, 1).toLocaleUpperCase()}
         </span>
       </Show>
-      <span
-        class={`ticket-person-name overflow-hidden text-ellipsis whitespace-nowrap${props.nameClass ? ` ${props.nameClass}` : ""}`}
-      >
+      <span class="ticket-person-name min-w-0 flex-1 overflow-hidden text-ellipsis whitespace-nowrap">
         {props.responsibleId ? props.name : t("knowledge.inboxPeople")}
       </span>
     </>
@@ -160,9 +156,8 @@ function TicketPeople(props: {
   onFollow(following: boolean): Promise<void>;
 }) {
   const secondaryMenu = useTicketSecondaryMenu();
-  const [open, setOpen] = createSignal(false);
   const [query, setQuery] = createSignal("");
-  let standaloneContent: HTMLElement | undefined;
+  if (!secondaryMenu) return null;
   const responsible = () =>
     props.value.people.find((person) => person.id === props.value.responsibleId);
   const name = () => responsible()?.name ?? t("knowledge.inboxUnavailableMember");
@@ -173,108 +168,50 @@ function TicketPeople(props: {
 
   function assign(id: string | null) {
     if (props.busy) return;
-    if (secondaryMenu) secondaryMenu.close();
-    else setOpen(false);
+    secondaryMenu?.close();
     if (id !== props.value.responsibleId) void props.onAssign(id);
   }
 
-  function onStandaloneKeyDown(event: KeyboardEvent) {
-    navigatePopoverList(standaloneContent, "[data-popover-option]", event, {
-      allowFromInput: true,
-    });
-  }
-
-  if (secondaryMenu) {
-    return (
-      <div class="ticket-people min-w-0 w-full">
-        <Show
-          when={secondaryMenu.activeView() === "people"}
-          fallback={
-            <button
-              type="button"
-              role="menuitem"
-              class="ticket-person-trigger flex min-h-[var(--control-height)] w-full min-w-0 items-center justify-between gap-2 rounded-menu-item border-0 bg-transparent bg-none px-3 py-1.5 text-left text-sm font-normal text-ink shadow-none transition-[background-color,color] duration-150 ease-standard hover:not-disabled:not-aria-disabled:bg-accent aria-disabled:cursor-wait aria-disabled:opacity-55 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus pointer-coarse:min-h-[var(--touch-target)]"
-              aria-label={triggerAriaLabel()}
-              aria-disabled={props.busy ? "true" : "false"}
-              aria-busy={props.busy ? "true" : "false"}
-              title={t("knowledge.inboxResponsibleTooltip")}
-              onClick={() => {
-                if (props.busy) return;
-                setQuery("");
-                secondaryMenu.openPeople();
-              }}
-            >
-              <PersonTriggerContent
-                responsibleId={props.value.responsibleId}
-                name={name()}
-                nameClass="min-w-0 flex-1"
-              />
-              <span
-                data-menu-chevron
-                class="inline-flex flex-none items-center -rotate-90 text-ink-muted"
-                aria-hidden="true"
-              >
-                <Icon name="chevron" />
-              </span>
-            </button>
-          }
-        >
-          <TicketPeoplePickerBody
-            value={props.value}
-            busy={props.busy}
-            query={query()}
-            active={secondaryMenu.activeView() === "people"}
-            onQuery={setQuery}
-            onAssign={assign}
-            onFollow={props.onFollow}
-          />
-        </Show>
-      </div>
-    );
-  }
-
   return (
-    <div class="ticket-people flex min-w-0 justify-end items-center gap-1">
-      <Popover
-        open={open()}
-        onOpenChange={(next) => {
-          if (next && props.busy) return;
-          if (next) setQuery("");
-          setOpen(next);
-        }}
+    <div class="ticket-people min-w-0 w-full">
+      <Show
+        when={secondaryMenu.activeView() === "people"}
+        fallback={
+          <button
+            type="button"
+            role="menuitem"
+            class="ticket-person-trigger flex min-h-[var(--control-height)] w-full min-w-0 items-center justify-between gap-2 rounded-menu-item border-0 bg-transparent bg-none px-3 py-1.5 text-left text-sm font-normal text-ink shadow-none transition-[background-color,color] duration-150 ease-standard hover:not-disabled:not-aria-disabled:bg-accent aria-disabled:cursor-wait aria-disabled:opacity-55 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus pointer-coarse:min-h-[var(--touch-target)]"
+            aria-label={triggerAriaLabel()}
+            aria-disabled={props.busy ? "true" : "false"}
+            aria-busy={props.busy ? "true" : "false"}
+            title={t("knowledge.inboxResponsibleTooltip")}
+            onClick={() => {
+              if (props.busy) return;
+              setQuery("");
+              secondaryMenu.openPeople();
+            }}
+          >
+            <PersonTriggerContent responsibleId={props.value.responsibleId} name={name()} />
+            <span
+              data-menu-chevron
+              class="inline-flex flex-none items-center -rotate-90 text-ink-muted"
+              aria-hidden="true"
+            >
+              <Icon name="chevron" />
+            </span>
+          </button>
+        }
       >
-        <PopoverTrigger
-          class="ticket-person-trigger inline-flex flex-none items-center gap-1.5 min-w-0 max-w-[min(14rem,100%)] min-h-[var(--control-height)] rounded-control px-1.5 border-0 bg-transparent shadow-none text-ink-faint text-xs font-medium transition-[background-color,color] duration-150 ease-standard hover:not-disabled:not-aria-disabled:text-ink hover:not-disabled:not-aria-disabled:bg-[color-mix(in_srgb,var(--color-ink)_6%,transparent)] aria-expanded:text-ink aria-expanded:bg-[color-mix(in_srgb,var(--color-ink)_6%,transparent)] aria-disabled:opacity-55 aria-disabled:cursor-wait focus-visible:outline-2 focus-visible:outline-focus focus-visible:outline-offset-2 pointer-coarse:min-h-11 [&>svg]:size-4"
-          aria-label={triggerAriaLabel()}
-          aria-disabled={props.busy ? "true" : "false"}
-          aria-busy={props.busy ? "true" : "false"}
-          title={t("knowledge.inboxResponsibleTooltip")}
-        >
-          <PersonTriggerContent responsibleId={props.value.responsibleId} name={name()} />
-        </PopoverTrigger>
-        <PopoverContent
-          ref={(element) => {
-            standaloneContent = element;
-          }}
-          class="ticket-action-menu ticket-person-picker grid w-64 max-w-[calc(100vw-var(--space-6))] gap-1 rounded-menu p-1.5 font-sans text-sm font-normal leading-[var(--leading-body)] text-ink [&_svg]:size-4 [&_svg]:flex-none"
-          align="end"
-          aria-label={t("knowledge.inboxAssignResponsibility")}
-          onKeyDown={onStandaloneKeyDown}
-        >
-          <div class="ticket-person-picker-heading px-2.5 py-1.5 text-xs font-semibold text-ink-muted">
-            {t("knowledge.inboxResponsible")}
-          </div>
-          <TicketPeoplePickerBody
-            value={props.value}
-            busy={props.busy}
-            query={query()}
-            active={open()}
-            onQuery={setQuery}
-            onAssign={assign}
-            onFollow={props.onFollow}
-          />
-        </PopoverContent>
-      </Popover>
+        <TicketPeoplePickerBody
+          value={props.value}
+          busy={props.busy}
+          query={query()}
+          active={secondaryMenu.activeView() === "people"}
+          onQuery={setQuery}
+          onAssign={assign}
+          onFollow={props.onFollow}
+        />
+      </Show>
     </div>
   );
 }

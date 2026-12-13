@@ -153,7 +153,6 @@ export function createSubstrateVerification(
           Awaited<ReturnType<typeof substrateVerificationAuthorityIn>>,
           Provision
         >(database.client, {
-          label: "Verification",
           config,
           ownerID: verificationID,
           userID,

@@ -191,19 +191,6 @@ func (manager *Manager) Read(input Request) (View, error) {
 	return View{Path: input.Path, Version: version, Bytes: info.Size(), Content: content, Offset: input.Offset, NextOffset: end, Complete: end == info.Size()}, nil
 }
 
-func (manager *Manager) Stat(input Request) (View, error) {
-	file, info, err := manager.open(input.Path)
-	if err != nil {
-		return View{}, err
-	}
-	defer file.Close()
-	view := View{Path: input.Path, Bytes: info.Size(), Directory: info.IsDir()}
-	if !info.IsDir() {
-		view.Version, err = containerFileVersion(file, info)
-	}
-	return view, err
-}
-
 func (manager *Manager) List(input Request) (Listing, error) {
 	file, info, err := manager.open(input.Path)
 	if err != nil {

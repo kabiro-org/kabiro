@@ -45,13 +45,6 @@ const DEFAULT_CHECKING_TIMEOUT_MS = 30_000;
 
 const conflictError = () =>
   new CommandError("conflict", "Project setup changed. Reload before continuing.");
-const unavailableError = () =>
-  new CommandError(
-    "unavailable",
-    "Repository setup is still being checked. Your setup is retained.",
-  );
-const emptyRepoError = () =>
-  new CommandError("invalid", "The imported repository is empty and has no default branch.");
 
 const setupDraftInvalidationEvent = (userID: string) => ({
   projectId: SYSTEM_PROJECT_ID,
@@ -59,12 +52,6 @@ const setupDraftInvalidationEvent = (userID: string) => ({
   resourceId: userID,
   audience: userID,
 });
-
-function forgeHttpStatus(error: unknown): number | null {
-  if (!(error instanceof Error)) return null;
-  const status = (error as { status?: unknown }).status;
-  return typeof status === "number" ? status : null;
-}
 
 function classifySetupFailure(
   error: unknown,
@@ -80,16 +67,11 @@ function classifySetupFailure(
         "Repository setup is unconfirmed. Kabiro is checking without repeating creation or import.",
     };
   }
-  if (error instanceof CommandError) {
-    return { state: "failed", message: error.message };
-  }
+  if (error instanceof CommandError) return { state: "failed", message: error.message };
   if (error instanceof ForgeConflictError) {
-    return {
-      state: "failed",
-      message: "A repository with that name already exists in Forge.",
-    };
+    return { state: "failed", message: "A repository with that name already exists in Forge." };
   }
-  const status = forgeHttpStatus(error);
+  const status = error instanceof Error ? (error as { status?: unknown }).status : null;
   if (status === 401 || status === 403) {
     return {
       state: "failed",
@@ -114,9 +96,7 @@ function classifySetupFailure(
   }
   if (
     error instanceof Error &&
-    (error.message.includes("KABIRO_STARTER_IMAGES") ||
-      error.message.includes("Starter images") ||
-      error.message.includes("Starter creation requires"))
+    /KABIRO_STARTER_IMAGES|Starter images|Starter creation requires/.test(error.message)
   ) {
     return {
       state: "failed",
@@ -369,9 +349,19 @@ export function createProjectSetupController(options: {
       await ensureStarterRepo(repository, observed.defaultBranch, record.id);
       observed = { defaultBranch: "main", empty: false };
     }
-    if (observed.empty) throw emptyRepoError();
+    if (observed.empty) {
+      throw new CommandError(
+        "invalid",
+        "The imported repository is empty and has no default branch.",
+      );
+    }
     const head = await options.forge.getBranch(repository, observed.defaultBranch);
-    if (!head) throw unavailableError();
+    if (!head) {
+      throw new CommandError(
+        "unavailable",
+        "Repository setup is still being checked. Your setup is retained.",
+      );
+    }
     return observed.defaultBranch;
   }
 

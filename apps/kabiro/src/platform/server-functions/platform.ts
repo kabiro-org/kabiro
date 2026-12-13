@@ -18,12 +18,16 @@ import {
   passwordChangeInput,
 } from "../access/commands";
 import { contractRateCommand } from "../usage/contract-rates";
-import { kabiroFreshWrite, kabiroRead, kabiroWrite } from "./context";
+import {
+  idArg,
+  kabiroFreshWrite,
+  kabiroRead,
+  kabiroWrite,
+  noArgs,
+  twoIdArgs,
+  uuid,
+} from "./context";
 import { registerSharedReads } from "./shared-reads";
-
-const noArgs = (args: never[]) => args;
-const idArg = (args: [id: string]) => args;
-const uuid = (value: string) => z.uuid().parse(value);
 
 // --- Bootstrap ---
 
@@ -72,7 +76,7 @@ export const resetSetupDraft = createServerFn({ method: "POST" })
   );
 
 export const getSetupInspection = createServerFn({ method: "POST" })
-  .validator((args: [projectID: string]) => args)
+  .validator(idArg)
   .handler(async ({ data: [projectID] }) =>
     kabiroRead((context) => context.setup.inspection(context.actorID, uuid(projectID))),
   );
@@ -90,19 +94,19 @@ export const startSetupInspection = createServerFn({ method: "POST" })
   );
 
 export const confirmSetupInspection = createServerFn({ method: "POST" })
-  .validator((args: [projectID: string, id: string]) => args)
+  .validator(twoIdArgs)
   .handler(async ({ data: [projectID, id] }) =>
     kabiroWrite((context) => context.setup.confirm(context.actorID, uuid(projectID), uuid(id))),
   );
 
 export const stopSetupInspection = createServerFn({ method: "POST" })
-  .validator((args: [projectID: string, id: string]) => args)
+  .validator(twoIdArgs)
   .handler(async ({ data: [projectID, id] }) =>
     kabiroWrite((context) => context.setup.stop(context.actorID, uuid(projectID), uuid(id))),
   );
 
 export const getSetupReadiness = createServerFn({ method: "POST" })
-  .validator((args: [projectID: string]) => args)
+  .validator(idArg)
   .handler(async ({ data: [projectID] }) =>
     kabiroRead((context) => context.setup.readiness(context.actorID, uuid(projectID))),
   );
@@ -248,7 +252,7 @@ export const setAccountAccess = createServerFn({ method: "POST" })
   );
 
 export const endAccountSessions = createServerFn({ method: "POST" })
-  .validator((args: [userID: string]) => args)
+  .validator(idArg)
   .handler(async ({ data: [userID] }) =>
     kabiroFreshWrite(async (context) => {
       await context.access.endAccountSessions(context.actorID, uuid(userID));
@@ -256,7 +260,7 @@ export const endAccountSessions = createServerFn({ method: "POST" })
   );
 
 export const getProjectMembers = createServerFn({ method: "POST" })
-  .validator((args: [projectID: string]) => args)
+  .validator(idArg)
   .handler(async ({ data: [projectID] }) =>
     kabiroRead((context) => context.access.members(context.actorID, uuid(projectID))),
   );
@@ -270,7 +274,7 @@ export const saveProjectMember = createServerFn({ method: "POST" })
   );
 
 export const removeProjectMember = createServerFn({ method: "POST" })
-  .validator((args: [projectID: string, userID: string]) => args)
+  .validator(twoIdArgs)
   .handler(async ({ data: [projectID, userID] }) =>
     kabiroFreshWrite(async (context) => {
       await context.access.removeMember(context.actorID, uuid(projectID), uuid(userID));
@@ -292,7 +296,7 @@ export const saveIdentityConfiguration = createServerFn({ method: "POST" })
   );
 
 export const activateIdentityConfiguration = createServerFn({ method: "POST" })
-  .validator((args: [commandID: string]) => args)
+  .validator(idArg)
   .handler(async ({ data: [commandID] }) =>
     kabiroFreshWrite((context) =>
       context.access.activateIdentity(context.actorID, uuid(commandID)),
@@ -323,7 +327,7 @@ export const addSSHKey = createServerFn({ method: "POST" })
   );
 
 export const removeSSHKey = createServerFn({ method: "POST" })
-  .validator((args: [keyID: string]) => args)
+  .validator(idArg)
   .handler(async ({ data: [keyID] }) =>
     kabiroFreshWrite(async (context) => {
       if (!context.sshKeys) throw new CommandError("unavailable", "SSH keys are unavailable");

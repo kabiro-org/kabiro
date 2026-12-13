@@ -65,7 +65,6 @@ export const desktopEn = {
   signOutFailed: "Could not sign out.",
 
   // Wallpaper picker popover
-  selectProjectForBackground: "Select a Project to change its background.",
   backgroundSharedWith: "Shared with everyone in {{ project }}.",
   backgroundManagersOnly: "Only project managers can change it.",
   showFewerBackgrounds: "Show fewer backgrounds",
@@ -535,9 +534,7 @@ export const desktopEn = {
   agentsVoiceSpeakStop: "Stop audio",
   agentsVoiceAutoSend: "Voice auto-send",
   agentsVoiceReplay: "Listen",
-  agentsVoiceSourceMastra: "Mastra voice · Stop",
   agentsVoiceSourceBrowser: "Browser preview · Stop",
-  agentsVoiceSynthesizing: "Synthesizing voice…",
   agentsVoiceLiveBadge: "Live Voice",
   agentsVoiceLiveTitle: "{{ name }} live voice session",
   agentsVoiceLiveEnd: "End",

@@ -172,10 +172,6 @@ export interface PlanningTrashSnapshot {
   tickets: PlanningTicket[];
 }
 
-export interface PlanningFindTicketsSnapshot {
-  tickets: PlanningTicket[];
-}
-
 export interface PlanningKnowledgeOutlineSnapshot {
   pages: PlanningKnowledgePageOutline[];
 }

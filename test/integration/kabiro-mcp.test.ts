@@ -33,29 +33,31 @@ import {
 import { buildModelID, fixture as changeFixture } from "../fixtures/change-agent-turns";
 import {
   seedProjectGraph,
+  withEnv,
   withMockHttpServer,
   withOwnedResource,
 } from "../fixtures/integration-helpers";
 import { kabiroProcess } from "../fixtures/kabiro-process";
 import { seedMonitoringDelegation } from "../fixtures/monitoring";
 
-async function withEnv<T>(overrides: Record<string, string>, run: () => Promise<T>): Promise<T> {
-  const previous = Object.keys(overrides).map((k) => [k, process.env[k]] as const);
-  Object.assign(process.env, overrides);
-  try {
-    return await run();
-  } finally {
-    for (const [k, v] of previous) {
-      if (v === undefined) delete process.env[k];
-      else process.env[k] = v;
-    }
-  }
-}
+const uid = () => crypto.randomUUID();
 
-function toolOf(mcp: Awaited<ReturnType<typeof connectKabiroMCP>>, name: string) {
-  const tool = mcp.tools.find((tool) => tool.name === name);
+type ConnectedMcp = Awaited<ReturnType<typeof connectKabiroMCP>>;
+type McpTool = ConnectedMcp["tools"][number];
+
+function toolOf(mcp: ConnectedMcp, name: string): McpTool {
+  const tool = mcp.tools.find((item) => item.name === name);
   if (!tool) throw new Error(`Expected MCP tool ${name}`);
   return tool;
+}
+
+async function runOk<T = Record<string, unknown>>(
+  tool: McpTool,
+  args: Record<string, unknown> = {},
+): Promise<T> {
+  const res = await tool.run(args);
+  expect(res.isError).toBe(false);
+  return JSON.parse(res.content) as T;
 }
 
 async function createKabiroMcpFixture() {
@@ -85,7 +87,7 @@ async function createKabiroMcpFixture() {
     );
     const command = {
       kind: "project-message" as const,
-      commandId: crypto.randomUUID(),
+      commandId: uid(),
       projectId: projectID,
       ticketId,
       conversationId: conversation.id,
@@ -95,11 +97,7 @@ async function createKabiroMcpFixture() {
     };
     const { turn } = await store.admit(
       command,
-      {
-        mode: "plan",
-        conversationVersion: conversation.version,
-        modelId: "owned-kabiro-mcp",
-      },
+      { mode: "plan", conversationVersion: conversation.version, modelId: "owned-kabiro-mcp" },
       async (sql, record) => {
         await appendConversationEntry(sql, conversation.id, {
           kind: "user-message",
@@ -119,7 +117,7 @@ async function createKabiroMcpFixture() {
     await store.beginDispatch(turn.id, owner.ownerToken);
     return owner as AgentTurnRecord & { ownerToken: string };
   }
-  async function connect(turn: AgentTurnRecord & { ownerToken: string }) {
+  function connect(turn: AgentTurnRecord & { ownerToken: string }) {
     return connectKabiroMCP({
       database,
       turn,
@@ -157,7 +155,7 @@ const withConnectedMcp = <T>(
   run: (
     f: Awaited<ReturnType<typeof createKabiroMcpFixture>>,
     turn: AgentTurnRecord & { ownerToken: string },
-    mcp: Awaited<ReturnType<typeof connectKabiroMCP>>,
+    mcp: ConnectedMcp,
   ) => Promise<T>,
 ) =>
   withMcpFixture(async (f) => {
@@ -173,6 +171,7 @@ const withConnectedMcp = <T>(
 describe("kabiro mcp", () => {
   test("actual MCP discovery and calls create one retained Ticket with atomic, idempotent receipts", () =>
     withConnectedMcp(async (f, turn, mcp) => {
+      const sql = f.database.client;
       expect(mcp.tools.map((tool) => tool.name)).toEqual([
         "searchProject",
         "readProject",
@@ -185,7 +184,7 @@ describe("kabiro mcp", () => {
         "openView",
       ]);
       const releases = toolOf(mcp, "readProjectReleases");
-      expect(JSON.parse((await releases.run({})).content)).toMatchObject({
+      expect(await runOk(releases)).toMatchObject({
         projectId: f.projectID,
         lastPublishedVersion: null,
         suggestions: { patch: "0.0.1", minor: "0.1.0", major: "1.0.0" },
@@ -196,37 +195,40 @@ describe("kabiro mcp", () => {
         ["1.2.3", "published"],
         ["9.0.0", "failed"],
       ] as const)
-        await f.database.client`INSERT INTO kabiro.project_release
+        await sql`INSERT INTO kabiro.project_release
           (id,project_id,command_id,version,commit_sha,notes,state,published_at,created_by)
-          VALUES(${crypto.randomUUID()},${f.projectID},${crypto.randomUUID()},${version},${"a".repeat(40)},
+          VALUES(${uid()},${f.projectID},${uid()},${version},${"a".repeat(40)},
             'Owned retained release',${state},${state === "published" ? "2026-11-19T12:00:00Z" : null}::timestamptz,${f.userID})`;
-      const history = JSON.parse((await releases.run({})).content);
+      const history = await runOk<{ releases: Array<{ version: string; publishedAt: string }> }>(
+        releases,
+      );
       expect(history).toMatchObject({
         lastPublishedVersion: "1.2.3",
         suggestions: { patch: "1.2.4", minor: "1.3.0", major: "2.0.0" },
         humanConfirmationRequired: true,
       });
       expect(history.releases).toHaveLength(2);
-      expect(
-        history.releases.find((r: { version: string }) => r.version === "1.2.3").publishedAt,
-      ).toBe("2026-11-19 12:00:00+00");
-      expect((await releases.run({ projectId: crypto.randomUUID() })).isError).toBe(true);
+      expect(history.releases.find((r) => r.version === "1.2.3")?.publishedAt).toBe(
+        "2026-11-19 12:00:00+00",
+      );
+      expect((await releases.run({ projectId: uid() })).isError).toBe(true);
+
       const create = toolOf(mcp, "createTicket");
       const input = {
         key: "keyboard-navigation",
         title: "Keyboard navigation",
         description: "All controls work using the keyboard.",
       };
-      const [first, retry] = await Promise.all([create.run(input), create.run(input)]);
-      expect(first.isError).toBe(false);
-      expect(retry.isError).toBe(false);
-      expect(JSON.parse(retry.content)).toEqual(JSON.parse(first.content));
-      const saved = JSON.parse(first.content);
+      const [saved, retry] = await Promise.all([
+        runOk<{ id: string }>(create, input),
+        runOk<{ id: string }>(create, input),
+      ]);
+      expect(retry).toEqual(saved);
       expect(saved).toMatchObject({ projectId: f.projectID, title: input.title, state: "ready" });
-      expect(
-        await f.database.client`SELECT id FROM kabiro.ticket WHERE project_id=${f.projectID}`,
-      ).toHaveLength(1);
-      const entries = await f.database.client<
+      expect(await sql`SELECT id FROM kabiro.ticket WHERE project_id=${f.projectID}`).toHaveLength(
+        1,
+      );
+      const entries = await sql<
         { payload: { kabiroAction: { result: { id: string } } } }[]
       >`SELECT payload FROM kabiro.conversation_entry WHERE payload ? 'kabiroAction'`;
       expect(entries).toHaveLength(1);
@@ -234,41 +236,34 @@ describe("kabiro mcp", () => {
       const conflict = await create.run({ ...input, title: "Another title" });
       expect(conflict.isError).toBe(true);
       expect(conflict.content).toContain("different Ticket");
-      expect(
-        (await create.run({ ...input, key: "foreign", projectId: crypto.randomUUID() })).isError,
-      ).toBe(true);
+      expect((await create.run({ ...input, key: "foreign", projectId: uid() })).isError).toBe(true);
       expect(
         (await toolOf(mcp, "readProject").run({ source: "ticket", id: saved.id })).content,
       ).toContain(input.description);
-      expect(await f.database.client`SELECT id FROM kabiro.change`).toHaveLength(0);
-      expect(
-        await f.database
-          .client`SELECT approved_requirement_revision_id AS id FROM kabiro.ticket WHERE approved_requirement_revision_id IS NOT NULL`,
-      ).toHaveLength(0);
-      expect(
-        await f.database.client`SELECT id FROM kabiro.ticket_revision WHERE kind='requirement'`,
-      ).toHaveLength(0);
-      expect(await f.database.client`SELECT id FROM kabiro.runtime_attempt`).toHaveLength(0);
+      const count = async (table: string, where = "") =>
+        (await sql.unsafe(`SELECT id FROM kabiro.${table}${where ? ` WHERE ${where}` : ""}`))
+          .length;
+      expect(await count("change")).toBe(0);
+      expect(await count("ticket", "approved_requirement_revision_id IS NOT NULL")).toBe(0);
+      expect(await count("ticket_revision", "kind='requirement'")).toBe(0);
+      expect(await count("runtime_attempt")).toBe(0);
       await f.store.settle(
         turn.id,
         turn.ownerToken,
         "failed",
         "Owned provider failed after creation",
       );
-      expect(await f.database.client`SELECT id FROM kabiro.ticket`).toHaveLength(1);
-      expect(
-        await f.database
-          .client`SELECT id FROM kabiro.conversation_entry WHERE payload ? 'kabiroAction'`,
-      ).toHaveLength(1);
+      expect(await count("ticket")).toBe(1);
+      expect(await count("conversation_entry", "payload ? 'kabiroAction'")).toBe(1);
       await expect(create.run({ ...input, key: "after-finish" })).rejects.toThrow("Revoked");
       await expect(releases.run({})).rejects.toThrow("Revoked");
     }));
 
   test("ticket-scoped interviews do not advertise creation, and stale or revoked authority cannot write", async () => {
     await withMcpFixture(async (f) => {
-      let mcp: Awaited<ReturnType<typeof f.connect>> | undefined;
+      let mcp: ConnectedMcp | undefined;
       try {
-        const ticketId = crypto.randomUUID();
+        const ticketId = uid();
         await f.database
           .client`INSERT INTO kabiro.ticket(id,project_id,title,description,created_by)
           VALUES(${ticketId},${f.projectID},'Scoped ticket','',${f.userID})`;
@@ -300,8 +295,9 @@ describe("kabiro mcp", () => {
         mcp = await f.connect(turn);
         await f.database
           .client`DELETE FROM kabiro.project_membership WHERE project_id=${f.projectID} AND user_id=${f.userID}`;
-        const create = toolOf(mcp, "createTicket");
-        await expect(create.run({ key: "revoked", title: "No" })).rejects.toThrow("Revoked");
+        await expect(
+          toolOf(mcp, "createTicket").run({ key: "revoked", title: "No" }),
+        ).rejects.toThrow("Revoked");
         await expect(
           createKabiroTicketCommand(f.database)(
             turn.id,
@@ -321,8 +317,7 @@ describe("kabiro mcp", () => {
 
   test("ownership expiry while a planning write waits rolls back both Ticket and receipt", async () => {
     await withMcpFixture(async (f) => {
-      const locked = Promise.withResolvers<void>();
-      const release = Promise.withResolvers<void>();
+      const [locked, release] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
       let blocker: Promise<unknown> | undefined;
       try {
         const turn = await f.admitted();
@@ -334,16 +329,12 @@ describe("kabiro mcp", () => {
         await locked.promise;
         await f.database
           .client`UPDATE kabiro.agent_turn SET owner_expires_at=clock_timestamp()+interval '1 second' WHERE id=${turn.id}`;
-        const creating = createKabiroTicketCommand(f.database)(
+        const outcome = createKabiroTicketCommand(f.database)(
           turn.id,
           turn.ownerToken,
-          {
-            key: "expired-while-waiting",
-            title: "Must not commit",
-          },
+          { key: "expired-while-waiting", title: "Must not commit" },
           AbortSignal.timeout(5000),
-        );
-        const outcome = creating.then(
+        ).then(
           () => null,
           (error: unknown) => error,
         );
@@ -373,49 +364,47 @@ describe("kabiro mcp", () => {
           requests++;
           tools = body.tools.map((tool: { function: { name: string } }) => tool.function.name);
           const creating = requests === 1;
-          const toolArgs = JSON.stringify({
-            key: "keyboard-navigation",
-            title: "Keyboard navigation",
-          });
-          const answerContent = JSON.stringify({
+          const callSpec = {
+            id: "kabiro-create",
+            type: "function",
+            function: {
+              name: "createTicket",
+              arguments: JSON.stringify({
+                key: "keyboard-navigation",
+                title: "Keyboard navigation",
+              }),
+            },
+          };
+          const content = JSON.stringify({
             output: {
               kind: "answer",
               message: "The Ticket is saved in Requirements.",
               citations: [],
             },
           });
-          const finishReason = creating ? "tool_calls" : "stop";
+          const common = { id: `owned-mcp-${requests}`, created: 1, model: "owned-kabiro-mcp" };
           const usage = { prompt_tokens: 10, completion_tokens: 10, total_tokens: 20 };
-          const common = {
-            id: `owned-mcp-${requests}`,
-            created: 1,
-            model: "owned-kabiro-mcp",
-          };
-          const callSpec = {
-            id: "kabiro-create",
-            type: "function",
-            function: { name: "createTicket", arguments: toolArgs },
-          };
+          const finish_reason = creating ? "tool_calls" : "stop";
           if (body.stream) {
             const delta = creating
               ? { role: "assistant", content: null, tool_calls: [{ index: 0, ...callSpec }] }
-              : { role: "assistant", content: answerContent };
-            const sse = [
-              `data: ${JSON.stringify({ ...common, object: "chat.completion.chunk", choices: [{ index: 0, delta, finish_reason: null }] })}`,
-              `data: ${JSON.stringify({ ...common, object: "chat.completion.chunk", choices: [{ index: 0, delta: {}, finish_reason: finishReason }], usage })}`,
-              "data: [DONE]",
-            ].join("\n\n");
-            return new Response(`${sse}\n\n`, {
-              headers: { "content-type": "text/event-stream" },
-            });
+              : { role: "assistant", content };
+            const chunk = (d: object, fr: string | null, u?: object) =>
+              `data: ${JSON.stringify({ ...common, object: "chat.completion.chunk", choices: [{ index: 0, delta: d, finish_reason: fr }], ...(u ? { usage: u } : {}) })}`;
+            return new Response(
+              `${chunk(delta, null)}\n\n${chunk({}, finish_reason, usage)}\n\ndata: [DONE]\n\n`,
+              {
+                headers: { "content-type": "text/event-stream" },
+              },
+            );
           }
           const message = creating
             ? { role: "assistant", content: null, tool_calls: [callSpec] }
-            : { role: "assistant", content: answerContent };
+            : { role: "assistant", content };
           return Response.json({
             ...common,
             object: "chat.completion",
-            choices: [{ index: 0, message, finish_reason: finishReason }],
+            choices: [{ index: 0, message, finish_reason }],
             usage,
           });
         },
@@ -430,7 +419,7 @@ describe("kabiro mcp", () => {
             },
             async () => {
               const controller = createProjectAgentController(f.database);
-              const command = crypto.randomUUID();
+              const command = uid();
               const response = await controller.message(
                 f.projectID,
                 undefined,
@@ -459,61 +448,55 @@ describe("kabiro mcp", () => {
 
   test("createEpic, assignEpic, updateTicket and openView commit idempotent receipts and enforce planning boundaries", () =>
     withConnectedMcp(async (f, _turn, mcp) => {
-      const createEpic = toolOf(mcp, "createEpic");
-      const createTicket = toolOf(mcp, "createTicket");
-      const assignEpic = toolOf(mcp, "assignEpic");
-      const updateTicket = toolOf(mcp, "updateTicket");
-      const openView = toolOf(mcp, "openView");
+      const [createEpic, createTicket, assignEpic, updateTicket, openView] = [
+        "createEpic",
+        "createTicket",
+        "assignEpic",
+        "updateTicket",
+        "openView",
+      ].map((name) => toolOf(mcp, name)) as [McpTool, McpTool, McpTool, McpTool, McpTool];
 
       const epicInput = {
         key: "oauth-epic",
         title: "OAuth Sign-in",
         description: "Enterprise SSO",
       };
-      const [epicFirst, epicRetry] = await Promise.all([
-        createEpic.run(epicInput),
-        createEpic.run(epicInput),
+      const [savedEpic, epicRetry] = await Promise.all([
+        runOk<{ id: string; title: string }>(createEpic, epicInput),
+        runOk<{ id: string; title: string }>(createEpic, epicInput),
       ]);
-      expect(epicFirst.isError).toBe(false);
-      expect(JSON.parse(epicRetry.content)).toEqual(JSON.parse(epicFirst.content));
-      const savedEpic = JSON.parse(epicFirst.content) as { id: string; title: string };
+      expect(epicRetry).toEqual(savedEpic);
 
-      const ticketResult = await createTicket.run({
+      const savedTicket = await runOk<{ id: string; state: string }>(createTicket, {
         key: "oauth-callback",
         title: "OAuth callback",
         description: "Handle OIDC callback.",
         stage: "ideas",
       });
-      expect(ticketResult.isError).toBe(false);
-      const savedTicket = JSON.parse(ticketResult.content) as { id: string; state: string };
       expect(savedTicket.state).toBe("inbox");
 
-      const assigned = await assignEpic.run({
-        key: "assign-oauth",
-        ticketId: savedTicket.id,
-        epicId: savedEpic.id,
-      });
-      expect(assigned.isError).toBe(false);
-      expect(JSON.parse(assigned.content)).toMatchObject({
+      expect(
+        await runOk(assignEpic, {
+          key: "assign-oauth",
+          ticketId: savedTicket.id,
+          epicId: savedEpic.id,
+        }),
+      ).toMatchObject({
         ticketId: savedTicket.id,
         epicId: savedEpic.id,
         epicTitle: "OAuth Sign-in",
       });
 
-      const updated = await updateTicket.run({
-        key: "promote-oauth",
-        ticketId: savedTicket.id,
-        title: "OAuth OIDC callback",
-        stage: "requirements",
-      });
-      expect(updated.isError).toBe(false);
-      expect(JSON.parse(updated.content)).toMatchObject({
-        id: savedTicket.id,
-        title: "OAuth OIDC callback",
-        state: "ready",
-      });
+      expect(
+        await runOk(updateTicket, {
+          key: "promote-oauth",
+          ticketId: savedTicket.id,
+          title: "OAuth OIDC callback",
+          stage: "requirements",
+        }),
+      ).toMatchObject({ id: savedTicket.id, title: "OAuth OIDC callback", state: "ready" });
 
-      const doneTicketID = crypto.randomUUID();
+      const doneTicketID = uid();
       await f.database
         .client`INSERT INTO kabiro.ticket(id,project_id,title,description,state,created_by) VALUES(${doneTicketID},${f.projectID},'Already shipped','','done',${f.userID})`;
       const rejected = await updateTicket.run({
@@ -524,16 +507,11 @@ describe("kabiro mcp", () => {
       expect(rejected.isError).toBe(true);
       expect(rejected.content).toContain("Only planning Tickets");
 
-      const opened = await openView.run({
-        key: "open-created-epic",
-        target: "epic",
-        id: savedEpic.id,
-      });
-      expect(opened.isError).toBe(false);
-      expect(JSON.parse(opened.content)).toEqual({ target: "epic", id: savedEpic.id });
       expect(
-        (await openView.run({ key: "open-missing", target: "ticket", id: crypto.randomUUID() }))
-          .isError,
+        await runOk(openView, { key: "open-created-epic", target: "epic", id: savedEpic.id }),
+      ).toEqual({ target: "epic", id: savedEpic.id });
+      expect(
+        (await openView.run({ key: "open-missing", target: "ticket", id: uid() })).isError,
       ).toBe(true);
     }));
 });
@@ -614,19 +592,60 @@ async function exchangeMcpCode(
   return (await exchange.json()) as { access_token: string; refresh_token: string };
 }
 
+async function seedMcpDeveloper(
+  identity: ReturnType<typeof createKabiroAuth>,
+  database: ReturnType<Awaited<ReturnType<typeof kabiroProcess>>["connect"]>,
+  opts: { name: string; emailDomain: string; password: string; projectName: string },
+) {
+  const user = await identity.createManagedUser({
+    name: opts.name,
+    email: `${uid()}@${opts.emailDomain}`,
+    password: opts.password,
+  });
+  if (!user) throw new Error(`${opts.name} creation failed`);
+  await seedProjectGraph(database.client, {
+    existingUserId: user.id,
+    projectName: opts.projectName,
+    repositoryUrl: "https://example.invalid/project.git",
+    membership: { role: "developer", manageProject: false },
+  });
+  return user;
+}
+
+async function completeMcpOAuthGrant(
+  identity: ReturnType<typeof createKabiroAuth>,
+  base: string,
+  clientId: string,
+  callback: string,
+  cookie: string,
+  state: string = uid(),
+  authorization?: URL,
+  verifier: string = uid() + uid(),
+) {
+  const authUrl = authorization ?? buildMcpAuthorizeUrl(base, clientId, callback, verifier, state);
+  const prompted = await fetch(authUrl, { headers: { cookie }, redirect: "manual" });
+  expect(prompted.status).toBe(302);
+  const consentURL = new URL(prompted.headers.get("location") ?? "", base);
+  expect(consentURL.origin).toBe(base);
+  const req = new Request(base, { headers: { cookie } });
+  const consent = await identity.mcpConsent(req, consentURL.search.slice(1), true, true);
+  const result = new URL(consent.url);
+  expect(result.searchParams.get("state")).toBe(state);
+  const code = result.searchParams.get("code");
+  if (!code) throw new Error("No authorization code from consent");
+  return exchangeMcpCode(base, clientId, code, verifier, callback);
+}
+
 describe("kabiro mcp auth", () => {
   test("native MCP OAuth registers a public PKCE client without changing the Forgejo identity", async () => {
     await withOwnedResource(kabiroProcess, async (proc) => {
       const database = proc.connect();
-      const backchannel = `https://${crypto.randomUUID()}.keys.kabiro.invalid`;
+      const backchannel = `https://${uid()}.keys.kabiro.invalid`;
       const networkFetch = globalThis.fetch;
       let server: ReturnType<typeof Bun.serve> | undefined;
       try {
         await withEnv(
-          {
-            KABIRO_BASE_URL: proc.base,
-            KABIRO_AUTH_BACKCHANNEL_URL: backchannel,
-          },
+          { KABIRO_BASE_URL: proc.base, KABIRO_AUTH_BACKCHANNEL_URL: backchannel },
           async () => {
             const identity = createKabiroAuth(database);
             await identity.bootstrap();
@@ -645,36 +664,33 @@ describe("kabiro mcp auth", () => {
             expect(record?.method).toBe("none");
             // Native public-client policy requires PKCE even when the optional stored flag is NULL.
             expect(record?.pkce).not.toBe(false);
-            const forbidden = await fetch(`${proc.base}/api/auth/oauth2/register`, {
-              method: "POST",
-              headers: { "content-type": "application/json" },
-              body: "{}",
-            });
-            expect(forbidden.status).toBe(404);
-            const invalid = await fetch(`${proc.base}/api/auth/mcp/register`, {
-              method: "POST",
-              headers: { "content-type": "application/json" },
-              body: JSON.stringify({
-                redirect_uris: ["http://169.254.169.254/callback"],
-                token_endpoint_auth_method: "none",
-              }),
-            });
-            expect(invalid.status).toBe(400);
+            for (const [path, body, status] of [
+              ["/api/auth/oauth2/register", {}, 404],
+              [
+                "/api/auth/mcp/register",
+                {
+                  redirect_uris: ["http://169.254.169.254/callback"],
+                  token_endpoint_auth_method: "none",
+                },
+                400,
+              ],
+            ] as const) {
+              const res = await fetch(`${proc.base}${path}`, {
+                method: "POST",
+                headers: { "content-type": "application/json" },
+                body: JSON.stringify(body),
+              });
+              expect(res.status).toBe(status);
+            }
             const password = "owned-mcp-developer-password";
-            const user = await identity.createManagedUser({
+            const user = await seedMcpDeveloper(identity, database, {
               name: "Owned MCP developer",
-              email: `${crypto.randomUUID()}@kabiro.invalid`,
+              emailDomain: "kabiro.invalid",
               password,
-            });
-            if (!user) throw new Error("Owned MCP user creation failed");
-            await seedProjectGraph(database.client, {
-              existingUserId: user.id,
               projectName: "Owned MCP OAuth",
-              repositoryUrl: "https://example.invalid/project.git",
-              membership: { role: "developer", manageProject: false },
             });
             const cookie = await signInCookie(proc.base, user.email, password);
-            const verifier = crypto.randomUUID() + crypto.randomUUID();
+            const verifier = uid() + uid();
             const authorization = buildMcpAuthorizeUrl(
               proc.base,
               client.client_id,
@@ -719,29 +735,15 @@ describe("kabiro mcp auth", () => {
               const failure = (await rejected.json()) as { error?: string };
               expect(failure.error).toBe("invalid_request");
             }
-            const prompted = await fetch(authorization, {
-              headers: { cookie },
-              redirect: "manual",
-            });
-            expect(prompted.status).toBe(302);
-            const consentURL = new URL(prompted.headers.get("location") ?? "", proc.base);
-            expect(consentURL.origin).toBe(proc.base);
-            const consent = await identity.mcpConsent(
-              consentRequest,
-              consentURL.search.slice(1),
-              true,
-              true,
-            );
-            const result = new URL(consent.url);
-            expect(result.searchParams.get("state")).toBe("owned-mcp-state");
-            const code = result.searchParams.get("code");
-            if (!code) throw new Error("No code from explicitly approved OAuth consent");
-            const token = await exchangeMcpCode(
+            const token = await completeMcpOAuthGrant(
+              identity,
               proc.base,
               client.client_id,
-              code,
-              verifier,
               callback,
+              cookie,
+              "owned-mcp-state",
+              authorization,
+              verifier,
             );
             expect(typeof token.refresh_token).toBe("string");
             const request = new Request(kabiroMCPResource(proc.base), {
@@ -844,40 +846,27 @@ describe("kabiro mcp auth", () => {
       clientID = (await registerMcpClient(proc.base, "Owned SSO MCP client", callback)).client_id;
 
       const devPassword = "owned-sso-mcp-developer-password";
-      const devUser = await localIdentity.createManagedUser({
+      const devUser = await seedMcpDeveloper(localIdentity, database, {
         name: "Owned SSO MCP developer",
-        email: `${crypto.randomUUID()}@company.test`,
+        emailDomain: "company.test",
         password: devPassword,
-      });
-      if (!devUser) throw new Error("Owned SSO MCP user creation failed");
-      await seedProjectGraph(database.client, {
-        existingUserId: devUser.id,
         projectName: "Owned SSO MCP",
-        repositoryUrl: "https://example.invalid/project.git",
-        membership: { role: "developer", manageProject: false },
       });
 
       async function issueGrant(email: string, password: string): Promise<Grant> {
-        if (!proc || !database) throw new Error("Fixture missing");
+        if (!proc) throw new Error("Fixture missing");
         const cookie = await signInCookie(proc.base, email, password);
-        const req = new Request(proc.base, { headers: { cookie } });
-        const session = await localIdentity.session(req);
+        const session = await localIdentity.session(
+          new Request(proc.base, { headers: { cookie } }),
+        );
         if (!session) throw new Error("Issued local session missing");
-        const verifier = crypto.randomUUID() + crypto.randomUUID();
-        const authorization = buildMcpAuthorizeUrl(
+        const tokens = await completeMcpOAuthGrant(
+          localIdentity,
           proc.base,
           clientID,
           callback,
-          verifier,
-          crypto.randomUUID(),
+          cookie,
         );
-        const prompted = await fetch(authorization, { headers: { cookie }, redirect: "manual" });
-        expect(prompted.status).toBe(302);
-        const consentURL = new URL(prompted.headers.get("location") ?? "", proc.base);
-        const consent = await localIdentity.mcpConsent(req, consentURL.search.slice(1), true, true);
-        const code = new URL(consent.url).searchParams.get("code");
-        if (!code) throw new Error("No authorization code from consent");
-        const tokens = await exchangeMcpCode(proc.base, clientID, code, verifier, callback);
         return {
           userID: session.user.id,
           sessionID: session.session.id,
@@ -991,6 +980,58 @@ describe("mcp build admission", () => {
     },
   };
 
+  async function setupBuildMcpSource(
+    f: Awaited<ReturnType<typeof changeFixture>>,
+    connections: ReturnType<typeof createMCPConnections>,
+    id: string,
+    revisionId: string,
+    managerId: string,
+  ) {
+    await connections.library.save(
+      {
+        libraryId: id,
+        revisionId,
+        expectedRevision: 0,
+        scope: "system",
+        content: {
+          name: "Owned frozen source",
+          description: "Owned admission proof",
+          endpoint: "https://source.example/mcp",
+          provider: "custom",
+          authentication: "none",
+          roles: ["build"],
+        },
+      },
+      managerId,
+    );
+    await connections.connect(id, managerId, {
+      commandId: uid(),
+      revisionId,
+      expectedVersion: 0,
+    });
+    const connection = await f.database.client.begin((sql) =>
+      connections.library.connectionIn(sql, id),
+    );
+    const tool = (await decodeMCPTools(connection.tools))[0];
+    if (!tool) throw new Error("Owned source tool missing");
+    await connections.library.review(id, managerId, connection.version, [
+      { name: tool.name, digest: tool.digest },
+    ]);
+    await connections.library.grant(id, f.projectID, managerId, true, connection.version + 1);
+    await connections.library.choose(
+      {
+        libraryId: id,
+        revisionId,
+        projectId: f.projectID,
+        scope: "project",
+        role: "build",
+        state: "required",
+        expectedVersion: 0,
+      },
+      managerId,
+    );
+  }
+
   test("a human-approved Build retains the prepared Input's exact shared sources independently of hook activation", async () => {
     await withOwnedResource(
       () => changeFixture(),
@@ -1009,10 +1050,7 @@ describe("mcp build admission", () => {
         const first = await createChangeAdmission(f.database, buildModelID).admit(
           f.changeID,
           f.userID,
-          {
-            kind: "change-start",
-            commandId: crypto.randomUUID(),
-          },
+          { kind: "change-start", commandId: uid() },
         );
         const library = createMCPConnections(
           f.database,
@@ -1036,7 +1074,7 @@ describe("mcp build admission", () => {
         async (f) => {
           const turns = createAgentTurnStore(f.database);
           const admission = createChangeAdmission(f.database, buildModelID);
-          const [id, revisionId] = [crypto.randomUUID(), crypto.randomUUID()];
+          const [id, revisionId] = [uid(), uid()];
           const [manager] = await f.database.client<Array<{ id: string }>>`
             SELECT user_id AS id FROM kabiro.account_access WHERE administrator_since IS NOT NULL LIMIT 1`;
           if (!manager) throw new Error("Owned fixture manager missing");
@@ -1046,9 +1084,7 @@ describe("mcp build admission", () => {
             server.registerTool(
               "read",
               { inputSchema: z.object({}), annotations: { readOnlyHint: true } },
-              async () => ({
-                content: [{ type: "text", text: "Owned read" }],
-              }),
+              async () => ({ content: [{ type: "text", text: "Owned read" }] }),
             );
             return server;
           });
@@ -1059,62 +1095,12 @@ describe("mcp build admission", () => {
             "https://kabiro.example",
             async (url, init) => handler.fetch(new Request(url, init)),
           );
-          async function setup() {
-            await connections.library.save(
-              {
-                libraryId: id,
-                revisionId,
-                expectedRevision: 0,
-                scope: "system",
-                content: {
-                  name: "Owned frozen source",
-                  description: "Owned admission proof",
-                  endpoint: "https://source.example/mcp",
-                  provider: "custom",
-                  authentication: "none",
-                  roles: ["build"],
-                },
-              },
-              managerId,
-            );
-            await connections.connect(id, managerId, {
-              commandId: crypto.randomUUID(),
-              revisionId,
-              expectedVersion: 0,
-            });
-            const connection = await f.database.client.begin((sql) =>
-              connections.library.connectionIn(sql, id),
-            );
-            const tool = (await decodeMCPTools(connection.tools))[0];
-            if (!tool) throw new Error("Owned source tool missing");
-            await connections.library.review(id, managerId, connection.version, [
-              { name: tool.name, digest: tool.digest },
-            ]);
-            await connections.library.grant(
-              id,
-              f.projectID,
-              managerId,
-              true,
-              connection.version + 1,
-            );
-            await connections.library.choose(
-              {
-                libraryId: id,
-                revisionId,
-                projectId: f.projectID,
-                scope: "project",
-                role: "build",
-                state: "required",
-                expectedVersion: 0,
-              },
-              managerId,
-            );
-          }
           try {
-            if (initiallyEnabled) await setup();
+            if (initiallyEnabled)
+              await setupBuildMcpSource(f, connections, id, revisionId, managerId);
             const first = await admission.admit(f.changeID, f.userID, {
               kind: "change-start",
-              commandId: crypto.randomUUID(),
+              commandId: uid(),
             });
             const original = await connections.library.assignments(first.turn.id);
             expect(original).toHaveLength(initiallyEnabled ? 1 : 0);
@@ -1135,7 +1121,7 @@ describe("mcp build admission", () => {
                       ? {
                           ownerToken: token,
                           session: {
-                            id: crypto.randomUUID(),
+                            id: uid(),
                             ordinal: 1,
                             turnID: owner.id,
                             changeID: f.changeID,
@@ -1172,8 +1158,7 @@ describe("mcp build admission", () => {
               expect(await response.text()).toContain("Owned read");
               const [turnRow] = await f.database.client<{ observations: unknown[] }[]>`
                 SELECT COALESCE(meta->'mcpObservations', '[]'::jsonb) AS observations
-                FROM kabiro.agent_turn
-                WHERE id=${owner.id}`;
+                FROM kabiro.agent_turn WHERE id=${owner.id}`;
               const observations = turnRow?.observations ?? [];
               expect(observations).toHaveLength(1);
               expect(observations[0]).toEqual({
@@ -1204,10 +1189,10 @@ describe("mcp build admission", () => {
                 },
                 managerId,
               );
-            else await setup();
+            else await setupBuildMcpSource(f, connections, id, revisionId, managerId);
             const correction = await admission.admit(f.changeID, f.userID, {
               kind: "change-prompt",
-              commandId: crypto.randomUUID(),
+              commandId: uid(),
               text: "Correct the same approved work",
             });
             expect(await connections.library.assignments(correction.turn.id)).toEqual(original);

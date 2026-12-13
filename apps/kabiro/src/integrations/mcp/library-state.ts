@@ -33,35 +33,33 @@ export const cover = (provider: string, selected?: LibraryCover | null) =>
 export const endpointHost = (endpoint: string | undefined) =>
   endpoint ? new URL(endpoint).host : "";
 
-export function localizedMCPRole(role: MCPRole) {
-  return role === "planning" ? t("common.planning") : t("common.build");
-}
+export const localizedMCPRole = (role: MCPRole) =>
+  role === "planning" ? t("common.planning") : t("common.build");
 
-export function localizedMCPScope(scope: MCPScope) {
-  return scope === "personal"
+export const localizedMCPScope = (scope: MCPScope) =>
+  scope === "personal"
     ? t("common.personal")
     : scope === "project"
       ? t("common.project")
       : t("common.brandName");
-}
+
+const STATE_LABEL_KEYS = {
+  authorizing: "settingsOps.mcpStateAuthorizing",
+  ready: "settingsOps.mcpStateReady",
+  reconnect: "settingsOps.mcpStateReconnect",
+  revoked: "settingsOps.mcpStateRevoked",
+} as const;
 
 export function localizedMCPState(state: string | undefined) {
-  switch (state) {
-    case "authorizing":
-      return t("settingsOps.mcpStateAuthorizing");
-    case "ready":
-      return t("settingsOps.mcpStateReady");
-    case "reconnect":
-      return t("settingsOps.mcpStateReconnect");
-    case "revoked":
-      return t("settingsOps.mcpStateRevoked");
-    default:
-      return t("settingsOps.mcpStateDisconnected");
-  }
+  const key =
+    state && state in STATE_LABEL_KEYS
+      ? STATE_LABEL_KEYS[state as keyof typeof STATE_LABEL_KEYS]
+      : "settingsOps.mcpStateDisconnected";
+  return t(key);
 }
 
 type Navigation = {
-  scope: "personal" | "project" | "system";
+  scope: MCPScope;
   query: string;
   owner: string;
   workType: string;
@@ -70,7 +68,7 @@ type Navigation = {
   editor: boolean;
 };
 
-const initialNavigation = (scope: Navigation["scope"]): Navigation => ({
+const initialNavigation = (scope: MCPScope): Navigation => ({
   scope,
   query: "",
   owner: "all",
@@ -130,34 +128,21 @@ export type PendingMCPSave = {
   input: z.input<typeof mcpSaveInput>;
 };
 
-export type MCPDraftState =
-  | { kind: "empty" }
-  | { kind: "draft"; draft: MCPDraft; pendingSave?: PendingMCPSave };
+export type MCPDraftState = {
+  draft: MCPDraft;
+  pendingSave?: PendingMCPSave;
+} | null;
 
-export type MCPDetailInteractionState =
-  | {
-      kind: "idle";
-      token: string;
-      allowed: string[];
-    }
-  | {
-      kind: "authorizing";
-      authorizationUrl: string;
-      token: string;
-      allowed: string[];
-    };
+export type MCPDetailState = {
+  token: string;
+  allowed: string[];
+  authorizationUrl?: string | undefined;
+};
 
-export const initialMCPDraftState = (): MCPDraftState => ({ kind: "empty" });
-
-export const initialMCPDetailInteraction = (): MCPDetailInteractionState => ({
-  kind: "idle",
+export const initialMCPDetailState = (allowed: string[] = []): MCPDetailState => ({
   token: "",
-  allowed: [],
+  allowed,
 });
-
-export function activeMCPDraft(state: MCPDraftState): MCPDraft | undefined {
-  return state.kind === "draft" ? state.draft : undefined;
-}
 
 export function openMCPDraft(
   state: MCPDraftState,
@@ -169,10 +154,9 @@ export function openMCPDraft(
     projectId?: string | undefined;
     projectName?: string | undefined;
   },
-): MCPDraftState {
-  if (state.kind === "draft") return state;
+): NonNullable<MCPDraftState> {
+  if (state) return state;
   return {
-    kind: "draft",
     draft: {
       content: options.content ?? {
         name: "",
@@ -192,29 +176,10 @@ export function openMCPDraft(
   };
 }
 
-export function patchMCPDraftContent(
-  state: MCPDraftState,
-  patch: Partial<MCPDefinition>,
-): MCPDraftState {
-  if (state.kind !== "draft") return state;
-  return {
-    ...state,
-    draft: { ...state.draft, content: { ...state.draft.content, ...patch } },
-  };
-}
-
-export function patchMCPDraftScope(state: MCPDraftState, scope: MCPScope): MCPDraftState {
-  if (state.kind !== "draft") return state;
-  return {
-    ...state,
-    draft: { ...state.draft, scope },
-  };
-}
-
 export function resolvePendingMCPSave(
-  state: Extract<MCPDraftState, { kind: "draft" }>,
+  state: NonNullable<MCPDraftState>,
   content: MCPDefinition,
-): { nextState: Extract<MCPDraftState, { kind: "draft" }>; submitted: PendingMCPSave } {
+): { nextState: NonNullable<MCPDraftState>; submitted: PendingMCPSave } {
   const { draft } = state;
   const basis = JSON.stringify({
     libraryId: draft.entry?.id ?? null,
@@ -223,7 +188,7 @@ export function resolvePendingMCPSave(
     projectId: draft.scope === "project" ? draft.projectId : null,
     content,
   });
-  if (state.pendingSave && state.pendingSave.basis === basis) {
+  if (state.pendingSave?.basis === basis) {
     return { nextState: state, submitted: state.pendingSave };
   }
   const submitted: PendingMCPSave = {
@@ -240,112 +205,20 @@ export function resolvePendingMCPSave(
   return { nextState: { ...state, pendingSave: submitted }, submitted };
 }
 
-export function mcpAuthorizationUrl(state: MCPDetailInteractionState): string | undefined {
-  return state.kind === "authorizing" ? state.authorizationUrl : undefined;
-}
-
-export function clearMCPAuthorization(state: MCPDetailInteractionState): MCPDetailInteractionState {
-  if (state.kind === "idle") return state;
-  return {
-    kind: "idle",
-    token: state.token,
-    allowed: state.allowed,
-  };
-}
-
-export function resetMCPDetailInteraction(
-  _state: MCPDetailInteractionState,
-  allowed: string[] = [],
-): MCPDetailInteractionState {
-  return {
-    kind: "idle",
-    token: "",
-    allowed,
-  };
-}
-
-export function resetMCPDetailOnMonitoringEnter(
-  state: MCPDetailInteractionState,
-): MCPDetailInteractionState {
-  return {
-    kind: "idle",
-    token: "",
-    allowed: state.allowed,
-  };
-}
-
-export function applyMCPConnectResult(
-  state: MCPDetailInteractionState,
-  authorizationUrl: string | null | undefined,
-): MCPDetailInteractionState {
-  if (authorizationUrl) {
-    return {
-      kind: "authorizing",
-      authorizationUrl,
-      token: "",
-      allowed: [],
-    };
-  }
-  return resetMCPDetailInteraction(state, []);
-}
-
 export function syncMCPDetailAfterLoad(
-  state: MCPDetailInteractionState,
+  state: MCPDetailState,
   previousEntry: MCPEntry | undefined,
   nextEntry: MCPEntry | undefined,
-): MCPDetailInteractionState {
-  let next = state;
-  if (
+): MCPDetailState {
+  const changed =
     previousEntry &&
     (previousEntry.revisions[0]?.id !== nextEntry?.revisions[0]?.id ||
       previousEntry.connection?.version !== nextEntry?.connection?.version ||
-      previousEntry.connection?.state !== nextEntry?.connection?.state)
-  ) {
-    next = {
-      ...next,
-      allowed: nextEntry?.connection?.allowedTools ?? [],
-    };
-  }
-  if (nextEntry?.connection?.state !== "authorizing") {
-    next = clearMCPAuthorization(next);
-  }
-  return next;
-}
-
-export function toggleMCPToolSelection(
-  state: MCPDetailInteractionState,
-  toolName: string,
-  checked: boolean,
-): MCPDetailInteractionState {
-  return {
-    ...state,
-    allowed: checked
-      ? [...state.allowed, toolName]
-      : state.allowed.filter((name) => name !== toolName),
-  };
-}
-
-export function isMonitoringSetupHere(
-  setup: MCPMonitoringSetup | undefined,
-  projectId: string | undefined,
-) {
-  return Boolean(setup && setup.projectId === projectId);
-}
-
-export function isMonitoringSetupBlocked(
-  setup: MCPMonitoringSetup | undefined,
-  projectId: string | undefined,
-  view: MCPLibraryView | undefined,
-) {
-  return Boolean(setup && (!isMonitoringSetupHere(setup, projectId) || !view?.canManageProject));
-}
-
-export function isMCPDraftForMonitoring(
-  draftState: MCPDraftState,
-  setup: MCPMonitoringSetup | undefined,
-) {
-  const draft = activeMCPDraft(draftState);
-  return draft?.scope === "project" && draft.projectId === setup?.projectId;
+      previousEntry.connection?.state !== nextEntry?.connection?.state);
+  const allowed = changed ? (nextEntry?.connection?.allowedTools ?? []) : state.allowed;
+  const authorizationUrl =
+    nextEntry?.connection?.state === "authorizing" ? state.authorizationUrl : undefined;
+  return { token: state.token, allowed, ...(authorizationUrl ? { authorizationUrl } : {}) };
 }
 
 export function filterMCPEntries(
@@ -370,8 +243,4 @@ export function filterMCPEntries(
       (!options.monitoringSetup || item.scope !== "personal")
     );
   });
-}
-
-export function activeMCPFilterCount(owner: string, workType: string) {
-  return [owner, workType].filter((value) => value !== "all").length;
 }

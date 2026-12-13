@@ -1,8 +1,17 @@
-import type { SkillContent } from "#domain/skills-and-mcp";
-import { requirementsInterviewSkill } from "./reviewed";
+import { type SkillContent, skillContentInput } from "#domain/skills-and-mcp";
 import sources from "./starter-sources.json" with { type: "json" };
 
 const boundary = `Follow Kabiro's current role, approved scope and available tools. Skills never grant credentials, execution, sharing, approval, commit, push or merge authority. Preserve unrelated and retained work. Do not replay uncertain paid inference. Use relevant successful verification evidence again unless the code or concern changed.`;
+const requirementsInterviewReferences = [
+  {
+    path: "references/decision-checklist.md",
+    body: `For each unresolved decision, check whether it changes observable behavior or acceptance.
+Ask about user choices, not facts available from cited Project sources.
+Keep each question focused. A round may contain independent questions, never questions dependent on earlier answers.
+Write acceptance criteria that a person can verify, keeping them concise and proportional to what was actually decided (typically 3–6 items, at most 8 unless the user explicitly specified more; never pad with unasked edge cases). State exclusions only when they prevent likely scope creep.
+Investigation may answer or identify uncertainty. Only Plan may propose a Requirement; neither mode implements it.`,
+  },
+];
 const editions = [
   {
     source: "grilling",
@@ -10,7 +19,15 @@ const editions = [
     name: "Requirements interview",
     description: "Clarify intended behavior and acceptance criteria while defining a requirement.",
     roles: ["planning"],
-    instructions: requirementsInterviewSkill.instructions,
+    instructions: `Map the intended change into decisions and their prerequisites. Distinguish facts from human choices.
+Use the existing Project Knowledge and Ticket searches for facts. Do not invent repository facts or ask the
+human to look up information that the available searches can establish.
+Ask a short round of independent decisions whose prerequisites are settled. Recommend an answer and explain its consequence.
+Use Kabiro's typed single-select, multi-select or free-text question. Always permit a custom answer.
+Kabiro presents each question separately. Wait for answers before asking dependent questions.
+Recompute what remains after each round or a change of direction.
+When the intended behavior, acceptance criteria and exclusions are sufficient, propose the Requirement.
+Do not keep interviewing merely to visit every possible branch. See references/decision-checklist.md.`,
     enabled: true,
   },
   {
@@ -76,15 +93,13 @@ const editions = [
 
 export const starterSkills = editions.map((edition, index) => {
   const source = sources[edition.source];
-  const content: SkillContent = {
+  const content: SkillContent = skillContentInput.parse({
     key: edition.key,
     name: edition.name,
     description: edition.description,
     roles: [...edition.roles],
     instructions: `${edition.instructions}\n\n${boundary}`,
-    references:
-      edition.key === "requirements-interview" ? requirementsInterviewSkill.references : [],
-    sourceSkill: source.files["SKILL.md"],
+    references: edition.key === "requirements-interview" ? requirementsInterviewReferences : [],
     files: Object.entries(source.files)
       .filter(([path]) => path !== "SKILL.md")
       .map(([path, body]) => ({
@@ -93,6 +108,7 @@ export const starterSkills = editions.map((edition, index) => {
         encoding: "utf8" as const,
         ...(path.startsWith("scripts/") ? { executable: true } : {}),
       })),
+    sourceSkill: source.files["SKILL.md"],
     ...("manualOnly" in edition ? { manualOnly: edition.manualOnly } : {}),
     origin: {
       repository: source.repository,
@@ -106,7 +122,7 @@ export const starterSkills = editions.map((edition, index) => {
       adaptations:
         "Kabiro edition: bounded role and tools, typed requirement questions, existing design system, relevant gate reuse, retained data, human approvals and no automatic inference replay. Original package contents and licence are retained. External trackers, unrestricted delegation and unavailable sibling workflows are not required.",
     },
-  };
+  });
   return {
     id: `faca0001-0000-4000-8000-${String(index + 1).padStart(12, "0")}`,
     revisionId: `faca0002-0000-4000-8000-${String(index + 1).padStart(12, "0")}`,

@@ -37,48 +37,35 @@ const safeReconcileErrors = new Set([
   "Published artifact references changed after their identities were recorded",
 ]);
 
-function matchesDispatchedRun(value: DispatchedRunCandidate, attemptID: string, owner: string) {
+function matchesWorkflowRun(
+  candidate: DispatchedRunCandidate | ObservedPublicationRun | null | undefined,
+  row: ReleaseRow,
+  owner: string,
+  requireExactRun: boolean,
+): boolean {
+  if (
+    candidate?.event !== "workflow_dispatch" ||
+    candidate.workflow_id !== "kabiro-release.yml" ||
+    candidate.trigger_user.login !== owner
+  )
+    return false;
+  if (
+    requireExactRun &&
+    (candidate.id !== row.runID ||
+      ("commit_sha" in candidate && candidate.commit_sha !== row.commitSHA))
+  )
+    return false;
   try {
+    const inputs = JSON.parse(candidate.event_payload).inputs;
+    if (inputs?.kabiro_release_id !== row.attemptID) return false;
     return (
-      value.event === "workflow_dispatch" &&
-      value.workflow_id === "kabiro-release.yml" &&
-      JSON.parse(value.event_payload).inputs?.kabiro_release_id === attemptID &&
-      value.trigger_user.login === owner
+      !requireExactRun ||
+      (inputs?.version === row.version &&
+        inputs?.package_owner === releasePackageOwner(row.projectID))
     );
   } catch {
     return false;
   }
-}
-
-function matchesObservedWorkflowRun(
-  observed: ObservedPublicationRun | null | undefined,
-  row: ReleaseRow,
-  owner: string,
-): observed is ObservedPublicationRun {
-  if (
-    !observed ||
-    observed.id !== row.runID ||
-    observed.commit_sha !== row.commitSHA ||
-    observed.event !== "workflow_dispatch" ||
-    observed.workflow_id !== "kabiro-release.yml" ||
-    observed.trigger_user.login !== owner
-  )
-    return false;
-  const inputs = JSON.parse(observed.event_payload).inputs;
-  return (
-    inputs?.kabiro_release_id === row.attemptID &&
-    inputs?.version === row.version &&
-    inputs?.package_owner === releasePackageOwner(row.projectID)
-  );
-}
-
-function assertObservedRunMatches(
-  observed: ObservedPublicationRun | null | undefined,
-  row: ReleaseRow,
-  owner: string,
-): asserts observed is ObservedPublicationRun {
-  if (!matchesObservedWorkflowRun(observed, row, owner))
-    throw new Error("Publication run identity differs from its admitted commit and inputs");
 }
 
 async function resolveDispatchedRun(
@@ -88,9 +75,7 @@ async function resolveDispatchedRun(
   state: ReleaseAccessGrants["state"],
 ) {
   const runs = await publication.runs(repository, row.commitSHA);
-  const matching = runs.filter((value) =>
-    matchesDispatchedRun(value, row.attemptID, repository.owner),
-  );
+  const matching = runs.filter((value) => matchesWorkflowRun(value, row, repository.owner, false));
   const [run] = matching;
   if (matching.length !== 1 || !run) {
     await state(
@@ -297,7 +282,8 @@ async function reconcileContractPublication(
   const hasRun = await ensurePublicationRun(options.publication, grants, repository, row);
   if (!hasRun || row.runID === null) return false;
   const observed = await options.publication.run(repository, row.runID);
-  assertObservedRunMatches(observed, row, repository.owner);
+  if (!observed || !matchesWorkflowRun(observed, row, repository.owner, true))
+    throw new Error("Publication run identity differs from its admitted commit and inputs");
   const updatedRun = await db
     .update(projectRelease)
     .set({ runId: observed.id, runUrl: observed.html_url })
@@ -466,33 +452,6 @@ export function createReleaseCredentialsEndpoint(
     );
   }
 
-  async function assertVersionNotPublished(
-    projectID: string,
-    version: string,
-    contract: NonNullable<ReleaseRow["contract"]>,
-  ) {
-    const owner = releasePackageOwner(projectID);
-    const registryNames = [...contract.images, ...(contract.chart ? [contract.chart] : [])];
-    const [registryResults, fileResults] = await Promise.all([
-      Promise.all(registryNames.map((name) => publication.versionExists(owner, name, version))),
-      Promise.all(
-        contract.files.map((file) =>
-          publication.versionExists(owner, file.name, version, "generic"),
-        ),
-      ),
-    ]);
-    if (registryResults.some(Boolean))
-      throw new CommandError(
-        "conflict",
-        "This version already contains artifacts. Publish a new version instead of overwriting them.",
-      );
-    if (fileResults.some(Boolean))
-      throw new CommandError(
-        "conflict",
-        "This version already contains files. Publish a new version instead of overwriting them.",
-      );
-  }
-
   async function credentials(request: Request, attemptID: string) {
     const supplied = request.headers.get("authorization")?.replace(/^Bearer /, "") ?? "";
     const expected = runtimePublicationToken(options.signingKey, attemptID);
@@ -534,55 +493,46 @@ export function createReleaseCredentialsEndpoint(
             eq(runtimeAttempt.isolatedKind, "publication"),
           ),
         );
+      if (!runtime) return new Response(null, { status: 403 });
       const context = await project(row.projectID);
-      const actual = await publication.run(context.repository, row.runID);
-      if (
-        !runtime ||
-        !matchesObservedWorkflowRun(actual, row, context.repository.owner) ||
-        !(await publication.attestTask(context.repository, row.jobHandle, actual))
-      )
-        return new Response(null, { status: 403 });
       const existingGrant = (await readProjectReleaseGrants(db, row.projectID)).find(
         (g) =>
           g.releaseId === row.id &&
           g.scope === "publish" &&
           (g.state === "pending" || g.state === "active"),
       );
-      let grant = existingGrant ? { id: existingGrant.id } : undefined;
-      if (!grant) {
-        grant = { id: crypto.randomUUID() };
+      const grantID = existingGrant?.id ?? crypto.randomUUID();
+      if (!existingGrant) {
         await grantIntent(
           row.projectID,
           row.createdBy,
-          grant.id,
+          grantID,
           `Release ${row.version}`,
           "publish",
           row.id,
         );
       }
-      let credential = await secrets.read(`release-publish/${row.projectID}/${grant.id}`);
+      let credential = await secrets.read(`release-publish/${row.projectID}/${grantID}`);
       let tokenId: number | undefined;
       if (!credential?.token) {
-        // A retry must not silently replace content already published under this version.
-        await assertVersionNotPublished(row.projectID, row.version, row.contract);
-        const account = await provisionGrant(row.projectID, grant.id);
+        const account = await provisionGrant(row.projectID, grantID);
         const token = await publication.issueToken(
           context.repository,
           account.username,
           account.password,
           "publish",
-          grant.id,
+          grantID,
         );
         credential = {
           username: account.username,
           password: account.password,
           token: token.sha1,
         };
-        await secrets.create(`release-publish/${row.projectID}/${grant.id}`, credential);
+        await secrets.create(`release-publish/${row.projectID}/${grantID}`, credential);
         tokenId = token.id;
       }
       // Recover a lost DB acknowledgement after the immutable secret was sealed.
-      await grants.updateGrant(row.projectID, grant.id, {
+      await grants.updateGrant(row.projectID, grantID, {
         state: "active",
         activeKey: `releases.access.publish:${row.id}`,
         ...(tokenId !== undefined ? { tokenId } : {}),

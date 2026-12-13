@@ -1,6 +1,6 @@
 import type { WorkspaceSourceState } from "#domain/workspace";
 import { t } from "../../app/i18n/client";
-import { isUnreachable, plainErrorMessage } from "../../shared/command-error";
+import { plainErrorMessage } from "../../shared/command-error";
 import type { WorkspaceSourceView } from "./contracts";
 
 export type DevelopmentPreviewMessage = {
@@ -111,166 +111,24 @@ export function editorFrameOverlayMessage(phase: EditorPhase): string {
   return t("workspace.ideOpeningEditor");
 }
 
-export async function tolerant<T>(
-  signal: AbortSignal,
-  call: () => Promise<T>,
-  onReconnecting: (value: boolean) => void,
-  wait: (signal: AbortSignal) => Promise<void>,
-): Promise<T> {
-  const started = performance.now();
-  for (;;) {
-    try {
-      const value = await call();
-      onReconnecting(false);
-      return value;
-    } catch (cause) {
-      if (!isUnreachable(cause) || signal.aborted || performance.now() - started > 60_000) {
-        onReconnecting(false);
-        throw cause;
-      }
-      onReconnecting(true);
-      await wait(signal);
-    }
-  }
-}
-
-export type SourcePhase =
-  | { kind: "idle"; checks: number; checkMessage: string }
-  | { kind: "starting-selection"; checks: number; checkMessage: string }
-  | {
-      kind: "observing";
-      workspaceID: string;
-      state?: WorkspaceSourceState | undefined;
-      reconnecting: boolean;
-      checks: number;
-      checkMessage: string;
-    }
-  | {
-      kind: "checking";
-      workspaceID: string;
-      state?: WorkspaceSourceState | undefined;
-      checks: number;
-      checkMessage: string;
-    }
-  | {
-      kind: "available";
-      workspaceID: string;
-      state: WorkspaceSourceState;
-      checks: number;
-      checkMessage: string;
-    }
-  | {
-      kind: "unavailable";
-      workspaceID?: string | undefined;
-      state?: WorkspaceSourceState | undefined;
-      error: string;
-      checks: number;
-      checkMessage: string;
-    };
-
-export function applySourceObserved(
-  prev: SourcePhase,
-  workspaceID: string,
-  source: WorkspaceSourceView,
-): { phase: SourcePhase; done: boolean } {
+export function classifyWorkspaceSource(source: WorkspaceSourceView | undefined): {
+  available: boolean;
+  state: WorkspaceSourceState | undefined;
+  error: string;
+} {
+  if (!source) return { available: false, state: undefined, error: "" };
   // A paused Source retains this Workspace's files in its original Actor.
   // Select it now; only current-file requests may demand a native wake.
   if ((source.state === "ready" || source.state === "paused") && !source.failure) {
-    return {
-      done: true,
-      phase: {
-        kind: "available",
-        workspaceID,
-        state: source.state,
-        checks: prev.checks,
-        checkMessage: "",
-      },
-    };
-  }
-  if (TERMINAL_STATES.has(source.state)) {
-    return {
-      done: true,
-      phase: {
-        kind: "unavailable",
-        workspaceID,
-        state: source.state,
-        error: plainErrorMessage(source.failure ?? t("workspace.ideSourceStopped")),
-        checks: prev.checks,
-        checkMessage: prev.checkMessage,
-      },
-    };
+    return { available: true, state: source.state, error: "" };
   }
   if (source.failure) {
-    return {
-      done: true,
-      phase: {
-        kind: "unavailable",
-        workspaceID,
-        state: source.state,
-        error: plainErrorMessage(source.failure),
-        checks: prev.checks,
-        checkMessage: prev.checkMessage,
-      },
-    };
+    return { available: false, state: source.state, error: plainErrorMessage(source.failure) };
   }
-  return {
-    done: false,
-    phase: {
-      kind: "observing",
-      workspaceID,
-      state: source.state,
-      reconnecting: false,
-      checks: prev.checks,
-      checkMessage: prev.checkMessage,
-    },
-  };
-}
-
-export function applySourceChecked(
-  workspaceID: string,
-  source: WorkspaceSourceView,
-  check: number,
-): { phase: SourcePhase; retryObservation: boolean } {
-  if ((source.state === "ready" || source.state === "paused") && !source.failure) {
-    return {
-      retryObservation: false,
-      phase: {
-        kind: "available",
-        workspaceID,
-        state: source.state,
-        checks: check,
-        checkMessage: "",
-      },
-    };
+  if (TERMINAL_STATES.has(source.state)) {
+    return { available: false, state: source.state, error: t("workspace.ideSourceStopped") };
   }
-  const checkMessage = t("workspace.ideSourceCheckUnavailable", { check });
-  const error =
-    plainErrorMessage(source.failure ?? "") ||
-    (TERMINAL_STATES.has(source.state) ? t("workspace.ideSourceStoppedOrFailed") : "");
-  if (error) {
-    return {
-      retryObservation: false,
-      phase: {
-        kind: "unavailable",
-        workspaceID,
-        state: source.state,
-        error,
-        checks: check,
-        checkMessage,
-      },
-    };
-  }
-  return {
-    retryObservation: true,
-    phase: {
-      kind: "observing",
-      workspaceID,
-      state: source.state,
-      reconnecting: false,
-      checks: check,
-      checkMessage,
-    },
-  };
+  return { available: false, state: source.state, error: "" };
 }
 
 export function sourceWaitDetailMessage(state: WorkspaceSourceState | undefined): string {
@@ -289,15 +147,13 @@ export function sourceAccessMessage(message: string) {
     : plain;
 }
 
-type AbortSlot = "sourceRecovery" | "sourceObservation" | "frameReload";
+type AbortSlot = "sourceRecovery" | "frameReload";
 
 export type DeveloperIDESession = {
   start(slot: AbortSlot): AbortController;
   abort(slot: AbortSlot): void;
   clearIfCurrent(slot: AbortSlot, controller: AbortController): boolean;
-  abortIfCurrent(slot: AbortSlot, controller: AbortController): void;
   abortAll(): void;
-  syncSourceScope(workspaceID: string | undefined, allowed: boolean): boolean;
   markNavigationSent(id: string): boolean;
   resetNavigation(): void;
 };
@@ -305,16 +161,9 @@ export type DeveloperIDESession = {
 export function createDeveloperIDESession(): DeveloperIDESession {
   const slots: Record<AbortSlot, AbortController | undefined> = {
     sourceRecovery: undefined,
-    sourceObservation: undefined,
     frameReload: undefined,
   };
-  const tracking: {
-    sentNavigation: string | undefined;
-    lastSourceScope: string | undefined;
-  } = {
-    sentNavigation: undefined,
-    lastSourceScope: undefined,
-  };
+  let sentNavigation: string | undefined;
 
   return {
     start(slot) {
@@ -331,29 +180,19 @@ export function createDeveloperIDESession(): DeveloperIDESession {
       slots[slot] = undefined;
       return true;
     },
-    abortIfCurrent(slot, controller) {
-      controller.abort();
-      if (slots[slot] === controller) slots[slot] = undefined;
-    },
     abortAll() {
       for (const slot of Object.keys(slots) as AbortSlot[]) {
         slots[slot]?.abort();
         slots[slot] = undefined;
       }
     },
-    syncSourceScope(workspaceID, allowed) {
-      const scope = `${workspaceID ?? ""}:${allowed}`;
-      const changed = scope !== tracking.lastSourceScope;
-      tracking.lastSourceScope = scope;
-      return changed;
-    },
     markNavigationSent(id) {
-      if (tracking.sentNavigation === id) return false;
-      tracking.sentNavigation = id;
+      if (sentNavigation === id) return false;
+      sentNavigation = id;
       return true;
     },
     resetNavigation() {
-      tracking.sentNavigation = undefined;
+      sentNavigation = undefined;
     },
   };
 }

@@ -1,10 +1,7 @@
 import type { JSX } from "@solidjs/web";
 import type { DeliveryBlock, TicketBoardInput } from "#domain/interface";
-import {
-  type RequirementContent,
-  type TechnicalDesignContent,
-  ticketDocumentInput,
-} from "#domain/requirement";
+import type { RequirementContent, TechnicalDesignContent } from "#domain/requirement";
+import type { CandidateReviewResult } from "#domain/review";
 import type { PrerequisiteView } from "#domain/ticket";
 import type { AgentTodoItem } from "../../agents/agent/contracts";
 import type {
@@ -13,8 +10,7 @@ import type {
   TicketDocumentSave,
   TicketDraft,
 } from "../../coding/change/contracts";
-import type { Epic } from "../projects/contracts";
-import type { TicketCheckDetails } from "./ticket-checks";
+import { type Epic, requirementContent } from "../projects/contracts";
 
 export type TicketDependenciesProps = {
   prerequisites: readonly PrerequisiteView[];
@@ -80,17 +76,31 @@ type ChangeView = {
   failure?: string | undefined;
 };
 
-type DeliveryView = TicketCheckDetails & {
+type DeliveryView = {
+  openReviewThreads?: number | undefined;
+  checksStopId?: string | undefined;
+  checksRetryAttemptId?: string | undefined;
   pullRequestNumber?: number | undefined;
   pullRequestUrl?: string | undefined;
   pullRequestState?: string | undefined;
   verificationState?: string | undefined;
   verificationSummary?: string | undefined;
+  verificationPreparationFailure?: string | undefined;
+  verificationComputeWait?: boolean | undefined;
+  verificationFailureKind?: string | undefined;
+  correctionState?: string | undefined;
   actionRunUrl?: string | undefined;
+  reviewState?: string | undefined;
+  reviewCurrent?: boolean | undefined;
+  reviewSummary?: string | undefined;
+  reviewUi?: "checked" | "not-applicable" | "unverified" | undefined;
+  reviewCriteria?: CandidateReviewResult["criteria"] | undefined;
+  reviewFindings?: CandidateReviewResult["findings"] | undefined;
   approvedAt?: string | undefined;
   mergeState?: string | undefined;
   promotionState?: string | undefined;
   promotionId?: string | undefined;
+  promotionFailure?: string | undefined;
   cleanupError?: string | undefined;
   replacementRuntimeState?: string | undefined;
 };
@@ -142,7 +152,6 @@ export type TicketWorkspaceProps = {
   onTrash(): void;
   onRestore(): void;
   onImplement(revisionID: string): void;
-  onCodingOptions(revisionID: string): void;
   codingOptionsOpen: boolean;
   implementationAvailable: boolean;
   computeWait?: string | null | undefined;
@@ -165,14 +174,7 @@ export function canEditTicketSpecification(ticket: TicketView): boolean {
 }
 
 export function parseRequirement(revision: RequirementRevisionView) {
-  try {
-    const parsed = ticketDocumentInput.shape.requirement.safeParse(
-      JSON.parse(revision.canonicalContent),
-    );
-    return parsed.success ? (parsed.data ?? undefined) : undefined;
-  } catch {
-    return undefined;
-  }
+  return requirementContent(revision, true);
 }
 
 export function normalizedRequirement(content: RequirementContent): RequirementContent {

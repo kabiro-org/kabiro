@@ -1,9 +1,10 @@
 import { createSignal, For, Show } from "solid-js";
 import type { EnvironmentSettingsView, ProjectEnvironment } from "#domain/project";
 import { t } from "../../app/i18n/client";
-import { Icon } from "../../app/ui/icon";
 import { Checkbox } from "../../app/ui/checkbox";
+import { Icon } from "../../app/ui/icon";
 import { Input, Textarea } from "../../app/ui/input";
+import { ENV_CHECK_LABEL_CLASS, ENV_PROTECTED_TEXTAREA_CLASS } from "./controls";
 import {
   type ActionMenuState,
   type EnvironmentVariable,
@@ -27,17 +28,17 @@ function ProtectedValueField(props: {
         {props.label}
         <Textarea
           rows={2}
-          class="environment-protected-value h-auto min-h-[var(--editor-format-control-height)] data-[masked=true]:[-webkit-text-security:disc]"
+          class={ENV_PROTECTED_TEXTAREA_CLASS}
           data-masked={shown() ? "false" : "true"}
           aria-label={t("settingsCore.envValueForAria", { name: props.name })}
           autocomplete="off"
           spellcheck={false}
           placeholder={props.placeholder}
           value={props.value}
-          onValueChange={(value) => props.onInput(value)}
+          onValueChange={props.onInput}
         />
       </label>
-      <label class="control-check environment-check flex items-center gap-2 text-xs min-w-0 max-[600px]:min-h-11 pointer-coarse:min-h-11">
+      <label class={ENV_CHECK_LABEL_CLASS}>
         <Checkbox checked={shown()} onCheckedChange={(checked) => setShown(checked === true)} />
         {t("settingsCore.envShowValue")}
       </label>
@@ -55,10 +56,11 @@ function EnvironmentVariableRow(props: {
   onOpenMenu(opener: HTMLButtonElement): void;
   onOpenEdit(): void;
 }) {
+  const displayName = () => props.variable.name || t("settingsCore.envNewVariable");
   return (
     <article
       class="environment-variable data-[editing=true]:bg-document"
-      aria-label={props.variable.name || t("settingsCore.envNewVariable")}
+      aria-label={displayName()}
       data-editing={props.editing ? "true" : undefined}
     >
       <div class="environment-variable-summary grid grid-cols-[minmax(0,2fr)_minmax(0,1fr)_minmax(0,1.5fr)_var(--space-8)] items-center gap-y-2 gap-x-3 min-h-10 py-2 px-4 text-sm max-[1100px]:grid-cols-[minmax(0,2fr)_minmax(0,1fr)_var(--space-8)] max-[600px]:grid-cols-[minmax(0,1fr)_var(--touch-target)] max-[600px]:gap-y-1 max-[600px]:gap-x-2 max-[600px]:py-4">
@@ -67,7 +69,7 @@ function EnvironmentVariableRow(props: {
             when={props.canManage}
             fallback={
               <span class="environment-variable-name min-w-0 font-mono wrap-anywhere">
-                {props.variable.name || t("settingsCore.envNewVariable")}
+                {displayName()}
               </span>
             }
           >
@@ -77,7 +79,7 @@ function EnvironmentVariableRow(props: {
               disabled={!props.canEditDraft}
               onClick={props.onOpenEdit}
             >
-              {props.variable.name || t("settingsCore.envNewVariable")}
+              {displayName()}
             </button>
           </Show>
           <Show when={props.changed}>
@@ -122,7 +124,6 @@ function EnvironmentVariableRow(props: {
 export function EnvironmentVariableList(props: {
   environment: ProjectEnvironment;
   current: EnvironmentSettingsView;
-  variables: EnvironmentVariable[];
   totalCount: number;
   visibleVariables: Array<{ variable: EnvironmentVariable; index: number }>;
   editor: VariableEditorState;
@@ -151,6 +152,12 @@ export function EnvironmentVariableList(props: {
     setQuickValue("");
   }
 
+  const submitOnEnter = (event: KeyboardEvent) => {
+    if (event.key !== "Enter") return;
+    event.preventDefault();
+    submitQuickAdd();
+  };
+
   return (
     <fieldset
       class="environment-variable-list p-0 m-0 min-w-0 border border-line-subtle rounded-md bg-card shadow-card [&>.environment-variable+.environment-variable]:border-t [&>.environment-variable+.environment-variable]:border-line-subtle"
@@ -176,12 +183,7 @@ export function EnvironmentVariableList(props: {
                   setQuickValue("");
                 }
               }}
-              onKeyDown={(event) => {
-                if (event.key === "Enter") {
-                  event.preventDefault();
-                  submitQuickAdd();
-                }
-              }}
+              onKeyDown={submitOnEnter}
             />
             <Input
               type="password"
@@ -192,12 +194,7 @@ export function EnvironmentVariableList(props: {
               placeholder={t("settingsCore.envValueLabel")}
               value={quickValue()}
               onValueChange={setQuickValue}
-              onKeyDown={(event) => {
-                if (event.key === "Enter") {
-                  event.preventDefault();
-                  submitQuickAdd();
-                }
-              }}
+              onKeyDown={submitOnEnter}
             />
             <button
               type="button"

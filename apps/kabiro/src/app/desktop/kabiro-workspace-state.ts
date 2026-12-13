@@ -21,7 +21,6 @@ import { plainErrorMessage } from "../../shared/command-error";
 import type { WorkspaceTab } from "../../shared/workspace-tabs";
 import { t } from "../i18n/client";
 import type { KabiroNavigation } from "../navigation/router";
-import type { PersistedReceipt } from "../preferences/contracts";
 import type { PlanningClient } from "../realtime/planning-state";
 import type { createAssistantPresentation } from "./assistant-presentation";
 import type { createBoardProjection } from "./board-projection";
@@ -50,7 +49,6 @@ export function createKabiroWorkspaceSignals() {
   const [crossProjectReturn, setCrossProjectReturn] = createSignal<
     CrossProjectChatReturn | undefined
   >(undefined);
-  const [completedReceipts, setCompletedReceipts] = createSignal<PersistedReceipt[]>([]);
   const [epicProposals, setEpicProposals] = createSignal<Record<string, EpicProposal>>({});
   const clarificationOrigins = new Set<string>();
   const assistantTicketID = () => {
@@ -92,8 +90,6 @@ export function createKabiroWorkspaceSignals() {
     setChatHistory,
     crossProjectReturn,
     setCrossProjectReturn,
-    completedReceipts,
-    setCompletedReceipts,
     epicProposals,
     setEpicProposals,
     clarificationOrigins,

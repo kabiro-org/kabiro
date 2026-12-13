@@ -1,12 +1,19 @@
 import { describe, expect, test } from "bun:test";
+import { hashConnectorToken, runtimeConnectorTokens } from "#domain/runtime";
+import { type SubstrateCall, SubstrateRPCError } from "#runtime-kubernetes/substrate-control";
 import { createChangeAdmission } from "../../apps/kabiro/src/agents/agent/change-admission";
-import { createReviewAdmission } from "../../apps/kabiro/src/agents/agent/review-admission";
 import { createChangeAgentStop } from "../../apps/kabiro/src/agents/agent/stop";
 import { ensureConversationIn } from "../../apps/kabiro/src/agents/conversations/store";
+import { RuntimeHub } from "../../apps/kabiro/src/coding/runtime/hub";
+import {
+  createSubstrateWorkspaces,
+  type SubstrateWorkspaceConfiguration,
+} from "../../apps/kabiro/src/coding/runtime/substrate-workspaces";
 import {
   beginInstallationMaintenance,
   finishInstallationMaintenance,
   installationInMaintenance,
+  withRuntimeSingleflight,
 } from "../../apps/kabiro/src/platform/installation/maintenance";
 import { createUsageJournal } from "../../apps/kabiro/src/platform/usage/journal";
 import { candidateReviewFixture } from "../fixtures/candidate-review";
@@ -14,6 +21,7 @@ import { buildModelID, fixture } from "../fixtures/change-agent-turns";
 import { withOwnedResource } from "../fixtures/integration-helpers";
 import { eventually, kabiroProcess } from "../fixtures/kabiro-process";
 import { observe } from "../fixtures/pinned-opencode";
+import { substrateFixture } from "../fixtures/substrate";
 
 type Owned = Awaited<ReturnType<typeof fixture>>;
 const stopOf = (owned: Pick<Owned, "database" | "hub">) =>
@@ -47,37 +55,6 @@ async function savedStop(owned: Owned, dispatched: boolean) {
     WHERE id=${owned.changeID} RETURNING meta->>'sessionStopId' AS "stopID"`;
   if (!row) throw new Error("Owned Stop required");
   return { stop, stopID: row.stopID };
-}
-
-async function waitingReview(bind = true) {
-  const f = await candidateReviewFixture();
-  try {
-    const accepted = await createReviewAdmission(f.database)(f.changeID, f.reviewID, f.userID);
-    const turn = await f.turns.claimPending(accepted.turn.id);
-    if (!turn?.ownerToken) throw new Error("Missing pending review");
-    const [intent] = await f.database.client<{ sessionID: string }[]>`
-      SELECT coding_session_id AS "sessionID" FROM kabiro.agent_turn WHERE id=${turn.id} AND coding_prompt_id IS NOT NULL`;
-    if (!intent) throw new Error("Missing review intent");
-    await f.database.client.begin(async (sql) => {
-      if (bind)
-        await sql`UPDATE kabiro.agent_turn SET coding_runtime_attempt_id=${f.attemptID} WHERE id=${turn.id}`;
-      await sql`UPDATE kabiro.change SET session_active_turn_id=${turn.id},opencode_session_id=${intent.sessionID},meta=meta || jsonb_build_object('sessionNativeSessionConfirmedAt', NULL::text),session_state='starting' WHERE id=${f.changeID}`;
-      await sql`UPDATE kabiro.runtime_attempt SET state='failed' WHERE id=${f.attemptID}`;
-    });
-    f.hub.connected = () => false;
-    const stop = stopOf(f);
-    await stop.persist(f.changeID);
-    const session = async () => {
-      const [row] = await f.database.client<{ pending: boolean; id: string }[]>`
-        SELECT session_stop_pending AS pending,meta->>'sessionStopId' AS id FROM kabiro.change WHERE id=${f.changeID}`;
-      if (!row) throw new Error("Missing stopped review Session");
-      return row;
-    };
-    return { ...f, stop, session };
-  } catch (cause) {
-    await f.dispose();
-    throw cause;
-  }
 }
 
 describe("Agent Stop", () => {
@@ -287,43 +264,8 @@ describe("Agent Stop lifecycle", () => {
       }),
   );
 
-  test.each([true, false])(
-    "explicit recheckStop uses read-only checks and rejects stale stopID, dispatched=%s",
-    (dispatched) =>
-      withOwnedResource(fixture, async (owned) => {
-        const controller = owned.controller();
-        const request = owned.hub.request.bind(owned.hub);
-        const methods: string[] = [];
-        owned.hub.request = async (...args) => {
-          methods.push(args[2].method);
-          return new URL(args[2].url).pathname.endsWith("/message")
-            ? Response.json({ data: [], cursor: {} })
-            : request(...args);
-        };
-        try {
-          const { stopID } = await savedStop(owned, dispatched);
-          await expect(
-            controller.recheckStop(owned.changeID, crypto.randomUUID()),
-          ).rejects.toMatchObject({
-            code: "conflict",
-          });
-          expect(await controller.recheckStop(owned.changeID, stopID)).toMatchObject({
-            state: "stopped",
-            stopPending: !dispatched,
-            stopId: dispatched ? null : stopID,
-          });
-          expect(methods.every((m) => m === "GET")).toBe(true);
-          expect([owned.interrupts(), owned.requests()]).toEqual([0, 0]);
-        } finally {
-          await controller.shutdown();
-          owned.hub.request = request;
-        }
-      }),
-  );
-
   test.each([
     ["ready", "Ordered history has not proved"],
-    ["undispatched", "Interruption has not been dispatched"],
     ["disconnected", "Live Workspace status is unavailable"],
     ["session-missing", "OpenCode Session is not yet identifiable"],
     ["assigned-paused", "Paused compute retains assigned input"],
@@ -429,10 +371,6 @@ describe("Unconfirmed review Stop", () => {
         });
         const stop = stopOf(f);
         await stop.persist(f.changeID);
-        const [row] = await f.database.client<
-          { id: string }[]
-        >`SELECT meta->>'sessionStopId' AS id FROM kabiro.change WHERE id=${f.changeID}`;
-        expect(await stop.confirm(f.changeID, row?.id, "observe")).toBe(true);
         expect(await f.turn(f.reviewID)).toEqual(turn);
         expect([f.requests(), f.interrupts()]).toEqual([0, 0]);
       }),
@@ -479,39 +417,172 @@ describe("Unconfirmed review Stop", () => {
         }
       }),
   );
+});
 
+describe("Retained Stop maintenance", () => {
   test.each([
-    ["distinct-unconfirmed", true],
-    ["confirmed", false],
-    ["reused", false],
-    ["different-intent", false],
+    ["running", true],
+    ["memory", true],
+    ["missing-actor", false],
+    ["busy-workspace", false],
+    ["active-knowledge", false],
   ] as const)(
-    "unconfirmed review Stop and maintenance boundary: case=%s allowed=%s",
+    "maintenance mode handles retained Stop cleanly: scenario=%s allowed=%s",
     (scenario, allowed) =>
       withOwnedResource(
-        () => waitingReview(scenario !== "different-intent"),
+        () => substrateFixture("a".repeat(40), "ticket"),
         async (f) => {
-          if (scenario === "confirmed")
-            await f.database
-              .client`UPDATE kabiro.change SET meta=meta || jsonb_build_object('sessionNativeSessionConfirmedAt', now()::text) WHERE id=${f.changeID}`;
-          if (scenario === "reused")
-            await f.database
-              .client`UPDATE kabiro.change SET meta=meta || jsonb_build_object('sessionImplementationSessionId', opencode_session_id) WHERE id=${f.changeID}`;
-          const before = await f.session();
-          expect(await f.stop.confirm(f.changeID, before.id, "observe")).toBe(allowed);
-          if (allowed) {
-            await beginInstallationMaintenance(f.database);
-            expect(await installationInMaintenance(f.database)).toBe(true);
-            await finishInstallationMaintenance(f.database);
-          } else {
-            await expect(beginInstallationMaintenance(f.database)).rejects.toThrow(
-              "Finish or explicitly stop",
+          const uid = () => crypto.randomUUID();
+          const db = f.database.client;
+          const actor = f.actor();
+          const calls: string[] = [];
+          const readNative: SubstrateCall = async (method) => {
+            calls.push(method);
+            if (method === "GetAtespace") return f.space;
+            if (method === "GetActorTemplate") return f.template;
+            if (method === "GetActor") {
+              if (scenario === "missing-actor")
+                throw new SubstrateRPCError("NotFound", "Actor missing");
+              return structuredClone(actor);
+            }
+            throw new SubstrateRPCError(
+              "PermissionDenied",
+              `Maintenance cannot dispatch ${method}`,
             );
+          };
+          let releaseLock: (() => void) | undefined;
+          let lock: Promise<void> | undefined;
+          try {
+            Object.assign(f.config, {
+              deployment: "fresh-workspaces",
+              environment: { version: 0, secretKey: null },
+              declaredApps: ["app"],
+              egressHosts: [],
+            });
+            await f.controller(readNative);
+            actor.workerSelector = { matchLabels: f.config.workerSelector ?? {} };
+            actor.metadata.version = "3";
+            const paused = scenario === "memory";
+            const snapID = uid();
+            const snapshot = {
+              uuid: snapID,
+              actorUID: actor.metadata.uid,
+              generation: 1,
+              owner: "SNAPSHOT_OWNER_ACTOR",
+              fidelity: "SNAPSHOT_FIDELITY_MEMORY",
+              actorTemplateUid: f.config.templateUID,
+              sandboxRuntime: f.config.runtime,
+              durableSnapshot: {
+                state: "SNAPSHOT_STORAGE_STATE_COMPLETED",
+                object: {
+                  snapshotUri: `s3://owned/atespaces/${f.atespace}/actors/${actor.metadata.uid}/snapshots/${snapID}`,
+                },
+              },
+            };
+            actor.status = paused
+              ? { state: "ACTOR_STATE_SUSPENDED", lastAssignedGeneration: 1, snapshots: [snapshot] }
+              : {
+                  state: "ACTOR_STATE_RUNNING",
+                  workerAssignment: { sandboxRuntime: f.config.runtime },
+                };
+
+            const observation = paused
+              ? {
+                  state: "ACTOR_STATE_SUSPENDED",
+                  version: "3",
+                  hasWorkerAssignment: false,
+                  lastAssignedGeneration: 1,
+                  pauseSnapshot: {
+                    uuid: snapID,
+                    generation: 1,
+                    state: "SNAPSHOT_STORAGE_STATE_COMPLETED",
+                    snapshotUri: snapshot.durableSnapshot.object.snapshotUri,
+                  },
+                }
+              : { state: "ACTOR_STATE_RUNNING", version: "3", hasWorkerAssignment: true };
+
+            const tokens = runtimeConnectorTokens("owned-native-secret", f.attemptID, 1);
+            await db.begin(async (sql) => {
+              await sql`UPDATE kabiro.runtime_attempt
+                SET state='create-intended',atespace=${f.atespace},actor_uid=${actor.metadata.uid},
+                  observation=${JSON.stringify(observation)}::jsonb,
+                  meta=jsonb_build_object('parentConnectorTokenHash',${hashConnectorToken(tokens.parent)}::text,'createIntendedAt',now()::text,'actorName',${actor.metadata.name}::text,'bindingIntent',${JSON.stringify({ ...f.config, actorSelector: f.config.workerSelector })}::jsonb,'checkpoint',${paused ? JSON.stringify(snapshot) : null}::jsonb)
+                WHERE id=${f.attemptID}`;
+              await sql`UPDATE kabiro.runtime_attempt SET state=${paused ? "paused" : "ready"},ready_at=now() WHERE id=${f.attemptID}`;
+              await sql`UPDATE kabiro.change SET runtime_attempt_id=${f.attemptID},session_runtime_attempt_id=${f.attemptID},opencode_session_id=${`ses_owned_${f.changeID.replaceAll("-", "")}`},session_state='committed',session_created_by=${f.userID},session_updated_at=now(),meta=meta || jsonb_build_object('sessionNativeSessionConfirmedAt', now()::text, 'sessionCreatedAt', now()::text) WHERE id=${f.changeID}`;
+            });
+
+            const admitPrompt = (text: string) =>
+              createChangeAdmission(f.database, "owned-stopped-model").admit(f.changeID, f.userID, {
+                kind: "change-prompt",
+                commandId: uid(),
+                text,
+              });
+            const admitted = await admitPrompt("Previously admitted input");
+            await db`UPDATE kabiro.agent_turn SET coding_runtime_attempt_id=${f.attemptID} WHERE id=${admitted.turn.id}`;
+            await db`UPDATE kabiro.change SET session_state='working',session_active_turn_id=${admitted.turn.id} WHERE id=${f.changeID}`;
+            await createChangeAgentStop(f.database, f.hub).persist(f.changeID);
+
+            if (scenario === "active-knowledge")
+              await db`UPDATE kabiro.project SET knowledge_state=jsonb_build_object('generations', jsonb_build_array(${JSON.stringify({ id: uid(), projectId: f.projectID, state: "pending", sourceCommitSha: "a".repeat(40), pageCount: null, failure: null, createdBy: f.userID, modelId: null, attemptId: null, modelConnectionId: null, modelConnectionVersion: null, progress: null, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), completedAt: null })}::jsonb)) WHERE id=${f.projectID}`;
+            if (scenario === "busy-workspace") {
+              const [entered, release] = [
+                Promise.withResolvers<void>(),
+                Promise.withResolvers<void>(),
+              ];
+              releaseLock = release.resolve;
+              lock = withRuntimeSingleflight(`runtime:${f.workspaceID}`, async () => {
+                entered.resolve();
+                await release.promise;
+              });
+              await entered.promise;
+            }
+
+            const [provision] = await db<{ configuration: SubstrateWorkspaceConfiguration }[]>`
+              SELECT provision_intent->'configuration' AS configuration FROM kabiro.runtime_attempt WHERE workspace_id=${f.workspaceID} AND provision_intent IS NOT NULL`;
+            if (!provision) throw Error("Provisioning intent missing");
+            const owner = createSubstrateWorkspaces(
+              f.database,
+              new RuntimeHub(async () => {}),
+              "owned-native-secret",
+              provision.configuration,
+              readNative,
+              async () => {
+                throw Error("Maintenance has no provisioner authority");
+              },
+              undefined,
+            );
+            const maintenance = beginInstallationMaintenance(
+              f.database,
+              async (sql, target) =>
+                (await (
+                  await owner.forAttempt(target.attemptID, sql)
+                )?.stoppedWorkRetainedIn(sql, target.stopID)) ?? false,
+            );
+            if (allowed) {
+              await maintenance;
+              expect(await installationInMaintenance(f.database)).toBe(true);
+              await expect(admitPrompt("Blocked during maintenance")).rejects.toThrow();
+              await finishInstallationMaintenance(f.database);
+              await expect(
+                admitPrompt("Pending Stop still blocks after maintenance"),
+              ).rejects.toThrow();
+              await expect(
+                (await owner.forAttempt(f.attemptID))?.resume(f.userID),
+              ).rejects.toThrow();
+            } else {
+              await expect(maintenance).rejects.toThrow();
+            }
             expect(await installationInMaintenance(f.database)).toBe(false);
-            expect((await f.session()).pending).toBe(true);
+            expect(
+              calls.every((m) => ["GetAtespace", "GetActorTemplate", "GetActor"].includes(m)),
+            ).toBe(true);
+          } finally {
+            releaseLock?.();
+            await lock;
           }
-          expect([f.requests(), f.interrupts()]).toEqual([0, 0]);
         },
       ),
+    60_000,
   );
 });

@@ -118,13 +118,8 @@ export const ticketsEn = {
   epicProposalMemberTitleAria: "Member {{ number }} title",
   epicProposalMemberDescAria: "Member {{ number }} description",
   epicProposalMemberOutcomeAria: "Member {{ number }} outcome",
-  epicProposalMemberCriterionAria: "Member {{ member }} criterion {{ criterion }}",
-  epicProposalCriterionPlaceholder: "Add a verifiable outcome",
-  epicProposalMemberNonGoalAria: "Member {{ member }} non-goal {{ nonGoal }}",
-  epicProposalNonGoalPlaceholder: "Add an explicit exclusion",
   epicProposalAfter: "After {{ items }}",
   epicProposalDependsOn: "Depends on",
-  noneSpecified: "None specified",
 
   // Ticket draft workspace
   draftWorkspaceAria: "New ticket draft",
@@ -179,20 +174,6 @@ export const ticketsEn = {
   showLess: "Show less",
   showMore: "Show more",
   outOfScope: "Out of scope",
-  criteriaCountOne: "{{ count }} criterion",
-  criteriaCountOther: "{{ count }} criteria",
-  criteriaAddPlaceholder: "Describe a verifiable outcome…",
-  criteriaAddButton: "Add acceptance criterion",
-  criteriaItemAria: "Acceptance criterion {{ index }}",
-  criteriaRemoveAria: "Remove acceptance criterion {{ index }}",
-  criteriaMoveUpAria: "Move acceptance criterion {{ index }} up",
-  criteriaMoveDownAria: "Move acceptance criterion {{ index }} down",
-  outOfScopeAddButton: "Add out-of-scope item",
-  outOfScopePlaceholder: "What is explicitly excluded…",
-  outOfScopeItemAria: "Out of scope item {{ index }}",
-  outOfScopeRemoveAria: "Remove out-of-scope item {{ index }}",
-  outOfScopeMoveUpAria: "Move out-of-scope item {{ index }} up",
-  outOfScopeMoveDownAria: "Move out-of-scope item {{ index }} down",
   techPlanningIncomplete:
     "Technical design isn't finished yet. Continue in the Assistant or replan.",
   closeTechnicalNotesAria: "Close technical design",
@@ -332,23 +313,14 @@ export const ticketsEn = {
   // Ticket checks
   checksCapacityMessage:
     "Checks will start automatically as soon as capacity opens up. Your submitted version is safe, and publishing stays locked until checks and auto-review pass.",
-  checksPaused: "Checks paused",
   checksAutoReviewInterrupted: "Auto-review interrupted",
   checksEnvFailed: "Check environment failed",
-  checksPrepNeedsAttention: "Check setup needs attention",
-  checksWaitingCapacity: "Waiting for check capacity",
   checksDetailPaused:
     "Your submitted version is safe. Resume checks to finish verification and auto-review without rebuilding.",
   checksLastPrepIssue: "Last setup issue: {{ issue }}",
-  checksMainPreviewState: "Live app · {{ state }}",
   checksMainPreviewNeedsAttention: "Live app update needs attention",
-  checksCleanupAttention: "Cleanup needs attention",
   checksMainPreviewNotReady:
     "The live app update didn't start cleanly. The previous version stays live.",
-  promotionStatePending: "queued",
-  promotionStateSucceeded: "live",
-  promotionStateSuperseded: "superseded",
-  promotionStateUnknown: "in progress",
 
   // Ticket action reasons & tooltips
   incompleteRequirementsReason:

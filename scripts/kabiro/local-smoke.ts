@@ -1,69 +1,34 @@
 import { chromium, type Page } from "@playwright/test";
-import { namespace, release, run } from "./local-kube";
+import {
+  elapsedSeconds,
+  kubectl,
+  kubectlConfigMapKey,
+  kubectlPsql,
+  kubectlRollout,
+  kubectlSecretKey,
+  pollUntil,
+  release,
+} from "./local-kube";
 
 const runChaos = !process.argv.includes("--no-chaos");
-const runCmd = (command: string[], allowFailure = false) =>
-  run(command, { allowFailure, captureStderr: true });
 
 async function resolveBaseURL(): Promise<string> {
-  if (process.env["KABIRO_LOCAL_URL"]) {
-    return process.env["KABIRO_LOCAL_URL"].replace(/\/$/, "");
-  }
-  const fromCfg = await runCmd(
-    [
-      "kubectl",
-      "-n",
-      namespace,
-      "get",
-      "configmap",
-      `${release}-config`,
-      "-o",
-      "jsonpath={.data.KABIRO_BASE_URL}",
-    ],
-    true,
-  );
-  return (fromCfg.ok && fromCfg.stdout ? fromCfg.stdout : "https://kabiro.localhost").replace(
-    /\/$/,
-    "",
-  );
+  const raw =
+    process.env["KABIRO_LOCAL_URL"] ||
+    (await kubectlConfigMapKey(`${release}-config`, "KABIRO_BASE_URL")) ||
+    "https://kabiro.localhost";
+  return raw.replace(/\/$/, "");
 }
 
 async function resolveCredentials(): Promise<{ email: string; password: string }> {
   const email =
-    process.env["KABIRO_ADMIN_EMAIL"] ??
-    (
-      await runCmd(
-        [
-          "kubectl",
-          "-n",
-          namespace,
-          "get",
-          "configmap",
-          `${release}-config`,
-          "-o",
-          "jsonpath={.data.KABIRO_ADMIN_EMAIL}",
-        ],
-        true,
-      )
-    ).stdout ??
+    process.env["KABIRO_ADMIN_EMAIL"] ||
+    (await kubectlConfigMapKey(`${release}-config`, "KABIRO_ADMIN_EMAIL")) ||
     "admin@kabiro.localhost";
-  let password = process.env["KABIRO_ADMIN_PASSWORD"] ?? "";
-  if (!password) {
-    const encoded = (
-      await runCmd([
-        "kubectl",
-        "-n",
-        namespace,
-        "get",
-        "secret",
-        `${release}-credentials`,
-        "-o",
-        "jsonpath={.data.admin-password}",
-      ])
-    ).stdout;
-    password = Buffer.from(encoded, "base64").toString("utf8");
-  }
-  return { email: email || "admin@kabiro.localhost", password };
+  const password =
+    process.env["KABIRO_ADMIN_PASSWORD"] ||
+    (await kubectlSecretKey(`${release}-credentials`, "admin-password"));
+  return { email, password };
 }
 
 async function signInDesktop(page: Page, baseURL: string, email: string, password: string) {
@@ -115,39 +80,39 @@ async function ensureStarterProject(page: Page) {
   );
   await page.keyboard.press("Escape");
   await page.waitForTimeout(400);
-  console.log(`  ✓ Starter project created in ${((performance.now() - start) / 1000).toFixed(1)}s`);
+  console.log(`  ✓ Starter project created in ${elapsedSeconds(start)}`);
 }
 
 async function waitForIDEReady(
   page: Page,
   timeoutMs = 90_000,
-): Promise<{
-  workspaceID: string;
-  elapsedSec: string;
-}> {
+): Promise<{ workspaceID: string; elapsed: string }> {
   const start = performance.now();
   await page.locator("button").filter({ hasText: /^IDE$/ }).first().click();
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    const iframe = page.locator('iframe[title*="IDE"], iframe[data-workspace-id]').first();
-    if ((await iframe.count()) > 0) {
+  return pollUntil(
+    async () => {
+      const iframe = page.locator('iframe[title*="IDE"], iframe[data-workspace-id]').first();
+      if ((await iframe.count()) === 0) return null;
       const workspaceID = await iframe.getAttribute("data-workspace-id");
       const overlayVisible = await page
         .locator(".runtime-frame-state")
         .isVisible()
         .catch(() => false);
-      if (workspaceID && !overlayVisible) {
-        return { workspaceID, elapsedSec: ((performance.now() - start) / 1000).toFixed(1) };
-      }
-    }
-    await page.waitForTimeout(500);
-  }
-  const status = await page
-    .locator('.runtime-workspace [role="status"]')
-    .allInnerTexts()
-    .catch(() => []);
-  throw new Error(
-    `IDE did not become ready within ${timeoutMs}ms (status=${JSON.stringify(status)})`,
+      return workspaceID && !overlayVisible
+        ? { workspaceID, elapsed: elapsedSeconds(start) }
+        : null;
+    },
+    {
+      timeoutMs,
+      intervalMs: 500,
+      onTimeout: async () => {
+        const status = await page
+          .locator('.runtime-workspace [role="status"]')
+          .allInnerTexts()
+          .catch(() => []);
+        return `IDE did not become ready within ${timeoutMs}ms (status=${JSON.stringify(status)})`;
+      },
+    },
   );
 }
 
@@ -167,8 +132,7 @@ async function sourcePost(
           credentials: "include",
           body: JSON.stringify(body),
         });
-        const text = await response.text();
-        return { status: response.status, ok: response.ok, text };
+        return { status: response.status, ok: response.ok, text: await response.text() };
       },
       { url: `${baseURL}/api/workspaces/${workspaceID}/source/${op}`, body: payload },
     );
@@ -179,7 +143,7 @@ async function sourcePost(
 }
 
 async function verifySourceRoundTrip(page: Page, baseURL: string, workspaceID: string) {
-  const t0 = performance.now();
+  const start = performance.now();
   const list = await sourcePost(page, baseURL, workspaceID, "list", { path: "" });
   if (!list.ok || !list.text.includes("package.json")) {
     throw new Error(`Workspace source list failed (${list.status}): ${list.text.slice(0, 240)}`);
@@ -210,7 +174,7 @@ async function verifySourceRoundTrip(page: Page, baseURL: string, workspaceID: s
   } finally {
     await sourcePost(page, baseURL, workspaceID, "delete", { path: markerPath });
   }
-  return ((performance.now() - t0) / 1000).toFixed(1);
+  return elapsedSeconds(start);
 }
 
 async function verifyLivePreview(page: Page, timeoutMs = 90_000): Promise<string> {
@@ -220,24 +184,27 @@ async function verifyLivePreview(page: Page, timeoutMs = 90_000): Promise<string
     .filter({ hasText: /^Preview$/ })
     .first()
     .click();
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    const frameLocator = page.locator(".workspace-window-preview iframe").first();
-    if ((await frameLocator.count()) > 0) {
+  return pollUntil(
+    async () => {
+      const frameLocator = page.locator(".workspace-window-preview iframe").first();
+      if ((await frameLocator.count()) === 0) return null;
       const src = (await frameLocator.getAttribute("src")) ?? "";
       const frame = await frameLocator.elementHandle().then((h) => h?.contentFrame() ?? null);
-      if (frame && src) {
-        const bodyText = await frame
-          .evaluate(() => document.body?.textContent?.trim() ?? "")
-          .catch(() => "");
-        if (bodyText.length > 0 && !/502 Bad Gateway|503 Service Unavailable/i.test(bodyText)) {
-          return `${((performance.now() - start) / 1000).toFixed(1)}s (${new URL(frame.url()).host})`;
-        }
+      if (!frame || !src) return null;
+      const bodyText = await frame
+        .evaluate(() => document.body?.textContent?.trim() ?? "")
+        .catch(() => "");
+      if (bodyText.length > 0 && !/502 Bad Gateway|503 Service Unavailable/i.test(bodyText)) {
+        return `${elapsedSeconds(start)} (${new URL(frame.url()).host})`;
       }
-    }
-    await page.waitForTimeout(800);
-  }
-  throw new Error(`Live Preview iframe did not render within ${timeoutMs}ms`);
+      return null;
+    },
+    {
+      timeoutMs,
+      intervalMs: 800,
+      onTimeout: () => `Live Preview iframe did not render within ${timeoutMs}ms`,
+    },
+  );
 }
 
 async function verifyPersonalCodingReady(page: Page, timeoutMs = 45_000): Promise<string> {
@@ -259,116 +226,84 @@ async function verifyPersonalCodingReady(page: Page, timeoutMs = 45_000): Promis
   ) {
     await chatToggle.click();
   }
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    const shell = page.locator(".chat-unified-shell").first();
-    const branchChip = shell
-      .locator("span")
-      .filter({ hasText: /^\s*main\s*$/ })
-      .first();
-    const text = (await shell.textContent().catch(() => "")) ?? "";
-    if (
-      (await branchChip.isVisible().catch(() => false)) &&
-      !/Waking workspace|Workspace wird gestartet/i.test(text)
-    ) {
-      return ((performance.now() - start) / 1000).toFixed(1);
-    }
-    await page.waitForTimeout(500);
-  }
-  throw new Error(`Personal Coding panel did not become ready within ${timeoutMs}ms`);
+  return pollUntil(
+    async () => {
+      const shell = page.locator(".chat-unified-shell").first();
+      const branchChip = shell
+        .locator("span")
+        .filter({ hasText: /^\s*main\s*$/ })
+        .first();
+      const text = (await shell.textContent().catch(() => "")) ?? "";
+      if (
+        (await branchChip.isVisible().catch(() => false)) &&
+        !/Waking workspace|Workspace wird gestartet/i.test(text)
+      ) {
+        return elapsedSeconds(start);
+      }
+      return null;
+    },
+    {
+      timeoutMs,
+      intervalMs: 500,
+      onTimeout: () => `Personal Coding panel did not become ready within ${timeoutMs}ms`,
+    },
+  );
+}
+
+async function restartComponentPod(component: string, deploymentName: string) {
+  await kubectl(
+    [
+      "delete",
+      "pod",
+      "-l",
+      `app.kubernetes.io/instance=${release},app.kubernetes.io/component=${component}`,
+      "--wait=true",
+      "--timeout=60s",
+    ],
+    { captureStderr: true },
+  );
+  await kubectlRollout(deploymentName, { captureStderr: true });
 }
 
 async function runClusterChaos(page: Page, baseURL: string, workspaceID: string) {
   console.log("\n[Stage 4a] Chaos: killing Kabiro server pod while Workspace Actor is running…");
   const tKabiro = performance.now();
-  await runCmd([
-    "kubectl",
-    "-n",
-    namespace,
-    "delete",
-    "pod",
-    "-l",
-    `app.kubernetes.io/instance=${release},app.kubernetes.io/component=kabiro`,
-    "--wait=true",
-    "--timeout=60s",
-  ]);
-  await runCmd([
-    "kubectl",
-    "-n",
-    namespace,
-    "rollout",
-    "status",
-    `deployment/${release}`,
-    "--timeout=180s",
-  ]);
+  await restartComponentPod("kabiro", release);
   // Give the Actor's connector a few seconds to reconnect to the new Kabiro pod's RuntimeHub.
-  let reconnected = false;
-  for (let i = 0; i < 30; i++) {
-    const list = await sourcePost(page, baseURL, workspaceID, "list", { path: "" }).catch(() => ({
-      ok: false,
-      status: 0,
-      text: "",
-    }));
-    if (list.ok && list.text.includes("package.json")) {
-      reconnected = true;
-      break;
-    }
-    await page.waitForTimeout(1_000);
-  }
-  if (!reconnected) {
-    throw new Error("Workspace Actor did not reconnect to Kabiro after server pod restart");
-  }
+  await pollUntil(
+    async () => {
+      const list = await sourcePost(page, baseURL, workspaceID, "list", { path: "" }).catch(() => ({
+        ok: false,
+        status: 0,
+        text: "",
+      }));
+      return list.ok && list.text.includes("package.json");
+    },
+    {
+      timeoutMs: 30_000,
+      intervalMs: 1_000,
+      onTimeout: () => "Workspace Actor did not reconnect to Kabiro after server pod restart",
+    },
+  );
   const codingAfter = await verifyPersonalCodingReady(page);
   console.log(
-    `  ✓ Kabiro pod restarted & Actor reconnected in ${((performance.now() - tKabiro) / 1000).toFixed(1)}s (Personal Coding ready in ${codingAfter}s)`,
+    `  ✓ Kabiro pod restarted & Actor reconnected in ${elapsedSeconds(tKabiro)} (Personal Coding ready in ${codingAfter})`,
   );
 
   console.log("\n[Stage 4b] Chaos: killing shared Developer IDE pod and verifying auto-recovery…");
   const tEditor = performance.now();
-  await runCmd([
-    "kubectl",
-    "-n",
-    namespace,
-    "delete",
-    "pod",
-    "-l",
-    `app.kubernetes.io/instance=${release},app.kubernetes.io/component=developer-ide`,
-    "--wait=true",
-    "--timeout=60s",
-  ]);
-  await runCmd([
-    "kubectl",
-    "-n",
-    namespace,
-    "rollout",
-    "status",
-    `deployment/${release}-developer-ide`,
-    "--timeout=180s",
-  ]);
+  await restartComponentPod("developer-ide", `${release}-developer-ide`);
   await page.reload({ waitUntil: "networkidle" });
   const ideAfter = await waitForIDEReady(page, 120_000);
   console.log(
-    `  ✓ Developer IDE pod auto-recovered & mounted workspace ${ideAfter.workspaceID} in ${((performance.now() - tEditor) / 1000).toFixed(1)}s`,
+    `  ✓ Developer IDE pod auto-recovered & mounted workspace ${ideAfter.workspaceID} in ${elapsedSeconds(tEditor)}`,
   );
 
   console.log("\n[Stage 4c] Checking concurrent active Substrate Actors in Postgres…");
-  const attempts = (
-    await runCmd([
-      "kubectl",
-      "-n",
-      namespace,
-      "exec",
-      `${release}-postgres-0`,
-      "--",
-      "psql",
-      "-U",
-      "kabiro",
-      "-d",
-      "kabiro",
-      "-tAc",
-      "SELECT id || ' | ' || COALESCE(isolated_kind::text, 'personal') || ' | ' || state || ' | gen=' || generation FROM kabiro.runtime_attempt WHERE deleted_at IS NULL ORDER BY updated_at DESC;",
-    ])
-  ).stdout;
+  const attempts = await kubectlPsql(
+    "SELECT id || ' | ' || COALESCE(isolated_kind::text, 'personal') || ' | ' || state || ' | gen=' || generation FROM kabiro.runtime_attempt WHERE deleted_at IS NULL ORDER BY updated_at DESC;",
+    { captureStderr: true },
+  );
   console.log(
     attempts
       .split("\n")
@@ -408,8 +343,8 @@ try {
   );
   const ide = await waitForIDEReady(page);
   const ioSec = await verifySourceRoundTrip(page, baseURL, ide.workspaceID);
-  console.log(`  ✓ IDE mounted workspace ${ide.workspaceID} in ${ide.elapsedSec}s`);
-  console.log(`  ✓ Real gVisor Source list/write/read/delete round-trip succeeded in ${ioSec}s`);
+  console.log(`  ✓ IDE mounted workspace ${ide.workspaceID} in ${ide.elapsed}`);
+  console.log(`  ✓ Real gVisor Source list/write/read/delete round-trip succeeded in ${ioSec}`);
 
   console.log("\n[Stage 2] Live App Preview (*.runtime wildcard TLS + RuntimeHub HTTP streaming)…");
   const previewDetail = await verifyLivePreview(page);
@@ -417,7 +352,7 @@ try {
 
   console.log("\n[Stage 3] Personal Coding panel readiness (Hub -> SSE bridge, main branch)…");
   const codingSec = await verifyPersonalCodingReady(page);
-  console.log(`  ✓ Personal Coding ready with branch 'main' in ${codingSec}s`);
+  console.log(`  ✓ Personal Coding ready with branch 'main' in ${codingSec}`);
 
   if (runChaos) {
     await runClusterChaos(page, baseURL, ide.workspaceID);
@@ -426,9 +361,7 @@ try {
   if (pageErrors.length > 0) {
     throw new Error(`Browser page errors detected: ${pageErrors.join("; ")}`);
   }
-  console.log(
-    `\n[smoke:live] ALL STAGES PASSED in ${((performance.now() - totalStart) / 1000).toFixed(1)}s (0 page errors)`,
-  );
+  console.log(`\n[smoke:live] ALL STAGES PASSED in ${elapsedSeconds(totalStart)} (0 page errors)`);
 } finally {
   await browser.close();
 }

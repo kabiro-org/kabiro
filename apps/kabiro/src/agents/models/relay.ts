@@ -196,15 +196,31 @@ async function fetchPersonalUpstream(params: {
       body,
     });
   let response = await send(params.body);
-  if (!response.ok && response.status === 400 && params.parsedBodyForRetry) {
+  for (
+    let retry = 0;
+    retry < 2 && !response.ok && response.status === 400 && params.parsedBodyForRetry;
+    retry++
+  ) {
     const errText = await response.text().catch(() => "");
     if (errText.includes("reasoning_effort") && errText.includes("'none'")) {
-      if (errText.includes("does not support") || errText.includes("Unsupported value")) {
+      if (
+        errText.includes("does not support") ||
+        errText.includes("Unsupported value") ||
+        params.codingReasoning
+      ) {
         params.parsedBodyForRetry["reasoning_effort"] = params.codingReasoning || "medium";
         delete params.parsedBodyForRetry["temperature"];
+        delete params.parsedBodyForRetry["top_p"];
       } else {
         params.parsedBodyForRetry["reasoning_effort"] = "none";
       }
+      response = await send(JSON.stringify(params.parsedBodyForRetry));
+    } else if (
+      errText.includes("temperature") &&
+      (errText.includes("Unsupported") || errText.includes("not supported"))
+    ) {
+      delete params.parsedBodyForRetry["temperature"];
+      delete params.parsedBodyForRetry["top_p"];
       response = await send(JSON.stringify(params.parsedBodyForRetry));
     } else {
       return formatUpstreamError(400, errText, context);
@@ -263,10 +279,10 @@ async function relayPersonalWorkspace(params: {
         payload.model !== personalSession.modelId,
     );
     const parsedBodyForRetry =
-      !googleModel && payload.parsed && (modelChanged || params.suffix === "chat/completions")
+      !googleModel && payload.parsed
         ? modelChanged
           ? { ...payload.parsed, model: personalSession.modelId }
-          : payload.parsed
+          : { ...payload.parsed }
         : undefined;
     const upstreamBody: BodyInit =
       modelChanged && parsedBodyForRetry ? JSON.stringify(parsedBodyForRetry) : payload.body;

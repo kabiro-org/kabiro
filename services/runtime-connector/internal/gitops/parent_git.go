@@ -66,34 +66,30 @@ func HardenedGitCommand(ctx context.Context, workspace string, config []string, 
 }
 
 func GitOutput(ctx context.Context, workspace string, arguments ...string) (string, error) {
-	return gitOutputWithEnv(ctx, workspace, nil, arguments...)
-}
-
-type nativeCommitGitKey struct{}
-
-func WithNativeCommitGit(ctx context.Context, enabled bool) context.Context {
-	return context.WithValue(ctx, nativeCommitGitKey{}, enabled)
-}
-
-func WorkspaceGitCommand(ctx context.Context, workspace string, arguments ...string) *exec.Cmd {
-	if ctx.Value(nativeCommitGitKey{}) == true {
-		// Native Source has one development owner, not the legacy shared-root
-		// metadata contract. Local commit/filter work must never become root-owned
-		// or inherit network credentials. This fact is set only by native Parent.
-		command := HardenedGitCommand(ctx, workspace, nil, arguments...)
-		if os.Geteuid() == 0 {
-			if command.SysProcAttr == nil {
-				command.SysProcAttr = &syscall.SysProcAttr{}
-			}
-			command.SysProcAttr.Credential = &syscall.Credential{Uid: 1000, Gid: 1000, Groups: []uint32{}}
-		}
-		return command
-	}
-	return HardenedGitCommand(ctx, workspace, nil, arguments...)
-}
-
-func gitOutputWithEnv(ctx context.Context, workspace string, environment []string, arguments ...string) (string, error) {
 	command := WorkspaceGitCommand(ctx, workspace, arguments...)
+	output, err := command.CombinedOutput()
+	if err != nil {
+		return "", fmt.Errorf("git %s failed: %w: %s", arguments[0], err, strings.TrimSpace(string(output)))
+	}
+	return strings.TrimSpace(string(output)), nil
+}
+
+// WorkspaceGitCommand runs Git against a Project workspace checkout as the
+// development user (UID 1000 when running as root) so local commit/filter work
+// never becomes root-owned or inherits network credentials.
+func WorkspaceGitCommand(ctx context.Context, workspace string, arguments ...string) *exec.Cmd {
+	command := HardenedGitCommand(ctx, workspace, nil, arguments...)
+	if os.Geteuid() == 0 {
+		if command.SysProcAttr == nil {
+			command.SysProcAttr = &syscall.SysProcAttr{}
+		}
+		command.SysProcAttr.Credential = &syscall.Credential{Uid: 1000, Gid: 1000, Groups: []uint32{}}
+	}
+	return command
+}
+
+func hardenedGitOutputWithEnv(ctx context.Context, workspace string, environment []string, arguments ...string) (string, error) {
+	command := HardenedGitCommand(ctx, workspace, nil, arguments...)
 	if environment != nil {
 		command.Env = environment
 	}
@@ -121,7 +117,7 @@ func PrepareCommit(ctx context.Context, workspace string, message protocol.Messa
 	commitMessage := message.CommitMessage + "\n\nKabiro-Operation: " + message.OperationID
 	expectedParents := message.ExpectedSHA
 	if message.MergeParentSHA != "" {
-		if !ValidCommitSHA(message.MergeParentSHA) || message.MergeParentSHA == message.ExpectedSHA {
+		if !protocol.ValidCommitSHA(message.MergeParentSHA) || message.MergeParentSHA == message.ExpectedSHA {
 			return "", errors.New("integration parent is invalid")
 		}
 		expectedParents += " " + message.MergeParentSHA
@@ -133,9 +129,6 @@ func PrepareCommit(ctx context.Context, workspace string, message protocol.Messa
 			return head, nil
 		}
 		return "", errors.New("workspace HEAD no longer matches the commit intent")
-	}
-	if message.Action == "git-observe-commit" {
-		return "", errors.New("the exact prepared commit was not found; current files were not committed")
 	}
 	if message.Action == "git-prepare-integration" {
 		if message.MergeParentSHA == "" || message.RepositoryURL == "" {
@@ -194,18 +187,6 @@ func PrepareCommit(ctx context.Context, workspace string, message protocol.Messa
 	return GitOutput(ctx, workspace, "rev-parse", "HEAD")
 }
 
-func ValidCommitSHA(value string) bool {
-	if len(value) != 40 && len(value) != 64 {
-		return false
-	}
-	for _, char := range value {
-		if !((char >= '0' && char <= '9') || (char >= 'a' && char <= 'f')) {
-			return false
-		}
-	}
-	return true
-}
-
 func commitGitEnvironment(message protocol.Message) ([]string, func(), error) {
 	environment := HardenedGitEnvironment()
 	if message.Username == "" && message.Password == "" {
@@ -246,52 +227,8 @@ func PushCommit(ctx context.Context, workspace string, message protocol.Message)
 	if head != message.CommitSHA {
 		return "", errors.New("workspace HEAD no longer matches the push intent")
 	}
-	if ctx.Value(nativeCommitGitKey{}) == true {
-		if !repositoryurl.Valid(message.RepositoryURL) {
-			return "", errors.New("push destination is not an admitted repository URL")
-		}
-		return pushNativeCommit(ctx, workspace, message)
-	}
-	environment, cleanup, err := commitGitEnvironment(message)
-	if err != nil {
-		return "", err
-	}
-	defer cleanup()
-	ref := "refs/heads/" + message.Branch
-	destination := message.RepositoryURL
-	if destination == "" {
-		return "", errors.New("push destination is missing")
-	}
-	if !repositoryurl.Valid(destination) {
+	if !repositoryurl.Valid(message.RepositoryURL) {
 		return "", errors.New("push destination is not an admitted repository URL")
 	}
-	remote, err := gitOutputWithEnv(ctx, workspace, environment, "ls-remote", "--", destination, ref)
-	if err != nil {
-		return "", errors.New("remote branch could not be observed")
-	}
-	remoteFields := strings.Fields(remote)
-	remoteSHA := ""
-	if len(remoteFields) > 0 {
-		remoteSHA = remoteFields[0]
-	}
-	if remoteSHA == message.CommitSHA {
-		return remoteSHA, nil
-	}
-	if remoteSHA != message.ExpectedSHA {
-		return "", errors.New("remote branch no longer matches the push intent")
-	}
-	command := WorkspaceGitCommand(ctx, workspace, "push", "--porcelain", "--", destination, message.CommitSHA+":"+ref)
-	command.Env = environment
-	if output, err := command.CombinedOutput(); err != nil {
-		return "", fmt.Errorf("git push failed: %w: %s", err, strings.TrimSpace(string(output)))
-	}
-	remote, err = gitOutputWithEnv(ctx, workspace, environment, "ls-remote", "--", destination, ref)
-	if err != nil {
-		return "", err
-	}
-	remoteFields = strings.Fields(remote)
-	if len(remoteFields) == 0 || remoteFields[0] != message.CommitSHA {
-		return "", errors.New("pushed commit was not observed on the remote branch")
-	}
-	return remoteFields[0], nil
+	return pushNativeCommit(ctx, workspace, message)
 }

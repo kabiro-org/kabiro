@@ -33,25 +33,26 @@ type Config = ReturnType<typeof configuration>;
 
 test("local access accepts the shipped native local chart without proxying its Forge TLS origin", async () => {
   const chartDir = resolve(import.meta.dir, "../../deploy/helm/kabiro");
-  const args = [
-    "helm",
-    "template",
-    options.release,
-    chartDir,
-    "--namespace",
-    options.namespace,
-    "--values",
-    join(chartDir, "values.local.yaml"),
-    "--set-string",
+  const sets = [
     `image=registry.example.invalid/kabiro@sha256:${"a".repeat(64)}`,
-    "--set-string",
     `developerIDE.image=registry.example.invalid/developer-ide@sha256:${"b".repeat(64)}`,
-    "--set-string",
     "substrate.workspaceConfigurationSecret=owned-native-configuration",
-    "--set-string",
     "substrate.provisionerTokenSecret=owned-native-provisioner",
-  ];
-  const child = Bun.spawn(args, { stdout: "pipe", stderr: "pipe" });
+  ].flatMap((v) => ["--set-string", v]);
+  const child = Bun.spawn(
+    [
+      "helm",
+      "template",
+      options.release,
+      chartDir,
+      "--namespace",
+      options.namespace,
+      "--values",
+      join(chartDir, "values.local.yaml"),
+      ...sets,
+    ],
+    { stdout: "pipe", stderr: "pipe" },
+  );
   const [output, error, exit] = await Promise.all([
     new Response(child.stdout).text(),
     new Response(child.stderr).text(),
@@ -70,14 +71,14 @@ test("local access accepts the shipped native local chart without proxying its F
   expect(selected.targets.every((t) => t.component !== "forgejo")).toBe(true);
 });
 
-test("argument parsing, target mapping, loopback hosts, and long Helm release names", () => {
+test("argument parsing, target mapping, loopback hosts, long release names, and config validation", () => {
   expect(connectArguments([])).toEqual({ namespace: "kabiro", release: "kabiro", context: "" });
   expect(connectArguments(["-n", "owned-proof", "-r", "proof", "--context", "selected"])).toEqual({
     namespace: "owned-proof",
     release: "proof",
     context: "selected",
   });
-  const badArgs = [
+  for (const args of [
     ["--other", "value"],
     ["--namespace"],
     ["--namespace", "--release"],
@@ -87,34 +88,30 @@ test("argument parsing, target mapping, loopback hosts, and long Helm release na
     ["--release", "-unsafe"],
     ["--context", "line\nbreak"],
     ["constructor", "value"],
-  ];
-  for (const args of badArgs) expect(() => connectArguments(args)).toThrow();
+  ])
+    expect(() => connectArguments(args)).toThrow();
 
   const base = configuration();
   const res = localAccessConfiguration(base, options);
   expect(res.uid).toBe(base.metadata.uid);
-  expect(
-    res.targets.map(({ service, port, remotePort, address }) => ({
-      service,
-      port,
-      remotePort,
-      address,
-    })),
-  ).toEqual([{ service: "proof-kabiro", port: 58000, remotePort: 3000, address: "127.0.0.1" }]);
   expect(res.forgejoURL).toBe(base.data.KABIRO_FORGEJO_PUBLIC_URL);
+  expect(res.targets).toMatchObject([
+    { service: "proof-kabiro", port: 58000, remotePort: 3000, address: "127.0.0.1" },
+  ]);
 
-  const explicitPort = configuration();
-  explicitPort.data.KABIRO_FORGEJO_PUBLIC_URL = "https://git.owned-test.invalid:443/";
-  expect(localAccessConfiguration(explicitPort, options).forgejoURL).toBe(
+  const withPort = configuration();
+  withPort.data.KABIRO_FORGEJO_PUBLIC_URL = "https://git.owned-test.invalid:443/";
+  expect(localAccessConfiguration(withPort, options).forgejoURL).toBe(
     "https://git.owned-test.invalid",
   );
 
-  for (const host of ["localhost", "[::1]"]) {
+  for (const [host, addr] of [
+    ["localhost", "127.0.0.1"],
+    ["[::1]", "::1"],
+  ] as const) {
     const v = configuration();
     v.data.KABIRO_BASE_URL = v.data.KABIRO_BASE_URL.replace("127.0.0.1", host);
-    expect(localAccessConfiguration(v, options).targets[0]?.address).toBe(
-      host === "[::1]" ? "::1" : "127.0.0.1",
-    );
+    expect(localAccessConfiguration(v, options).targets[0]?.address).toBe(addr);
   }
   for (const [release, prefix] of [
     [`${"a".repeat(39)}-suffix`, "a".repeat(39)],
@@ -128,42 +125,35 @@ test("argument parsing, target mapping, loopback hosts, and long Helm release na
       `${prefix}-kabiro`,
     );
   }
-});
 
-test("config validation refuses wrong Helm identity, production mode, unsafe URLs, and non-HTTPS Forgejo", () => {
   const reject = (mutate: (v: Config) => void, msg?: string) => {
     const v = configuration();
     mutate(v);
     expect(() => localAccessConfiguration(v, options)).toThrow(msg);
   };
-  const identityMutators: Array<(v: Config) => void> = [
-    (v) => (v.metadata.uid = ""),
-    (v) => (v.metadata.name = "other-config"),
-    (v) => (v.metadata.namespace = "other"),
-    (v) => (v.metadata.labels["app.kubernetes.io/instance"] = "other"),
-    (v) => (v.metadata.labels["app.kubernetes.io/name"] = "other"),
-    (v) => (v.metadata.labels["app.kubernetes.io/managed-by"] = "other"),
-    (v) => (v.data.KABIRO_HELM_RELEASE = "other"),
-    (v) => (v.data.NODE_ENV = "production"),
-  ];
-  for (const m of identityMutators) reject(m);
-  const badBaseUrls = split(
+  for (const m of [
+    (v: Config) => (v.metadata.uid = ""),
+    (v: Config) => (v.metadata.name = "other-config"),
+    (v: Config) => (v.metadata.namespace = "other"),
+    (v: Config) => (v.metadata.labels["app.kubernetes.io/instance"] = "other"),
+    (v: Config) => (v.metadata.labels["app.kubernetes.io/name"] = "other"),
+    (v: Config) => (v.metadata.labels["app.kubernetes.io/managed-by"] = "other"),
+    (v: Config) => (v.data.KABIRO_HELM_RELEASE = "other"),
+    (v: Config) => (v.data.NODE_ENV = "production"),
+  ])
+    reject(m);
+  for (const u of split(
     "http://example.com:58000 http://127.0.0.2:58000 https://127.0.0.1:58000 http://user:password@127.0.0.1:58000 http://127.0.0.1:58000/other http://127.0.0.1:58000/?other http://127.0.0.1:58000/#other",
-  );
-  for (const u of badBaseUrls) reject((v) => (v.data.KABIRO_BASE_URL = u));
-  const badForgeUrls = split(
+  ))
+    reject((v) => (v.data.KABIRO_BASE_URL = u));
+  for (const u of split(
     "http://git.owned-test.invalid http://127.0.0.1:58001 https://127.0.0.1 https://[::1] https://localhost https://git.localhost https://git.owned-test.invalid:8443 https://user:password@git.owned-test.invalid https://git.owned-test.invalid/api https://git.owned-test.invalid/?secret=value https://git.owned-test.invalid/#fragment",
-  );
-  for (const u of badForgeUrls)
+  ))
     reject((v) => (v.data.KABIRO_FORGEJO_PUBLIC_URL = u), "HTTPS DNS origin");
 });
 
-async function waitFor(
-  predicate: () => boolean | Promise<boolean>,
-  detail: string,
-  timeoutMS = 5_000,
-) {
-  const deadline = Date.now() + timeoutMS;
+async function waitFor(predicate: () => boolean | Promise<boolean>, detail: string, ms = 5_000) {
+  const deadline = Date.now() + ms;
   while (Date.now() < deadline) {
     if (await predicate()) return;
     await Bun.sleep(20);
@@ -180,29 +170,20 @@ const parseJsonLines = async <T>(path: string) =>
 
 async function fixture(extraEnv: Record<string, string> = {}) {
   const dir = await mkdtemp(join(tmpdir(), "kabiro-connect-"));
-  const paths = split("config.json trace.jsonl http.jsonl hung-forward upstream-unavailable").map(
-    (n) => join(dir, n),
-  );
-  const [configPath, tracePath, httpTracePath, hangPath, unavailablePath] = paths as [
-    string,
-    string,
-    string,
-    string,
-    string,
-  ];
+  const file = (n: string) => join(dir, n);
   const reservation = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
-    fetch: () => new Response("reserved"),
+    fetch: () => new Response("ok"),
   });
   if (reservation.port === undefined) throw new Error("Owned TCP listener has no port");
   const value = configuration(reservation.port);
   await reservation.stop(true);
-  await writeFile(configPath, JSON.stringify(value));
-  await writeFile(tracePath, "");
-  await writeFile(httpTracePath, "");
+  await writeFile(file("config.json"), JSON.stringify(value));
+  await writeFile(file("trace.jsonl"), "");
+  await writeFile(file("http.jsonl"), "");
   await writeFile(
-    join(dir, "pinned-kubectl"),
+    file("pinned-kubectl"),
     `#!${process.execPath}
 import { appendFileSync, existsSync, readFileSync } from "node:fs";
 const args = process.argv.slice(2);
@@ -234,33 +215,24 @@ else if (args.includes("port-forward")) {
     { mode: 0o700 },
   );
   await writeFile(
-    join(dir, "mise"),
-    `#!${process.execPath}\nif (process.argv.slice(2).join(" ") !== "which kubectl") process.exit(2);\nconsole.log(${JSON.stringify(join(dir, "pinned-kubectl"))});\n`,
+    file("mise"),
+    `#!${process.execPath}\nif (process.argv.slice(2).join(" ") !== "which kubectl") process.exit(2);\nconsole.log(${JSON.stringify(file("pinned-kubectl"))});\n`,
     { mode: 0o700 },
   );
   await writeFile(
-    join(dir, "kubectl"),
-    `#!${process.execPath}\nif (process.env.FAKE_SHADOW_KUBECTL) { console.error("An unrelated PATH kubectl must not run"); process.exit(2); }\nawait import(${JSON.stringify(join(dir, "pinned-kubectl"))});\n`,
+    file("kubectl"),
+    `#!${process.execPath}\nif (process.env.FAKE_SHADOW_KUBECTL) { console.error("An unrelated PATH kubectl must not run"); process.exit(2); }\nawait import(${JSON.stringify(file("pinned-kubectl"))});\n`,
     { mode: 0o700 },
   );
   let child: ReturnType<typeof Bun.spawn> | undefined;
   let output = "";
   let error = "";
   let settled: Promise<number> | undefined;
-  async function capture(stream: ReadableStream<Uint8Array>, append: (t: string) => void) {
-    const reader = stream.getReader();
+  const capture = async (s: ReadableStream<Uint8Array>, append: (t: string) => void) => {
     const dec = new TextDecoder();
-    try {
-      for (;;) {
-        const chunk = await reader.read();
-        if (chunk.done) return;
-        append(dec.decode(chunk.value, { stream: true }));
-      }
-    } finally {
-      reader.releaseLock();
-    }
-  }
-  const trace = () => parseJsonLines<{ args: string[]; pid: number }>(tracePath);
+    for await (const chunk of s) append(dec.decode(chunk, { stream: true }));
+  };
+  const trace = () => parseJsonLines<{ args: string[]; pid: number }>(file("trace.jsonl"));
   const forwards = async () => (await trace()).filter((e) => e.args.includes("port-forward"));
   const forward = async (svc?: string) => {
     const found = (await forwards()).find((c) => !svc || c.args.includes(`service/${svc}`));
@@ -272,17 +244,20 @@ else if (args.includes("port-forward")) {
     trace,
     forwards,
     forward,
-    requests: () => parseJsonLines<{ method: string; connection: string | null }>(httpTracePath),
+    requests: () =>
+      parseJsonLines<{ method: string; connection: string | null }>(file("http.jsonl")),
     output: () => output,
     error: () => error,
     waitConnected: (ms = 5_000) =>
       waitFor(() => output.includes("Local access connected."), "local connections", ms),
     waitRestored: (ms = 10_000) =>
       waitFor(() => output.includes("Local access restored."), "restored connection", ms),
-    update: () => writeFile(configPath, JSON.stringify(value)),
-    hang: (pid: number) => writeFile(hangPath, String(pid)),
+    update: () => writeFile(file("config.json"), JSON.stringify(value)),
+    hang: (pid: number) => writeFile(file("hung-forward"), String(pid)),
     upstreamAvailable: (ok: boolean) =>
-      ok ? rm(unavailablePath, { force: true }) : writeFile(unavailablePath, "unconfirmed"),
+      ok
+        ? rm(file("upstream-unavailable"), { force: true })
+        : writeFile(file("upstream-unavailable"), "1"),
     start(args = ["--namespace", options.namespace, "--release", options.release]) {
       child = Bun.spawn(
         [process.execPath, "--no-env-file", resolve(import.meta.dir, "connect.ts"), ...args],
@@ -290,11 +265,11 @@ else if (args.includes("port-forward")) {
           env: {
             ...process.env,
             PATH: `${dir}:${process.env["PATH"]}`,
-            FAKE_CONFIG: configPath,
-            FAKE_TRACE: tracePath,
-            FAKE_HTTP_TRACE: httpTracePath,
-            FAKE_HANG: hangPath,
-            FAKE_UPSTREAM_UNAVAILABLE: unavailablePath,
+            FAKE_CONFIG: file("config.json"),
+            FAKE_TRACE: file("trace.jsonl"),
+            FAKE_HTTP_TRACE: file("http.jsonl"),
+            FAKE_HANG: file("hung-forward"),
+            FAKE_UPSTREAM_UNAVAILABLE: file("upstream-unavailable"),
             ...extraEnv,
           },
           stdin: "ignore",
@@ -371,7 +346,6 @@ test("CLI connects forward, pins context, uses HEAD/close probes, ignores shadow
   } finally {
     await unrelated.stop(true);
   }
-
   await withProof(
     async (p) => {
       p.start();
@@ -390,8 +364,7 @@ test("interrupted forward reconnects automatically", () =>
     await p.waitConnected();
     process.kill((await p.forward("proof-kabiro")).pid, "SIGTERM");
     await p.waitRestored();
-    const calls = await p.trace();
-    const fwds = await p.forwards();
+    const [calls, fwds] = await Promise.all([p.trace(), p.forwards()]);
     expect(fwds).toHaveLength(2);
     expect(fwds.filter((c) => c.args.includes("service/proof-kabiro"))).toHaveLength(2);
     expect(fwds.filter((c) => c.args.includes("service/proof-forgejo"))).toHaveLength(0);
@@ -400,8 +373,9 @@ test("interrupted forward reconnects automatically", () =>
         .filter((c) => !c.args.includes("version"))
         .every((c) => c.args.includes("explicit-context")),
     ).toBe(true);
-    const forbidden = split("apply delete exec rollout");
-    expect(calls.every((c) => !c.args.some((a) => forbidden.includes(a)))).toBe(true);
+    expect(
+      calls.every((c) => !c.args.some((a) => split("apply delete exec rollout").includes(a))),
+    ).toBe(true);
   }));
 
 test.concurrent(
@@ -448,27 +422,31 @@ test.concurrent(
   20_000,
 );
 
-test.concurrent("HTTP 503 bootstrap status and slow healthy HTTP responses do not churn connections", async () => {
-  await withProof(
-    async (p) => {
-      p.start();
-      await p.waitConnected();
-      expect(await p.forwards()).toHaveLength(1);
-      expect(p.output()).not.toContain("Kabiro ready");
-    },
-    { FAKE_HTTP_STATUS: "503" },
-  );
-  await withProof(
-    async (p) => {
-      p.start();
-      await p.waitConnected(10_000);
-      await Bun.sleep(1_200);
-      expect(await p.forwards()).toHaveLength(1);
-      expect(p.output()).not.toContain("connection lost");
-    },
-    { KABIRO_CONNECT_TEST_PROBE_MS: "400", FAKE_HTTP_DELAY_MS: "150" },
-  );
-}, 15_000);
+test.concurrent.each([
+  {
+    label: "HTTP 503 bootstrap",
+    env: { FAKE_HTTP_STATUS: "503" } as Record<string, string>,
+    sleepMs: 0,
+    forbid: "Kabiro ready",
+  },
+  {
+    label: "slow healthy HTTP",
+    env: { KABIRO_CONNECT_TEST_PROBE_MS: "400", FAKE_HTTP_DELAY_MS: "150" } as Record<
+      string,
+      string
+    >,
+    sleepMs: 1_200,
+    forbid: "connection lost",
+  },
+])("$label responses do not churn connections", ({ env, sleepMs, forbid }) =>
+  withProof(async (p) => {
+    p.start();
+    await p.waitConnected(10_000);
+    if (sleepMs) await Bun.sleep(sleepMs);
+    expect(await p.forwards()).toHaveLength(1);
+    expect(p.output()).not.toContain(forbid);
+  }, env),
+);
 
 test.each(["uid", "local", "Forge TLS"] as const)(
   "reconnection refuses silent %s identity or address changes on the installation",
@@ -479,12 +457,11 @@ test.each(["uid", "local", "Forge TLS"] as const)(
       if (scope === "uid") p.value.metadata.uid = "another-installation";
       else if (scope === "Forge TLS")
         p.value.data.KABIRO_FORGEJO_PUBLIC_URL = "https://other.owned-test.invalid";
-      else {
+      else
         p.value.data.KABIRO_BASE_URL = p.value.data.KABIRO_BASE_URL.replace(
           "127.0.0.1",
           "localhost",
         );
-      }
       await p.update();
       process.kill((await p.forward()).pid, "SIGTERM");
       expect(await cmd.exited).toBe(1);
@@ -493,29 +470,44 @@ test.each(["uid", "local", "Forge TLS"] as const)(
     }),
 );
 
-test("startup failures, client pin mismatch, occupied port, silent forward, help, and invalid args", async () => {
-  await withProof(
-    async (p) => {
-      const cmd = p.start();
-      await waitFor(
-        () => p.error().includes(`kubectl v${upstream.kubectl.version}`),
-        "pin rejection",
-        3_000,
-      );
-      expect(await cmd.exited).toBe(1);
+type ExitCase = {
+  label: string;
+  args?: string[];
+  env?: Record<string, string>;
+  code: number;
+  out?: string;
+  err?: string;
+  trace?: "empty" | "version";
+};
+test.each<ExitCase>([
+  {
+    label: "pin mismatch",
+    env: { FAKE_KUBECTL_VERSION: "v1.33.9" },
+    code: 1,
+    err: `kubectl v${upstream.kubectl.version}`,
+    trace: "version",
+  },
+  {
+    label: "service failure",
+    env: { FAKE_FAIL_SERVICE: "proof-kabiro" },
+    code: 1,
+    err: "Kabiro connection failed",
+  },
+  { label: "help", args: ["--help"], code: 0, out: "Ctrl+C", trace: "empty" },
+  { label: "invalid args", args: ["--namespace", "invalid/name"], code: 1, trace: "empty" },
+])("CLI startup handles $label", ({ args, env, code, out, err, trace }) =>
+  withProof(async (p) => {
+    expect(await p.start(args).exited).toBe(code);
+    if (out) expect(p.output()).toContain(out);
+    if (err) expect(p.error()).toContain(err);
+    if (code !== 0) expect(p.output()).not.toContain("Local access connected.");
+    if (trace === "empty") expect(await p.trace()).toEqual([]);
+    if (trace === "version")
       expect((await p.trace()).every((c) => c.args.includes("version"))).toBe(true);
-      expect(p.output()).not.toContain("Local access connected.");
-    },
-    { FAKE_KUBECTL_VERSION: "v1.33.9" },
-  );
-  await withProof(
-    async (p) => {
-      expect(await p.start().exited).toBe(1);
-      expect(p.error()).toContain("Kabiro connection failed");
-      expect(p.output()).not.toContain("Local access connected.");
-    },
-    { FAKE_FAIL_SERVICE: "proof-kabiro" },
-  );
+  }, env),
+);
+
+test("occupied port and silent forward exit cleanly", async () => {
   await withProof(async (p) => {
     const occupied = Bun.serve({
       hostname: "127.0.0.1",
@@ -541,13 +533,4 @@ test("startup failures, client pin mismatch, occupied port, silent forward, help
     },
     { FAKE_SILENT_SERVICE: "proof-kabiro" },
   );
-  await withProof(async (p) => {
-    expect(await p.start(["--help"]).exited).toBe(0);
-    expect(p.output()).toContain("Ctrl+C");
-    expect(await p.trace()).toEqual([]);
-  });
-  await withProof(async (p) => {
-    expect(await p.start(["--namespace", "invalid/name"]).exited).toBe(1);
-    expect(await p.trace()).toEqual([]);
-  });
-}, 15_000);
+}, 10_000);

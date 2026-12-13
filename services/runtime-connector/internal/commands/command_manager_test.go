@@ -9,14 +9,10 @@ import (
 	"time"
 
 	"kabiro.dev/services/runtime-connector/internal/protocol"
+	"kabiro.dev/services/runtime-connector/internal/testutil"
 )
 
-func must(t testing.TB, err error) {
-	t.Helper()
-	if err != nil {
-		t.Fatal(err)
-	}
-}
+var must = testutil.Must
 
 func ownedCommandManager(t *testing.T, send func(protocol.Message) error) *Manager {
 	t.Helper()

@@ -7,13 +7,20 @@ export type OtelServiceTopologyDelta = {
   edges: ObservedOtelEdge[];
 };
 
-type TopologySpan = {
+type RawRecord = Record<string, unknown>;
+
+type ParsedSpan = {
+  traceId: string;
   spanId: string;
   parentSpanId: string;
+  name: string;
   durationMs: number;
   error: boolean;
+  errorMessage: string | null;
   attrs: Record<string, unknown>;
   resourceAttrs: Record<string, unknown>;
+  events: RawRecord[];
+  isGenAi: boolean;
 };
 
 const MAX_OBSERVED_SERVICES = 64;
@@ -145,7 +152,7 @@ type ServiceAggregate = {
 
 function recordEdgeAggregate(
   edgeAgg: Map<string, EdgeAggregate>,
-  span: TopologySpan,
+  span: ParsedSpan,
   edge: Pick<EdgeAggregate, "fromService" | "toTarget" | "targetKind" | "kind" | "label">,
 ) {
   if (
@@ -168,7 +175,7 @@ function collectSpanDependencies(
   edgeAgg: Map<string, EdgeAggregate>,
   svc: string,
   parentSvc: string | null,
-  span: TopologySpan,
+  span: ParsedSpan,
 ) {
   if (parentSvc && parentSvc.toLowerCase() !== svc.toLowerCase()) {
     recordEdgeAggregate(edgeAgg, span, {
@@ -208,7 +215,7 @@ function collectSpanDependencies(
 function recordServiceEntry(
   svcAgg: Map<string, ServiceAggregate>,
   seenServiceInTrace: Set<string>,
-  span: TopologySpan,
+  span: ParsedSpan,
   svc: string,
   parentSvc: string | null,
 ) {
@@ -238,7 +245,7 @@ function recordServiceEntry(
 }
 
 function extractServiceTelemetry(
-  byTrace: ReadonlyMap<string, readonly TopologySpan[]>,
+  byTrace: ReadonlyMap<string, readonly ParsedSpan[]>,
 ): OtelServiceTopologyDelta {
   const nowIso = new Date().toISOString();
   const svcAgg = new Map<string, ServiceAggregate>();
@@ -282,22 +289,6 @@ function extractServiceTelemetry(
   };
 }
 
-type RawRecord = Record<string, unknown>;
-
-type ParsedSpan = {
-  traceId: string;
-  spanId: string;
-  parentSpanId: string;
-  name: string;
-  durationMs: number;
-  error: boolean;
-  errorMessage: string | null;
-  attrs: Record<string, unknown>;
-  resourceAttrs: Record<string, unknown>;
-  events: RawRecord[];
-  isGenAi: boolean;
-};
-
 export type OtelAgentTrace = {
   traceId: string;
   entityName: string;
@@ -316,15 +307,12 @@ export type OtelAgentTrace = {
   steps: ProjectAgentRunStep[];
 };
 
-function asRecord(value: unknown): RawRecord | null {
-  return value !== null && typeof value === "object" && !Array.isArray(value)
+const asRecord = (value: unknown): RawRecord | null =>
+  value !== null && typeof value === "object" && !Array.isArray(value)
     ? (value as RawRecord)
     : null;
-}
 
-function asArray(value: unknown): unknown[] {
-  return Array.isArray(value) ? value : [];
-}
+const asArray = (value: unknown): unknown[] => (Array.isArray(value) ? value : []);
 
 function unwrapAnyValue(value: unknown): unknown {
   const rec = asRecord(value);

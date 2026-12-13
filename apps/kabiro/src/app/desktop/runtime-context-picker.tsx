@@ -86,6 +86,53 @@ function OptionPortBadge(props: { badge: string | undefined }) {
   );
 }
 
+function RuntimeContextOptionBody(props: {
+  item: RuntimeContextOption;
+  selected: boolean;
+  statusTone?: RuntimeContextStatusTone | undefined;
+  portBadge?: string | undefined;
+  chevron?: boolean | undefined;
+}) {
+  return (
+    <>
+      <OptionCheckmark selected={props.selected} offset />
+      <span class="runtime-context-option-copy grid min-w-0 flex-1 gap-0.5">
+        <span class="runtime-context-option-row flex min-w-0 items-center gap-1.5">
+          <StatusDot tone={props.statusTone} />
+          <Show when={props.item.badge}>
+            {(badge) => (
+              <span class="runtime-context-option-badge flex-none rounded-xs bg-accent px-1 py-0.5 font-mono text-[10px] font-semibold leading-[1.25] tracking-[0.02em] text-river-deep">
+                {badge()}
+              </span>
+            )}
+          </Show>
+          <span
+            class={`runtime-context-option-title min-w-0 overflow-hidden text-ellipsis whitespace-nowrap text-sm ${props.selected ? "font-semibold" : "font-medium"}`}
+          >
+            {props.item.label}
+          </span>
+          <OptionPortBadge badge={props.portBadge} />
+        </span>
+        <Show when={props.item.detail}>
+          {(detail) => (
+            <span class="runtime-context-option-detail min-w-0 overflow-hidden text-ellipsis whitespace-nowrap text-xs leading-[1.25] text-ink-faint">
+              {detail()}
+            </span>
+          )}
+        </Show>
+      </span>
+      <Show when={props.chevron}>
+        <span
+          class="inline-grid size-3.5 flex-none -rotate-90 place-items-center text-ink-faint [&_svg]:size-3"
+          aria-hidden="true"
+        >
+          <Icon name="chevron" />
+        </span>
+      </Show>
+    </>
+  );
+}
+
 function RuntimeContextOptionRow(props: {
   item: RuntimeContextOption;
   selectedOptionID: string | undefined;
@@ -109,32 +156,12 @@ function RuntimeContextOptionRow(props: {
           title={itemTitle()}
           onSelect={() => props.onChoose(singleChild()?.id ?? props.item.id)}
         >
-          <OptionCheckmark selected={isOptionSelected()} offset />
-          <span class="runtime-context-option-copy grid min-w-0 flex-1 gap-0.5">
-            <span class="runtime-context-option-row flex min-w-0 items-center gap-1.5">
-              <StatusDot tone={singleChild()?.statusTone ?? props.item.statusTone} />
-              <Show when={props.item.badge}>
-                {(badge) => (
-                  <span class="runtime-context-option-badge flex-none rounded-xs bg-accent px-1 py-0.5 font-mono text-[10px] font-semibold leading-[1.25] tracking-[0.02em] text-river-deep">
-                    {badge()}
-                  </span>
-                )}
-              </Show>
-              <span
-                class={`runtime-context-option-title min-w-0 overflow-hidden text-ellipsis whitespace-nowrap text-sm ${isOptionSelected() ? "font-semibold" : "font-medium"}`}
-              >
-                {props.item.label}
-              </span>
-              <OptionPortBadge badge={singleChild()?.badge} />
-            </span>
-            <Show when={props.item.detail}>
-              {(detail) => (
-                <span class="runtime-context-option-detail min-w-0 overflow-hidden text-ellipsis whitespace-nowrap text-xs leading-[1.25] text-ink-faint">
-                  {detail()}
-                </span>
-              )}
-            </Show>
-          </span>
+          <RuntimeContextOptionBody
+            item={props.item}
+            selected={isOptionSelected()}
+            statusTone={singleChild()?.statusTone ?? props.item.statusTone}
+            portBadge={singleChild()?.badge}
+          />
         </MenuItem>
       }
     >
@@ -144,36 +171,7 @@ function RuntimeContextOptionRow(props: {
           data-selected={isOptionSelected() ? "true" : undefined}
           title={itemTitle()}
         >
-          <OptionCheckmark selected={isOptionSelected()} offset />
-          <span class="runtime-context-option-copy grid min-w-0 flex-1 gap-0.5">
-            <span class="runtime-context-option-row flex min-w-0 items-center gap-1.5">
-              <Show when={props.item.badge}>
-                {(badge) => (
-                  <span class="runtime-context-option-badge flex-none rounded-xs bg-accent px-1 py-0.5 font-mono text-[10px] font-semibold leading-[1.25] tracking-[0.02em] text-river-deep">
-                    {badge()}
-                  </span>
-                )}
-              </Show>
-              <span
-                class={`runtime-context-option-title min-w-0 overflow-hidden text-ellipsis whitespace-nowrap text-sm ${isOptionSelected() ? "font-semibold" : "font-medium"}`}
-              >
-                {props.item.label}
-              </span>
-            </span>
-            <Show when={props.item.detail}>
-              {(detail) => (
-                <span class="runtime-context-option-detail min-w-0 overflow-hidden text-ellipsis whitespace-nowrap text-xs leading-[1.25] text-ink-faint">
-                  {detail()}
-                </span>
-              )}
-            </Show>
-          </span>
-          <span
-            class="inline-grid size-3.5 flex-none -rotate-90 place-items-center text-ink-faint [&_svg]:size-3"
-            aria-hidden="true"
-          >
-            <Icon name="chevron" />
-          </span>
+          <RuntimeContextOptionBody item={props.item} selected={isOptionSelected()} chevron />
         </MenuSubTrigger>
         <MenuSubContent
           class="runtime-context-popover min-w-[208px] max-w-[min(300px,calc(100vw-16px))]"

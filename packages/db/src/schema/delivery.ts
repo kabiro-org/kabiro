@@ -48,7 +48,7 @@ export type StagingPromotionRecord = {
   completedAt: string | null;
 };
 
-export type ChangeMeta = {
+type ChangeMeta = {
   deliveryWaitingSha?: string | null;
   committedAt?: string | null;
   commitSource?: "agent" | "workspace" | "integration" | null;
@@ -206,7 +206,7 @@ export const change = kabiroSchema.table(
   ],
 );
 
-export type VerificationMeta = {
+type VerificationMeta = {
   runnerId?: number | null;
   runnerUuid?: string | null;
   runnerToken?: string | null;

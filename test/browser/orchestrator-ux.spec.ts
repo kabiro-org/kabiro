@@ -1,11 +1,13 @@
 import { expect } from "@playwright/test";
-import { createDatabase } from "#db/client";
-import { openProjectMenu, test } from "../fixtures/browser-test";
-import { browserBootstrap } from "../fixtures/server-functions";
-import { deleteKabiroProject, signIn } from "../support/kabiro-fixture";
+import { test } from "../fixtures/browser-test";
+import {
+  createBrowserSession,
+  expectNoHorizontalOverflow,
+  openSettingsFromDock,
+  selectProjectFromMenu,
+} from "./support/browser-seed";
 import {
   dispatchStageDockDrag,
-  mockUnavailableWorkspaceRuntime,
   seedLinearCraftProject,
   seedOrchestratorUxProject,
   selectDraftEditorRange,
@@ -17,46 +19,39 @@ test.setTimeout(180_000);
 const ONE_PIXEL_PNG_BASE64 =
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
 
-let database: ReturnType<typeof createDatabase> | undefined;
-let userID = "";
-const createdProjects: string[] = [];
+let session: Awaited<ReturnType<typeof createBrowserSession>>;
 
 test.beforeEach(async ({ page }) => {
-  await signIn(page);
-  userID = (await browserBootstrap(page)).session.user.id;
-  database = createDatabase(1);
+  session = await createBrowserSession(page, {
+    mockNoRuntime: "Owned UX fixture has no runtime",
+  });
 });
 
 test.afterEach(async () => {
   try {
-    if (database && userID) {
-      await database.client`
-        UPDATE auth."user" SET name = 'Kabiro Administrator', image = NULL WHERE id = ${userID}
+    if (session) {
+      await session.database.client`
+        UPDATE auth."user" SET name = 'Kabiro Administrator', image = NULL WHERE id = ${session.userID}
       `;
     }
-    for (const id of createdProjects.splice(0)) {
-      await deleteKabiroProject(id, database);
-    }
   } finally {
-    await database?.client.end();
-    database = undefined;
+    await session?.dispose();
   }
 });
 
 test("end-to-end Orchestrator UX: single composer, decoupled threads, DB state persistence, Draft voice toolbar, and Account profile", async ({
   page,
 }) => {
-  if (!database) throw new Error("Database not initialized");
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));
 
-  await mockUnavailableWorkspaceRuntime(page, "Owned UX fixture has no runtime");
+  const { projectID, slug, questionTicketID } = await seedOrchestratorUxProject(
+    session.database,
+    session.userID,
+  );
+  session.trackProject(projectID);
 
-  const { projectID, slug, questionTicketID } = await seedOrchestratorUxProject(database, userID);
-  createdProjects.push(projectID);
-
-  await openProjectMenu(page);
-  await page.getByRole("button").filter({ hasText: slug }).click();
+  await selectProjectFromMenu(page, slug);
   await expect(page.getByRole("region", { name: "Ticket board" })).toBeVisible();
 
   // 1. Home spatial continuity: calm Top-Right Avatar only, horizontal [✦ 1] pill, bottom-center composer
@@ -135,7 +130,7 @@ test("end-to-end Orchestrator UX: single composer, decoupled threads, DB state p
             activeThreadTicketId: parsed.activeThreadTicketId ?? null,
           };
         },
-        [userID, projectID] as const,
+        [session.userID, projectID] as const,
       ),
     )
     .toEqual({ chatOpen: true, activeThreadTicketId: questionTicketID });
@@ -192,15 +187,11 @@ test("end-to-end Orchestrator UX: single composer, decoupled threads, DB state p
   await page.getByRole("button", { name: "Park in Ideas", exact: true }).click();
   await expect(page.getByRole("article", { name: "Ticket document", exact: true })).toBeVisible();
   expect(
-    await database.client`SELECT id FROM kabiro.agent_turn WHERE project_id = ${projectID}`,
+    await session.database.client`SELECT id FROM kabiro.agent_turn WHERE project_id = ${projectID}`,
   ).toHaveLength(0);
 
   // 8. Account Profile & Avatar upload in Settings -> Account persists to auth.user & Top Dock
-  await page.locator(".dock-avatar-trigger").click();
-  await page
-    .locator("#profile-popover")
-    .getByRole("button", { name: /Settings/ })
-    .click();
+  await openSettingsFromDock(page);
   await expect(page.getByRole("region", { name: "Settings", exact: true }).first()).toBeVisible();
   await page
     .getByRole("navigation", { name: "Settings navigation" })
@@ -234,9 +225,7 @@ test("end-to-end Orchestrator UX: single composer, decoupled threads, DB state p
   await page.setViewportSize({ width: 390, height: 844 });
   await page.getByRole("button", { name: /^Home/ }).click();
   await expect(page.getByRole("region", { name: "Ticket board" })).toBeVisible();
-  expect(
-    await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth),
-  ).toBeLessThanOrEqual(1);
+  await expectNoHorizontalOverflow(page);
 
   expect(errors).toEqual([]);
 });
@@ -244,17 +233,16 @@ test("end-to-end Orchestrator UX: single composer, decoupled threads, DB state p
 test("Linear craft interactions: smart warm-up tooltips, keyboard chords, optimistic Ticket paint, thread switcher arrows, and Wiki selection-to-ticket", async ({
   page,
 }) => {
-  if (!database) throw new Error("Database not initialized");
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));
 
-  await mockUnavailableWorkspaceRuntime(page, "Owned craft fixture has no runtime");
+  const { projectID, slug, ticketID } = await seedLinearCraftProject(
+    session.database,
+    session.userID,
+  );
+  session.trackProject(projectID);
 
-  const { projectID, slug, ticketID } = await seedLinearCraftProject(database, userID);
-  createdProjects.push(projectID);
-
-  await openProjectMenu(page);
-  await page.getByRole("button").filter({ hasText: slug }).click();
+  await selectProjectFromMenu(page, slug);
   await expect(page.getByRole("region", { name: "Ticket board" })).toBeVisible();
 
   // 1. OS-grade Smart Tooltip with warm-up intent transfer (0ms on adjacent hover) + <kbd> chips

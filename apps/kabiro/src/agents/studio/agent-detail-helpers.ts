@@ -11,22 +11,32 @@ import { t } from "../../app/i18n/client";
 import { plainErrorMessage } from "../../shared/command-error";
 import type { AgentStudioChatTurn } from "./agent-studio-evals-pane";
 
-export function errorText(cause: unknown): string {
-  return plainErrorMessage(cause instanceof Error ? cause.message : String(cause));
-}
+export const errorText = (cause: unknown): string =>
+  plainErrorMessage(cause instanceof Error ? cause.message : String(cause));
 
-export function totalRunTokens(
+export const totalRunTokens = (
   inputTokens: number | null,
   outputTokens: number | null,
-): number | undefined {
-  return inputTokens !== null || outputTokens !== null
+): number | undefined =>
+  inputTokens !== null || outputTokens !== null
     ? (inputTokens ?? 0) + (outputTokens ?? 0)
     : undefined;
-}
 
-export function newChatThreadId(): string {
-  return `thread-${crypto.randomUUID().slice(0, 8)}`;
-}
+export const newChatThreadId = (): string => `thread-${crypto.randomUUID().slice(0, 8)}`;
+
+export const formatDuration = (ms: number): string =>
+  ms >= 1000 ? `${(ms / 1000).toFixed(2)} s` : `${Math.round(ms)} ms`;
+
+export const formatBytes = (bytes: number): string =>
+  bytes < 1024 ? `${bytes} B` : `${(bytes / 1024).toFixed(1)} KB`;
+
+export const formatScorePct = (score: number | null): string =>
+  score !== null ? `${Math.round(score * 100)}%` : "—";
+
+export const visibleRunSteps = (
+  steps: readonly ProjectAgentRunStep[] | undefined,
+): ProjectAgentRunStep[] =>
+  (steps ?? []).filter((s) => s.kind !== "model" || (steps?.length ?? 0) > 1);
 
 export async function runGuardedAction(
   busy: () => boolean,
@@ -63,22 +73,14 @@ export function fileToBase64(file: File): Promise<string> {
 }
 
 export function speakPreviewText(raw: string, language?: string | null, onDone?: () => void): void {
-  if (typeof window === "undefined") {
-    onDone?.();
-    return;
-  }
-  const synth = window.speechSynthesis;
-  if (!synth || !raw.trim()) {
-    onDone?.();
-    return;
-  }
+  const synth = typeof window !== "undefined" ? window.speechSynthesis : undefined;
   const clean = raw
     .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
     .replace(/[*_`#>]/g, " ")
     .replace(/\s+/g, " ")
     .trim()
     .slice(0, 600);
-  if (!clean) {
+  if (!synth || !clean) {
     onDone?.();
     return;
   }
@@ -90,106 +92,23 @@ export function speakPreviewText(raw: string, language?: string | null, onDone?:
   synth.speak(utterance);
 }
 
-export async function synthesizeAgentVoice(input: {
-  projectID: string;
-  agentID: string;
-  text: string;
-  speaker?: string | undefined;
-  signal?: AbortSignal | undefined;
-}): Promise<
-  { source: "mastra"; mediaType: string; audioBase64: string } | { source: "unavailable" }
-> {
-  const clean = input.text
-    .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
-    .replace(/[*_`#>]/g, " ")
-    .replace(/\s+/g, " ")
-    .trim()
-    .slice(0, 1500);
-  if (!clean) return { source: "unavailable" };
-  try {
-    const response = await fetch(
-      `/api/project-agents/${encodeURIComponent(input.projectID)}/agents/${encodeURIComponent(input.agentID)}/voice/speak`,
-      {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          text: clean,
-          ...(input.speaker ? { speaker: input.speaker } : {}),
-        }),
-        ...(input.signal ? { signal: input.signal } : {}),
-      },
-    );
-    if (!response.ok) return { source: "unavailable" };
-    const data = (await response.json().catch(() => null)) as {
-      source?: string;
-      mediaType?: string;
-      audioBase64?: string;
-    } | null;
-    if (
-      data?.source === "mastra" &&
-      typeof data.mediaType === "string" &&
-      typeof data.audioBase64 === "string" &&
-      data.audioBase64.length > 0
-    ) {
-      return { source: "mastra", mediaType: data.mediaType, audioBase64: data.audioBase64 };
-    }
-    return { source: "unavailable" };
-  } catch {
-    return { source: "unavailable" };
-  }
-}
-
-export function playBase64Audio(
-  audioBase64: string,
-  mediaType: string,
-  onDone: () => void,
-): () => void {
-  if (typeof window === "undefined" || typeof Audio === "undefined") {
-    onDone();
-    return () => {};
-  }
-  const binary = atob(audioBase64);
-  const bytes = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
-  const blobUrl = URL.createObjectURL(new Blob([bytes], { type: mediaType }));
-  const audio = new Audio(blobUrl);
-  let cleaned = false;
-  const cleanup = () => {
-    if (cleaned) return;
-    cleaned = true;
-    audio.pause();
-    audio.src = "";
-    URL.revokeObjectURL(blobUrl);
-    onDone();
-  };
-  audio.onended = cleanup;
-  audio.onerror = cleanup;
-  void audio.play().catch(cleanup);
-  return cleanup;
-}
-
-export type ChatThreadSummary = {
-  id: string;
-  label: string;
-  count: number;
-  lastAt: string;
-};
+export type ChatThreadSummary = { id: string; label: string; count: number; lastAt: string };
 
 export function buildChatThreads(runs: readonly ProjectAgentRunView[]): ChatThreadSummary[] {
   const byId = new Map<string, ChatThreadSummary>();
   for (const run of runs) {
     const tid = run.threadId ?? "default";
     const existing = byId.get(tid);
-    if (!existing) {
+    if (existing) {
+      existing.count += 1;
+      existing.lastAt = run.createdAt;
+    } else {
       byId.set(tid, {
         id: tid,
         label: run.inputText.slice(0, 42) || t("desktop.agentsChatThreadLabel"),
         count: 1,
         lastAt: run.createdAt,
       });
-    } else {
-      existing.count += 1;
-      existing.lastAt = run.createdAt;
     }
   }
   return [...byId.values()].reverse();
@@ -199,10 +118,9 @@ export function hydrateThreadTurns(
   runs: readonly ProjectAgentRunView[],
   tid: string,
 ): AgentStudioChatTurn[] {
-  const filtered = runs.filter((r) => (r.threadId ?? "default") === tid);
-  const hydrated: AgentStudioChatTurn[] = [];
-  for (const run of filtered) {
-    hydrated.push(
+  return runs
+    .filter((r) => (r.threadId ?? "default") === tid)
+    .flatMap<AgentStudioChatTurn>((run) => [
       { id: `${run.id}-u`, role: "user", content: run.inputText },
       {
         id: `${run.id}-a`,
@@ -213,9 +131,7 @@ export function hydrateThreadTurns(
         steps: run.steps,
         error: run.errorMessage ?? undefined,
       },
-    );
-  }
-  return hydrated;
+    ]);
 }
 
 export function buildIntegratePrompt(input: {
@@ -236,27 +152,7 @@ export function buildIntegratePrompt(input: {
       ? `Place the Mastra setup inside \`${input.integrateFolder}/src/mastra/\` (using \`${input.integrateFolder}/src/mastra/agents/${slug}/\`).`
       : `Inspect the repository structure and place \`src/mastra/agents/${slug}/\` where it fits the architecture best (e.g. inside the relevant backend app/package in a monorepo, or \`src/mastra/\` in a single-package repo).`;
 
-  const skillLines =
-    input.skills.length > 0
-      ? `\n\nSkills:\n${input.skills
-          .map((s) => `- **${s.name}**: ${s.content.slice(0, 600)}`)
-          .join("\n")}`
-      : "";
-  const docLines =
-    input.knowledgeDocs.length > 0
-      ? `\n\nKnowledge files (${input.knowledgeDocs.length}):\n${input.knowledgeDocs
-          .map((d) => `- **${d.name}**:\n${d.content.slice(0, 1200)}`)
-          .join("\n")}`
-      : "";
-  const evalLines =
-    input.evals.length > 0
-      ? `\n\nEval cases (${input.evals.length}) for \`evals.json\`:\n${JSON.stringify(
-          input.evals.map((e) => ({ name: e.name, prompt: e.prompt, expected: e.expected })),
-          null,
-          2,
-        )}`
-      : "";
-
+  const section = (heading: string, body: string) => (body ? `\n\n${heading}:\n${body}` : "");
   return {
     title: `Integrate agent: ${input.name}`,
     prompt: [
@@ -270,9 +166,24 @@ export function buildIntegratePrompt(input: {
       "```markdown",
       input.instructions,
       "```",
-      skillLines,
-      docLines,
-      evalLines,
+      section(
+        "Skills",
+        input.skills.map((s) => `- **${s.name}**: ${s.content.slice(0, 600)}`).join("\n"),
+      ),
+      section(
+        `Knowledge files (${input.knowledgeDocs.length})`,
+        input.knowledgeDocs.map((d) => `- **${d.name}**:\n${d.content.slice(0, 1200)}`).join("\n"),
+      ),
+      section(
+        `Eval cases (${input.evals.length}) for \`evals.json\``,
+        input.evals.length > 0
+          ? JSON.stringify(
+              input.evals.map((e) => ({ name: e.name, prompt: e.prompt, expected: e.expected })),
+              null,
+              2,
+            )
+          : "",
+      ),
       "",
       "Create standard file-based Mastra files (`config.ts`, `instructions.md`, sibling `skills/`, `knowledge/`, `evals.json`) plus `<mastraRoot>/index.ts` and `<mastraRoot>/telemetry.ts` (if missing) pre-wired to Kabiro's OTLP/HTTP JSON `/v1/traces` intake via `KABIRO_OTEL_ENDPOINT` / `OTEL_EXPORTER_OTLP_ENDPOINT` (tagging `gen_ai.agent.name` and `gen_ai.prompt.version` — never hardcoding secret hook URLs in Git). Install `@mastra/core` if missing, wire the agent cleanly into the project's existing server/API/workflow structure, add an automated test running the `evals.json` checks, and verify build & tests pass.",
     ]
@@ -295,14 +206,15 @@ function handleSseFrame(
     onDone: (run: ProjectAgentRunView) => void;
   },
 ): string | null {
-  const dataLines = frame
+  const data = frame
     .split("\n")
     .filter((line) => line.startsWith("data:"))
-    .map((line) => line.slice(5).trim());
-  if (!dataLines.length) return null;
+    .map((line) => line.slice(5).trim())
+    .join("\n");
+  if (!data) return null;
   let payload: SsePayload;
   try {
-    payload = JSON.parse(dataLines.join("\n")) as SsePayload;
+    payload = JSON.parse(data) as SsePayload;
   } catch {
     return null;
   }
@@ -336,14 +248,9 @@ export async function streamAgentChatTurn(input: {
     },
   );
   if (!response.ok || !response.body) {
-    const failure = await response.json().catch(() => null);
+    const failure = (await response.json().catch(() => null)) as { error?: unknown } | null;
     throw new Error(
-      failure &&
-        typeof failure === "object" &&
-        "error" in failure &&
-        typeof failure.error === "string"
-        ? failure.error
-        : `Chat failed (${response.status}).`,
+      typeof failure?.error === "string" ? failure.error : `Chat failed (${response.status}).`,
     );
   }
 
@@ -351,44 +258,25 @@ export async function streamAgentChatTurn(input: {
   const decoder = new TextDecoder();
   let buffer = "";
   let streamError: string | null = null;
-
-  while (true) {
+  for (;;) {
     const { done, value } = await reader.read();
     if (done) break;
     buffer += decoder.decode(value, { stream: true });
-    let boundary = buffer.indexOf("\n\n");
-    while (boundary !== -1) {
-      const frame = buffer.slice(0, boundary).trim();
-      buffer = buffer.slice(boundary + 2);
-      boundary = buffer.indexOf("\n\n");
+    for (let idx = buffer.indexOf("\n\n"); idx !== -1; idx = buffer.indexOf("\n\n")) {
+      const frame = buffer.slice(0, idx).trim();
+      buffer = buffer.slice(idx + 2);
       if (frame) streamError = handleSseFrame(frame, input) ?? streamError;
     }
   }
-
   if (streamError) throw new Error(streamError);
 }
 
-export type ParsedEvalCase = {
-  name: string;
-  prompt: string;
-  expected: string;
-};
-
+export type ParsedEvalCase = { name: string; prompt: string; expected: string };
 export type EvalImportParseResult =
   | { ok: true; cases: readonly ParsedEvalCase[] }
   | { ok: false; error: string };
 
 const MAX_IMPORT_EVAL_CASES = 100;
-
-export function formatDuration(ms: number): string {
-  if (ms >= 1000) return `${(ms / 1000).toFixed(2)} s`;
-  return `${Math.round(ms)} ms`;
-}
-
-export function formatBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  return `${(bytes / 1024).toFixed(1)} KB`;
-}
 
 function parseCsvRows(text: string): string[][] {
   const rows: string[][] = [];
@@ -401,7 +289,6 @@ function parseCsvRows(text: string): string[][] {
     row = [];
     field = "";
   };
-
   for (let i = 0; i < text.length; i += 1) {
     const ch = text[i];
     if (inQuotes) {
@@ -410,31 +297,49 @@ function parseCsvRows(text: string): string[][] {
         i += 1;
       } else if (ch === '"') inQuotes = false;
       else field += ch;
-    } else if (ch === '"' && field.length === 0) {
-      inQuotes = true;
-    } else if (ch === ",") {
+    } else if (ch === '"' && field.length === 0) inQuotes = true;
+    else if (ch === ",") {
       row.push(field);
       field = "";
     } else if (ch === "\r" || ch === "\n") {
       if (ch === "\r" && text[i + 1] === "\n") i += 1;
       pushRow();
-    } else {
-      field += ch;
-    }
+    } else field += ch;
   }
   if (field.length > 0 || row.length > 0) pushRow();
   return rows.filter((r) => r.some((cell) => cell.trim().length > 0));
 }
 
-function normalizeEvalCase(raw: {
-  name: string;
-  prompt: string;
-  expected: string;
-}): ParsedEvalCase | null {
-  const name = raw.name.trim().slice(0, 120);
-  const prompt = raw.prompt.trim().slice(0, 4000);
-  const expected = raw.expected.trim().slice(0, 4000);
-  return name && prompt && expected ? { name, prompt, expected } : null;
+function validateEvalRows(
+  rows: readonly { name: unknown; prompt: unknown; expected: unknown }[],
+  rowNumber: (index: number) => number,
+  emptyError: string,
+  rowError: (rowNum: number, missingType: boolean) => string,
+): EvalImportParseResult {
+  if (rows.length === 0) return { ok: false, error: emptyError };
+  if (rows.length > MAX_IMPORT_EVAL_CASES) {
+    return {
+      ok: false,
+      error: `Import supports up to ${MAX_IMPORT_EVAL_CASES} test cases at once.`,
+    };
+  }
+  const cases: ParsedEvalCase[] = [];
+  for (let i = 0; i < rows.length; i += 1) {
+    const raw = rows[i];
+    if (
+      typeof raw?.name !== "string" ||
+      typeof raw.prompt !== "string" ||
+      typeof raw.expected !== "string"
+    ) {
+      return { ok: false, error: rowError(rowNumber(i), true) };
+    }
+    const name = raw.name.trim().slice(0, 120);
+    const prompt = raw.prompt.trim().slice(0, 4000);
+    const expected = raw.expected.trim().slice(0, 4000);
+    if (!name || !prompt || !expected) return { ok: false, error: rowError(rowNumber(i), false) };
+    cases.push({ name, prompt, expected });
+  }
+  return { ok: true, cases };
 }
 
 function parseEvalImportJson(text: string): EvalImportParseResult {
@@ -455,90 +360,47 @@ function parseEvalImportJson(text: string): EvalImportParseResult {
   if (!list) {
     return { ok: false, error: "Expected a JSON array of { name, prompt, expected } objects." };
   }
-  if (list.length === 0) return { ok: false, error: "No test cases found." };
-  if (list.length > MAX_IMPORT_EVAL_CASES) {
-    return {
-      ok: false,
-      error: `Import supports up to ${MAX_IMPORT_EVAL_CASES} test cases at once.`,
-    };
-  }
-
-  const cases: ParsedEvalCase[] = [];
-  for (let i = 0; i < list.length; i += 1) {
-    const rec =
-      list[i] && typeof list[i] === "object" ? (list[i] as Record<string, unknown>) : null;
-    if (
-      typeof rec?.["name"] !== "string" ||
-      typeof rec["prompt"] !== "string" ||
-      typeof rec["expected"] !== "string"
-    ) {
-      return { ok: false, error: `Row ${i + 1} must include name, prompt, and expected.` };
-    }
-    const normalized = normalizeEvalCase({
-      name: rec["name"],
-      prompt: rec["prompt"],
-      expected: rec["expected"],
-    });
-    if (!normalized) {
-      return {
-        ok: false,
-        error: `Row ${i + 1} must include non-empty name, prompt, and expected.`,
-      };
-    }
-    cases.push(normalized);
-  }
-  return { ok: true, cases };
+  const rows = list.map((item) => {
+    const rec = item && typeof item === "object" ? (item as Record<string, unknown>) : null;
+    return { name: rec?.["name"], prompt: rec?.["prompt"], expected: rec?.["expected"] };
+  });
+  return validateEvalRows(
+    rows,
+    (i) => i + 1,
+    "No test cases found.",
+    (n, missingType) =>
+      `Row ${n} must include ${missingType ? "" : "non-empty "}name, prompt, and expected.`,
+  );
 }
 
 function parseEvalImportCsv(text: string): EvalImportParseResult {
   const rows = parseCsvRows(text);
   if (rows.length === 0) return { ok: false, error: "No test cases found." };
-
   const header = (rows[0] ?? []).map((cell) => cell.trim().toLowerCase());
-  const nameIdx = header.findIndex((c) => c === "name" || c === "title" || c === "test");
-  const promptIdx = header.findIndex((c) => c === "prompt" || c === "input" || c === "message");
-  const expectedIdx = header.findIndex(
-    (c) => c === "expected" || c === "expectation" || c === "criteria",
-  );
-  const hasHeader = nameIdx !== -1 && promptIdx !== -1 && expectedIdx !== -1;
-  const cols = hasHeader ? [nameIdx, promptIdx, expectedIdx] : [0, 1, 2];
+  const cols = [
+    header.findIndex((c) => c === "name" || c === "title" || c === "test"),
+    header.findIndex((c) => c === "prompt" || c === "input" || c === "message"),
+    header.findIndex((c) => c === "expected" || c === "expectation" || c === "criteria"),
+  ];
+  const hasHeader = cols.every((idx) => idx !== -1);
+  const [nameCol, promptCol, expectedCol] = hasHeader ? cols : [0, 1, 2];
   const startRow = hasHeader ? 1 : 0;
-  const dataRows = rows.slice(startRow);
-  if (dataRows.length === 0) return { ok: false, error: "No test cases found after header row." };
-  if (dataRows.length > MAX_IMPORT_EVAL_CASES) {
-    return {
-      ok: false,
-      error: `Import supports up to ${MAX_IMPORT_EVAL_CASES} test cases at once.`,
-    };
-  }
-
-  const cases: ParsedEvalCase[] = [];
-  for (let i = 0; i < dataRows.length; i += 1) {
-    const cells = dataRows[i] ?? [];
-    const normalized = normalizeEvalCase({
-      name: cells[cols[0] ?? 0] ?? "",
-      prompt: cells[cols[1] ?? 1] ?? "",
-      expected: cells[cols[2] ?? 2] ?? "",
-    });
-    if (!normalized) {
-      return {
-        ok: false,
-        error: `Row ${i + 1 + startRow} must include name, prompt, and expected columns.`,
-      };
-    }
-    cases.push(normalized);
-  }
-  return { ok: true, cases };
+  return validateEvalRows(
+    rows.slice(startRow).map((cells) => ({
+      name: cells[nameCol ?? 0] ?? "",
+      prompt: cells[promptCol ?? 1] ?? "",
+      expected: cells[expectedCol ?? 2] ?? "",
+    })),
+    (i) => i + 1 + startRow,
+    "No test cases found after header row.",
+    (n) => `Row ${n} must include name, prompt, and expected columns.`,
+  );
 }
 
-/**
- * Parses a batch of agent eval test cases from either a JSON array
- * (`[{ name, prompt, expected }]`) or CSV text (`name,prompt,expected` with optional header
- * and RFC-4180 quoted fields).
- */
 export function parseEvalImportText(raw: string): EvalImportParseResult {
   const text = raw.replace(/^\uFEFF/, "").trim();
   if (!text) return { ok: false, error: "Paste JSON or CSV rows to import." };
-  if (text.startsWith("[") || text.startsWith("{")) return parseEvalImportJson(text);
-  return parseEvalImportCsv(text);
+  return text.startsWith("[") || text.startsWith("{")
+    ? parseEvalImportJson(text)
+    : parseEvalImportCsv(text);
 }

@@ -44,7 +44,6 @@ function setKnowledgeGeneration(
     state,
     sourceCommitSha: "a".repeat(40),
     pageCount: null,
-    conflictCount: null,
     failure: null,
     createdBy: userId,
     modelId: null,

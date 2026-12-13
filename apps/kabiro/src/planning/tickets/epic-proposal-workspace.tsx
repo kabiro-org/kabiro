@@ -5,37 +5,14 @@ import { t } from "../../app/i18n/client";
 import { Checkbox } from "../../app/ui/checkbox";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../../app/ui/collapsible";
 import { WorkspaceActionBar } from "../../app/ui/workspace-actions";
-import type { DocumentEditor as DocumentEditorHandle } from "../editor/client";
+import {
+  type DocumentEditor as DocumentEditorHandle,
+  localizedDocumentBlocks,
+} from "../editor/client";
 import { DocumentEditor, DocumentTitle } from "../editor/markdown-editor";
-import { AcceptanceCriteriaList, OutOfScopeList } from "./requirement-criteria";
+import { formatRequirementMarkdown, parseRequirementMarkdown } from "./ticket-workspace-draft";
 
 const PROPOSAL_LABEL_CLASS = "epic-proposal-label mt-4 mb-0 text-xs text-ink-muted";
-
-function insertStringAt(
-  items: readonly string[],
-  afterIndex?: number,
-): { next: string[]; insertedIndex: number } {
-  if (afterIndex === undefined || afterIndex < 0 || afterIndex >= items.length) {
-    return { next: [...items, ""], insertedIndex: items.length };
-  }
-  const insertedIndex = afterIndex + 1;
-  return {
-    next: [...items.slice(0, insertedIndex), "", ...items.slice(insertedIndex)],
-    insertedIndex,
-  };
-}
-
-function moveStringItem(items: readonly string[], index: number, direction: -1 | 1): string[] {
-  const target = index + direction;
-  if (index < 0 || target < 0 || target >= items.length) return [...items];
-  const next = [...items];
-  const current = next[index];
-  const swap = next[target];
-  if (current === undefined || swap === undefined) return next;
-  next[index] = swap;
-  next[target] = current;
-  return next;
-}
 
 export function EpicProposalWorkspace(props: {
   initial: EpicProposal;
@@ -53,6 +30,11 @@ export function EpicProposalWorkspace(props: {
     /* Keep the server proposal. */
   }
   const [proposal, setProposal] = createSignal(initial);
+  const [requirementDrafts, setRequirementDrafts] = createSignal<Record<string, string>>(
+    Object.fromEntries(
+      initial.members.map((item) => [item.key, formatRequirementMarkdown(item.requirement)]),
+    ),
+  );
   const [error, setError] = createSignal("");
   let outcomeEditor: DocumentEditorHandle | undefined;
   const memberEditors = new Map<string, DocumentEditorHandle>();
@@ -69,32 +51,6 @@ export function EpicProposalWorkspace(props: {
       ...proposal(),
       members: proposal().members.map((item) => (item.key === key ? { ...item, ...patch } : item)),
     });
-  }
-  function requirementListBindings(
-    current: EpicProposal["members"][number],
-    field: "acceptanceCriteria" | "nonGoals",
-    prefix: "ac" | "ng",
-  ) {
-    const values = current.requirement[field];
-    const patchList = (next: string[]) =>
-      member(current.key, { requirement: { ...current.requirement, [field]: next } });
-    return {
-      editable: true as const,
-      items: values.map((text, i) => ({ id: `${current.key}:${prefix}:${i}`, text })),
-      onChange: (i: number, nextValue: string) =>
-        patchList(values.map((value, idx) => (idx === i ? nextValue : value))),
-      onAdd: (afterIndex?: number) => {
-        const { next, insertedIndex } = insertStringAt(values, afterIndex);
-        patchList(next);
-        return `${current.key}:${prefix}:${insertedIndex}`;
-      },
-      onRemove: (i: number) => {
-        const next = values.filter((_, idx) => idx !== i);
-        patchList(next);
-        return next.length > 0 ? `${current.key}:${prefix}:${Math.max(0, i - 1)}` : undefined;
-      },
-      onMove: (i: number, direction: -1 | 1) => patchList(moveStringItem(values, i, direction)),
-    };
   }
   async function confirm() {
     const parsed = epicProposalInput.safeParse(proposal());
@@ -198,31 +154,20 @@ export function EpicProposalWorkspace(props: {
                   <p class={PROPOSAL_LABEL_CLASS}>{t("common.outcome")}</p>
                   <DocumentEditor
                     label={t("tickets.epicProposalMemberOutcomeAria", { number: index() + 1 })}
-                    value={item().requirement.summary}
-                    onChange={(summary) =>
-                      member(item().key, { requirement: { ...item().requirement, summary } })
+                    value={
+                      requirementDrafts()[item().key] ??
+                      formatRequirementMarkdown(item().requirement)
                     }
-                  />
-                  <AcceptanceCriteriaList
-                    {...requirementListBindings(item(), "acceptanceCriteria", "ac")}
-                    placeholder={t("tickets.epicProposalCriterionPlaceholder")}
-                    ariaLabel={(criterionIndex) =>
-                      t("tickets.epicProposalMemberCriterionAria", {
-                        member: index() + 1,
-                        criterion: criterionIndex + 1,
-                      })
-                    }
-                  />
-                  <OutOfScopeList
-                    {...requirementListBindings(item(), "nonGoals", "ng")}
-                    emptyText={t("tickets.noneSpecified")}
-                    placeholder={t("tickets.epicProposalNonGoalPlaceholder")}
-                    ariaLabel={(nonGoalIndex) =>
-                      t("tickets.epicProposalMemberNonGoalAria", {
-                        member: index() + 1,
-                        nonGoal: nonGoalIndex + 1,
-                      })
-                    }
+                    extraSlashItems={localizedDocumentBlocks("ticket")}
+                    slashMenuAriaLabel={t("tickets.specBlocksAria")}
+                    onChange={(markdown) => {
+                      setRequirementDrafts((current) => ({ ...current, [item().key]: markdown }));
+                      member(item().key, {
+                        requirement: parseRequirementMarkdown(markdown, {
+                          includeStandaloneCheckboxes: false,
+                        }),
+                      });
+                    }}
                   />
                 </Show>
                 <Show when={item().dependsOn.length}>

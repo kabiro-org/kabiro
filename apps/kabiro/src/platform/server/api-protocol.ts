@@ -150,7 +150,6 @@ async function handleAuthenticatedApiRoute(
 ): Promise<Response | undefined> {
   const session = await services.requireSession(request);
   if (!session) return json({ error: "Authentication required" }, 401);
-  await services.accessController.authorizeAPI(request, session.user.id);
 
   const routeHandlers = [
     services.readInvalidationRoutes,

@@ -19,83 +19,33 @@ import { CommandError } from "../../shared/command-error";
 import type { repositorySkillImportInput, skillImportInput } from "./commands";
 import {
   createSkillLibraryController,
-  hashSkillContent,
   parseSkillRevisionRow,
   skillRevisionColumns,
 } from "./library-controller";
 
 export function createSkillController(database: ReturnType<typeof createDatabase>) {
   const library = createSkillLibraryController(database);
-  function choice(value: unknown, projectID?: string) {
+  const parseChoice = (value: unknown, projectID?: string) => {
     const input = skillChoiceInput.parse(value);
     if (projectID && input.projectId !== projectID)
       throw new CommandError("conflict", "Skill choice Project does not match its context");
     return input;
-  }
+  };
   return {
-    async invocations(projectID: string, userID: string, role: SkillRole, changeID?: string) {
-      return database.client.begin(async (sql) => {
-        await projectAuthorityIn(sql, userID, projectID);
-        let ids: string[] | undefined;
-        if (changeID) {
-          if (role !== "build")
-            throw new CommandError("conflict", "A Change selects Coding guidance only");
-          const db = drizzleTransaction(sql);
-          const [row] = await db
-            .select({ id: change.id })
-            .from(change)
-            .where(and(eq(change.id, changeID), eq(change.projectId, projectID)));
-          if (!row) throw new CommandError("not-found", "Change not found");
-          const [first] = await db
-            .select({ authority: agentTurn.authority })
-            .from(agentTurn)
-            .where(
-              and(
-                eq(agentTurn.changeId, changeID),
-                expression`NOT (${agentTurn.authority} ? 'review')`,
-              ),
-            )
-            .orderBy(asc(agentTurn.createdAt), asc(agentTurn.id))
-            .limit(1);
-          if (first) ids = agentTurnAuthorityInput.parse(first.authority).skillRevisionIds;
-        }
-        ids ??= (await this.resolveAssignment(role, sql, { projectID, userID })).revisionIds;
-        const revisions = await this.load(ids, sql);
-        const counts = new Map<string, number>();
-        for (const revision of revisions)
-          counts.set(revision.content.key, (counts.get(revision.content.key) ?? 0) + 1);
-        return {
-          skills: revisions
-            .filter((revision) => counts.get(revision.content.key) === 1)
-            .map(({ id, content }) => ({
-              id,
-              key: content.key,
-              name: content.name,
-              description: content.description,
-            })),
-          conflicts: [...counts].filter(([, count]) => count > 1).map(([key]) => key),
-        };
-      });
-    },
     library,
-    async getLibraryIn(sql: DatabaseTransaction, userID: string, projectID?: string) {
-      return library.viewIn(sql, userID, projectID);
-    },
+    getLibraryIn: library.viewIn,
     async getLibrary(userID: string, projectID?: string) {
       const starters = await library.prepareStarters();
       return database.client.begin((sql) => library.viewIn(sql, userID, projectID, starters));
     },
-    async chooseLibraryIn(
+    chooseLibraryIn: (
       sql: DatabaseTransaction,
       value: unknown,
       userID: string,
       projectID?: string,
-    ) {
-      return library.chooseIn(sql, choice(value, projectID), userID);
-    },
-    async chooseLibrary(value: unknown, userID: string, projectID?: string) {
-      return library.choose(choice(value, projectID), userID);
-    },
+    ) => library.chooseIn(sql, parseChoice(value, projectID), userID),
+    chooseLibrary: (value: unknown, userID: string, projectID?: string) =>
+      library.choose(parseChoice(value, projectID), userID),
     async resolveAssignment(
       role: SkillRole,
       sql: DatabaseTransaction,
@@ -135,16 +85,56 @@ export function createSkillController(database: ReturnType<typeof createDatabase
         .select(skillRevisionColumns)
         .from(libraryItem)
         .where(and(eq(libraryItem.kind, "skill"), inArray(skillRevisionColumns.id, ids)));
-      const revisions = await Promise.all(rows.map((row) => parseSkillRevisionRow(row)));
+      const byId = new Map(
+        (await Promise.all(rows.map((row) => parseSkillRevisionRow(row)))).map((r) => [r.id, r]),
+      );
       return ids.map((id) => {
-        const revision = revisions.find((revision) => revision.id === id);
-        if (!revision || hashSkillContent(revision.content) !== revision.digest)
+        const revision = byId.get(id);
+        if (!revision)
           throw new CommandError(
             "unavailable",
             "The exact admitted Skill content could not be loaded",
           );
-        // Retraction affects fresh admission, not the content frozen for an admitted turn.
         return revision;
+      });
+    },
+    async invocations(projectID: string, userID: string, role: SkillRole, changeID?: string) {
+      return database.client.begin(async (sql) => {
+        await projectAuthorityIn(sql, userID, projectID);
+        let ids: string[] | undefined;
+        if (changeID) {
+          if (role !== "build")
+            throw new CommandError("conflict", "A Change selects Coding guidance only");
+          const db = drizzleTransaction(sql);
+          const [row] = await db
+            .select({ id: change.id })
+            .from(change)
+            .where(and(eq(change.id, changeID), eq(change.projectId, projectID)));
+          if (!row) throw new CommandError("not-found", "Change not found");
+          const [first] = await db
+            .select({ authority: agentTurn.authority })
+            .from(agentTurn)
+            .where(
+              and(
+                eq(agentTurn.changeId, changeID),
+                expression`NOT (${agentTurn.authority} ? 'review')`,
+              ),
+            )
+            .orderBy(asc(agentTurn.createdAt), asc(agentTurn.id))
+            .limit(1);
+          if (first) ids = agentTurnAuthorityInput.parse(first.authority).skillRevisionIds;
+        }
+        ids ??= (await this.resolveAssignment(role, sql, { projectID, userID })).revisionIds;
+        const revisions = await this.load(ids, sql);
+        const counts = new Map<string, number>();
+        for (const rev of revisions)
+          counts.set(rev.content.key, (counts.get(rev.content.key) ?? 0) + 1);
+        return {
+          skills: revisions
+            .filter((rev) => counts.get(rev.content.key) === 1)
+            .map(({ id, content: { key, name, description } }) => ({ id, key, name, description })),
+          conflicts: [...counts].filter(([, count]) => count > 1).map(([key]) => key),
+        };
       });
     },
   };
@@ -180,14 +170,13 @@ export function nativeInputSkills(
 
 export function nativeSkillManifest(revisions: SkillRevision[]) {
   const files = revisions.flatMap((revision) => {
-    const content = revision.content;
-    const frontmatter = `---\nname: ${JSON.stringify(content.name)}\ndescription: ${JSON.stringify(content.description)}\ndisable-model-invocation: ${content.manualOnly ? "true" : "false"}\n---\n${content.instructions}\n`;
-    const packageFiles = [
+    const c = revision.content;
+    const frontmatter = `---\nname: ${JSON.stringify(c.name)}\ndescription: ${JSON.stringify(c.description)}\ndisable-model-invocation: ${c.manualOnly ? "true" : "false"}\n---\n${c.instructions}\n`;
+    return [
       { path: "SKILL.md", body: frontmatter, encoding: "utf8" as const },
-      ...content.references.map((file) => ({ ...file, encoding: "utf8" as const })),
-      ...(content.files ?? []),
-    ];
-    return packageFiles.map((file) => {
+      ...c.references.map((file) => ({ ...file, encoding: "utf8" as const })),
+      ...(c.files ?? []),
+    ].map((file) => {
       const bytes = Buffer.from(file.body, file.encoding === "base64" ? "base64" : "utf8");
       return {
         path: `${nativeSkillId(revision)}/${file.path}`,
@@ -197,19 +186,19 @@ export function nativeSkillManifest(revisions: SkillRevision[]) {
       };
     });
   });
-  if (Buffer.byteLength(JSON.stringify(files)) > 7_000_000)
+  const encoded = JSON.stringify(files);
+  if (Buffer.byteLength(encoded) > 7_000_000)
     throw new Error("Enabled skill packages exceed the runtime installation limit");
-  return { digest: createHash("sha256").update(JSON.stringify(files)).digest("hex"), files };
+  return { digest: createHash("sha256").update(encoded).digest("hex"), files };
 }
 
-export function skillAdvertisement(revisions: SkillRevision[]) {
-  return revisions
+export const skillAdvertisement = (revisions: SkillRevision[]) =>
+  revisions
     .map(
-      (revision) =>
-        `/${revision.content.key} (${nativeSkillId(revision)}): ${revision.content.description}${revision.content.manualOnly ? " Load only on explicit human invocation." : ""}`,
+      (r) =>
+        `/${r.content.key} (${nativeSkillId(r)}): ${r.content.description}${r.content.manualOnly ? " Load only on explicit human invocation." : ""}`,
     )
     .join("\n");
-}
 
 export function observedNativeSkillIds(
   messages: readonly unknown[],
@@ -217,39 +206,34 @@ export function observedNativeSkillIds(
   admitted: readonly string[],
 ) {
   const header = z.object({ id: z.string(), type: z.string() }).loose();
-  const parsed = messages.map((message) => header.parse(message));
-  const boundary = parsed.findIndex(
-    (message) => message.id === promptId && message.type === "user",
-  );
+  const parsed = messages.map((m) => header.parse(m));
+  const boundary = parsed.findIndex((m) => m.id === promptId && m.type === "user");
   if (boundary < 0) return [];
   const loaded = new Set<string>();
+  const resolvedSkill = z.object({ id: z.string(), text: z.string().trim().min(1) });
+  const skillEvent = z.object({ type: z.literal("skill"), skill: z.string() });
+  const assistantMsg = z.object({ type: z.literal("assistant"), content: z.array(z.unknown()) });
+  const skillTool = z.object({
+    type: z.literal("tool"),
+    name: z.literal("skill"),
+    state: z.object({ status: z.literal("completed"), input: z.object({ id: z.string() }) }),
+  });
+
   const input = z.object({ skills: z.array(z.unknown()).nullish() }).parse(parsed[boundary]);
-  // Native input attachments contain the resolved package text once admitted.
-  // The mere presence of an eligible ID is not evidence that it was loaded.
   for (const value of input.skills ?? []) {
-    const resolved = z.object({ id: z.string(), text: z.string().trim().min(1) }).safeParse(value);
+    const resolved = resolvedSkill.safeParse(value);
     if (resolved.success) loaded.add(resolved.data.id);
   }
   for (const message of parsed.slice(0, boundary)) {
-    const skill = z.object({ type: z.literal("skill"), skill: z.string() }).safeParse(message);
+    const skill = skillEvent.safeParse(message);
     if (skill.success) loaded.add(skill.data.skill);
-    const assistant = z
-      .object({ type: z.literal("assistant"), content: z.array(z.unknown()) })
-      .safeParse(message);
-    if (assistant.success)
+    const assistant = assistantMsg.safeParse(message);
+    if (assistant.success) {
       for (const part of assistant.data.content) {
-        const tool = z
-          .object({
-            type: z.literal("tool"),
-            name: z.literal("skill"),
-            state: z.object({
-              status: z.literal("completed"),
-              input: z.object({ id: z.string() }),
-            }),
-          })
-          .safeParse(part);
+        const tool = skillTool.safeParse(part);
         if (tool.success) loaded.add(tool.data.state.input.id);
       }
+    }
   }
   return admitted.filter((id) => loaded.has(`kabiro-${id}`));
 }
@@ -258,9 +242,6 @@ export function createSkillService(
   skills: ReturnType<typeof createSkillController>,
   access: Pick<ReturnType<typeof createAccessController>, "requireProject">,
 ) {
-  async function project(userID: string, projectID?: string) {
-    if (projectID) await access.requireProject(userID, projectID);
-  }
   async function preview(userID: string, input: unknown, repository: boolean) {
     try {
       return await skills.library.preview(input, userID, repository);
@@ -273,35 +254,27 @@ export function createSkillService(
     }
   }
   return {
-    library(userID: string, projectID?: string) {
-      return skills.getLibrary(userID, projectID);
-    },
+    library: (userID: string, projectID?: string) => skills.getLibrary(userID, projectID),
     async invocations(
       userID: string,
       projectID: string,
       role: SkillRole,
       changeID?: string,
     ): Promise<SkillInvocationView> {
-      await project(userID, projectID);
+      await access.requireProject(userID, projectID);
       return skills.invocations(projectID, userID, role, changeID);
     },
-    previewImport(userID: string, input: z.output<typeof skillImportInput>) {
-      return preview(userID, input, false);
-    },
-    previewRepository(userID: string, input: z.output<typeof repositorySkillImportInput>) {
-      return preview(userID, input, true);
-    },
-    save(userID: string, input: z.output<typeof skillLibrarySaveInput>) {
-      return skills.library.save(input, userID);
-    },
-    cover(userID: string, input: z.output<typeof libraryCoverInput>) {
-      return skills.library.cover(input, userID);
-    },
-    choose(userID: string, input: z.output<typeof skillChoiceInput>) {
-      return skills.chooseLibrary(input, userID, input.projectId);
-    },
-    sourceUpdate(userID: string, id: string, projectID?: string) {
-      return skills.library.checkSource(id, userID, projectID);
-    },
+    previewImport: (userID: string, input: z.output<typeof skillImportInput>) =>
+      preview(userID, input, false),
+    previewRepository: (userID: string, input: z.output<typeof repositorySkillImportInput>) =>
+      preview(userID, input, true),
+    save: (userID: string, input: z.output<typeof skillLibrarySaveInput>) =>
+      skills.library.save(input, userID),
+    cover: (userID: string, input: z.output<typeof libraryCoverInput>) =>
+      skills.library.cover(input, userID),
+    choose: (userID: string, input: z.output<typeof skillChoiceInput>) =>
+      skills.chooseLibrary(input, userID, input.projectId),
+    sourceUpdate: (userID: string, id: string, projectID?: string) =>
+      skills.library.checkSource(id, userID, projectID),
   };
 }

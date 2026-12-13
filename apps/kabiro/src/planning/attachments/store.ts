@@ -19,6 +19,7 @@ import { attachmentIDs, attachmentInput } from "#domain/conversation";
 import { projectAuthorityIn } from "../../platform/access/authority";
 import { readTextBlob, storeTextBlob } from "../../platform/storage/objects";
 import { CommandError } from "../../shared/command-error";
+import { runBounded } from "../../shared/run-bounded";
 import { createIsolatedWorkerRunner } from "../isolated-worker";
 import type { ConvertedAttachment } from "./conversion";
 import {
@@ -107,43 +108,6 @@ function attachmentStorageId(database: AttachmentDatabase): Promise<string> {
   });
   attachmentStorageIdCache.set(database, pending);
   return pending;
-}
-
-async function runBounded<T>(
-  items: readonly T[],
-  concurrency: number,
-  work: (item: T, index: number) => Promise<void>,
-) {
-  let cursor = 0;
-  await Promise.all(
-    Array.from({ length: Math.min(concurrency, items.length) }, async () => {
-      while (cursor < items.length) {
-        const index = cursor++;
-        const item = items[index];
-        if (item === undefined) break;
-        await work(item, index);
-      }
-    }),
-  );
-}
-
-function recordedManifestDiffers(
-  current: { objects: StoredAttachmentObject[]; text: string },
-  manifest: StoredAttachmentObject[],
-  text: string,
-) {
-  return (
-    current.objects.length > 0 &&
-    (current.text !== text ||
-      current.objects.length !== manifest.length ||
-      !current.objects.every(
-        (part, index) =>
-          part.key === manifest[index]?.key &&
-          part.sha256 === manifest[index]?.sha256 &&
-          part.bytes === manifest[index]?.bytes &&
-          part.mediaType === manifest[index]?.mediaType,
-      ))
-  );
 }
 
 async function beginAttachmentUpload(
@@ -254,52 +218,40 @@ async function uploadAttachmentData(
     const reserved =
       manifest.reduce((sum, item) => sum + item.bytes, 0) + Buffer.byteLength(converted.text);
     const storedText = await storeTextBlob("attachment-text", converted.text);
-    // Pre-read any previously recorded text blob outside the PostgreSQL row lock
-    // so S3 GET I/O never runs while holding FOR UPDATE on kabiro.attachment.
-    let preReadRaw = row.text;
-    let preReadText = row.objects.length > 0 ? await readTextBlob(row.text) : row.text;
-    for (;;) {
-      const retryRaw = await database.client.begin(async (sql) => {
-        await projectAuthorityIn(sql, userID, row.projectId);
-        const db = drizzleTransaction(sql);
-        const [current] = await db
-          .select({ objects: attachmentFields.objects, text: attachment.textContent })
-          .from(attachment)
-          .where(activeUploadWhere(id, token))
-          .for("update");
-        if (!current) throw new CommandError("conflict", "This upload no longer owns publication.");
-        if (current.objects.length > 0 && current.text !== preReadRaw) {
-          return current.text;
-        }
-        const currentText = current.objects.length > 0 ? preReadText : current.text;
-        if (
-          recordedManifestDiffers(
-            { objects: current.objects, text: currentText },
-            manifest,
-            converted.text,
-          )
-        )
-          throw new CommandError(
-            "conflict",
-            "This upload already has a different recorded processing result. Choose the file again to start a new upload; the original intent is retained.",
-          );
-        // Persist every key before the first external write, including previews, and refresh the upload lease.
-        await db
-          .update(attachment)
-          .set({
-            reservedBytes: reserved,
-            objects: manifest,
-            textContent: storedText,
-            textCharacters: converted.text.length,
-            uploadExpiresAt: expression`clock_timestamp()+interval '90 seconds'`,
-          })
-          .where(eq(attachment.id, id));
-        return null;
-      });
-      if (retryRaw === null) break;
-      preReadRaw = retryRaw;
-      preReadText = await readTextBlob(retryRaw);
+    // Reject retries whose conversion output diverges from previously recorded keys.
+    if (
+      row.objects.length > 0 &&
+      ((await readTextBlob(row.text)) !== converted.text ||
+        row.objects.length !== manifest.length ||
+        !row.objects.every(
+          (part, index) =>
+            part.key === manifest[index]?.key &&
+            part.sha256 === manifest[index]?.sha256 &&
+            part.bytes === manifest[index]?.bytes &&
+            part.mediaType === manifest[index]?.mediaType,
+        ))
+    ) {
+      throw new CommandError(
+        "conflict",
+        "This upload already has a different recorded processing result. Choose the file again to start a new upload; the original intent is retained.",
+      );
     }
+    await database.client.begin(async (sql) => {
+      await projectAuthorityIn(sql, userID, row.projectId);
+      // Persist every key before the first external write, including previews, and refresh the upload lease.
+      const [updated] = await drizzleTransaction(sql)
+        .update(attachment)
+        .set({
+          reservedBytes: reserved,
+          objects: manifest,
+          textContent: storedText,
+          textCharacters: converted.text.length,
+          uploadExpiresAt: expression`clock_timestamp()+interval '90 seconds'`,
+        })
+        .where(activeUploadWhere(id, token))
+        .returning({ id: attachment.id });
+      if (!updated) throw new CommandError("conflict", "This upload no longer owns publication.");
+    });
     await runBounded(parts, UPLOAD_PART_CONCURRENCY, async (part, index) => {
       const stored = manifest[index];
       if (!stored) throw new Error("Attachment processing lost its recorded object");
@@ -431,30 +383,6 @@ async function readAttachmentContentForModel(
   };
 }
 
-async function readAttachmentForModel(
-  database: AttachmentDatabase,
-  objects: AttachmentObjects,
-  userID: string,
-  projectID: string,
-  id: string,
-  page = 0,
-  offset = 0,
-) {
-  const asset = await database.client.begin((sql) =>
-    requireReadyProjectAttachmentIn(
-      sql,
-      userID,
-      projectID,
-      id,
-      "not-found",
-      "Attachment is unavailable in this Project",
-    ),
-  );
-  const content = await readAttachmentContentForModel(objects, asset, page, offset);
-  await database.client.begin((sql) => readableAttachmentIn(sql, userID, id));
-  return content;
-}
-
 async function sweepUnreferencedAttachments(
   database: AttachmentDatabase,
   objects: AttachmentObjects,
@@ -533,9 +461,6 @@ export function createAttachmentStore(
     },
     read(userID: string, id: string, page?: number) {
       return readAttachmentResponse(database, objects, userID, id, page);
-    },
-    modelRead(userID: string, projectID: string, id: string, page = 0, offset = 0) {
-      return readAttachmentForModel(database, objects, userID, projectID, id, page, offset);
     },
     modelReadAsset(asset: AttachmentRow, page = 0, offset = 0) {
       return readAttachmentContentForModel(objects, asset, page, offset);

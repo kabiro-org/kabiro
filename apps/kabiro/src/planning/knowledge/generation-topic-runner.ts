@@ -1,4 +1,3 @@
-import { createStep } from "@mastra/core/workflows";
 import { z } from "zod";
 import {
   validateWikiGeneration,
@@ -7,6 +6,7 @@ import {
   type WikiPageSnapshot,
   wikiGenerationOutput,
 } from "#domain/knowledge";
+import { runBounded } from "../../shared/run-bounded";
 import {
   WikiSourceEvidenceError,
   WikiStructuredResultError,
@@ -16,10 +16,9 @@ import type { AskFn, SourceFile, SourceScope } from "./generation-planning";
 import {
   maximumTopicConcurrency,
   overviewHardLimit,
-  planSchema,
   type Topic,
   type WikiGenerationInput,
-  type WikiMetrics,
+  type WikiPlan,
   wikiWriterTask,
   writerSources,
 } from "./generation-prompts";
@@ -173,7 +172,7 @@ function logPreCheckRejections(
   );
 }
 
-export type TopicRunnerContext = {
+type TopicRunnerContext = {
   input: WikiGenerationInput;
   publish: NonNullable<WikiGenerationInput["publish"]>;
   repository: ReturnType<typeof repositoryMap>;
@@ -182,8 +181,6 @@ export type TopicRunnerContext = {
   emptyWiki: boolean;
   stop: AbortController;
   activeSignal: AbortSignal;
-  metrics: WikiMetrics;
-  onFailure: (cause: unknown) => void;
   getPages: () => readonly WikiPageSnapshot[];
   setPages: (pages: WikiPageSnapshot[]) => void;
   report: (patch: Partial<WikiGenerationProgress>) => void;
@@ -198,24 +195,14 @@ async function runTopic(
   plannedTopics: Topic[],
   waitParent?: () => Promise<void>,
 ) {
-  const { input, repository, language, known, emptyWiki, metrics, getPages, openSourceScope, ask } =
-    context;
+  const { input, repository, language, known, emptyWiki, getPages, openSourceScope, ask } = context;
   const sources = openSourceScope();
-  const timed = async <T>(stage: string, work: () => Promise<T>) => {
-    const began = performance.now();
-    try {
-      return await work();
-    } finally {
-      metrics.stage(topic.slug, stage, performance.now() - began);
-    }
-  };
+  const began = performance.now();
   let outcome = "failed";
   try {
-    await timed("read", async () => {
-      for (let offset = 0; offset < topic.paths.length; offset += 8)
-        await sources.readFiles(topic.paths.slice(offset, offset + 8));
-    });
-    await timed("wait-parent", async () => waitParent?.());
+    for (let offset = 0; offset < topic.paths.length; offset += 8)
+      await sources.readFiles(topic.paths.slice(offset, offset + 8));
+    await waitParent?.();
     let validatedOutput: WikiGenerationOutput | undefined;
     const isInitialRoot = emptyWiki && topic.slug === plannedTopics[0]?.slug;
     const plannedTargets = isInitialRoot
@@ -231,48 +218,48 @@ async function runTopic(
         title: planned.title,
         excerpt: pageExcerpt(planned.purpose, 600),
       }));
-    await timed("write", () =>
-      ask(
-        "writer",
-        createWritingSchema(topic),
-        {
+    await ask(
+      "writer",
+      createWritingSchema(topic),
+      {
+        topic,
+        plannedTopics,
+        repository,
+        ...(language ? { language } : {}),
+        currentPages: getPages().filter((p) => topic.pageIDs.includes(p.id)),
+        otherPages: [...activeOtherPages, ...plannedOtherPages],
+        sources: promptSources(sources.read.values(), writerSources),
+        readPaths: [...sources.read.keys()],
+      },
+      sources,
+      wikiWriterTask,
+      (draft) => {
+        const pages = getPages();
+        const output = buildWriterOutput(draft.pages, topic, pages, plannedTargets);
+        const publication = input.preparePublication?.(output) ?? output;
+        const issues = collectPublicationIssues(
+          output,
+          publication,
           topic,
-          plannedTopics,
-          repository,
-          ...(language ? { language } : {}),
-          currentPages: getPages().filter((p) => topic.pageIDs.includes(p.id)),
-          otherPages: [...activeOtherPages, ...plannedOtherPages],
-          sources: promptSources(sources.read.values(), writerSources),
-          readPaths: [...sources.read.keys()],
-        },
-        sources,
-        wikiWriterTask,
-        (draft) => {
-          const pages = getPages();
-          const output = buildWriterOutput(draft.pages, topic, pages, plannedTargets);
-          const publication = input.preparePublication?.(output) ?? output;
-          const issues = collectPublicationIssues(
-            output,
-            publication,
-            topic,
-            pages,
-            new Set(sources.read.keys()),
-            isInitialRoot,
-            plannedTargets,
-          );
-          if (issues.length) {
-            logPreCheckRejections(topic.slug, issues, output, known, sources.read);
-            throw new WikiTopicQualityError(topic.slug, issues);
-          }
-          validatedOutput = output;
-        },
-      ),
+          pages,
+          new Set(sources.read.keys()),
+          isInitialRoot,
+          plannedTargets,
+        );
+        if (issues.length) {
+          logPreCheckRejections(topic.slug, issues, output, known, sources.read);
+          throw new WikiTopicQualityError(topic.slug, issues);
+        }
+        validatedOutput = output;
+      },
     );
     if (!validatedOutput) throw new Error("Wiki writer produced no output");
-    await timed("publish", () => publishPackage(topic, validatedOutput as WikiGenerationOutput));
+    await publishPackage(topic, validatedOutput);
     outcome = "published";
   } finally {
-    console.info(`[kabiro] Wiki ${metrics.topicLine(topic.slug, outcome)}`);
+    console.info(
+      `[kabiro] Wiki topic ${topic.slug} ${outcome} ${((performance.now() - began) / 1000).toFixed(1)}s`,
+    );
   }
 }
 
@@ -314,8 +301,11 @@ async function stripUnpublishedRootLinks(
   }
 }
 
-export function createPackagesStep(context: TopicRunnerContext) {
-  const { input, publish, stop, activeSignal, onFailure, setPages, report } = context;
+export async function writeAndPublishTopics(
+  context: TopicRunnerContext,
+  plan: WikiPlan,
+): Promise<WikiGenerationOutput> {
+  const { input, publish, stop, activeSignal, setPages, report } = context;
   const activeTopics: Topic[] = [];
   let publishQueue: Promise<unknown> = Promise.resolve();
   // Serialize publications so snapshot updates and DB revision checks never race across siblings.
@@ -330,96 +320,79 @@ export function createPackagesStep(context: TopicRunnerContext) {
     return run;
   }
 
-  return createStep({
-    id: "write-and-publish-topics",
-    inputSchema: planSchema,
-    outputSchema: wikiGenerationOutput,
-    execute: async ({ inputData }) => {
-      const topics = [...inputData.topics];
-      const failed = new Map<string, unknown>();
-      let fatal: { cause: unknown } | undefined;
-      const gates = new Map(
-        topics.map((t) => {
-          const gate = Promise.withResolvers<void>();
-          gate.promise.catch(() => undefined);
-          return [t.slug, gate] as const;
-        }),
-      );
-      let settled = 0;
-      report({
-        phase: "writing",
-        topicsTotal: topics.length,
-        topicsDone: 0,
-        currentTopic: topics[0]?.title ?? null,
-      });
-      const finish = (topic: Topic) => {
-        const index = activeTopics.indexOf(topic);
-        if (index >= 0) activeTopics.splice(index, 1);
-        report({ topicsDone: ++settled, currentTopic: activeTopics[0]?.title ?? null });
-      };
-
-      const recordTopicError = (slug: string, cause: unknown, parentFailed: boolean) => {
-        if (activeSignal.aborted || !(parentFailed || isTopicLocalFailure(cause))) {
-          if (!fatal) {
-            fatal = { cause };
-            stop.abort(cause);
-          }
-        } else {
-          failed.set(slug, cause);
-        }
-      };
-
-      async function runOne(topic: Topic) {
-        const gate = gates.get(topic.slug);
-        if (!gate) throw new Error("Wiki topic outcome is missing");
-        if (topic.parentSlug && failed.has(topic.parentSlug)) {
-          const parentFailure = failed.get(topic.parentSlug);
-          failed.set(topic.slug, parentFailure);
-          gate.reject(parentFailure);
-          finish(topic);
-          return;
-        }
-        activeTopics.push(topic);
-        report({ currentTopic: activeTopics[0]?.title ?? null });
-        const parentGate = topic.parentSlug ? gates.get(topic.parentSlug) : undefined;
-        let parentFailed = false;
-        const waitParent = parentGate
-          ? () =>
-              parentGate.promise.catch((cause) => {
-                parentFailed = true;
-                throw cause;
-              })
-          : undefined;
-        try {
-          await runTopic(context, publishPackage, topic, topics, waitParent);
-          gate.resolve();
-        } catch (cause) {
-          recordTopicError(topic.slug, cause, parentFailed);
-          gate.reject(cause);
-        }
-        finish(topic);
-      }
-
-      let next = 0;
-      await Promise.all(
-        Array.from({ length: Math.min(maximumTopicConcurrency, topics.length) }, async () => {
-          while (!fatal && next < topics.length) {
-            const topic = topics[next++];
-            if (topic) await runOne(topic);
-          }
-        }),
-      );
-
-      const [firstFailure] = failed.values();
-      if (fatal || failed.size) {
-        await stripUnpublishedRootLinks(context, topics[0]?.slug, publishQueue);
-        const reported =
-          fatal && (input.signal.aborted || !failed.size) ? fatal.cause : firstFailure;
-        onFailure(reported);
-        throw reported;
-      }
-      report({ phase: "publishing", topicsDone: topics.length, currentTopic: null });
-      return { pages: [] };
-    },
+  const topics = [...plan.topics];
+  const failed = new Map<string, unknown>();
+  let fatal: { cause: unknown } | undefined;
+  const gates = new Map(
+    topics.map((t) => {
+      const gate = Promise.withResolvers<void>();
+      gate.promise.catch(() => undefined);
+      return [t.slug, gate] as const;
+    }),
+  );
+  let settled = 0;
+  report({
+    phase: "writing",
+    topicsTotal: topics.length,
+    topicsDone: 0,
+    currentTopic: topics[0]?.title ?? null,
   });
+  const finish = (topic: Topic) => {
+    const index = activeTopics.indexOf(topic);
+    if (index >= 0) activeTopics.splice(index, 1);
+    report({ topicsDone: ++settled, currentTopic: activeTopics[0]?.title ?? null });
+  };
+
+  const recordTopicError = (slug: string, cause: unknown, parentFailed: boolean) => {
+    if (activeSignal.aborted || !(parentFailed || isTopicLocalFailure(cause))) {
+      if (!fatal) {
+        fatal = { cause };
+        stop.abort(cause);
+      }
+    } else {
+      failed.set(slug, cause);
+    }
+  };
+
+  async function runOne(topic: Topic) {
+    const gate = gates.get(topic.slug);
+    if (!gate) throw new Error("Wiki topic outcome is missing");
+    if (topic.parentSlug && failed.has(topic.parentSlug)) {
+      const parentFailure = failed.get(topic.parentSlug);
+      failed.set(topic.slug, parentFailure);
+      gate.reject(parentFailure);
+      finish(topic);
+      return;
+    }
+    activeTopics.push(topic);
+    report({ currentTopic: activeTopics[0]?.title ?? null });
+    const parentGate = topic.parentSlug ? gates.get(topic.parentSlug) : undefined;
+    let parentFailed = false;
+    const waitParent = parentGate
+      ? () =>
+          parentGate.promise.catch((cause) => {
+            parentFailed = true;
+            throw cause;
+          })
+      : undefined;
+    try {
+      await runTopic(context, publishPackage, topic, topics, waitParent);
+      gate.resolve();
+    } catch (cause) {
+      recordTopicError(topic.slug, cause, parentFailed);
+      gate.reject(cause);
+    }
+    finish(topic);
+  }
+
+  await runBounded(topics, maximumTopicConcurrency, runOne, { shouldStop: () => Boolean(fatal) });
+
+  const [firstFailure] = failed.values();
+  if (fatal || failed.size) {
+    await stripUnpublishedRootLinks(context, topics[0]?.slug, publishQueue);
+    const reported = fatal && (input.signal.aborted || !failed.size) ? fatal.cause : firstFailure;
+    throw reported;
+  }
+  report({ phase: "publishing", topicsDone: topics.length, currentTopic: null });
+  return { pages: [] };
 }

@@ -9,10 +9,9 @@ import type { ProjectSummary } from "../../planning/projects/contracts";
 import type { Session } from "../../platform/access/contracts";
 import type { Bootstrap } from "../bootstrap/contracts";
 
-export type KabiroDesktopProps = Pick<
-  Bootstrap,
-  "uiPreference" | "modelRelayConfigured" | "forgeOrigins"
-> & { session: Session };
+export type KabiroDesktopProps = Pick<Bootstrap, "modelRelayConfigured" | "forgeOrigins"> & {
+  session: Session;
+};
 
 export type DesktopProject = ProjectSummary;
 

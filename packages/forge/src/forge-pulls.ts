@@ -97,7 +97,7 @@ export function createForgePullRequests(
     }
   }
 
-  async function runMergeFastForward(
+  async function mergeFastForward(
     repository: ForgeRepository,
     pullRequestNumber: number,
     expectedHeadSha: string,
@@ -124,15 +124,6 @@ export function createForgePullRequests(
     if (observed?.headSha !== expectedHeadSha)
       throw new ForgeConflictError("Default branch did not advance to the approved commit");
     return observed;
-  }
-
-  function mergeFastForward(
-    repository: ForgeRepository,
-    pullRequestNumber: number,
-    expectedHeadSha: string,
-    defaultBranch: string,
-  ) {
-    return runMergeFastForward(repository, pullRequestNumber, expectedHeadSha, defaultBranch);
   }
 
   return {
@@ -217,7 +208,7 @@ export function createForgePullRequests(
           if (observed.protected_file_patterns !== patterns)
             throw new ForgeConflictError("Initial setup protection change is unconfirmed");
         }
-        merged = await runMergeFastForward(
+        merged = await mergeFastForward(
           repository,
           pullRequestNumber,
           expectedHeadSha,

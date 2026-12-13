@@ -53,45 +53,38 @@ export type PanelCommandContext = {
   compact: () => boolean;
   tracker: ReviewSessionTracker;
   getDraft: () => ReviewDraftState;
-  setDraft: (updater: (prev: ReviewDraftState) => ReviewDraftState) => void;
+  setDraft: (next: ReviewDraftState | ((prev: ReviewDraftState) => ReviewDraftState)) => void;
   getComposerPhase: () => ComposerPhase;
-  setComposerPhase: (updater: (prev: ComposerPhase) => ComposerPhase) => void;
+  setComposerPhase: (next: ComposerPhase | ((prev: ComposerPhase) => ComposerPhase)) => void;
   setBusyAction: (next: ReviewBusyAction | ((prev: ReviewBusyAction) => ReviewBusyAction)) => void;
   setBanner: (next: ReviewBannerState | ((prev: ReviewBannerState) => ReviewBannerState)) => void;
-  refresh: (fresh?: boolean) => Promise<void>;
+  refresh: () => Promise<void>;
   onCaptureCleared: () => void;
 };
 
-export function mountReviewScope(options: {
-  key: string;
-  changeID: string;
-  compact: boolean;
-  isActive: () => boolean;
-  tracker: ReviewSessionTracker;
-  getDraft: () => ReviewDraftState;
-  setDraft: (next: ReviewDraftState) => void;
-  getComposerPhase: () => ComposerPhase;
-  setComposerPhase: (next: ComposerPhase) => void;
-  getSelectedScenario: () => string;
-  setSelectedScenario: (next: string) => void;
-  setBusyAction: (next: ReviewBusyAction) => void;
-  setBanner: (next: ReviewBannerState | ((prev: ReviewBannerState) => ReviewBannerState)) => void;
-  setResolvedOpen: (open: boolean) => void;
-  getRecordingID: () => string | undefined;
-  getStage: () => RecordingStageHandle | undefined;
-  clearStage: () => void;
-  refresh: (fresh?: boolean, changeID?: string) => Promise<void>;
-}) {
-  const scopeEpoch = options.tracker.advanceScope();
+export function mountReviewScope(
+  ctx: PanelCommandContext,
+  options: {
+    key: string;
+    compact: boolean;
+    getSelectedScenario: () => string;
+    setSelectedScenario: (next: string) => void;
+    setResolvedOpen: (open: boolean) => void;
+    getRecordingID: () => string | undefined;
+    getStage: () => RecordingStageHandle | undefined;
+    clearStage: () => void;
+  },
+) {
+  ctx.tracker.advanceScope();
   options.clearStage();
   options.setResolvedOpen(false);
   const retained = getRetainedReviewView(options.key);
-  options.setDraft(
+  ctx.setDraft(
     retained
       ? { body: retained.body, kind: retained.kind, replies: retained.replies }
       : { body: "", kind: "thread", replies: {} },
   );
-  options.setComposerPhase(
+  ctx.setComposerPhase(
     retained
       ? retained.marking && retained.capture
         ? { kind: "marking", position: retained.position, capture: retained.capture }
@@ -103,24 +96,12 @@ export function mountReviewScope(options: {
       : { kind: options.compact ? "open" : "closed", position: { x: 12, y: 12 } },
   );
   options.setSelectedScenario(retained?.scenario ?? "");
-  options.setBusyAction(null);
-  options.setBanner({ error: "", notice: "" });
+  ctx.setBusyAction(null);
+  ctx.setBanner({ error: "", notice: "" });
 
-  void options.refresh(false, options.changeID).catch(() => {
-    if (options.tracker.isCurrent(scopeEpoch))
-      options.setBanner((prev) => ({
-        ...prev,
-        error: t("workspace.reviewLoadFailed"),
-      }));
-  });
-  const changed = (event: Event) => {
-    if ((event as CustomEvent<string>).detail === options.changeID && options.isActive())
-      void options.refresh(true).catch(() => {});
-  };
-  window.addEventListener("kabiro-review-changed", changed);
   return () => {
-    const draft = options.getDraft();
-    const composerPhase = options.getComposerPhase();
+    const draft = ctx.getDraft();
+    const composerPhase = ctx.getComposerPhase();
     const recordingID = options.getRecordingID();
     saveRetainedReviewView(options.key, {
       body: draft.body,
@@ -134,10 +115,41 @@ export function mountReviewScope(options: {
       position: composerPhase.position,
       replies: draft.replies,
     });
-    options.tracker.invalidateScope();
+    ctx.tracker.invalidateScope();
     options.getStage()?.pause();
-    window.removeEventListener("kabiro-review-changed", changed);
   };
+}
+
+async function runReviewFlight<R>(
+  ctx: PanelCommandContext,
+  action: Exclude<ReviewBusyAction, null>,
+  fallbackError: string,
+  work: (epoch: number) => Promise<R>,
+  options?: { clearBanner?: boolean; onError?: (cause: unknown) => void },
+): Promise<{ ok: true; value: R } | { ok: false }> {
+  if (!ctx.tracker.beginFlight()) return { ok: false };
+  if (options?.clearBanner) ctx.setBanner({ error: "", notice: "" });
+  const epoch = ctx.tracker.epoch();
+  ctx.setBusyAction(action);
+  try {
+    const value = await work(epoch);
+    if (!ctx.tracker.isCurrent(epoch)) return { ok: false };
+    return { ok: true, value };
+  } catch (cause) {
+    if (ctx.tracker.isCurrent(epoch)) {
+      options?.onError?.(cause);
+      ctx.setBanner((prev) => ({
+        ...prev,
+        error: cause instanceof Error ? plainErrorMessage(cause.message) : fallbackError,
+      }));
+    }
+    return { ok: false };
+  } finally {
+    ctx.tracker.endFlight(epoch);
+    if (ctx.tracker.isCurrent(epoch)) {
+      ctx.setBusyAction((prev) => (prev === action ? null : prev));
+    }
+  }
 }
 
 export async function executeReviewCommand(
@@ -145,59 +157,59 @@ export async function executeReviewCommand(
   action: "feedback" | "update" | "send",
   input: unknown,
 ): Promise<boolean> {
-  if (!ctx.tracker.beginFlight()) return false;
-  const setError = (error: string) => ctx.setBanner((prev) => ({ ...prev, error }));
-  const setNotice = (notice: string) => ctx.setBanner((prev) => ({ ...prev, notice }));
-  ctx.setBanner({ error: "", notice: "" });
-  const epoch = ctx.tracker.epoch();
-  ctx.setBusyAction(action);
-  try {
-    const changeID = ctx.changeID();
-    if (action === "feedback") {
-      await serverCall(
-        createReviewFeedback({ data: [changeID, feedbackCreateInput.parse(input)] }),
-      );
-    } else if (action === "update") {
-      await serverCall(
-        updateReviewFeedback({ data: [changeID, feedbackUpdateInput.parse(input)] }),
-      );
-    } else {
-      await serverCall(
-        sendReviewRevision({ data: [changeID, feedbackDispatchInput.parse(input)] }),
-      );
-    }
-    if (!ctx.tracker.isCurrent(epoch)) return false;
-    if (action === "feedback") {
-      ctx.setDraft((prev) => ({ ...prev, body: "", kind: "thread" }));
-      ctx.setComposerPhase((prev) => ({
-        kind: ctx.compact() ? "open" : "closed",
-        position: prev.position,
-      }));
-      ctx.onCaptureCleared();
-      setNotice(t("workspace.reviewFeedbackSavedNotice"));
-    } else if (action === "send") {
-      setNotice(t("workspace.reviewRevisionRequestedNotice"));
-    }
-    await ctx.refresh(true).catch(() => {
-      if (ctx.tracker.isCurrent(epoch)) setError(t("workspace.reviewSavedRefreshFailed"));
-    });
-    window.dispatchEvent(new CustomEvent("kabiro-review-changed", { detail: changeID }));
-    return true;
-  } catch (cause) {
-    if (ctx.tracker.isCurrent(epoch)) {
-      if (cause instanceof APIRequestError && cause.status >= 400 && cause.status < 500)
-        void ctx.refresh(true).catch(() => {});
-      setError(
-        cause instanceof Error
-          ? plainErrorMessage(cause.message)
-          : t("workspace.reviewSaveFailedRetry"),
-      );
-    }
-    return false;
-  } finally {
-    ctx.tracker.endFlight(epoch);
-    if (ctx.tracker.isCurrent(epoch)) ctx.setBusyAction(null);
-  }
+  const result = await runReviewFlight(
+    ctx,
+    action,
+    t("workspace.reviewSaveFailedRetry"),
+    async (epoch) => {
+      const changeID = ctx.changeID();
+      if (action === "feedback") {
+        await serverCall(
+          createReviewFeedback({ data: [changeID, feedbackCreateInput.parse(input)] }),
+        );
+      } else if (action === "update") {
+        await serverCall(
+          updateReviewFeedback({ data: [changeID, feedbackUpdateInput.parse(input)] }),
+        );
+      } else {
+        await serverCall(
+          sendReviewRevision({ data: [changeID, feedbackDispatchInput.parse(input)] }),
+        );
+      }
+      if (!ctx.tracker.isCurrent(epoch)) return false;
+      if (action === "feedback") {
+        ctx.setDraft((prev) => ({ ...prev, body: "", kind: "thread" }));
+        ctx.setComposerPhase((prev) => ({
+          kind: ctx.compact() ? "open" : "closed",
+          position: prev.position,
+        }));
+        ctx.onCaptureCleared();
+        ctx.setBanner((prev) => ({ ...prev, notice: t("workspace.reviewFeedbackSavedNotice") }));
+      } else if (action === "send") {
+        ctx.setBanner((prev) => ({
+          ...prev,
+          notice: t("workspace.reviewRevisionRequestedNotice"),
+        }));
+      }
+      await ctx.refresh().catch(() => {
+        if (ctx.tracker.isCurrent(epoch)) {
+          ctx.setBanner((prev) => ({ ...prev, error: t("workspace.reviewSavedRefreshFailed") }));
+        }
+      });
+      // Notify inbox client outside review/ so it can wake its feed immediately.
+      window.dispatchEvent(new CustomEvent("kabiro-review-changed", { detail: changeID }));
+      return true;
+    },
+    {
+      clearBanner: true,
+      onError: (cause) => {
+        if (cause instanceof APIRequestError && cause.status >= 400 && cause.status < 500) {
+          void ctx.refresh().catch(() => {});
+        }
+      },
+    },
+  );
+  return result.ok && result.value;
 }
 
 async function uploadCapturedStill(
@@ -213,52 +225,25 @@ async function uploadCapturedStill(
     });
   } catch (cause) {
     if (frozen.context.source === "recording") throw cause;
-    ctx.setBanner((prev) => ({
-      ...prev,
-      notice: t("workspace.reviewContextImageFailed"),
-    }));
+    ctx.setBanner((prev) => ({ ...prev, notice: t("workspace.reviewContextImageFailed") }));
     return undefined;
-  }
-}
-
-async function prepareCapturedAnnotation(
-  ctx: PanelCommandContext,
-  epoch: number,
-  frozen: NonNullable<ComposerPhase["capture"]>,
-): Promise<{ ok: true; annotation: unknown } | { ok: false }> {
-  if (!ctx.tracker.beginFlight()) return { ok: false };
-  ctx.setBusyAction("uploading");
-  try {
-    const media = await uploadCapturedStill(ctx, frozen);
-    if (!ctx.tracker.isCurrent(epoch)) return { ok: false };
-    return { ok: true, annotation: buildFeedbackAnnotation(frozen, media) };
-  } catch (cause) {
-    if (ctx.tracker.isCurrent(epoch))
-      ctx.setBanner((prev) => ({
-        ...prev,
-        error:
-          cause instanceof Error
-            ? plainErrorMessage(cause.message)
-            : t("workspace.reviewFrameSaveFailed"),
-      }));
-    return { ok: false };
-  } finally {
-    ctx.tracker.endFlight(epoch);
-    if (ctx.tracker.isCurrent(epoch))
-      ctx.setBusyAction((prev) => (prev === "uploading" ? null : prev));
   }
 }
 
 export async function submitReviewFeedback(ctx: PanelCommandContext, event: SubmitEvent) {
   event.preventDefault();
   if (!ctx.getDraft().body.trim() || ctx.tracker.isInFlight()) return;
-  const epoch = ctx.tracker.epoch();
   const frozen = ctx.getComposerPhase().capture;
   let annotation: unknown;
   if (frozen) {
-    const prepared = await prepareCapturedAnnotation(ctx, epoch, frozen);
+    const prepared = await runReviewFlight(
+      ctx,
+      "uploading",
+      t("workspace.reviewFrameSaveFailed"),
+      async () => buildFeedbackAnnotation(frozen, await uploadCapturedStill(ctx, frozen)),
+    );
     if (!prepared.ok) return;
-    annotation = prepared.annotation;
+    annotation = prepared.value;
   }
   const submitted = ctx.getDraft();
   if (
@@ -268,8 +253,9 @@ export async function submitReviewFeedback(ctx: PanelCommandContext, event: Subm
       body: submitted.body,
       ...(annotation ? { annotation } : {}),
     })
-  )
+  ) {
     ctx.setDraft((prev) => ({ ...prev, body: "" }));
+  }
 }
 
 export async function focusFeedbackEntry(

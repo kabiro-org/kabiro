@@ -14,37 +14,7 @@ import {
   insertContextIn,
   prepareContextArchive,
 } from "../conversations/api";
-
-type SqlExecutor = ReturnType<typeof createDatabase>["client"] | DatabaseTransaction;
-
-function sessionSnapshotJsonSql(sql: SqlExecutor) {
-  return sql`jsonb_build_object(
-    'change_id', session.id,
-    'runtime_attempt_id', session.session_runtime_attempt_id,
-    'opencode_session_id', session.opencode_session_id,
-    'state', session.session_state,
-    'active_inbox_id', session.meta->>'sessionActiveInboxId',
-    'last_error', session.meta->>'sessionLastError',
-    'created_by', session.session_created_by,
-    'created_at', session.meta->>'sessionCreatedAt',
-    'updated_at', session.session_updated_at,
-    'active_turn_id', session.session_active_turn_id,
-    'stop_pending', session.session_stop_pending,
-    'stop_dispatched', COALESCE((session.meta->>'sessionStopDispatched')::boolean, false),
-    'stop_id', session.meta->>'sessionStopId',
-    'stop_turn_id', session.meta->>'sessionStopTurnId',
-    'native_session_confirmed_at', session.meta->>'sessionNativeSessionConfirmedAt',
-    'implementation_session_id', session.meta->>'sessionImplementationSessionId',
-    'implementation_session_confirmed_at', session.meta->>'sessionImplementationSessionConfirmedAt'
-  )`;
-}
-
-function selectSessionSnapshot(sql: ReturnType<typeof createDatabase>["client"], changeID: string) {
-  return sql<{ session: unknown }[]>`
-    SELECT ${sessionSnapshotJsonSql(sql)} AS session
-    FROM kabiro.change session
-    WHERE session.id=${changeID}`;
-}
+import type { ArchivedSessionFields } from "./session-archive";
 
 async function selectLockedSettledSessionIn(
   sql: DatabaseTransaction,
@@ -52,9 +22,14 @@ async function selectLockedSettledSessionIn(
   expectedContextID: string | null,
   turnID: string | null,
 ) {
-  const [settled] = await sql<{ session: unknown; nativeID: string | null }[]>`
-    SELECT ${sessionSnapshotJsonSql(sql)} AS session,
-      COALESCE(session.meta->>'sessionImplementationSessionId',session.opencode_session_id) AS "nativeID"
+  const [settled] = await sql<Array<ArchivedSessionFields & { nativeID: string | null }>>`
+    SELECT
+      session.opencode_session_id AS "opencodeSessionID",
+      session.session_runtime_attempt_id AS "runtimeAttemptID",
+      session.session_active_turn_id AS "activeTurnID",
+      ((session.meta->>'sessionNativeSessionConfirmedAt') IS NOT NULL
+        OR (session.meta->>'sessionImplementationSessionConfirmedAt') IS NOT NULL) AS confirmed,
+      COALESCE(session.meta->>'sessionImplementationSessionId', session.opencode_session_id) AS "nativeID"
     FROM kabiro.change session
     WHERE session.id=${changeID} AND session.session_state IN ('committed','stopped') AND NOT session.session_stop_pending
       AND NOT EXISTS(SELECT 1 FROM kabiro.agent_turn WHERE change_id=${changeID} AND state IN ('pending','dispatching','running','uncertain'))
@@ -76,7 +51,7 @@ async function persistRotatedContextIn(
     commandID: string;
     expectedContextID: string | null;
     nativeID: string | null;
-    archivedPayload: { session: unknown; transcript: unknown };
+    archivedPayload: { session: ArchivedSessionFields; transcript: unknown };
   },
 ) {
   const db = drizzleTransaction(sql);
@@ -140,82 +115,6 @@ async function persistRotatedContextIn(
   return id;
 }
 
-async function attemptCodingContextRotationIn(
-  sql: DatabaseTransaction,
-  params: {
-    changeID: string;
-    userID: string;
-    commandID: string;
-    expectedContextID: string | null;
-    turnID: string | null;
-    candidateSerialized: string | null;
-    storedSession: unknown;
-    storedTranscript: unknown;
-  },
-) {
-  const locked = await lockChangeIn(sql, params.changeID);
-  const db = drizzleTransaction(sql);
-  await projectDevelopmentAuthorityIn(sql, params.userID, locked.projectID);
-  const [currentChange] = await db
-    .select({ ticketID: change.ticketId })
-    .from(change)
-    .where(eq(change.id, params.changeID));
-  if (!currentChange) throw new CommandError("not-found", "Change not found");
-  await ensureConversationIn(sql, locked.projectID, currentChange.ticketID, params.userID);
-  const selectedConversation = alias(ticketConversation, "conversation");
-  const [conversation] = await db
-    .select({
-      id: selectedConversation.id,
-      contextID: selectedConversation.activeCodingContextId,
-    })
-    .from(selectedConversation)
-    .innerJoin(change, eq(change.ticketId, selectedConversation.ticketId))
-    .where(and(eq(change.id, params.changeID), eq(selectedConversation.mode, "build")))
-    .for("update", { of: selectedConversation });
-  if (!conversation)
-    throw new CommandError("conflict", "Open this Ticket's Coding conversation first.");
-  const previous = await contextCommandIn(sql, {
-    conversationID: conversation.id,
-    commandID: params.commandID,
-    createdBy: params.userID,
-    kind: "coding",
-    changeID: params.changeID,
-    previousContextID: params.expectedContextID,
-  });
-  if (previous) return { retry: false as const, id: previous };
-  if (!locked.available || conversation.contextID !== params.expectedContextID)
-    throw new CommandError(
-      "conflict",
-      "The shared Coding context changed. Keep your draft and reload.",
-    );
-  const settled = await selectLockedSettledSessionIn(
-    sql,
-    params.changeID,
-    params.expectedContextID,
-    params.turnID,
-  );
-  if (!settled)
-    throw new CommandError(
-      "conflict",
-      "Finish Coding or use Stop and wait for confirmation before starting a new conversation.",
-    );
-  const settledSerialized = JSON.stringify(settled.session);
-  if (params.candidateSerialized === null || settledSerialized !== params.candidateSerialized) {
-    return { retry: true as const, session: settled.session, serialized: settledSerialized };
-  }
-  const id = await persistRotatedContextIn(sql, {
-    conversationID: conversation.id,
-    existingContextID: conversation.contextID,
-    changeID: params.changeID,
-    userID: params.userID,
-    commandID: params.commandID,
-    expectedContextID: params.expectedContextID,
-    nativeID: settled.nativeID,
-    archivedPayload: { session: params.storedSession, transcript: params.storedTranscript },
-  });
-  return { retry: false as const, id };
-}
-
 /** Rotates only conversational context. Source, Sandbox and approved scope stay unchanged. */
 export function createCodingContexts(database: ReturnType<typeof createDatabase>) {
   return async (
@@ -225,35 +124,72 @@ export function createCodingContexts(database: ReturnType<typeof createDatabase>
     expectedContextID: string | null,
     transcript: { turn?: { id: string } | null; [key: string]: unknown },
   ) => {
-    const [initialPreRead] = await selectSessionSnapshot(database.client, changeID);
-    let candidateSession = initialPreRead?.session;
-    let candidateSerialized = initialPreRead ? JSON.stringify(initialPreRead.session) : null;
-    let storedTranscript: unknown;
-    for (let attempt = 0; attempt < 3; attempt++) {
-      const preStored = await prepareContextArchive({
-        ...(candidateSerialized !== null ? { session: candidateSession } : {}),
-        ...(storedTranscript === undefined ? { transcript } : {}),
+    const { transcript: storedTranscript } = await prepareContextArchive({ transcript });
+    return database.client.begin(async (sql) => {
+      const locked = await lockChangeIn(sql, changeID);
+      const db = drizzleTransaction(sql);
+      await projectDevelopmentAuthorityIn(sql, userID, locked.projectID);
+      const [currentChange] = await db
+        .select({ ticketID: change.ticketId })
+        .from(change)
+        .where(eq(change.id, changeID));
+      if (!currentChange) throw new CommandError("not-found", "Change not found");
+      await ensureConversationIn(sql, locked.projectID, currentChange.ticketID, userID);
+      const selectedConversation = alias(ticketConversation, "conversation");
+      const [conversation] = await db
+        .select({
+          id: selectedConversation.id,
+          contextID: selectedConversation.activeCodingContextId,
+        })
+        .from(selectedConversation)
+        .innerJoin(change, eq(change.ticketId, selectedConversation.ticketId))
+        .where(and(eq(change.id, changeID), eq(selectedConversation.mode, "build")))
+        .for("update", { of: selectedConversation });
+      if (!conversation)
+        throw new CommandError("conflict", "Open this Ticket's Coding conversation first.");
+      const previous = await contextCommandIn(sql, {
+        conversationID: conversation.id,
+        commandID,
+        createdBy: userID,
+        kind: "coding",
+        changeID,
+        previousContextID: expectedContextID,
       });
-      if (storedTranscript === undefined) storedTranscript = preStored.transcript;
-      const outcome = await database.client.begin((sql) =>
-        attemptCodingContextRotationIn(sql, {
-          changeID,
-          userID,
-          commandID,
-          expectedContextID,
-          turnID: transcript.turn?.id ?? null,
-          candidateSerialized,
-          storedSession: preStored.session,
-          storedTranscript,
-        }),
+      if (previous) return previous;
+      if (!locked.available || conversation.contextID !== expectedContextID)
+        throw new CommandError(
+          "conflict",
+          "The shared Coding context changed. Keep your draft and reload.",
+        );
+      const settled = await selectLockedSettledSessionIn(
+        sql,
+        changeID,
+        expectedContextID,
+        transcript.turn?.id ?? null,
       );
-      if (!outcome.retry) return outcome.id;
-      candidateSession = outcome.session;
-      candidateSerialized = outcome.serialized;
-    }
-    throw new CommandError(
-      "conflict",
-      "The shared Coding context changed. Keep your draft and reload.",
-    );
+      if (!settled)
+        throw new CommandError(
+          "conflict",
+          "Finish Coding or use Stop and wait for confirmation before starting a new conversation.",
+        );
+      return persistRotatedContextIn(sql, {
+        conversationID: conversation.id,
+        existingContextID: conversation.contextID,
+        changeID,
+        userID,
+        commandID,
+        expectedContextID,
+        nativeID: settled.nativeID,
+        archivedPayload: {
+          session: {
+            opencodeSessionID: settled.opencodeSessionID,
+            runtimeAttemptID: settled.runtimeAttemptID,
+            activeTurnID: settled.activeTurnID,
+            confirmed: settled.confirmed,
+          },
+          transcript: storedTranscript,
+        },
+      });
+    });
   };
 }

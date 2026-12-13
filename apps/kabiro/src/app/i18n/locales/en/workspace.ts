@@ -277,11 +277,7 @@ export const workspaceEn = {
   runtimeRemoteDesktopTitle:
     "Switch between embedded browser preview and interactive remote desktop (VNC)",
 
-  ideSourceCheckRunning: "File access check {{ check }}: checking workspace files…",
   ideSourceStopped: "Workspace files are stopped. Reopen this workspace to prepare them.",
-  ideSourceCheckUnavailable:
-    "File access check {{ check }}: still unavailable. No work was restarted.",
-  ideSourceStoppedOrFailed: "Workspace file access is stopped or failed. Keep your editor buffer.",
   ideSourceWaitPaused: "Selecting your workspace; opening files may resume compute",
   ideSourceWaitReady: "Opening workspace files in the editor",
   ideSourceWaitPreparing: "Preparing file access",

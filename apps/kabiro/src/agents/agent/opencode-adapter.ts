@@ -323,28 +323,6 @@ async function isEmptyQuiescentSession(
   return session.id === sessionID && !session.revert;
 }
 
-// Use only through the Connector's ordered history read and Stop dispatch fence.
-// No public durable event means no admitted input, including unpromoted queues.
-export async function confirmEmptyOpenCodeSession(
-  client: ReturnType<typeof createOpenCodeClient>,
-  sessionID: string,
-) {
-  try {
-    const session = await client.session.get({ sessionID }, timeout5s());
-    if (session.id !== sessionID || session.revert) return false;
-    const inbox = await client.session.inbox.list({ sessionID }, timeout5s());
-    const messages = await client.message.list({ sessionID, limit: 1 }, timeout5s());
-    return (
-      inbox.length === 0 &&
-      messages.data.length === 0 &&
-      (await confirmQuiescentOpenCodeTree(client, sessionID))
-    );
-  } catch (cause) {
-    // A failed or malformed read leaves the persisted barrier in place.
-    return isMissingSession(cause, sessionID);
-  }
-}
-
 // Inactive execution alone is not settlement: a child can retain unpromoted
 // Inbox work across a cold restart. Observe the complete owned tree, then
 // recheck its ancestry and liveness after the Inbox reads.
@@ -369,12 +347,17 @@ export async function confirmSettledOpenCodeInput(
   client: ReturnType<typeof createOpenCodeClient>,
   sessionID: string,
   _promptID: string,
+  options?: { requireEmpty?: boolean },
 ) {
   try {
     if (!(await isEmptyQuiescentSession(client, sessionID))) return false;
+    if (options?.requireEmpty) {
+      const messages = await client.message.list({ sessionID, limit: 1 }, timeout5s());
+      if (messages.data.length !== 0) return false;
+    }
     return await confirmQuiescentOpenCodeTree(client, sessionID);
-  } catch {
-    return false;
+  } catch (cause) {
+    return isMissingSession(cause, sessionID);
   }
 }
 

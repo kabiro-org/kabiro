@@ -1,9 +1,8 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { createDatabase } from "#db/client";
 import { createProjectService } from "../../apps/kabiro/src/planning/projects/service";
-import { withOwnedResource } from "../fixtures/integration-helpers";
+import { seedUser, withEnv, withOwnedResource } from "../fixtures/integration-helpers";
 import { ownedPostgresServer, ownedTestDatabase } from "../fixtures/postgres-server";
-import { withEnv } from "../fixtures/substrate";
 
 const uid = () => crypto.randomUUID();
 type Db = ReturnType<typeof createDatabase>;
@@ -21,12 +20,8 @@ async function expectNoWrites(database: Db) {
     expect(await database.client.unsafe(`SELECT * FROM kabiro.${table}`)).toHaveLength(0);
 }
 
-async function createAdminUser(database: Db, name = "Owned registration manager") {
-  const userID = uid();
-  await database.client`INSERT INTO auth."user"(id,name,email) VALUES(${userID},${name},${`${userID}@registration.invalid`})`;
-  await database.client`UPDATE kabiro.account_access SET administrator_since=COALESCE(administrator_since,now()) WHERE user_id=${userID}`;
-  return userID;
-}
+const createAdminUser = (database: Db, name = "Owned registration manager") =>
+  seedUser(database.client, { name, admin: true });
 
 const projectInput = (slug: string, name: string, defaultBranch = "main") => ({
   slug,
@@ -89,22 +84,12 @@ test(
       expect(project.defaultBranch).toBe("trunk");
       expect(reads).toEqual([{ owner: "owned", name: input.slug }]);
       expect(project.actorTemplatePath).toBe(input.actorTemplatePath);
-      expect(project).not.toHaveProperty("devcontainerPath");
       const [saved] = await database.client<
         { path: string }[]
       >`SELECT actor_template_path AS path FROM kabiro.project WHERE id=${project.id}`;
       expect(saved?.path).toBe(input.actorTemplatePath);
       expect(prepared).toBe(1);
       expect(await database.client`SELECT id FROM kabiro.runtime_attempt`).toHaveLength(0);
-      await expect(
-        service.register(userID, {
-          ...input,
-          slug: `retired-${userID}`,
-          devcontainerPath: ".devcontainer/devcontainer.json",
-        } as Parameters<typeof service.register>[1]),
-      ).rejects.toThrow();
-      expect(await database.client`SELECT id FROM kabiro.project`).toHaveLength(1);
-      expect(prepared).toBe(1);
     }),
   60_000,
 );

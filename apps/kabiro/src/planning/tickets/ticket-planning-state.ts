@@ -66,30 +66,6 @@ export type TechnicalDesignEditorState =
       draft: TechnicalDesignContent;
     };
 
-export type ActiveTechnicalDesignState = Exclude<TechnicalDesignEditorState, { kind: "viewing" }>;
-
-export const initialTechnicalDesignEditorState = (): TechnicalDesignEditorState => ({
-  kind: "viewing",
-});
-
-export function isTechnicalDesignEditing(state: TechnicalDesignEditorState) {
-  return state.kind !== "viewing";
-}
-
-export function isTechnicalDesignSaving(state: TechnicalDesignEditorState) {
-  return state.kind === "saving";
-}
-
-export function activeTechnicalDesignState(
-  state: TechnicalDesignEditorState,
-): ActiveTechnicalDesignState | undefined {
-  return state.kind === "viewing" ? undefined : state;
-}
-
-export function technicalDesignError(state: TechnicalDesignEditorState): string | undefined {
-  return state.kind === "editing" ? state.error : undefined;
-}
-
 function loadTechnicalDesignDraft(
   storageKey: string,
   revision: TechnicalDesignRevision,
@@ -102,22 +78,6 @@ function loadTechnicalDesignDraft(
     /* A corrupt draft never replaces the saved design. */
   }
   return revision.content;
-}
-
-export function persistTechnicalDesignDraft(
-  storageKey: string,
-  baseID: string,
-  content: TechnicalDesignContent,
-) {
-  try {
-    localStorage.setItem(storageKey, JSON.stringify({ id: baseID, content }));
-  } catch {
-    /* The mounted editor still retains the draft. */
-  }
-}
-
-export function clearTechnicalDesignDraft(storageKey: string) {
-  localStorage.removeItem(storageKey);
 }
 
 export function beginTechnicalDesignEdit(
@@ -156,43 +116,4 @@ export function validateTechnicalDesignForSave(
     };
   }
   return { ok: true, data: parsed.data };
-}
-
-export function updateValidationCheck(
-  draft: TechnicalDesignContent,
-  index: number,
-  check: string,
-): TechnicalDesignContent {
-  return {
-    ...draft,
-    validation: draft.validation.map((value, i) => (i === index ? { ...value, check } : value)),
-  };
-}
-
-export function updateDiagramAt(
-  draft: TechnicalDesignContent,
-  index: number,
-  patch: Partial<TechnicalDesignContent["diagrams"][number]>,
-): TechnicalDesignContent {
-  return {
-    ...draft,
-    diagrams: draft.diagrams.map((value, i) => (i === index ? { ...value, ...patch } : value)),
-  };
-}
-
-export function removeDiagramAt(
-  draft: TechnicalDesignContent,
-  index: number,
-): TechnicalDesignContent {
-  return {
-    ...draft,
-    diagrams: draft.diagrams.filter((_, i) => i !== index),
-  };
-}
-
-export function appendEmptyDiagram(draft: TechnicalDesignContent): TechnicalDesignContent {
-  return {
-    ...draft,
-    diagrams: [...draft.diagrams, { title: "", description: "", source: "@startuml\n\n@enduml" }],
-  };
 }

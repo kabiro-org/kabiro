@@ -6,12 +6,12 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
-	"sync"
 	"time"
 
 	"golang.org/x/sys/unix"
+
+	"kabiro.dev/services/runtime-connector/internal/protocol"
 	"kabiro.dev/services/runtime-connector/internal/repositoryurl"
 )
 
@@ -26,8 +26,6 @@ type Initialization struct {
 	Branch        string `json:"branch,omitempty"`
 	Shallow       bool   `json:"shallow,omitempty"`
 }
-
-var sourceRevision = regexp.MustCompile(`^[a-f0-9]{40}([a-f0-9]{24})?$`)
 
 type initializationIdentity struct {
 	WorkspaceID string `json:"workspaceId"`
@@ -123,65 +121,19 @@ func chownCheckout(ctx context.Context, checkout string, uid, gid int) error {
 			return nil
 		}
 	}
-	walkCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
-
-	paths := make(chan string, 128)
-	errCh := make(chan error, 1)
-	recordErr := func(err error) {
-		select {
-		case errCh <- err:
-			cancel()
-		default:
+	err := filepath.WalkDir(checkout, func(name string, _ os.DirEntry, walkErr error) error {
+		if ctx.Err() != nil {
+			return ctx.Err()
 		}
-	}
-
-	const workers = 8
-	var wg sync.WaitGroup
-	wg.Add(workers)
-	for range workers {
-		go func() {
-			defer wg.Done()
-			for name := range paths {
-				if walkCtx.Err() != nil {
-					return
-				}
-				if err := os.Lchown(name, uid, gid); err != nil {
-					recordErr(err)
-					return
-				}
-			}
-		}()
-	}
-
-	walkErr := filepath.WalkDir(checkout, func(name string, _ os.DirEntry, err error) error {
-		if canceled := walkCtx.Err(); canceled != nil {
-			return canceled
+		if walkErr != nil {
+			return walkErr
 		}
-		if err != nil {
-			return err
-		}
-		select {
-		case paths <- name:
-			return nil
-		case <-walkCtx.Done():
-			return walkCtx.Err()
-		}
+		return os.Lchown(name, uid, gid)
 	})
-	close(paths)
-	wg.Wait()
-
-	if err := ctx.Err(); err != nil {
-		return err
+	if ctx.Err() != nil {
+		return ctx.Err()
 	}
-	select {
-	case err := <-errCh:
-		if err != nil {
-			return errors.New("source checkout ownership could not be prepared")
-		}
-	default:
-	}
-	if walkErr != nil {
+	if err != nil {
 		return errors.New("source checkout ownership could not be prepared")
 	}
 	return nil
@@ -214,25 +166,32 @@ func ValidateActorSourceIdentity(parent string) error {
 	identity, err := os.ReadFile("/run/ate/identity/uid")
 	if os.Getpid() != 1 || os.Geteuid() != 0 || os.Getegid() != 0 ||
 		parent != "/var/lib/kabiro/source" || err != nil ||
-		!regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`).MatchString(strings.TrimSpace(string(identity))) {
+		!protocol.UUIDPattern.MatchString(strings.TrimSpace(string(identity))) {
 		return errors.New("Actor Source requires the trusted native controller PID1 and its durable parent")
 	}
 	return nil
 }
 
-func initialize(ctx context.Context, parent string, input Initialization, uid, gid int, verify func(checkoutDir string) error) error {
+func validateInitialization(ctx context.Context, path string, input Initialization, invalidMessage string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if !filepath.IsAbs(parent) || filepath.Clean(parent) != parent || !sourceIdentity.MatchString(input.WorkspaceID) ||
-		!sourceIdentity.MatchString(input.ProjectID) || !sourceRevision.MatchString(input.Revision) ||
+	if !filepath.IsAbs(path) || filepath.Clean(path) != path || !sourceIdentity.MatchString(input.WorkspaceID) ||
+		!sourceIdentity.MatchString(input.ProjectID) || !protocol.ValidCommitSHA(input.Revision) ||
 		!sourceRepositoryURL(input.RepositoryURL) || !sourceRepositoryURL(input.OriginURL) {
-		return errors.New("invalid source initialization identity")
+		return errors.New(invalidMessage)
 	}
 	if input.Branch != "" {
 		if _, err := initGit(ctx, "", "check-ref-format", "refs/heads/"+input.Branch); err != nil {
 			return errors.New("invalid personal source branch")
 		}
+	}
+	return nil
+}
+
+func initialize(ctx context.Context, parent string, input Initialization, uid, gid int, verify func(checkoutDir string) error) error {
+	if err := validateInitialization(ctx, parent, input, "invalid source initialization identity"); err != nil {
+		return err
 	}
 	if err := os.Mkdir(parent, 0755); err != nil && !os.IsExist(err) {
 		return errors.New("source parent could not be created")

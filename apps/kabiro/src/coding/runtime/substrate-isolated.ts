@@ -4,20 +4,11 @@ import { notifyChangeById, notifyInvalidation, notifyRuntimeAttemptById } from "
 import { project, runtimeAttempt } from "#db/schema";
 import { runtimeIdentity, substrateRepositoryCloneURL } from "#domain/runtime";
 import type { SystemContract } from "#domain/system-contract";
-import {
-  type NativeActor,
-  nativeActor,
-  type SubstrateCall,
-  SubstrateRPCError,
-} from "#runtime-kubernetes/substrate-control";
+import { type SubstrateCall, SubstrateRPCError } from "#runtime-kubernetes/substrate-control";
 import { createCodingRuntimeShutdown } from "../../agents/agent/api";
 import { projectAuthorityIn } from "../../platform/access/authority";
 import { reportFailure } from "../../platform/server/failure-log";
-import {
-  prepareRuntimeRepository,
-  resolveRepositoryRevision,
-  runtimeSourceCapability,
-} from "./git-http";
+import { prepareRuntimeRepository, resolveRepositoryRevision } from "./git-http";
 import type { RuntimeHub } from "./hub";
 import {
   createSubstrateExecution,
@@ -25,16 +16,15 @@ import {
   substrateTemplateSHA256,
 } from "./substrate";
 import {
-  liveNativeActorWhere,
   type SubstrateIsolatedOwner,
   substrateIsolatedAuthorityIn,
-  substrateIsolatedGrantIn,
   substrateStagingOwner,
   withRuntimeSingleflight,
 } from "./substrate-authority";
 import {
   type buildAppChannels,
   buildDeclaredAppAssignment,
+  buildRuntimeSourceURL,
   createSubstrateControls,
   type FrozenProjectTemplate,
   nativeProjectConfiguration,
@@ -46,8 +36,6 @@ import {
   type SubstrateDatabase,
   type SubstrateWorkspaceConfiguration,
 } from "./substrate-configuration";
-import { runtimeActorObservationSchema } from "./substrate-exec-actor";
-import { matchesSourceTag } from "./substrate-observation";
 import {
   type BoundNativeProvisioningFacts,
   bindStagingPromotionAttemptIn,
@@ -101,109 +89,42 @@ const toStagingDeclaration = (
   processes: assignment.processes.map(({ name, label, command }) => ({ name, label, command })),
 });
 
-const isUnstartedSuspendedActor = (
-  actor: NativeActor,
-  uid: string | null,
-  version: string,
-  expectedSourceTag?: { atespace: string; name: string },
-) =>
-  actor.metadata.uid === uid &&
-  actor.metadata.version === version &&
-  actor.status.state === "ACTOR_STATE_SUSPENDED" &&
-  !actor.status.workerAssignment &&
-  !actor.status.assignedNode &&
-  !actor.status.lastAssignedGeneration &&
-  !actor.status.snapshots?.length &&
-  matchesSourceTag(actor.sourceTag, expectedSourceTag);
-
-async function recordStagingCapacityFailure(
-  database: SubstrateDatabase,
-  editor: SubstrateCall,
-  projectID: string,
-  row: IsolatedProvision,
-) {
-  await database.client.begin(async (sql) => {
-    const db = drizzleTransaction(sql);
-    await substrateIsolatedGrantIn(
-      sql,
-      projectID,
-      { isolatedID: row.ownerId, isolatedKind: row.kind, promotionID: row.intent.promotionID },
-      row.runtimeAttemptId,
-      row.intent.createdBy,
-    );
-    const [binding] = await db
-      .select()
-      .from(runtimeAttempt)
-      .where(
-        and(
-          eq(runtimeAttempt.id, row.runtimeAttemptId),
-          isNotNull(runtimeAttempt.atespace),
-          liveNativeActorWhere(runtimeAttempt),
-        ),
-      );
-    const meta = binding?.meta ?? {};
-    const observed = binding?.observation
-      ? runtimeActorObservationSchema.safeParse(binding.observation)
-      : null;
-    if (
-      !binding?.atespace ||
-      !meta.actorName ||
-      (meta.checkpoint ?? null) !== null ||
-      !observed?.success ||
-      observed.data.state !== "ACTOR_STATE_SUSPENDED"
+async function recordStagingCapacityFailure(database: SubstrateDatabase, attemptID: string) {
+  const failed = await database.db
+    .update(runtimeAttempt)
+    .set({
+      state: "failed",
+      failure:
+        "Staging could not start because native execution capacity was exhausted. Its original resources are retained; stop them before explicitly retrying.",
+      updatedAt: query`now()`,
+    })
+    .where(
+      and(
+        eq(runtimeAttempt.id, attemptID),
+        eq(runtimeAttempt.state, "starting"),
+        isNull(runtimeAttempt.readyAt),
+      ),
     )
-      return;
-    const rawSourceTag = (meta.bindingIntent as Record<string, unknown> | null | undefined)?.[
-      "sourceTag"
-    ] as { atespace?: unknown; name?: unknown } | undefined;
-    const expectedSourceTag =
-      typeof rawSourceTag?.atespace === "string" && typeof rawSourceTag?.name === "string"
-        ? { atespace: rawSourceTag.atespace, name: rawSourceTag.name }
-        : undefined;
-    const actor = nativeActor.parse(
-      await editor("GetActor", { actor: { atespace: binding.atespace, name: meta.actorName } }),
-    );
-    if (
-      !isUnstartedSuspendedActor(actor, binding.actorUid, observed.data.version, expectedSourceTag)
-    )
-      return;
-    const failed = await db
-      .update(runtimeAttempt)
-      .set({
-        state: "failed",
-        failure:
-          "Staging could not start because native execution capacity was exhausted. Its original resources are retained; stop them before explicitly retrying.",
-        updatedAt: query`now()`,
-      })
-      .where(
-        and(
-          eq(runtimeAttempt.id, row.runtimeAttemptId),
-          eq(runtimeAttempt.state, "starting"),
-          isNull(runtimeAttempt.readyAt),
-        ),
-      )
-      .returning({ id: runtimeAttempt.id });
-    if (failed.length > 0) await notifyRuntimeAttemptById(sql, row.runtimeAttemptId);
-  });
+    .returning({ id: runtimeAttempt.id });
+  if (failed.length > 0) await notifyRuntimeAttemptById(database.client, attemptID);
 }
 
 function wrapStagingCapacityCall(
   database: SubstrateDatabase,
   editor: SubstrateCall,
-  projectID: string,
   row: IsolatedProvision,
 ): SubstrateCall {
+  if (row.kind !== "staging") return editor;
   return async (method, request) => {
     try {
       return await editor(method, request);
     } catch (cause) {
       if (
-        row.kind === "staging" &&
         method === "ResumeActor" &&
         cause instanceof SubstrateRPCError &&
         cause.code === "ResourceExhausted"
       ) {
-        await recordStagingCapacityFailure(database, editor, projectID, row).catch(() => {});
+        await recordStagingCapacityFailure(database, row.runtimeAttemptId).catch(() => {});
       }
       throw cause;
     }
@@ -340,7 +261,7 @@ export function createSubstrateIsolated(
       secret,
       bound,
       shutdownCoding,
-      wrapStagingCapacityCall(database, editor, config.projectID, row),
+      wrapStagingCapacityCall(database, editor, row),
     );
   }
 
@@ -399,7 +320,6 @@ export function createSubstrateIsolated(
       Awaited<ReturnType<typeof substrateIsolatedAuthorityIn>>,
       IsolatedProvision
     >(sql, {
-      label: "isolated",
       config,
       ownerID: purpose.isolatedID,
       userID,
@@ -706,12 +626,10 @@ export function createSubstrateIsolated(
       );
     if (!live) return null;
 
-    const connectorParsed = new URL(existingRow.retained.connectorURL);
-    const scheme = connectorParsed.protocol === "ws:" ? "http:" : "https:";
-    const repositoryURL = new URL(
-      `/internal/runtime-source/${existingAttemptID}/${runtimeSourceCapability(existingAttemptID)}`,
-      `${scheme}//${connectorParsed.host}`,
-    ).href;
+    const repositoryURL = buildRuntimeSourceURL(
+      existingRow.retained.connectorURL,
+      existingAttemptID,
+    );
 
     let sourceUpdated = false;
     try {

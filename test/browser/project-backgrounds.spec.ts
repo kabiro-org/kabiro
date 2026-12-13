@@ -4,13 +4,15 @@ import { z } from "zod";
 import type { DesktopBackgroundKey } from "#domain/interface";
 import { desktopBackgrounds } from "../../apps/kabiro/src/app/desktop/artworks";
 import { serverCall } from "../../apps/kabiro/src/platform/server-functions/result";
-import { openProjectMenu, browserHostTest as test } from "../fixtures/browser-test";
+import { browserHostTest as test } from "../fixtures/browser-test";
 import { browserFunction } from "../fixtures/server-functions";
-import { luminance } from "../support/visual-contrast";
 import {
   databaseForURL,
+  expectDesktopBackgroundContrast,
+  expectNoHorizontalOverflow,
   mockUnavailableWorkspaceRuntime,
   seedBrowserProject,
+  selectProjectFromMenu,
   signInAs,
 } from "./support/browser-seed";
 
@@ -57,13 +59,13 @@ test("Project backgrounds stay shared and persistent with a compact, expandable 
   };
   const selectProject = async (target: Page, slug: string) => {
     if (await picker(target).isVisible()) await closeWallpaperPicker(target);
-    await openProjectMenu(target);
-    await target
-      .getByRole("region", { name: "Projects" })
-      .getByRole("button")
-      .filter({ hasText: slug })
-      .click();
+    await selectProjectFromMenu(target, slug);
     await expect(target.locator("#project-popover")).toBeHidden();
+  };
+  const expectCollapsed = async (target: Page, firstTitle: string, pressed = false) => {
+    await expect(choices(target)).toHaveCount(2);
+    await expect(choices(target).first()).toContainText(firstTitle);
+    if (pressed) await expect(choices(target).first()).toHaveAttribute("aria-pressed", "true");
   };
   const read = async (id: string) => {
     const [row] = await database.client<{ key: string }[]>`
@@ -129,8 +131,7 @@ test("Project backgrounds stay shared and persistent with a compact, expandable 
     await signIn(observer, contributorEmail);
     await selectProject(observer, "coastal-studio");
     await openWallpaperPicker(observer);
-    await expect(choices(observer)).toHaveCount(2);
-    await expect(choices(observer).first()).toContainText("A Seaport at Sunrise");
+    await expectCollapsed(observer, "A Seaport at Sunrise");
     await expect(picker(observer)).toContainText("Only project managers can change it.");
     await expect(expand(observer)).toBeEnabled();
     await expand(observer).click();
@@ -181,38 +182,7 @@ test("Project backgrounds stay shared and persistent with a compact, expandable 
       expect(await choices(page).allTextContents()).toEqual(orderBeforeSelection);
       currentBackground = background.key;
       await closeWallpaperPicker(page);
-      const colors = await desktop(page).evaluate(async (element) => {
-        const style = getComputedStyle(element);
-        const path = style
-          .getPropertyValue("--desktop-art")
-          .match(/url\(["']?([^"')]+)["']?\)/)?.[1];
-        if (!path) throw new Error("Project artwork is absent");
-        const image = new Image();
-        image.src = path;
-        await image.decode();
-        return {
-          path,
-          width: image.naturalWidth,
-          accent: style.getPropertyValue("--color-river-deep").trim(),
-          inverse: style.getPropertyValue("--color-ink-inverse").trim(),
-          surface: style.getPropertyValue("--surface-rgb").trim(),
-          muted: style.getPropertyValue("--color-ink-muted").trim(),
-          alpha:
-            Number(style.getPropertyValue("--material-window").match(/\/\s*([\d.]+)%/)?.[1]) / 100,
-        };
-      });
-      expect(colors.path).toBe(background.image);
-      expect(colors.width).toBeGreaterThanOrEqual(1792);
-      expect(colors.width).toBeLessThanOrEqual(2560);
-      const hex = (value: string) =>
-        [1, 3, 5].map((offset) => Number.parseInt(value.slice(offset, offset + 2), 16));
-      expect(
-        (luminance(hex(colors.inverse)) + 0.05) / (luminance(hex(colors.accent)) + 0.05),
-      ).toBeGreaterThanOrEqual(4.5);
-      const darkestSurface = colors.surface.split(" ").map((value) => Number(value) * colors.alpha);
-      expect(
-        (luminance(darkestSurface) + 0.05) / (luminance(hex(colors.muted)) + 0.05),
-      ).toBeGreaterThanOrEqual(4.5);
+      await expectDesktopBackgroundContrast(page, { expectedImage: background.image });
       await page.screenshot({ path: `${evidence}/${background.key}-desktop.png`, fullPage: true });
     }
 
@@ -225,11 +195,9 @@ test("Project backgrounds stay shared and persistent with a compact, expandable 
       held.resolve();
       await released.promise;
     });
-    // A rejected lock acquisition must fail the test, not leave its readiness
-    // Promise pending until the entire browser timeout expires.
     await Promise.race([held.promise, heldSave]);
     await openWallpaperPicker(page);
-    await expect(choices(page).first()).toContainText("Keelmen Heaving in Coals by Moonlight");
+    await expectCollapsed(page, "Keelmen Heaving in Coals by Moonlight");
     await expand(page).click();
     const orderBeforeSave = await choices(page).allTextContents();
     await choices(page).filter({ hasText: "The Grand Canal, Venice" }).click();
@@ -241,9 +209,7 @@ test("Project backgrounds stay shared and persistent with a compact, expandable 
     await selectProject(page, "harvest-studio");
     await expect(desktop(page)).toHaveAttribute("data-background", "the-harvesters");
     await openWallpaperPicker(page);
-    await expect(choices(page)).toHaveCount(2);
-    await expect(choices(page).first()).toContainText("The Harvesters");
-    await expect(choices(page).first()).toHaveAttribute("aria-pressed", "true");
+    await expectCollapsed(page, "The Harvesters", true);
     await closeWallpaperPicker(page);
     released.resolve();
     await heldSave;
@@ -261,8 +227,7 @@ test("Project backgrounds stay shared and persistent with a compact, expandable 
 
     await page.setViewportSize({ width: 390, height: 844 });
     await openWallpaperPicker(page);
-    await expect(choices(page)).toHaveCount(2);
-    await expect(choices(page).first()).toContainText("The Grand Canal, Venice");
+    await expectCollapsed(page, "The Grand Canal, Venice");
     await page.screenshot({ path: `${evidence}/picker-mobile-collapsed.png`, fullPage: true });
     await expand(page).focus();
     await page.keyboard.press("Enter");
@@ -276,9 +241,7 @@ test("Project backgrounds stay shared and persistent with a compact, expandable 
     await expect.poll(() => read(projectId)).toBe("keelmen-by-moonlight");
     await expect(desktop(observer)).toHaveAttribute("data-background", "keelmen-by-moonlight");
     await expect(picker(page)).toHaveAttribute("aria-busy", "false");
-    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(
-      true,
-    );
+    await expectNoHorizontalOverflow(page, undefined, 0);
     const menu = await page.locator(".settings-menu").boundingBox();
     expect(menu?.y).toBeGreaterThanOrEqual(0);
     expect((menu?.y ?? 0) + (menu?.height ?? 0)).toBeLessThanOrEqual(844);
@@ -289,9 +252,7 @@ test("Project backgrounds stay shared and persistent with a compact, expandable 
     await expect(expand(page)).toBeFocused();
     await closeWallpaperPicker(page);
     await openWallpaperPicker(page);
-    await expect(choices(page)).toHaveCount(2);
-    await expect(choices(page).first()).toContainText("Keelmen Heaving in Coals by Moonlight");
-    await expect(choices(page).first()).toHaveAttribute("aria-pressed", "true");
+    await expectCollapsed(page, "Keelmen Heaving in Coals by Moonlight", true);
     await page.screenshot({ path: `${evidence}/picker-mobile-selected-first.png`, fullPage: true });
     await closeWallpaperPicker(page);
     await page.screenshot({ path: `${evidence}/keelmen-by-moonlight-mobile.png`, fullPage: true });
@@ -302,8 +263,7 @@ test("Project backgrounds stay shared and persistent with a compact, expandable 
     await page.screenshot({ path: `${evidence}/picker-desktop-expanded.png`, fullPage: true });
     await observer.setViewportSize({ width: 390, height: 844 });
     await openWallpaperPicker(observer);
-    await expect(choices(observer)).toHaveCount(2);
-    await expect(choices(observer).first()).toContainText("Keelmen Heaving in Coals by Moonlight");
+    await expectCollapsed(observer, "Keelmen Heaving in Coals by Moonlight");
     await page.screenshot({ path: `${evidence}/picker-manager.png`, fullPage: true });
     await observer.screenshot({ path: `${evidence}/picker-readonly-mobile.png`, fullPage: true });
     expect(errors).toEqual([]);

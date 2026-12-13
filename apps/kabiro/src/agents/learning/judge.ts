@@ -1,4 +1,3 @@
-import { Agent } from "@mastra/core/agent";
 import { z } from "zod";
 import {
   type LearningCase,
@@ -12,8 +11,7 @@ import {
 } from "#domain/learning";
 import type { UsageCounters } from "#domain/usage";
 import { createMastraUsage } from "../../platform/usage/api";
-import { getKabiroMastraRuntime } from "../mastra/api";
-import { nativeAgentPolicy, nativeStepGuard } from "../models/execution-policy";
+import { createNativeAgent, nativeStepGuard } from "../models/execution-policy";
 import type { ResolvedModelConnection } from "../models/inference-contracts";
 import { modelProviderOptions, nativeModel } from "../models/native";
 
@@ -139,30 +137,25 @@ export async function reviewWorkWithModel(input: WorkReviewInput): Promise<Learn
   const output = createWorkReviewOutput(cases);
   const signal = AbortSignal.any([input.signal, AbortSignal.timeout(90_000)]);
   const usage = createMastraUsage(input.usage, connection.provider ?? "openai", signal);
-  const agent = new Agent({
+  const agent = createNativeAgent({
     id: "kabiro-work-review",
     name: "Work review",
     model: await nativeModel(connection, modelId),
-    durable: false,
-    ...nativeAgentPolicy,
     instructions: workReviewInstructions,
   });
-  const mastra = getKabiroMastraRuntime().createHost({ agents: { judge: agent } });
   await usage.begin();
   let failed = true;
   try {
     const providerOptions = modelProviderOptions(connection, modelId);
-    const response = await mastra
-      .getAgent("judge")
-      .generate(JSON.stringify({ cases: output.cases }), {
-        abortSignal: signal,
-        maxSteps: 1,
-        prepareStep: nativeStepGuard({ signal, authorize, maxInputBytes: 192 * 1024 }),
-        modelSettings: { maxRetries: 0, maxOutputTokens: 6_000 },
-        ...(providerOptions ? { providerOptions } : {}),
-        structuredOutput: { schema: output.schema, jsonPromptInjection: "auto" },
-        onStepFinish: (step) => usage.onStepFinish(step),
-      });
+    const response = await agent.generate(JSON.stringify({ cases: output.cases }), {
+      abortSignal: signal,
+      maxSteps: 1,
+      prepareStep: nativeStepGuard({ signal, authorize, maxInputBytes: 192 * 1024 }),
+      modelSettings: { maxRetries: 0, maxOutputTokens: 6_000 },
+      ...(providerOptions ? { providerOptions } : {}),
+      structuredOutput: { schema: output.schema, jsonPromptInjection: "auto" },
+      onStepFinish: (step) => usage.onStepFinish(step),
+    });
     signal.throwIfAborted();
     if (response.error) throw response.error;
     const result = output.parse(response.object);

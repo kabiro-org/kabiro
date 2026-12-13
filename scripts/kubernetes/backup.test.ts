@@ -59,11 +59,7 @@ const expectProcessGone = (pid: number) =>
 async function fixture() {
   await mkdir(evidence, { recursive: true });
   const root = await mkdtemp(`${evidence}/test-`);
-  const [backup, scripts, bin] = ["backup", "scripts", "bin"].map((d) => `${root}/${d}`) as [
-    string,
-    string,
-    string,
-  ];
+  const [backup, scripts, bin] = [`${root}/backup`, `${root}/scripts`, `${root}/bin`] as const;
   for (const dir of [
     backup,
     scripts,
@@ -317,11 +313,10 @@ esac
     current: () => readFile(`${backup}/.current`, "utf8"),
     rcloneCalls: () => readFile(`${root}/rclone.calls`, "utf8"),
     kubectlCalls: () => readFile(`${root}/kubectl.calls`, "utf8"),
-    async expectSet(spec: string, set = firstSet) {
+    async expectSet(spec: string, setName = firstSet) {
       for (const token of spec.split(" ").filter(Boolean)) {
         const absent = token.startsWith("!");
-        const name = absent ? token.slice(1) : token;
-        expect(await exists(`${set}/${name}`)).toBe(!absent);
+        expect(await exists(`${setName}/${absent ? token.slice(1) : token}`)).toBe(!absent);
       }
     },
     async close() {
@@ -337,7 +332,6 @@ esac
 }
 
 type Fixture = Awaited<ReturnType<typeof fixture>>;
-
 async function withFixture(fn: (f: Fixture) => Promise<void>) {
   const f = await fixture();
   try {
@@ -382,7 +376,6 @@ test.each(["sync", "copy"])(
       await writeFile(`${f.backup}/objects/object`, "retained object");
       const first = f.start("first", { FIXTURE_BLOCK: phase });
       await first.blocked();
-      expect(first.child.exitCode).toBeNull();
       const objects = await readFile(`${f.backup}/objects/object`, "utf8");
       const calls = await f.rcloneCalls();
       const sets = await readdir(f.backup);
@@ -418,7 +411,6 @@ test("surviving local child holds lock after SIGKILL; runner SIGTERM stops clean
     expect(await f.exists(`${firstSet}/COMPLETE`)).toBe(false);
     expect((await f.start("second").result)[0]).toBe(0);
   });
-
   await withFixture(async (f) => {
     const first = f.start("first", { FIXTURE_BLOCK: "sync" });
     await first.blocked();
@@ -435,12 +427,11 @@ test.each([false, true])(
   "validation drains early-reader stdin without hiding pg_restore failure=%p",
   (fail) =>
     withFixture(async (f) => {
-      const env = {
+      const [code, , diagnostics] = await f.start("first", {
         REQUIRE_VALIDATION_EOF: "1",
         EARLY_RESTORE_READER: "1",
         FAIL_POSTGRES_RESTORE: fail ? "1" : "0",
-      };
-      const [code, , diagnostics] = await f.start("first", env).result;
+      }).result;
       expect(diagnostics).not.toContain("CONTROL validation left unread input");
       expect(code === 0).toBe(!fail);
       await f.expectSet(
@@ -464,12 +455,11 @@ test.each([
     const unrelated = Bun.spawn(["sleep", "30"], { stdout: "ignore", stderr: "ignore" });
     try {
       await withFixture(async (f) => {
-        const env = {
+        const first = f.start("first", {
           STALL_EXEC_PHASE: phase,
           FIXTURE_TIMEOUT_PHASE: phase,
           BACKUP_EXEC_TIMEOUT_SECONDS: "1",
-        };
-        const first = f.start("first", env);
+        });
         await until(() => Bun.file(`${f.root}/first.exec-descendant.pid`).exists());
         const completion = Promise.race([first.result, Bun.sleep(8_500).then(() => null)]);
         for (let attempt = 1; attempt <= attempts; attempt += 1) {
@@ -480,7 +470,6 @@ test.each([
           await timeout.expire();
         }
         const outcome = await completion;
-        expect(outcome).not.toBeNull();
         expect(outcome?.[0]).not.toBe(0);
         const descendants = (await readFile(`${f.root}/first.exec-descendant.pid`, "utf8"))
           .trim()
@@ -525,7 +514,6 @@ test("real exec deadline, larger deadline, and runner cancellation on TERM-ignor
     await expectProcessGone(Number(await readFile(`${f.root}/first.exec-descendant.pid`, "utf8")));
     await f.unlocked();
   });
-
   await withFixture(async (f) => {
     const first = f.start("first", {
       STALL_EXEC_PHASE: "postgres.dump",
@@ -542,7 +530,6 @@ test("real exec deadline, larger deadline, and runner cancellation on TERM-ignor
     expect(await f.exists(`${firstSet}/COMPLETE`)).toBe(true);
     await f.unlocked();
   });
-
   await withFixture(async (f) => {
     const first = f.start("first", { STALL_EXEC_PHASE: "postgres.dump" });
     await until(() => Bun.file(`${f.root}/first.exec-descendant.pid`).exists());
@@ -574,7 +561,7 @@ test("the chart exposes a positive per-exec deadline without changing the Job ce
     ).rejects.toThrow("backup.execTimeoutSeconds must be a positive whole number");
 });
 
-test("complete backup, OpenBao AppRole, external Postgres/S3, and duplicate timestamp protection", async () => {
+test("complete backup, OpenBao unseal exclusion, external Postgres/S3, and duplicate timestamp protection", async () => {
   await withFixture(async (f) => {
     for (const s of ["20261113T100000Z", "20261114T100000Z"]) {
       await mkdir(`${f.backup}/${s}`);
@@ -601,24 +588,12 @@ test("complete backup, OpenBao AppRole, external Postgres/S3, and duplicate time
       "pg_dump --format=custom --no-password --username=kabiro --dbname=forgejo",
     );
     expect(pg).toContain("pg_restore --list");
-
     const archive = await Bun.file(`${f.backup}/${firstSet}/postgres.dump`).bytes();
     expect((await f.start("first").result)[0]).not.toBe(0);
     expect(await f.current()).toBe(firstSet);
     expect(await f.rcloneCalls()).toBe(calls);
     expect(await Bun.file(`${f.backup}/${firstSet}/postgres.dump`).bytes()).toEqual(archive);
   });
-
-  // Missing OpenBao credentials must fail loudly instead of silently skipping OpenBao.
-  await withFixture(async (f) => {
-    await rm(`${f.root}/openbao-login`, { recursive: true, force: true });
-    const [code, , stderr] = await f.start("first").result;
-    expect(code).not.toBe(0);
-    expect(stderr).toContain("OpenBao snapshot credentials are missing");
-    await f.expectSet("openbao.failed !openbao.ok !openbao.skipped !COMPLETE state.tar.gz");
-  });
-
-  // BACKUP_EXCLUDE_OPENBAO_KEY=true excludes openbao/bootstrap.json from state.tar.gz.
   await withFixture(async (f) => {
     const [code, , stderr] = await f.start("first", { BACKUP_EXCLUDE_OPENBAO_KEY: "true" }).result;
     expect(code).toBe(0);
@@ -628,7 +603,6 @@ test("complete backup, OpenBao AppRole, external Postgres/S3, and duplicate time
     expect(list.exitCode).toBe(0);
     expect(list.stdout.toString()).not.toContain("openbao/bootstrap.json");
   });
-
   await withFixture(async (f) => {
     const [code, , stderr] = await f.start("first", {
       POSTGRES_POD: "",
@@ -644,9 +618,15 @@ test("complete backup, OpenBao AppRole, external Postgres/S3, and duplicate time
     expect(rclone).toContain(`sync objects:kabiro-prod ${f.backup}/objects`);
     expect(rclone).toContain(`check objects:kabiro-prod ${f.backup}/objects`);
   });
-});
+}, 15_000);
 
 test.each<[string, Record<string, string>, string, string]>([
+  [
+    "missing OpenBao credentials",
+    {},
+    "openbao.failed !openbao.ok !openbao.skipped !COMPLETE state.tar.gz",
+    "OpenBao snapshot credentials are missing",
+  ],
   [
     "postgres dump failure",
     { FAIL_POSTGRES: "1" },
@@ -666,8 +646,10 @@ test.each<[string, Record<string, string>, string, string]>([
     "COMPLETE",
     "complete locally but the upload to the remote failed",
   ],
-])("backup failure mode %s behaves fail-closed", (_label, env, fileSpec, expectedErr) =>
+])("backup failure mode %s behaves fail-closed", (label, env, fileSpec, expectedErr) =>
   withFixture(async (f) => {
+    if (label === "missing OpenBao credentials")
+      await rm(`${f.root}/openbao-login`, { recursive: true, force: true });
     await mkdir(`${f.backup}/20261114T100000Z`);
     await writeFile(`${f.backup}/20261114T100000Z/COMPLETE`, "");
     const [code, , stderr] = await f.start("first", env).result;

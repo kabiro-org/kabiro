@@ -4,7 +4,6 @@ import { createChangeEffect } from "../../app/realtime/reads";
 import { Icon } from "../../app/ui/icon";
 import { Popover, PopoverContent, PopoverTrigger } from "../../app/ui/popover";
 import { ChoiceSelect } from "../../app/ui/select";
-import { plainErrorMessage } from "../../shared/command-error";
 import {
   type InboxItem,
   type InboxPosition,
@@ -61,18 +60,6 @@ function inboxItemIconName(target: InboxItem["target"]) {
   if (target === "coding") return "ide" as const;
   if (target === "inputs") return "inbox" as const;
   return "ticket" as const;
-}
-
-function removeFromIdSet(
-  setter: (fn: (current: ReadonlySet<string>) => ReadonlySet<string>) => void,
-  id: string,
-) {
-  setter((current) => {
-    if (!current.has(id)) return current;
-    const next = new Set(current);
-    next.delete(id);
-    return next;
-  });
 }
 
 function emptyInboxTitle(
@@ -257,7 +244,6 @@ export function InboxWorkspace(props: {
   view?: InboxView | undefined;
   loading?: boolean;
   error?: string;
-  busy?: boolean;
   pendingActions?: Readonly<Record<string, unknown>> | undefined;
   onRefresh?(): void;
   onOpen?(item: InboxItem, queue: readonly string[]): void;
@@ -266,9 +252,7 @@ export function InboxWorkspace(props: {
   const section = () => props.position.section;
   const project = () => props.position.project;
   const [optionsOpen, setOptionsOpen] = createSignal(false);
-  const [localPending, setLocalPending] = createSignal<ReadonlySet<string>>(new Set());
   const [exitingIDs, setExitingIDs] = createSignal<ReadonlySet<string>>(new Set());
-  const [writeError, setWriteError] = createSignal("");
   const [notice, setNotice] = createSignal("");
   let root: HTMLElement | undefined;
   let list: HTMLUListElement | undefined;
@@ -289,13 +273,11 @@ export function InboxWorkspace(props: {
     scoped().filter((item) =>
       name === "action" ? item.needsAction : !item.needsAction && !item.archived && item.unread,
     ).length;
-  const isItemPending = (id: string) =>
-    localPending().has(id) || Boolean(props.pendingActions?.[id]);
+  const isItemPending = (id: string) => exitingIDs().has(id) || Boolean(props.pendingActions?.[id]);
   const working = () =>
-    props.busy ||
-    localPending().size > 0 ||
+    exitingIDs().size > 0 ||
     Boolean(props.pendingActions && Object.keys(props.pendingActions).length > 0);
-  const error = () => writeError() || props.error;
+  const error = () => props.error;
   const description = () =>
     section() === "action"
       ? t("knowledge.inboxDescAction")
@@ -401,7 +383,6 @@ export function InboxWorkspace(props: {
     handleRowActionShortcut(event, row, item, key);
   }
   function refresh() {
-    setWriteError("");
     closeOptions();
     props.onRefresh?.();
   }
@@ -427,9 +408,7 @@ export function InboxWorkspace(props: {
     if (isItemPending(item.id) || !props.onMark) return;
     const scope = `${section()}:${project()}`;
     const index = visible().findIndex((value) => value.id === item.id);
-    setLocalPending((current) => new Set([...current, item.id]));
     setNotice("");
-    setWriteError("");
     const willExit = action === "archive" && !item.archived;
     if (willExit) setExitingIDs((current) => new Set([...current, item.id]));
     try {
@@ -444,13 +423,15 @@ export function InboxWorkspace(props: {
       // Only acknowledge an outcome reflected in the caller's retained view.
       const resolvedNotice = resolveInboxMarkNotice(item, current, action);
       if (resolvedNotice) setNotice(resolvedNotice);
-    } catch (cause) {
-      setWriteError(
-        cause instanceof Error ? plainErrorMessage(cause.message) : t("knowledge.inboxWriteFailed"),
-      );
     } finally {
-      if (willExit) removeFromIdSet(setExitingIDs, item.id);
-      removeFromIdSet(setLocalPending, item.id);
+      if (willExit) {
+        setExitingIDs((current) => {
+          if (!current.has(item.id)) return current;
+          const next = new Set(current);
+          next.delete(item.id);
+          return next;
+        });
+      }
       restoreFocusAfterMark(scope, index, opener);
     }
   }

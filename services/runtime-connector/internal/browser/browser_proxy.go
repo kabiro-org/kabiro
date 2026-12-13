@@ -43,27 +43,27 @@ const (
 type browserAppProxy struct {
 	authority    context.Context
 	routes       map[string]browserAppRoute
-	transport    *browserHTTPTransport
+	transport    http.RoundTripper
 	observations browserHTTPHistory
 }
 
-// The App proxy shares the primary network namespace over loopback, reaching
-// declared Apps listening on localhost without exposing filesystem or credentials.
-func newBrowserLoopbackAppProxy(authority context.Context, channels []protocol.Channel) (*browserAppProxy, error) {
-	return newBrowserAppProxyDestination(authority, channels, net.ParseIP("127.0.0.1"))
-}
-
-func newBrowserAppProxyDestination(authority context.Context, channels []protocol.Channel, ip net.IP) (*browserAppProxy, error) {
-	proxy := &browserAppProxy{
-		authority: authority,
-		routes:    make(map[string]browserAppRoute),
-		transport: newBrowserHTTPTransport(&http.Transport{
+// newBrowserAppProxy validates declared local App channels and routes allowed
+// origins through transport. When transport is nil, a loopback HTTP transport
+// with bounded read/write header deadlines is constructed.
+func newBrowserAppProxy(authority context.Context, channels []protocol.Channel, transport http.RoundTripper) (*browserAppProxy, error) {
+	if transport == nil {
+		transport = newBrowserHTTPTransport(&http.Transport{
 			Proxy:                 nil,
 			DialContext:           (&net.Dialer{Timeout: 3 * time.Second}).DialContext,
 			ResponseHeaderTimeout: 5 * time.Second,
 			IdleConnTimeout:       15 * time.Second,
 			MaxIdleConns:          8,
-		}, 20*time.Second),
+		}, 20*time.Second)
+	}
+	proxy := &browserAppProxy{
+		authority: authority,
+		routes:    make(map[string]browserAppRoute),
+		transport: transport,
 	}
 	for _, channel := range channels {
 		if channel.Kind != "app" {
@@ -82,7 +82,7 @@ func newBrowserAppProxyDestination(authority context.Context, channels []protoco
 		}
 		origin := "http://" + channel.Name + ".kabiro.invalid"
 		route := browserAppRoute{app: channel.Name, origin: origin, target: *target, dial: *target}
-		route.dial.Host = net.JoinHostPort(ip.String(), target.Port())
+		route.dial.Host = net.JoinHostPort("127.0.0.1", target.Port())
 		for _, key := range []string{origin, browserOrigin(target)} {
 			if _, exists := proxy.routes[key]; exists {
 				return nil, errors.New("browser App origins must be unique")
@@ -215,5 +215,7 @@ func (proxy *browserAppProxy) ServeHTTP(w http.ResponseWriter, request *http.Req
 }
 
 func (proxy *browserAppProxy) close() {
-	proxy.transport.CloseIdleConnections()
+	if closer, ok := proxy.transport.(interface{ CloseIdleConnections() }); ok {
+		closer.CloseIdleConnections()
+	}
 }

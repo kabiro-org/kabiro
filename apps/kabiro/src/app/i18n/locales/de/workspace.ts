@@ -293,13 +293,8 @@ export const workspaceDe: MatchingTranslations<typeof workspaceEn> = {
   runtimeRemoteDesktopTitle:
     "Zwischen eingebetteter Browser-Vorschau und interaktivem Remote-Desktop (VNC) wechseln",
 
-  ideSourceCheckRunning: "Dateizugriff-Prüfung {{ check }}: Workspace-Dateien werden geprüft…",
   ideSourceStopped:
     "Workspace-Dateien sind gestoppt. Öffne diesen Workspace erneut, um sie vorzubereiten.",
-  ideSourceCheckUnavailable:
-    "Dateizugriff-Prüfung {{ check }}: weiterhin nicht verfügbar. Keine Arbeit wurde neu gestartet.",
-  ideSourceStoppedOrFailed:
-    "Dateizugriff des Workspaces ist gestoppt oder fehlgeschlagen. Behalte deine offenen Editor-Änderungen.",
   ideSourceWaitPaused: "Workspace wird ausgewählt; Dateizugriff kann den Workspace aufwecken",
   ideSourceWaitReady: "Workspace-Dateien werden im Editor geöffnet",
   ideSourceWaitPreparing: "Dateizugriff wird vorbereitet",

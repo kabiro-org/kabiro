@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+
+	"kabiro.dev/services/runtime-connector/internal/protocol"
 )
 
 func initGitAs(ctx context.Context, directory string, uid, gid int, args ...string) (string, error) {
@@ -120,18 +122,8 @@ func ensureRevisionPresentAs(ctx context.Context, checkout, branch, revision str
 // gitignored caches (node_modules, build caches) are preserved, and untracked
 // user files plus source OpenCode session databases are removed.
 func ReconcileForkedCheckout(ctx context.Context, checkout string, input Initialization, verify func(checkoutDir string) error) error {
-	if err := ctx.Err(); err != nil {
+	if err := validateInitialization(ctx, checkout, input, "invalid source fork reconciliation identity"); err != nil {
 		return err
-	}
-	if !filepath.IsAbs(checkout) || filepath.Clean(checkout) != checkout || !sourceIdentity.MatchString(input.WorkspaceID) ||
-		!sourceIdentity.MatchString(input.ProjectID) || !sourceRevision.MatchString(input.Revision) ||
-		!sourceRepositoryURL(input.RepositoryURL) || !sourceRepositoryURL(input.OriginURL) {
-		return errors.New("invalid source fork reconciliation identity")
-	}
-	if input.Branch != "" {
-		if _, err := initGit(ctx, "", "check-ref-format", "refs/heads/"+input.Branch); err != nil {
-			return errors.New("invalid personal source branch")
-		}
 	}
 	unlock, err := acquireSourceInitLock(ctx, filepath.Dir(checkout))
 	if err != nil {
@@ -204,7 +196,7 @@ func UpdateCheckout(ctx context.Context, checkout, expectedSHA, repositoryURL st
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
-	if !filepath.IsAbs(checkout) || filepath.Clean(checkout) != checkout || !sourceRevision.MatchString(expectedSHA) {
+	if !filepath.IsAbs(checkout) || filepath.Clean(checkout) != checkout || !protocol.ValidCommitSHA(expectedSHA) {
 		return "", errors.New("invalid source update request")
 	}
 	if repositoryURL != "" && !sourceRepositoryURL(repositoryURL) {

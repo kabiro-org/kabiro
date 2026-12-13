@@ -7,7 +7,7 @@ import { admittedTicketContext } from "../../apps/kabiro/src/agents/orchestrator
 import { persistProjectOutput } from "../../apps/kabiro/src/agents/orchestrator/turn-publication";
 import { createChangeController } from "../../apps/kabiro/src/coding/change/controller";
 import { createTicketDocumentController } from "../../apps/kabiro/src/coding/change/document";
-import { createPlanningService } from "../../apps/kabiro/src/planning/board/api";
+import { createPlanningService } from "../../apps/kabiro/src/planning/board/service";
 import { fixture } from "../fixtures/change-agent-turns";
 import { envForgejoClient } from "../fixtures/forge";
 import { withMockHttpServer, withOwnedResource } from "../fixtures/integration-helpers";

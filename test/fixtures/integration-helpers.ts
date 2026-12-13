@@ -94,6 +94,84 @@ export async function withMockHttpServer<T>(
   }
 }
 
+/** Temporarily set/unset process.env variables for the duration of `fn`, always restoring them in `finally`. */
+export async function withEnv<T>(
+  vars: Record<string, string | undefined>,
+  fn: () => Promise<T> | T,
+): Promise<T> {
+  const prev = Object.fromEntries(Object.keys(vars).map((k) => [k, process.env[k]]));
+  for (const [k, v] of Object.entries(vars))
+    if (v === undefined) delete process.env[k];
+    else process.env[k] = v;
+  try {
+    return await fn();
+  } finally {
+    for (const [k, v] of Object.entries(prev))
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+  }
+}
+
+/** Seed an auth."user" + kabiro.account_access row and return the user ID. */
+export async function seedUser(
+  sql: SqlExecutor,
+  opts: {
+    id?: string;
+    name?: string;
+    email?: string;
+    admin?: boolean;
+    disabled?: boolean;
+  } = {},
+): Promise<string> {
+  const id = opts.id ?? crypto.randomUUID();
+  const name = opts.name ?? `Fixture User ${id.slice(0, 8)}`;
+  const email = opts.email ?? `fixture-${id.slice(0, 8)}@kabiro.local`;
+  await sql`
+    INSERT INTO auth."user"(id, name, email, email_verified)
+    VALUES(${id}, ${name}, ${email}, true)
+    ON CONFLICT (id) DO NOTHING
+  `;
+  if (opts.admin) {
+    await sql`
+      INSERT INTO kabiro.account_access(user_id, administrator_since)
+      VALUES(${id}, now())
+      ON CONFLICT (user_id) DO UPDATE
+      SET administrator_since = COALESCE(kabiro.account_access.administrator_since, now())
+    `;
+  } else {
+    await sql`
+      INSERT INTO kabiro.account_access(user_id)
+      VALUES(${id})
+      ON CONFLICT (user_id) DO NOTHING
+    `;
+  }
+  if (opts.disabled) {
+    await sql`UPDATE kabiro.account_access SET disabled_at = COALESCE(disabled_at, now()) WHERE user_id = ${id}`;
+  }
+  return id;
+}
+
+/** Seed a kabiro.project_membership row. */
+export async function seedMember(
+  sql: SqlExecutor,
+  projectId: string,
+  userId: string,
+  opts: {
+    role?: "developer" | "product-contributor";
+    manageProject?: boolean;
+    updatedBy?: string;
+  } = {},
+): Promise<void> {
+  const role = opts.role ?? "developer";
+  const manageProject = opts.manageProject ?? false;
+  const updatedBy = opts.updatedBy ?? userId;
+  await sql`
+    INSERT INTO kabiro.project_membership(project_id, user_id, role, manage_project, updated_by)
+    VALUES(${projectId}, ${userId}, ${role}, ${manageProject}, ${updatedBy})
+    ON CONFLICT (project_id, user_id) DO NOTHING
+  `;
+}
+
 /**
  * Seed a coherent user + account_access + project + project_membership (+ optional epic/tickets)
  * graph in a single call for integration and browser tests.
@@ -114,26 +192,12 @@ export async function seedProjectGraph(
   const desktopBackgroundKey = opts.desktopBackgroundKey ?? "seaport-at-sunrise";
 
   if (!opts.existingUserId) {
-    const userName = opts.userName ?? `Fixture User ${userId.slice(0, 8)}`;
-    await sql`
-      INSERT INTO auth."user"(id, name, email, email_verified)
-      VALUES(${userId}, ${userName}, ${email}, true)
-      ON CONFLICT (id) DO NOTHING
-    `;
-    if (opts.admin) {
-      await sql`
-        INSERT INTO kabiro.account_access(user_id, administrator_since)
-        VALUES(${userId}, now())
-        ON CONFLICT (user_id) DO UPDATE
-        SET administrator_since = COALESCE(kabiro.account_access.administrator_since, now())
-      `;
-    } else {
-      await sql`
-        INSERT INTO kabiro.account_access(user_id)
-        VALUES(${userId})
-        ON CONFLICT (user_id) DO NOTHING
-      `;
-    }
+    await seedUser(sql, {
+      id: userId,
+      email,
+      ...(opts.userName !== undefined ? { name: opts.userName } : {}),
+      ...(opts.admin ? { admin: true } : {}),
+    });
   }
 
   await sql`
@@ -147,13 +211,11 @@ export async function seedProjectGraph(
   `;
 
   if (opts.membership !== false) {
-    const role = opts.membership?.role ?? "developer";
-    const manageProject = opts.membership?.manageProject ?? true;
-    const updatedBy = opts.membership?.updatedBy ?? userId;
-    await sql`
-      INSERT INTO kabiro.project_membership(project_id, user_id, role, manage_project, updated_by)
-      VALUES(${projectId}, ${userId}, ${role}, ${manageProject}, ${updatedBy})
-    `;
+    await seedMember(sql, projectId, userId, {
+      role: opts.membership?.role ?? "developer",
+      manageProject: opts.membership?.manageProject ?? true,
+      updatedBy: opts.membership?.updatedBy ?? userId,
+    });
   }
 
   let epicId: string | undefined;

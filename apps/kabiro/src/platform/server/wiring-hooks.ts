@@ -38,64 +38,24 @@ function createLateBinding<T>(name: string): LateBinding<T> {
 }
 
 /**
- * Explicit, typed cross-subsystem hook registry for Kabiro application wiring.
- * Replaces ad-hoc late-bound `let` controller declarations with single-assignment
- * slots that fail loudly if double-registered or invoked before being wired.
+ * Explicit, typed cross-subsystem hook registry for genuinely cyclic Kabiro
+ * application wiring (agent <-> runtime/application, voice <-> runtime).
  */
 export function createWiringHooks() {
-  const runtimeStatus =
-    createLateBinding<(attemptID: string, phase: string, error?: string) => Promise<void>>(
-      "runtimeStatus",
-    );
-  const wakeForAccess =
-    createLateBinding<
-      (
-        workspaceID: string,
-        userID: string,
-        signal?: AbortSignal,
-        write?: boolean,
-      ) => Promise<string | undefined>
-    >("wakeForAccess");
-
-  const browserRuntimeReady =
-    createLateBinding<(attemptID: string) => Promise<unknown>>("browserRuntimeReady");
   const agentRuntimeReady =
     createLateBinding<(attemptID: string) => Promise<void>>("agentRuntimeReady");
   const runtimeActivity = createLateBinding<() => void>("onRuntimeActivity");
   const stopCoding = createLateBinding<(changeID: string) => Promise<unknown>>("stopCoding");
   const dispatchPendingCoding =
     createLateBinding<(changeID: string) => Promise<void>>("dispatchPendingCoding");
-
   const admitTechnical =
     createLateBinding<(sql: DatabaseTransaction, input: AdmitTechnicalInput) => Promise<unknown>>(
       "admitTechnical",
-    );
-  const monitoringTrigger = createLateBinding<(projectID: string) => void>("onMonitoringTrigger");
-  const projectRegistered =
-    createLateBinding<(projectID: string, userID: string, recovering: boolean) => Promise<void>>(
-      "onProjectRegistered",
     );
   const voiceRevocation = createLateBinding<(userID: string) => void>("revokeVoiceUser");
   const sessionInvalidationListeners: Array<() => Promise<void>> = [];
 
   return {
-    registerRuntime(handlers: {
-      runtimeStatus: (attemptID: string, phase: string, error?: string) => Promise<void>;
-      wakeForAccess: (
-        workspaceID: string,
-        userID: string,
-        signal?: AbortSignal,
-        write?: boolean,
-      ) => Promise<string | undefined>;
-    }) {
-      runtimeStatus.bind(handlers.runtimeStatus);
-      wakeForAccess.bind(handlers.wakeForAccess);
-    },
-
-    registerBuildBrowserReady(handler: (attemptID: string) => Promise<unknown>) {
-      browserRuntimeReady.bind(handler);
-    },
-
     registerAgent(handlers: {
       stopCoding: (changeID: string) => Promise<unknown>;
       onRuntimeActivity: () => void;
@@ -114,16 +74,6 @@ export function createWiringHooks() {
       admitTechnical.bind(handler);
     },
 
-    registerMonitoringTrigger(handler: (projectID: string) => void) {
-      monitoringTrigger.bind(handler);
-    },
-
-    registerProjectRegistered(
-      handler: (projectID: string, userID: string, recovering: boolean) => Promise<void>,
-    ) {
-      projectRegistered.bind(handler);
-    },
-
     registerVoiceRevocation(handler: (userID: string) => void) {
       voiceRevocation.bind(handler);
     },
@@ -132,40 +82,20 @@ export function createWiringHooks() {
       sessionInvalidationListeners.push(listener);
     },
 
-    runtimeStatus(attemptID: string, phase: string, error?: string) {
-      return runtimeStatus.get()(attemptID, phase, error);
-    },
-
-    wakeForAccess(workspaceID: string, userID: string, signal?: AbortSignal, write = true) {
-      return wakeForAccess.get()(workspaceID, userID, signal, write);
-    },
-
     onRuntimeActivity() {
       runtimeActivity.peek()?.();
     },
 
     async onRuntimeReady(attemptID: string) {
-      const agentReady = agentRuntimeReady.peek();
-      if (agentReady) await agentReady(attemptID);
-      const browserReady = browserRuntimeReady.peek();
-      if (browserReady) await browserReady(attemptID);
+      await agentRuntimeReady.peek()?.(attemptID);
     },
 
-    async stopCoding(changeID: string) {
+    async stopCoding(changeID: string, optional = false) {
       const stop = stopCoding.peek();
       if (!stop) {
+        if (optional) return undefined;
         throw new CommandError("unavailable", "Coding Stop is not ready; compute was retained");
       }
-      await stop(changeID);
-    },
-
-    stopAgent(changeID: string) {
-      return stopCoding.get()(changeID);
-    },
-
-    async tryStopCoding(changeID: string) {
-      const stop = stopCoding.peek();
-      if (!stop) return undefined;
       return stop(changeID);
     },
 
@@ -175,14 +105,6 @@ export function createWiringHooks() {
 
     admitTechnical(sql: DatabaseTransaction, input: AdmitTechnicalInput) {
       return admitTechnical.get()(sql, input);
-    },
-
-    onMonitoringTrigger(projectID: string) {
-      monitoringTrigger.get()(projectID);
-    },
-
-    onProjectRegistered(projectID: string, userID: string, recovering: boolean) {
-      return projectRegistered.get()(projectID, userID, recovering);
     },
 
     revokeVoiceUser(userID: string) {

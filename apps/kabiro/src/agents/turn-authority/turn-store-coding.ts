@@ -82,11 +82,9 @@ export async function assertActiveBuildTurnIn(
   sql: DatabaseTransaction,
   options: Omit<ActiveBuildTurnOptions, "tables"> & {
     lock?: "share" | "no-key-update-attempt";
-    requireLiveLeaseWindow?: boolean;
     errorMessage: string;
   },
 ) {
-  const queryStarted = performance.now();
   const turn = alias(agentTurn, "turn");
   const ch = alias(change, "change");
   const attempt = alias(runtimeAttempt, "attempt");
@@ -108,23 +106,25 @@ export async function assertActiveBuildTurnIn(
       : options.lock === "no-key-update-attempt"
         ? await base.for("no key update", { of: attempt })
         : await base;
-  if (
-    !row ||
-    (options.requireLiveLeaseWindow && performance.now() - queryStarted >= row.leaseRemainingMS)
-  ) {
+  if (!row) {
     throw new CommandError("conflict", options.errorMessage);
   }
   return row;
 }
 
-export async function lockTurnChangeIn(sql: DatabaseTransaction, id: string) {
+export async function lockTurnChangeIn(
+  sql: DatabaseTransaction,
+  id: string,
+): Promise<string | null> {
   const [scope] = await drizzleTransaction(sql)
     .select({ changeID: agentTurn.changeId })
     .from(agentTurn)
     .where(eq(agentTurn.id, id));
   // The immutable linkage selects a lock, never execution authority. Lock Change
   // before Turn so renewal and validation follow the canonical lock order.
-  if (scope?.changeID) await lockChangeIn(sql, scope.changeID);
+  if (!scope?.changeID) return null;
+  await lockChangeIn(sql, scope.changeID);
+  return scope.changeID;
 }
 
 async function validateReviewAuthorityIn(
@@ -160,26 +160,14 @@ async function validateBuildAuthorityIn(
   authority: BuildTurnAuthority,
 ) {
   const db = drizzleTransaction(sql);
-  const locked = await db
-    .select({ id: change.id })
-    .from(change)
-    .innerJoin(ticket, eq(ticket.id, change.ticketId))
-    .where(
-      and(
-        eq(change.id, command.changeId),
-        eq(change.ticketId, command.ticketId),
-        eq(change.projectId, command.projectId),
-      ),
-    )
-    .for("update");
-  if (!locked[0]) return false;
-  // This fresh read occurs after any lock wait; approval/revision reads from an
-  // earlier statement's snapshot cannot authorize newly changed Requirements.
+  // Change and Ticket are already locked FOR UPDATE by lockChangeIn; this fresh
+  // read occurs after any lock wait and verifies current approval/revision.
   const approved = await sql<Array<{ id: string }>>`
     SELECT change.id FROM kabiro.change change
       JOIN kabiro.ticket ticket ON ticket.id = change.ticket_id
         AND ticket.approved_requirement_revision_id = change.approved_requirement_revision_id
-      WHERE change.id = ${command.changeId} AND change.state IN ('starting', 'active')
+      WHERE change.id = ${command.changeId} AND change.project_id = ${command.projectId}
+        AND change.state IN ('starting', 'active')
         AND NOT change.session_stop_pending
         AND ticket.id = ${command.ticketId} AND ticket.trashed_at IS NULL
         AND ticket.approved_requirement_revision_id = ${authority.requirementRevisionId}
@@ -213,12 +201,18 @@ async function validateBuildAuthorityIn(
   );
 }
 
-export async function currentAuthorityIn(sql: DatabaseTransaction, record: AgentTurnRecord) {
+export async function currentAuthorityIn(
+  sql: DatabaseTransaction,
+  record: AgentTurnRecord,
+  lockedChangeID?: string | null,
+) {
   const scope = classifyTurnScope(record);
   const { command, authority } = record;
   const db = drizzleTransaction(sql);
   if (scope?.kind === "build") {
-    await lockChangeIn(sql, scope.command.changeId);
+    if (lockedChangeID !== scope.command.changeId) {
+      await lockChangeIn(sql, scope.command.changeId);
+    }
   } else if (command.ticketId) {
     const [currentTicket] = await db
       .select({

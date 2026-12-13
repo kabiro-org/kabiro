@@ -1,8 +1,6 @@
 import type { Page } from "@playwright/test";
 import type { createDatabase } from "#db/client";
-import { mockUnavailableWorkspaceRuntime, seedBrowserProject } from "./browser-seed";
-
-export { mockUnavailableWorkspaceRuntime };
+import { seedBrowserProject, seedKnowledgePage } from "./browser-seed";
 
 type Database = ReturnType<typeof createDatabase>;
 
@@ -111,25 +109,15 @@ export async function seedLinearCraftProject(database: Database, userID: string)
         state: "ready",
       },
     });
-    const wikiRevisionID = crypto.randomUUID();
-    const wikiRevisions = JSON.stringify([
-      {
-        id: wikiRevisionID,
-        ordinal: 1,
-        kind: "human",
-        title: "Architecture Notes",
-        body: "Improve retry jitter for webhook delivery.",
-        sourceCommitSha: commit,
-        citations: [],
-        generationId: null,
-        createdBy: userID,
-        createdAt: new Date().toISOString(),
-      },
-    ]);
-    await sql`
-      INSERT INTO kabiro.knowledge_page(id, project_id, slug, title, current_revision_id, current_body, generated_body, source_commit_sha, revisions, created_by)
-      VALUES (${wikiPageID}, ${projectID}, 'architecture-notes', 'Architecture Notes', ${wikiRevisionID}, 'Improve retry jitter for webhook delivery.', 'Improve retry jitter for webhook delivery.', ${commit}, ${wikiRevisions}::jsonb, ${userID})
-    `;
+    await seedKnowledgePage(sql, {
+      id: wikiPageID,
+      projectId: projectID,
+      userId: userID,
+      slug: "architecture-notes",
+      title: "Architecture Notes",
+      body: "Improve retry jitter for webhook delivery.",
+      commitSha: commit,
+    });
   });
 
   return { projectID, slug, ticketID };

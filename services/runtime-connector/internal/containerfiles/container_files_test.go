@@ -9,14 +9,11 @@ import (
 	"testing"
 	"time"
 	"unicode/utf8"
+
+	"kabiro.dev/services/runtime-connector/internal/testutil"
 )
 
-func must(t testing.TB, err error) {
-	t.Helper()
-	if err != nil {
-		t.Fatal(err)
-	}
-}
+var must = testutil.Must
 
 func ownedContainerFiles(t *testing.T) (*Manager, string) {
 	t.Helper()

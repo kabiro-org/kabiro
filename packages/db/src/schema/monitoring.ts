@@ -57,7 +57,7 @@ export const monitoringHook = kabiroSchema.table(
   ],
 );
 
-export type MonitoringIncidentMeta = {
+type MonitoringIncidentMeta = {
   policySnapshot?: Record<string, unknown> | null;
   payloadDigest?: string | null;
   context?: string | null;

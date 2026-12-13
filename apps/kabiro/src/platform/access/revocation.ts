@@ -12,18 +12,19 @@ import { reportFailure } from "../server/failure-log";
 
 type Database = ReturnType<typeof createDatabase>;
 
-async function markAccessRevocationsPending(
+async function markRevocationsPending(
   sql: Database["client"] | DatabaseTransaction,
-  userIds?: readonly string[],
-): Promise<void> {
-  const filter = userIds ? sql`WHERE user_id = ANY(${userIds}::uuid[])` : sql``;
-  await sql`
+  options: { userIds?: readonly string[]; skipLocked?: boolean } = {},
+): Promise<string[]> {
+  const filter = options.userIds ? sql`WHERE user_id = ANY(${options.userIds}::uuid[])` : sql``;
+  const lockMode = options.skipLocked ? sql`FOR NO KEY UPDATE SKIP LOCKED` : sql`FOR NO KEY UPDATE`;
+  const rows = await sql<{ userId: string }[]>`
     WITH locked AS (
       SELECT user_id
       FROM kabiro.account_access
       ${filter}
       ORDER BY user_id
-      FOR NO KEY UPDATE
+      ${lockMode}
     )
     UPDATE kabiro.account_access a
     SET revocation = jsonb_build_object(
@@ -33,7 +34,9 @@ async function markAccessRevocationsPending(
       'updatedAt', now()::text
     )
     FROM locked
-    WHERE a.user_id = locked.user_id`;
+    WHERE a.user_id = locked.user_id
+    RETURNING a.user_id::text AS "userId"`;
+  return rows.map((row) => row.userId);
 }
 
 /**
@@ -46,14 +49,13 @@ export async function enqueueAccessRevocationIn(
   _notifyId?: string,
 ): Promise<void> {
   const sorted = [...new Set(userIds)].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
-  if (sorted.length === 0) return;
-  await markAccessRevocationsPending(tx, sorted);
+  if (sorted.length > 0) await markRevocationsPending(tx, { userIds: sorted });
 }
 
 export async function enqueueAllAccessRevocations(
   sql: Database["client"] | DatabaseTransaction,
 ): Promise<void> {
-  await markAccessRevocationsPending(sql);
+  await markRevocationsPending(sql);
 }
 
 /**
@@ -74,25 +76,9 @@ export async function enqueueProjectAccessIn(
     ORDER BY user_id`;
   if (admins.length === 0) return [];
   const adminIds = admins.map((row) => row.userId);
-  const bumped = await tx<{ userId: string }[]>`
-    WITH locked AS (
-      SELECT user_id
-      FROM kabiro.account_access
-      WHERE user_id = ANY(${adminIds}::uuid[])
-      ORDER BY user_id
-      FOR NO KEY UPDATE SKIP LOCKED
-    )
-    UPDATE kabiro.account_access a
-    SET revocation = jsonb_build_object(
-      'state', 'pending',
-      'version', COALESCE((a.revocation->>'version')::bigint, 0) + 1,
-      'processedVersion', COALESCE((a.revocation->>'processedVersion')::bigint, 0),
-      'updatedAt', now()::text
-    )
-    FROM locked
-    WHERE a.user_id = locked.user_id
-    RETURNING a.user_id::text AS "userId"`;
-  const bumpedSet = new Set(bumped.map((row) => row.userId));
+  const bumpedSet = new Set(
+    await markRevocationsPending(tx, { userIds: adminIds, skipLocked: true }),
+  );
   return adminIds.filter((id) => !bumpedSet.has(id));
 }
 
@@ -103,20 +89,22 @@ async function processRevocationBatch(
   isClosed: () => boolean,
   revoke: (userID: string, disabled: boolean) => Promise<void>,
 ) {
-  const failedIds = [...failedUsers.keys()];
-  const failedVersions = [...failedUsers.values()].map(String);
+  const excludeFailed =
+    failedUsers.size > 0
+      ? sql`AND NOT EXISTS (
+          SELECT 1
+          FROM unnest(${[...failedUsers.keys()]}::uuid[], ${[...failedUsers.values()].map(String)}::bigint[]) AS f(user_id, version)
+          WHERE f.user_id = kabiro.account_access.user_id
+            AND f.version = (kabiro.account_access.revocation->>'version')::bigint
+        )`
+      : sql``;
   const rows = await sql<{ userID: string; version: string; disabled: boolean }[]>`
     SELECT user_id::text AS "userID", revocation->>'version' AS version,
            (disabled_at IS NOT NULL OR directory_disabled_at IS NOT NULL) AS disabled
     FROM kabiro.account_access
     WHERE revocation IS NOT NULL AND revocation->>'state' = 'pending'
       AND COALESCE((revocation->>'processedVersion')::bigint, 0) < COALESCE((revocation->>'version')::bigint, 0)
-      AND NOT EXISTS (
-        SELECT 1
-        FROM unnest(${failedIds}::uuid[], ${failedVersions}::bigint[]) AS f(user_id, version)
-        WHERE f.user_id = kabiro.account_access.user_id
-          AND f.version = (kabiro.account_access.revocation->>'version')::bigint
-      )
+      ${excludeFailed}
     ORDER BY COALESCE((revocation->>'updatedAt')::timestamptz, updated_at), user_id
     LIMIT 64`;
   for (const row of rows) {
@@ -183,32 +171,29 @@ export function createAccessRevocation(
     return running;
   }
 
-  async function drain(): Promise<boolean> {
+  async function drain(targetUserID?: string): Promise<boolean> {
     if (closed) return false;
     const outcome = await drainInternal();
+    if (targetUserID !== undefined) {
+      for (const [failedId, cause] of outcome.failures) {
+        if (failedId !== targetUserID) reportFailure("Access revocation remains pending")(cause);
+      }
+      const userFailure = outcome.failures.get(targetUserID);
+      if (userFailure !== undefined) throw userFailure;
+      return outcome.foundWork;
+    }
     const firstFailure = outcome.failures.values().next();
     if (!firstFailure.done) throw firstFailure.value;
     return outcome.foundWork;
   }
 
-  async function drainUser(userID: string): Promise<boolean> {
-    if (closed) return false;
-    const outcome = await drainInternal();
-    const userFailure = outcome.failures.get(userID);
-    for (const [failedId, cause] of outcome.failures) {
-      if (failedId !== userID) reportFailure("Access revocation remains pending")(cause);
-    }
-    if (userFailure !== undefined) throw userFailure;
-    return outcome.foundWork;
-  }
-
-  const wake = () => void drain().catch(reportFailure("Access revocation remains pending"));
+  const reportPending = reportFailure("Access revocation remains pending");
   return {
-    drain,
-    drainUser,
-    wake,
+    drain: () => drain(),
+    drainUser: (userID: string) => drain(userID),
+    wake: () => void drain().catch(reportPending),
     async start() {
-      await drain().catch(reportFailure("Access revocation remains pending"));
+      await drain().catch(reportPending);
     },
     async close() {
       closed = true;

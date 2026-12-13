@@ -76,11 +76,11 @@ func (manager *Manager) restartAfterFailure(name string, generation uint64, ranF
 	attempt := process.restarts
 	manager.mutex.Unlock()
 	if attempt > maximumAppRestarts {
-		_ = manager.WriteOutput(name, []byte("Kabiro stopped restarting this App after repeated failures. Restart the runtime to retry.\n"))
+		manager.WriteOutput(name, []byte("Kabiro stopped restarting this App after repeated failures. Restart the runtime to retry.\n"))
 		return
 	}
 	delay := min(time.Duration(1<<attempt)*time.Second, 30*time.Second)
-	_ = manager.WriteOutput(name, []byte(fmt.Sprintf("The App exited. Kabiro restarts it in %d seconds (attempt %d of %d).\n", int(delay/time.Second), attempt, maximumAppRestarts)))
+	manager.WriteOutput(name, []byte(fmt.Sprintf("The App exited. Kabiro restarts it in %d seconds (attempt %d of %d).\n", int(delay/time.Second), attempt, maximumAppRestarts)))
 	select {
 	case <-manager.ctx.Done():
 		return

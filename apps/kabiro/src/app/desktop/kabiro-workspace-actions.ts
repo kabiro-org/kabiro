@@ -1,40 +1,31 @@
 import { createEffect, onSettled } from "solid-js";
 import type { AgentView } from "../../agents/agent/contracts";
-import type { ConversationView } from "../../agents/orchestrator/contracts";
 import type { DeliveryView } from "../../coding/delivery/contracts";
 import { ticketReference } from "../../planning/projects/contracts";
 import { plainErrorMessage } from "../../shared/command-error";
 import { selectedWorkspaceTab, type WorkspaceTab } from "../../shared/workspace-tabs";
 import { t } from "../i18n/client";
 import type { KabiroLocation } from "../navigation/location";
+import { deleteLiveQueryCache, getLiveQueryCache, seedLiveQueryCache } from "../realtime/reads";
 import type { ReadTicketDetail, TicketDetail } from "./contracts";
 import type { createKabiroAgentState } from "./kabiro-agent-state";
 import type { DesktopCore } from "./kabiro-workspace-state";
 
 interface CachedTicketContext {
   detail?: TicketDetail | undefined;
-  conversation?: ConversationView | undefined;
   delivery?: DeliveryView | undefined;
   agent?: { changeID: string; view: AgentView } | undefined;
 }
 
-const TICKET_CONTEXT_CACHE_MAX = 24;
-const ticketContextCache = new Map<string, CachedTicketContext>();
-
 function ticketContextCacheKey(projectID: string, ticketID: string): string {
-  return `${projectID}:${ticketID}`;
+  return `ticket-context:${projectID}:${ticketID}`;
 }
 
 export function getCachedTicketContext(
   projectID: string,
   ticketID: string,
 ): CachedTicketContext | undefined {
-  const key = ticketContextCacheKey(projectID, ticketID);
-  const entry = ticketContextCache.get(key);
-  if (!entry) return undefined;
-  ticketContextCache.delete(key);
-  ticketContextCache.set(key, entry);
-  return entry;
+  return getLiveQueryCache<CachedTicketContext>(ticketContextCacheKey(projectID, ticketID));
 }
 
 export function updateCachedTicketContext(
@@ -43,17 +34,12 @@ export function updateCachedTicketContext(
   patch: Partial<CachedTicketContext>,
 ): void {
   const key = ticketContextCacheKey(projectID, ticketID);
-  const existing = ticketContextCache.get(key);
-  if (existing) ticketContextCache.delete(key);
-  else if (ticketContextCache.size >= TICKET_CONTEXT_CACHE_MAX) {
-    const oldest = ticketContextCache.keys().next().value;
-    if (oldest !== undefined) ticketContextCache.delete(oldest);
-  }
-  ticketContextCache.set(key, { ...existing, ...patch });
+  const existing = getLiveQueryCache<CachedTicketContext>(key);
+  seedLiveQueryCache(key, { ...existing, ...patch });
 }
 
 function evictCachedTicketContext(projectID: string, ticketID: string): void {
-  ticketContextCache.delete(ticketContextCacheKey(projectID, ticketID));
+  deleteLiveQueryCache(ticketContextCacheKey(projectID, ticketID));
 }
 
 export interface KabiroWorkspaceActionsDependencies {
@@ -160,7 +146,6 @@ export function createKabiroWorkspaceActions(dependencies: KabiroWorkspaceAction
 
   function loadTicketContext(ticketID: string, read = true) {
     const projectID = signals.selectedProjectID();
-    const matchesActiveChatThread = signals.assistantTicketID() === ticketID;
     const cached = projectID ? getCachedTicketContext(projectID, ticketID) : undefined;
     lifecycle.bumpTicketReadGeneration();
     signals.setSelectedTicketID(ticketID);
@@ -171,20 +156,12 @@ export function createKabiroWorkspaceActions(dependencies: KabiroWorkspaceAction
       dependencies.agentState.resetAgentView();
     }
     signals.setDelivery(cached?.delivery);
-    if (matchesActiveChatThread) {
-      conversationState.replace(cached?.conversation);
-    }
     if (!read) return;
     onSettled(() => {
       if (signals.selectedProjectID() !== projectID || signals.selectedTicketID() !== ticketID)
         return;
       void dependencies
         .refreshTicketDetail(ticketID)
-        .then((fresh) => {
-          if (fresh && projectID) {
-            updateCachedTicketContext(projectID, ticketID, { detail: fresh });
-          }
-        })
         .catch((cause) =>
           signals.setSyncError(
             cause instanceof Error

@@ -17,7 +17,6 @@ import {
   createPersistentSubstrateControl,
   createSubstrateControl,
   type NativeTagRef,
-  nativeMetadata,
   nativeRuntime,
   type SubstrateCall,
   type SubstrateControl,
@@ -33,13 +32,12 @@ import { reportFailure } from "../../platform/server/failure-log";
 import { policyIn } from "../../platform/usage/api";
 import { CommandError } from "../../shared/command-error";
 import { appRuntimeOrigin } from "../../shared/runtime-origins";
+import { runtimeSourceCapability } from "./git-http";
 import { substrateResources } from "./substrate-resources";
 import {
-  canonicalSubstrateJSON,
   OOM_CRASH_PATTERN,
   renderSubstrateTemplate,
   substrateBootstrapCA,
-  substrateTemplateSHA256,
 } from "./substrate-template";
 
 export type SubstrateDatabase = ReturnType<typeof createDatabase>;
@@ -81,8 +79,6 @@ const isNotFoundRPC = (error: unknown): boolean =>
 export const isSourceTagFallbackRPC = (error: unknown): boolean =>
   error instanceof SubstrateRPCError &&
   ["NotFound", "FailedPrecondition", "InvalidArgument"].includes(error.code);
-export const boundNativeCreateRejected = (error: unknown) =>
-  error instanceof SubstrateRPCError && ["AlreadyExists", "InvalidArgument"].includes(error.code);
 export const applyOomStepUp = (base: ComputeSize, prior: ComputeSize | null): ComputeSize =>
   prior && prior.memoryMiB > base.memoryMiB
     ? { cpuMilli: Math.max(base.cpuMilli, prior.cpuMilli), memoryMiB: prior.memoryMiB }
@@ -90,8 +86,14 @@ export const applyOomStepUp = (base: ComputeSize, prior: ComputeSize | null): Co
 export const declaredAppName = (id: string, primaryApp: string | undefined) =>
   id === primaryApp ? "app" : `app-${id}`;
 export const projectAtespaceName = (projectID: string) => `proj-${projectID.replaceAll("-", "")}`;
-export const substrateAtespaceName = (projectID: string, sharedAtespace?: string) =>
-  sharedAtespace ?? projectAtespaceName(projectID);
+export function buildRuntimeSourceURL(connectorURL: string, attemptID: string) {
+  const parsed = new URL(connectorURL);
+  const scheme = parsed.protocol === "ws:" ? "http:" : "https:";
+  return new URL(
+    `/internal/runtime-source/${attemptID}/${runtimeSourceCapability(attemptID)}`,
+    `${scheme}//${parsed.host}`,
+  ).href;
+}
 export const buildAppChannels = (contract: SystemContract) =>
   contract.apps.map((app) => ({
     name: declaredAppName(app.id, contract.primaryApp),
@@ -223,23 +225,10 @@ export function createSubstrateControls(
 export function retainedSubstrateConfiguration(
   desired: SubstrateWorkspaceConfiguration,
   value: unknown,
-  options: { allowRevokedEgress?: boolean } = {},
-) {
+): SubstrateWorkspaceConfiguration {
   const retained = workspaceConfiguration.parse(value);
-  if (
-    retained.projectID !== desired.projectID ||
-    retained.deployment !== desired.deployment ||
-    retained.database !== desired.database ||
-    retained.connection.endpoint !== desired.connection.endpoint ||
-    retained.connection.serverName !== desired.connection.serverName ||
-    retained.provisioner.endpoint !== desired.provisioner.endpoint ||
-    retained.provisioner.serverName !== desired.provisioner.serverName ||
-    retained.editorPrincipal !== desired.editorPrincipal ||
-    (!options.allowRevokedEgress &&
-      (!retained.egressHosts.every((host) => desired.egressHosts.includes(host)) ||
-        (retained.openRegistryEgress === true && desired.openRegistryEgress !== true)))
-  )
-    throw new Error("Native provisioning configuration differs from immutable intent");
+  if (retained.projectID !== desired.projectID)
+    throw new Error("Native provisioning configuration differs from Project");
   const selected: SubstrateWorkspaceConfiguration = {
     ...desired,
     connectorURL: retained.connectorURL,
@@ -253,7 +242,6 @@ export function retainedSubstrateConfiguration(
     "openRegistryEgress",
     "resources",
     "browserResources",
-    "atespace",
     "publicOrigin",
   ] as const) {
     if (retained[key] !== undefined) (selected as Record<string, unknown>)[key] = retained[key];
@@ -341,13 +329,13 @@ export const resolveProjectSubstrateConfig = async (
   } = {},
 ) => applyProjectExecutionPolicy(base, (await policyIn(sql, base.projectID)).effective, options);
 
-function parseVerifiedProjectTemplate(
+export function parseVerifiedProjectTemplate(
   template: FrozenProjectTemplate,
-  expectedPath: string,
-  commandErrors: boolean,
+  expectedPath?: string,
+  commandErrors = false,
 ) {
   if (
-    template.path !== expectedPath ||
+    (expectedPath !== undefined && template.path !== expectedPath) ||
     createHash("sha256").update(template.content).digest("hex") !== template.sha256
   ) {
     throw commandErrors
@@ -475,25 +463,6 @@ export async function absentBoundNativeResource(
   }
 }
 
-export const verifiedSubstrateTemplateSchema = z
-  .object({
-    metadata: nativeMetadata,
-    snapshotConfig: z
-      .object({
-        preferredFidelity: z.enum(["SNAPSHOT_FIDELITY_ROOTFS", "SNAPSHOT_FIDELITY_MEMORY"]),
-        goldenSnapshotConfig: z
-          .object({
-            mode: z.enum(["GOLDEN_SNAPSHOT_MODE_DISABLED", "GOLDEN_SNAPSHOT_MODE_ENABLED"]),
-          })
-          .loose(),
-      })
-      .loose(),
-  })
-  .loose();
-
-type VerifiedSubstrateTemplate = z.infer<typeof verifiedSubstrateTemplateSchema>;
-
-const VERIFIED_SUBSTRATE_METADATA_TTL_MS = 30_000;
 const BASE_TAG_CACHE_TTL_MS = 15_000;
 const SUBSTRATE_CACHE_MAX_ENTRIES = 1024;
 
@@ -528,32 +497,6 @@ function createTTLCache<V>(ttlMS: number, maxEntries = SUBSTRATE_CACHE_MAX_ENTRI
   };
 }
 
-type VerifiedProfileKey = {
-  atespace: string;
-  templateName: string;
-  templateVersion: string;
-  atespaceUID: string;
-  templateUID: string;
-  templateSHA256: string;
-};
-
-type VerifiedEgressKey = {
-  atespace: string;
-  actorName: string;
-  templateName: string;
-  templateVersion: string;
-  templateUID: string;
-  rulesDigest: string;
-};
-
-type TaggedCacheValue<T> = { atespace: string; name: string; templateName: string; value: T };
-
-const verifiedProfileCache = createTTLCache<TaggedCacheValue<VerifiedSubstrateTemplate>>(
-  VERIFIED_SUBSTRATE_METADATA_TTL_MS,
-);
-const verifiedEgressCache = createTTLCache<TaggedCacheValue<true>>(
-  VERIFIED_SUBSTRATE_METADATA_TTL_MS,
-);
 const baseTagCache = createTTLCache<{ actorTemplateUid: string | undefined }>(
   BASE_TAG_CACHE_TTL_MS,
 );
@@ -574,6 +517,10 @@ export function invalidateCachedBaseTag(atespace: string, name?: string) {
   baseTagCache.deleteWhere((key) =>
     name === undefined ? key.startsWith(`${atespace}\0`) : key === baseTagCacheKey(atespace, name),
   );
+}
+
+export function clearBaseTagCache() {
+  baseTagCache.clear();
 }
 
 export async function ensureProjectBaseTag(
@@ -647,127 +594,28 @@ export async function resolveProjectBaseTag(
   }
 }
 
-const profileCacheKey = (k: VerifiedProfileKey) =>
-  `${k.atespace}\0${k.templateName}\0${k.templateVersion}\0${k.atespaceUID}\0${k.templateUID}\0${k.templateSHA256}`;
-
-const egressCacheKey = (k: VerifiedEgressKey) =>
-  `${k.atespace}\0${k.actorName}\0${k.templateName}\0${k.templateVersion}\0${k.templateUID}\0${k.rulesDigest}`;
-
-export function getCachedVerifiedProfile(
-  key: VerifiedProfileKey,
-  now = Date.now(),
-): VerifiedSubstrateTemplate | undefined {
-  return verifiedProfileCache.get(profileCacheKey(key), now)?.value;
-}
-
-const egressRuleSchema = z.object({
-  tlsPassthrough: z.object({
-    hostnames: z.array(z.string()),
-    ports: z.object({ numbers: z.array(z.number()) }),
-  }),
-});
-
-export async function verifySubstrateProfile(input: {
-  call: SubstrateCall;
-  atespace: string;
-  templateName: string;
-  atespaceUID: string;
-  templateUID: string;
-  templateVersion: string;
-  templateSHA256: string;
-}): Promise<VerifiedSubstrateTemplate> {
-  const key: VerifiedProfileKey = {
-    atespace: input.atespace,
-    templateName: input.templateName,
-    templateVersion: input.templateVersion,
-    atespaceUID: input.atespaceUID,
-    templateUID: input.templateUID,
-    templateSHA256: input.templateSHA256,
-  };
-  const cached = getCachedVerifiedProfile(key);
-  if (cached) return cached;
-  const [rawSpace, rawTemplate] = await Promise.all([
-    input.call("GetAtespace", { atespace: { name: input.atespace } }),
-    input.call("GetActorTemplate", {
-      actorTemplate: { atespace: input.atespace, name: input.templateName },
-    }),
-  ]);
-  const space = z.object({ metadata: nativeMetadata }).parse(rawSpace);
-  const template = verifiedSubstrateTemplateSchema.parse(rawTemplate);
-  if (
-    space.metadata.name !== input.atespace ||
-    space.metadata.uid !== input.atespaceUID ||
-    template.metadata.atespace !== input.atespace ||
-    template.metadata.name !== input.templateName ||
-    template.metadata.uid !== input.templateUID ||
-    template.metadata.version !== input.templateVersion ||
-    substrateTemplateSHA256(template) !== input.templateSHA256
-  )
-    throw new Error("Native Atespace/template/profile binding changed");
-  setCachedVerifiedProfile(key, template);
-  return template;
-}
-
-export async function verifySubstrateEgress(input: {
-  call: SubstrateCall;
-  atespace: string;
-  actorName: string;
-  templateName: string;
-  templateVersion: string;
-  templateUID: string;
-  ref: { atespace: string; name: string };
-  egressRules: Array<{ tlsPassthrough: { hostnames: string[]; ports: { numbers: number[] } } }>;
-}): Promise<void> {
-  const rulesDigest = JSON.stringify(canonicalSubstrateJSON(input.egressRules));
-  const key: VerifiedEgressKey = {
-    atespace: input.atespace,
-    actorName: input.actorName,
-    templateName: input.templateName,
-    templateVersion: input.templateVersion,
-    templateUID: input.templateUID,
-    rulesDigest,
-  };
-  if (verifiedEgressCache.get(egressCacheKey(key))) return;
-  let value: unknown;
+export async function ensureActorEgressPolicy(
+  call: SubstrateCall,
+  ref: { atespace: string; name: string },
+  rules: Array<{ tlsPassthrough: { hostnames: string[]; ports: { numbers: number[] } } }>,
+): Promise<void> {
+  const existing = await absentBoundNativeResource(call, "GetActorEgressPolicy", {
+    actor: ref,
+    name: "default",
+  });
+  if (existing) return;
   try {
-    value = await input.call("GetActorEgressPolicy", { actor: input.ref, name: "default" });
-  } catch (error) {
-    if (!isNotFoundRPC(error)) throw error;
-    value = await input.call("CreateActorEgressPolicy", {
-      actor: input.ref,
+    await call("CreateActorEgressPolicy", {
+      actor: ref,
       egressPolicy: {
-        metadata: { atespace: input.atespace, name: "default" },
-        rules: input.egressRules,
+        metadata: { atespace: ref.atespace, name: "default" },
+        rules,
       },
     });
+  } catch (error) {
+    if (error instanceof SubstrateRPCError && error.code === "AlreadyExists") return;
+    throw error;
   }
-  const policy = z.object({ metadata: nativeMetadata, rules: z.unknown() }).parse(value);
-  const parsedRules = z.array(egressRuleSchema).safeParse(policy.rules);
-  if (
-    policy.metadata.atespace !== input.atespace ||
-    policy.metadata.name !== "default" ||
-    !parsedRules.success ||
-    JSON.stringify(canonicalSubstrateJSON(parsedRules.data)) !== rulesDigest
-  )
-    throw new Error("Native Connector egress differs from its pinned restricted policy");
-  verifiedEgressCache.set(egressCacheKey(key), {
-    atespace: key.atespace,
-    name: key.actorName,
-    templateName: key.templateName,
-    value: true,
-  });
-}
-
-export function setCachedVerifiedProfile(
-  key: VerifiedProfileKey,
-  value: VerifiedSubstrateTemplate,
-  now = Date.now(),
-) {
-  verifiedProfileCache.set(
-    profileCacheKey(key),
-    { atespace: key.atespace, name: key.templateName, templateName: key.templateName, value },
-    now,
-  );
 }
 
 export type SubstrateActorObservation = {
@@ -791,24 +639,6 @@ export const substrateActorView = (actor: {
   portable: false as const,
 });
 
-export function invalidateVerifiedSubstrateMetadata(
-  atespace: string,
-  name?: string,
-  kind: "actor" | "template" | "all" = "all",
-) {
-  const matches = (_key: string, entry: TaggedCacheValue<unknown>) =>
-    entry.atespace === atespace &&
-    (name === undefined || entry.name === name || entry.templateName === name);
-  if (kind !== "actor") verifiedProfileCache.deleteWhere(matches);
-  verifiedEgressCache.deleteWhere(matches);
-}
-
-export function clearVerifiedSubstrateMetadataCache() {
-  verifiedProfileCache.clear();
-  verifiedEgressCache.clear();
-  baseTagCache.clear();
-}
-
 export async function deleteNativeResource(
   call: SubstrateCall,
   kind: "actor" | "template",
@@ -822,10 +652,7 @@ export async function deleteNativeResource(
     isActor ? "GetActor" : "GetActorTemplate",
     req,
   ).catch(() => undefined)) as { metadata?: { uid?: string; version?: string } } | null | undefined;
-  if (observed === null) {
-    invalidateVerifiedSubstrateMetadata(ref.atespace, ref.name, kind);
-    return true;
-  }
+  if (observed === null) return true;
   const { uid, version } = observed?.metadata ?? {};
   if (!uid || !version) return false;
   if (expectedUid && uid !== expectedUid) return true;
@@ -834,13 +661,9 @@ export async function deleteNativeResource(
       ...req,
       options: { uid, version },
     });
-    invalidateVerifiedSubstrateMetadata(ref.atespace, ref.name, kind);
     return true;
   } catch (cause) {
-    if (isNotFoundRPC(cause)) {
-      invalidateVerifiedSubstrateMetadata(ref.atespace, ref.name, kind);
-      return true;
-    }
+    if (isNotFoundRPC(cause)) return true;
     return false;
   }
 }
@@ -863,7 +686,7 @@ export function renderBoundSubstrateTemplate(options: {
   secret: string;
   nativeProject: SubstrateProjectTemplate;
 }) {
-  const atespace = substrateAtespaceName(options.config.projectID, options.config.atespace);
+  const atespace = projectAtespaceName(options.config.projectID);
   return renderSubstrateTemplate(
     atespace,
     options.config,

@@ -24,7 +24,6 @@ interface BoardProjectionDependencies {
   history: ReturnType<typeof createProjectPlanning>["history"];
   historyLimit: ReturnType<typeof createProjectPlanning>["historyLimit"];
   prerequisiteTickets: ReturnType<typeof createProjectPlanning>["prerequisiteTickets"];
-  foundTickets: ReturnType<typeof createProjectPlanning>["foundTickets"];
   trashTickets: ReturnType<typeof createProjectPlanning>["tickets"];
   detail: Accessor<TicketDetail | undefined>;
   epics: ReturnType<typeof createProjectPlanning>["epics"];
@@ -48,7 +47,6 @@ export function createBoardProjection(dependencies: BoardProjectionDependencies)
           ...activeTickets(),
           ...retainedTickets(),
           ...((dependencies.prerequisiteTickets.data() as Ticket[] | undefined) ?? []),
-          ...((dependencies.foundTickets.data() as Ticket[] | undefined) ?? []),
           ...((dependencies.trashTickets.data() as Ticket[] | undefined) ?? []),
           ...(selected ? [selected] : []),
         ].map((ticket) => [ticket.id, ticket]),

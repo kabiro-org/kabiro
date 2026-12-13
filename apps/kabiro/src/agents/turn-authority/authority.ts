@@ -16,13 +16,11 @@ export async function validateTurnExecutionIn(
   ownerToken: string,
   forward?: (sql: DatabaseTransaction) => Promise<void>,
 ) {
-  await lockTurnChangeIn(sql, id);
+  const lockedChangeID = await lockTurnChangeIn(sql, id);
   const db = drizzleTransaction(sql);
   const liveLease = turnLeasePredicate(id, LIVE_TURN_STATES, { kind: "live", ownerToken });
   const [row] = await db.select().from(agentTurn).where(liveLease).for("update");
-  if (!row || !(await currentAuthorityIn(sql, toTurnRecord(row)))) return false;
-  const [stillLive] = await db.select({ id: agentTurn.id }).from(agentTurn).where(liveLease);
-  if (!stillLive) return false;
+  if (!row || !(await currentAuthorityIn(sql, toTurnRecord(row), lockedChangeID))) return false;
   await forward?.(sql);
   return true;
 }

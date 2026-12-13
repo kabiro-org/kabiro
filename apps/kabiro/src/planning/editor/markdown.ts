@@ -85,11 +85,23 @@ function escapeHTML(value: string) {
     .replaceAll('"', "&quot;");
 }
 
-const CALLOUT_LABELS: Readonly<Record<"note" | "tip" | "warning", string>> = {
+export type CalloutKind = "note" | "tip" | "warning";
+
+export function normalizeCalloutKind(value: unknown): CalloutKind {
+  const lower = typeof value === "string" ? value.toLowerCase() : "";
+  return lower === "tip" || lower === "warning" ? lower : "note";
+}
+
+const CALLOUT_LABELS: Readonly<Record<CalloutKind, string>> = {
   note: "Note",
   tip: "Tip",
   warning: "Warning",
 };
+
+export const CALLOUT_START_RE = /^>[ \t]*\[!(?:NOTE|TIP|WARNING)\]/im;
+const CALLOUT_BLOCK_RE =
+  /^(?:>[ \t]*\[!(NOTE|TIP|WARNING)\][ \t]*(?:\n|$))((?:>[ \t]?.*(?:\n|$))*)/i;
+export const TOGGLE_START_RE = /^<details(?:\s+open)?>/im;
 
 export type SpecBlockKind = "acceptance" | "non-goal";
 
@@ -126,7 +138,7 @@ function normalizeSpecBodyLine(line: string): string {
   return /^[ \t]*[-*+]\s+\[[ xX]\]$/.test(line) ? `${line} ` : line;
 }
 
-export function matchSpecBlockMarkdown(src: string):
+function matchSpecBlockMarkdown(src: string):
   | {
       raw: string;
       kind: SpecBlockKind;
@@ -174,7 +186,7 @@ export function matchSpecBlockMarkdown(src: string):
   };
 }
 
-export function matchBalancedDetails(src: string):
+function matchBalancedDetails(src: string):
   | {
       raw: string;
       open: boolean;
@@ -209,6 +221,59 @@ export function matchBalancedDetails(src: string):
     }
   }
   return undefined;
+}
+
+type BlockLexer<TToken> = {
+  blockTokens(src: string): TToken[];
+  inlineTokens(src: string): TToken[];
+};
+
+export function tokenizeSpecBlock<TToken>(
+  source: string,
+  lexer: Pick<BlockLexer<TToken>, "blockTokens">,
+  type: string,
+) {
+  const match = matchSpecBlockMarkdown(source);
+  if (!match) return undefined;
+  return {
+    type,
+    raw: match.raw,
+    kind: match.kind,
+    tokens: match.body ? lexer.blockTokens(match.body) : [],
+  };
+}
+
+export function tokenizeCalloutBlock<TToken>(
+  source: string,
+  lexer: Pick<BlockLexer<TToken>, "blockTokens">,
+  type: string,
+) {
+  const match = CALLOUT_BLOCK_RE.exec(source);
+  if (!match) return undefined;
+  const kind = normalizeCalloutKind(match[1]);
+  const body = (match[2] ?? "").replace(/^>[ \t]?/gm, "").trimEnd();
+  return {
+    type,
+    raw: match[0],
+    kind,
+    tokens: body ? lexer.blockTokens(body) : [],
+  };
+}
+
+export function tokenizeToggleBlock<TToken>(
+  source: string,
+  lexer: BlockLexer<TToken>,
+  type: string,
+) {
+  const match = matchBalancedDetails(source);
+  if (!match) return undefined;
+  return {
+    type,
+    raw: match.raw,
+    open: match.open,
+    summaryTokens: match.summaryText ? lexer.inlineTokens(match.summaryText) : [],
+    tokens: match.bodyText ? lexer.blockTokens(match.bodyText) : [],
+  };
 }
 
 // Reader and editor use the same pinned GFM parser. Raw HTML never enters the DOM.
@@ -264,10 +329,7 @@ function createReader(codeControls = false) {
         level: "block",
         start: (source) => source.search(SPEC_BLOCK_START_RE),
         tokenizer(source) {
-          const match = matchSpecBlockMarkdown(source);
-          if (!match) return;
-          const tokens = match.body ? this.lexer.blockTokens(match.body) : [];
-          return { type: "kabiroSpecBlock", raw: match.raw, kind: match.kind, tokens };
+          return tokenizeSpecBlock(source, this.lexer, "kabiroSpecBlock");
         },
         renderer(token) {
           const kind: SpecBlockKind = token["kind"] === "non-goal" ? "non-goal" : "acceptance";
@@ -282,21 +344,12 @@ function createReader(codeControls = false) {
       {
         name: "kabiroCallout",
         level: "block",
-        start: (source) => source.search(/^>[ \t]*\[!(?:NOTE|TIP|WARNING)\]/im),
+        start: (source) => source.search(CALLOUT_START_RE),
         tokenizer(source) {
-          const match =
-            /^(?:>[ \t]*\[!(NOTE|TIP|WARNING)\][ \t]*(?:\n|$))((?:>[ \t]?.*(?:\n|$))*)/i.exec(
-              source,
-            );
-          if (!match) return;
-          const kind = (match[1] ?? "note").toLowerCase() as "note" | "tip" | "warning";
-          const body = (match[2] ?? "").replace(/^>[ \t]?/gm, "").trimEnd();
-          const tokens = body ? this.lexer.blockTokens(body) : [];
-          return { type: "kabiroCallout", raw: match[0], kind, tokens };
+          return tokenizeCalloutBlock(source, this.lexer, "kabiroCallout");
         },
         renderer(token) {
-          const kind: "note" | "tip" | "warning" =
-            token["kind"] === "tip" || token["kind"] === "warning" ? token["kind"] : "note";
+          const kind = normalizeCalloutKind(token["kind"]);
           const inner = this.parser.parse(token.tokens ?? []);
           return `<div class="document-callout" data-callout="${kind}"><div class="document-callout-header">${CALLOUT_LABELS[kind]}</div><div class="document-callout-body">${inner}</div></div>\n`;
         },
@@ -304,19 +357,9 @@ function createReader(codeControls = false) {
       {
         name: "kabiroToggle",
         level: "block",
-        start: (source) => source.search(/^<details(?:\s+open)?>/im),
+        start: (source) => source.search(TOGGLE_START_RE),
         tokenizer(source) {
-          const match = matchBalancedDetails(source);
-          if (!match) return;
-          const summaryTokens = match.summaryText ? this.lexer.inlineTokens(match.summaryText) : [];
-          const tokens = match.bodyText ? this.lexer.blockTokens(match.bodyText) : [];
-          return {
-            type: "kabiroToggle",
-            raw: match.raw,
-            open: match.open,
-            summaryTokens,
-            tokens,
-          };
+          return tokenizeToggleBlock(source, this.lexer, "kabiroToggle");
         },
         renderer(token) {
           const openAttr = token["open"] ? " open" : "";

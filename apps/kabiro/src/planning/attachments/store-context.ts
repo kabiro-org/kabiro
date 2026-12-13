@@ -1,4 +1,15 @@
-import { and, asc, desc, eq, sql as expression, inArray, like, ne, not } from "drizzle-orm";
+import {
+  and,
+  asc,
+  desc,
+  eq,
+  sql as expression,
+  inArray,
+  like,
+  ne,
+  not,
+  type SQL,
+} from "drizzle-orm";
 import { z } from "zod";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import {
@@ -214,110 +225,113 @@ const userAttachmentMessageWhere = (contextId: string | undefined) =>
     like(conversationEntry.body, "%/api/attachments/%"),
   );
 
-async function reviewInheritedSourcesIn(
+async function readTurnAttachmentContextsIn(
   db: AttachmentDrizzle,
-  changeId: string,
-  commitSha: string,
-): Promise<ContextSource[]> {
-  const exactTurn = db
-    .select({ id: agentTurn.id })
-    .from(agentTurn)
-    .where(
-      and(
-        eq(agentTurn.changeId, changeId),
-        not(expression`${agentTurn.authority} ? 'review'`),
-        eq(expression<string>`${agentTurn.meta}->>'committedSha'`, commitSha),
-      ),
-    )
-    .orderBy(desc(agentTurn.createdAt), desc(agentTurn.id))
-    .limit(1);
-  const cutoff = db
-    .select({
-      at: expression<Date>`(${change.meta}->>'committedAt')::timestamptz`,
-    })
-    .from(change)
-    .where(and(eq(change.id, changeId), expression`(${change.meta}->>'committedAt') IS NOT NULL`))
-    .limit(1);
-  const precedingTurn = db
-    .select({ id: agentTurn.id })
-    .from(agentTurn)
-    .where(
-      and(
-        eq(agentTurn.changeId, changeId),
-        not(expression`${agentTurn.authority} ? 'review'`),
-        expression`((${cutoff}) IS NULL OR ${agentTurn.createdAt} <= (${cutoff}))`,
-      ),
-    )
-    .orderBy(desc(agentTurn.createdAt), desc(agentTurn.id))
-    .limit(1);
-  // Keep producer selection and its fallback in one PostgreSQL snapshot.
-  // Timestamp comparison stays in SQL, including sub-millisecond lineage.
-  const [inherited] = await db
+  turnIdExpr: SQL<string> | string,
+): Promise<Record<string, string>> {
+  const [row] = await db
     .select({
       attachmentContexts: expression<
         Record<string, string> | BlobRef | null
       >`NULLIF(${agentTurn.meta}->'attachmentContexts', 'null'::jsonb)`,
     })
     .from(agentTurn)
-    .where(eq(agentTurn.id, expression<string>`COALESCE((${exactTurn}),(${precedingTurn}))`));
-  const contexts = inherited?.attachmentContexts
-    ? await readJsonBlob<Record<string, string>>(inherited.attachmentContexts)
+    .where(eq(agentTurn.id, turnIdExpr));
+  return row?.attachmentContexts
+    ? readJsonBlob<Record<string, string>>(row.attachmentContexts)
     : {};
-  const sources: ContextSource[] = [];
-  for (const key of ATTACHMENT_CONTEXT_SOURCES) {
-    const content = contexts[key];
-    if (content !== undefined) {
-      sources.push({
-        label: "Exact admitted implementation attachment context",
-        content,
-      });
-    }
-  }
-  return sources;
 }
 
-async function changeInheritedSourcesIn(
+async function inheritedChangeSourcesIn(
   db: AttachmentDrizzle,
   changeId: string,
-  turnId: string,
-  contextId: string | undefined,
+  mode:
+    | { kind: "review"; commitSha: string }
+    | { kind: "change"; turnId: string; contextId: string | undefined },
 ): Promise<ContextSource[]> {
-  const previousTurn = db
-    .select({ id: agentTurn.id })
-    .from(agentTurn)
-    .where(
-      and(
-        eq(agentTurn.changeId, changeId),
-        ne(agentTurn.id, turnId),
-        not(expression`${agentTurn.authority} ? 'review'`),
-        expression`${agentTurn.input}->>'contextId' IS NOT DISTINCT FROM ${contextId ?? null}`,
-      ),
-    )
-    .orderBy(desc(agentTurn.createdAt), desc(agentTurn.id))
-    .limit(1);
-  const [inherited] = await db
-    .select({
-      attachmentContexts: expression<
-        Record<string, string> | BlobRef | null
-      >`NULLIF(${agentTurn.meta}->'attachmentContexts', 'null'::jsonb)`,
-    })
-    .from(agentTurn)
-    .where(eq(agentTurn.id, expression<string>`(${previousTurn})`));
-  const contexts = inherited?.attachmentContexts
-    ? await readJsonBlob<Record<string, string>>(inherited.attachmentContexts)
-    : {};
-  const sources: ContextSource[] = [];
-  for (const key of ATTACHMENT_CONTEXT_SOURCES) {
-    const content = contexts[key];
-    if (content === undefined) continue;
-    if (key === "admission") {
-      const frozen = JSON.parse(content) as { sources: ContextSource[] };
-      sources.push(...frozen.sources);
-    } else {
-      sources.push({ label: "Previously commissioned feedback discussion", content });
-    }
+  const nonReview = and(
+    eq(agentTurn.changeId, changeId),
+    not(expression`${agentTurn.authority} ? 'review'`),
+  );
+  let turnIdExpr: SQL<string>;
+  if (mode.kind === "review") {
+    const exactTurn = db
+      .select({ id: agentTurn.id })
+      .from(agentTurn)
+      .where(
+        and(nonReview, eq(expression<string>`${agentTurn.meta}->>'committedSha'`, mode.commitSha)),
+      )
+      .orderBy(desc(agentTurn.createdAt), desc(agentTurn.id))
+      .limit(1);
+    const cutoff = db
+      .select({ at: expression<Date>`(${change.meta}->>'committedAt')::timestamptz` })
+      .from(change)
+      .where(and(eq(change.id, changeId), expression`(${change.meta}->>'committedAt') IS NOT NULL`))
+      .limit(1);
+    const precedingTurn = db
+      .select({ id: agentTurn.id })
+      .from(agentTurn)
+      .where(
+        and(nonReview, expression`((${cutoff}) IS NULL OR ${agentTurn.createdAt} <= (${cutoff}))`),
+      )
+      .orderBy(desc(agentTurn.createdAt), desc(agentTurn.id))
+      .limit(1);
+    // Keep producer selection and its fallback in one PostgreSQL snapshot.
+    // Timestamp comparison stays in SQL, including sub-millisecond lineage.
+    turnIdExpr = expression<string>`COALESCE((${exactTurn}),(${precedingTurn}))`;
+  } else {
+    const previousTurn = db
+      .select({ id: agentTurn.id })
+      .from(agentTurn)
+      .where(
+        and(
+          nonReview,
+          ne(agentTurn.id, mode.turnId),
+          expression`${agentTurn.input}->>'contextId' IS NOT DISTINCT FROM ${mode.contextId ?? null}`,
+        ),
+      )
+      .orderBy(desc(agentTurn.createdAt), desc(agentTurn.id))
+      .limit(1);
+    turnIdExpr = expression<string>`(${previousTurn})`;
   }
-  return sources;
+  const contexts = await readTurnAttachmentContextsIn(db, turnIdExpr);
+  return ATTACHMENT_CONTEXT_SOURCES.flatMap((key) => {
+    const content = contexts[key];
+    if (content === undefined) return [];
+    if (mode.kind === "review") {
+      return [{ label: "Exact admitted implementation attachment context", content }];
+    }
+    if (key === "admission") {
+      return (JSON.parse(content) as { sources: ContextSource[] }).sources;
+    }
+    return [{ label: "Previously commissioned feedback discussion", content }];
+  });
+}
+
+async function userAttachmentMessagesIn(
+  db: AttachmentDrizzle,
+  scope: { ticketId: string } | { conversationId: string },
+  contextId: string | undefined,
+  label: string,
+): Promise<ContextSource[]> {
+  const base = db.select({ body: conversationEntry.body }).from(conversationEntry);
+  const rows = await ("ticketId" in scope
+    ? base
+        .innerJoin(ticketConversation, eq(ticketConversation.id, conversationEntry.conversationId))
+        .where(
+          and(
+            eq(ticketConversation.ticketId, scope.ticketId),
+            userAttachmentMessageWhere(contextId),
+          ),
+        )
+    : base.where(
+        and(
+          eq(conversationEntry.conversationId, scope.conversationId),
+          userAttachmentMessageWhere(contextId),
+        ),
+      )
+  ).orderBy(asc(conversationEntry.ordinal), asc(conversationEntry.id));
+  return rows.map((message) => ({ label, content: message.body }));
 }
 
 async function ticketSourcesIn(
@@ -354,40 +368,15 @@ async function ticketSourcesIn(
       label: "Selected Ticket",
       content: `${selectedTicket.description}\n${selectedTicket.canonical}`,
     });
-  const messages = await db
-    .select({ body: conversationEntry.body })
-    .from(conversationEntry)
-    .innerJoin(ticketConversation, eq(ticketConversation.id, conversationEntry.conversationId))
-    .where(and(eq(ticketConversation.ticketId, ticketId), userAttachmentMessageWhere(contextId)))
-    .orderBy(asc(conversationEntry.ordinal), asc(conversationEntry.id));
   sources.push(
-    ...messages.map((message) => ({
-      label: "Human Ticket chat, preserve its meaning",
-      content: message.body,
-    })),
+    ...(await userAttachmentMessagesIn(
+      db,
+      { ticketId },
+      contextId,
+      "Human Ticket chat, preserve its meaning",
+    )),
   );
   return sources;
-}
-
-async function conversationSourcesIn(
-  db: AttachmentDrizzle,
-  conversationId: string,
-  contextId: string | undefined,
-): Promise<ContextSource[]> {
-  const messages = await db
-    .select({ body: conversationEntry.body })
-    .from(conversationEntry)
-    .where(
-      and(
-        eq(conversationEntry.conversationId, conversationId),
-        userAttachmentMessageWhere(contextId),
-      ),
-    )
-    .orderBy(asc(conversationEntry.ordinal), asc(conversationEntry.id));
-  return messages.map((message) => ({
-    label: "Human conversation context",
-    content: message.body,
-  }));
 }
 
 async function collectAttachmentSources(
@@ -397,11 +386,15 @@ async function collectAttachmentSources(
   const sources: ContextSource[] = [];
   const { command, authority } = record;
   const review = authority.mode === "build" ? authority.review : undefined;
-  if (review && "changeId" in command) {
-    sources.push(...(await reviewInheritedSourcesIn(db, command.changeId, review.commitSha)));
-  } else if ("changeId" in command) {
+  if ("changeId" in command) {
     sources.push(
-      ...(await changeInheritedSourcesIn(db, command.changeId, record.id, command.contextId)),
+      ...(await inheritedChangeSourcesIn(
+        db,
+        command.changeId,
+        review
+          ? { kind: "review", commitSha: review.commitSha }
+          : { kind: "change", turnId: record.id, contextId: command.contextId },
+      )),
     );
   }
   const currentText =
@@ -424,7 +417,14 @@ async function collectAttachmentSources(
       )),
     );
   } else if (!review && "conversationId" in command && command.conversationId) {
-    sources.push(...(await conversationSourcesIn(db, command.conversationId, command.contextId)));
+    sources.push(
+      ...(await userAttachmentMessagesIn(
+        db,
+        { conversationId: command.conversationId },
+        command.contextId,
+        "Human conversation context",
+      )),
+    );
   }
   return { sources, currentText };
 }
@@ -518,18 +518,9 @@ export function formatAttachmentContext(contexts: Record<string, string>) {
 }
 
 export async function attachmentContextIn(sql: DatabaseTransaction, turnID: string) {
-  const [row] = await drizzleTransaction(sql)
-    .select({
-      attachmentContexts: expression<
-        Record<string, string> | BlobRef | null
-      >`NULLIF(${agentTurn.meta}->'attachmentContexts', 'null'::jsonb)`,
-    })
-    .from(agentTurn)
-    .where(eq(agentTurn.id, turnID));
-  const contexts = row?.attachmentContexts
-    ? await readJsonBlob<Record<string, string>>(row.attachmentContexts)
-    : {};
-  return formatAttachmentContext(contexts);
+  return formatAttachmentContext(
+    await readTurnAttachmentContextsIn(drizzleTransaction(sql), turnID),
+  );
 }
 
 export async function freezeFeedbackAttachmentsIn(

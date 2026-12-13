@@ -31,8 +31,6 @@ export const changeAgentStartInput = changeAgentCommandInput
   .extend({ codingReasoning: codingReasoningInput.optional() })
   .strict();
 
-export const changeAgentStopConfirmationInput = z.strictObject({ stopId: z.uuid() });
-
 export const changeAgentPromptInput = changeAgentCommandInput
   .extend({ text: trimmed(8_000), contextId: z.uuid().optional() })
   .strict();
@@ -469,17 +467,14 @@ export const verificationToolCallInput = z.strictObject({
   }),
 });
 
-export const verificationToolCatalogue = [
+export const verificationToolCatalogue = buildToolCatalogue(
+  { options: [verificationToolCallInput] as const },
   {
-    name: "verification_read",
-    description:
+    verification_read:
       "Read a bounded, sanitized page of one recorded failed Verification step. Use the exact verification, job, attempt and step from the correction request. Read-only; no URLs, reruns or other Projects.",
-    inputSchema: z.toJSONSchema(verificationToolCallInput.shape.arguments, {
-      target: "draft-7",
-      io: "input",
-    }),
   },
-];
+  "input",
+);
 
 export function verificationRepairInstructions(input: {
   verificationId: string;

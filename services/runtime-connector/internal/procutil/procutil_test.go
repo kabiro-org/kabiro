@@ -18,14 +18,11 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"kabiro.dev/services/runtime-connector/internal/testutil"
 )
 
-func must(t testing.TB, err error) {
-	t.Helper()
-	if err != nil {
-		t.Fatal(err)
-	}
-}
+var must = testutil.Must
 
 func TestOwnedCommandCancellationBoundsInheritedPipes(t *testing.T) {
 	dir := t.TempDir()
@@ -129,7 +126,7 @@ func TestCLIExitBoundsInheritedPipes(t *testing.T) {
 }
 
 func TestChildRuntimeEnvironmentRejectsInfrastructureOverrides(t *testing.T) {
-	for _, name := range []string{"DOCKER_CONFIG", "KABIRO_TOKEN", "HOME", "NODE_OPTIONS", "../PATH"} {
+	for _, name := range []string{"KUBERNETES_SERVICE_HOST", "KABIRO_TOKEN", "HOME", "NODE_OPTIONS", "../PATH"} {
 		if ValidateEnvironmentName(name) {
 			t.Fatal("reserved child value admitted")
 		}
@@ -241,5 +238,27 @@ func TestPrivateUnixSocketRemovesStaleOwnerButNotLiveOrForeignPaths(t *testing.T
 	}
 	if content, err := os.ReadFile(file); err != nil || string(content) != "not a socket" {
 		t.Fatal("a refused listen changed the file")
+	}
+}
+
+func TestProtectProcessDefaultShellAndWriteFileAtomic(t *testing.T) {
+	must(t, ProtectProcess())
+	t.Setenv("SHELL", "/bin/sh")
+	if got := DefaultShell(); got != "/bin/sh" {
+		t.Fatalf("DefaultShell() = %q, want /bin/sh", got)
+	}
+	t.Setenv("SHELL", "/nonexistent-shell-path")
+	if got := DefaultShell(); got != "/bin/bash" && got != "/bin/sh" {
+		t.Fatalf("DefaultShell() fallback = %q", got)
+	}
+	target := filepath.Join(t.TempDir(), "atomic.txt")
+	must(t, WriteFileAtomic(target, []byte("v1"), 0600))
+	must(t, WriteFileAtomic(target, []byte("v2"), 0644))
+	info, err := os.Stat(target)
+	must(t, err)
+	raw, err := os.ReadFile(target)
+	must(t, err)
+	if string(raw) != "v2" || info.Mode().Perm() != 0644 {
+		t.Fatalf("WriteFileAtomic produced %q mode %o", raw, info.Mode().Perm())
 	}
 }

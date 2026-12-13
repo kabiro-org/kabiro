@@ -444,15 +444,7 @@ async function readResetResources(database: ReturnType<typeof createDatabase>) {
       WHERE state IN ('pending','dispatching','running','uncertain') LIMIT 1`;
     if (pending.length || unsettled.length)
       throw new Error("Reset refused: finish active runtimes and unconfirmed Coding Stop first");
-    const uncertain = await sql`SELECT 1 FROM kabiro.runtime_attempt
-      WHERE atespace IS NOT NULL AND (meta->>'createAttemptedAt') IS NOT NULL
-        AND actor_uid IS NULL AND NOT COALESCE((meta->>'createRejected')::boolean, false)
-      UNION ALL SELECT 1 FROM kabiro.runtime_attempt p,
-        LATERAL (VALUES (p.provision_resources->'atespace'), (p.provision_resources->'policy'), (p.provision_resources->'template')) AS r(entry)
-      WHERE r.entry->>'attemptedAt' IS NOT NULL
-        AND NULLIF(r.entry->'value','null'::jsonb) IS NULL
-        AND NOT COALESCE((r.entry->>'rejected')::boolean, false)
-      UNION ALL SELECT 1 FROM kabiro.installation_setting
+    const uncertain = await sql`SELECT 1 FROM kabiro.installation_setting
       WHERE key LIKE 'runtime_worker_capacity:%'
         AND payload#>>'{payload,attemptedAt}' IS NOT NULL
         AND NULLIF(payload#>'{result,pool}','null'::jsonb) IS NULL

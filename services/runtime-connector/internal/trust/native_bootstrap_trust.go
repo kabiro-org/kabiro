@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 
 	"golang.org/x/sys/unix"
+
+	"kabiro.dev/services/runtime-connector/internal/procutil"
 )
 
 const (
@@ -50,12 +52,11 @@ func nativeBootstrapTrustOwner(file *os.File, mode os.FileMode) bool {
 		(mode.IsDir() || stat.Nlink == 1)
 }
 
-// PrepareBootstrapTrust manages the combined native + optional Kabiro public trust
+// PrepareBootstrapTrust publishes the combined native + optional Kabiro public trust
 // bundle. When kabiro is empty (public WebPKI TLS such as Let's Encrypt), Substrate's
-// native trust projection is used as-is. The inner cold step publishes before dockerd;
-// outer readiness and Parent only read. UID 0 inside RootlessKit is the same owner as
-// Actor UID 1000 outside it. Never follow or repair an unsafe retained directory/file.
-func PrepareBootstrapTrust(directory string, native []byte, kabiro string, prepare bool) (string, error) {
+// native trust projection is used as-is. Never follow or repair an unsafe retained
+// directory or file.
+func PrepareBootstrapTrust(directory string, native []byte, kabiro string) (string, error) {
 	denied := errors.New("native bootstrap public trust is unavailable")
 	if !ValidCertificates(native) {
 		return "", denied
@@ -69,10 +70,8 @@ func PrepareBootstrapTrust(directory string, native []byte, kabiro string, prepa
 		}
 		expected = append(append(append([]byte(nil), native...), '\n'), []byte(kabiro)...)
 	}
-	if prepare {
-		if err := os.Mkdir(directory, 0700); err != nil && !os.IsExist(err) {
-			return "", denied
-		}
+	if err := os.Mkdir(directory, 0700); err != nil && !os.IsExist(err) {
+		return "", denied
 	}
 	fd, err := unix.Open(directory, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	if err != nil {
@@ -101,25 +100,7 @@ func PrepareBootstrapTrust(directory string, native []byte, kabiro string, prepa
 	} else if !errors.Is(err, unix.ENOENT) {
 		return "", denied
 	}
-	if !prepare {
-		return "", denied
-	}
-	temporary, err := os.CreateTemp(directory, ".native-trust-")
-	if err != nil {
-		return "", denied
-	}
-	defer os.Remove(temporary.Name())
-	defer temporary.Close()
-	if _, err := temporary.Write(expected); err != nil {
-		return "", denied
-	}
-	if err := temporary.Sync(); err != nil {
-		return "", denied
-	}
-	if err := temporary.Close(); err != nil {
-		return "", denied
-	}
-	if err := os.Rename(temporary.Name(), path); err != nil {
+	if err := procutil.WriteFileAtomic(path, expected, 0600); err != nil {
 		return "", denied
 	}
 	if err := root.Sync(); err != nil {

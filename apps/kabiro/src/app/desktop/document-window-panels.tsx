@@ -12,6 +12,7 @@ import { ensureI18nNamespaces, t } from "../i18n/client";
 import { PaneBoundary } from "../ui/feedback";
 import { KeepMounted } from "../ui/workspace-chrome";
 import { resolveLocalConnectContext } from "./desktop-modals";
+import { latestAgentToolActivity } from "./kabiro-agent-state";
 import { type DesktopContext, useDesktopWorkspace } from "./kabiro-view-models";
 import { LazyRuntimeWorkspaceTabs as RuntimeWorkspaceTabs } from "./runtime-navigation";
 
@@ -128,19 +129,6 @@ async function updateKnowledgePageIcon(
   });
 }
 
-const TODO_TOOL_NAMES = new Set(["todowrite", "todo_write", "update_plan"]);
-
-function isTodoActivityName(name: string | undefined): boolean {
-  if (!name) return false;
-  const normalized = name.trim().toLowerCase();
-  return (
-    TODO_TOOL_NAMES.has(normalized) ||
-    normalized.endsWith("_todowrite") ||
-    normalized.endsWith("_todo_write") ||
-    normalized.endsWith("_update_plan")
-  );
-}
-
 function agentMatchesSelectedChange(desktop: DesktopContext, ticketID: string): boolean {
   const selectedChangeID = desktop.presentation.selectedChange()?.id;
   if (!selectedChangeID) return false;
@@ -155,15 +143,7 @@ function agentMatchesSelectedChange(desktop: DesktopContext, ticketID: string): 
 function latestBuildActivity(desktop: DesktopContext, ticketID: string): string | undefined {
   if (!agentMatchesSelectedChange(desktop, ticketID) || !desktop.presentation.agentTurnBusy())
     return undefined;
-  const messages = desktop.agentState.agent().messages;
-  for (let index = messages.length - 1; index >= 0; index -= 1) {
-    const message = messages[index];
-    if (message?.role !== "tool") continue;
-    if (isTodoActivityName(message.activity?.name)) continue;
-    const text = message.text.trim();
-    if (text) return text;
-  }
-  return undefined;
+  return latestAgentToolActivity(desktop.agentState.agent().messages);
 }
 
 export function DocumentWindowPanels(props: { onCloseWindow?: (() => void) | undefined }) {
@@ -364,7 +344,6 @@ export function DocumentWindowPanels(props: { onCloseWindow?: (() => void) | und
                     presentation.preparingImplementation()?.reasoning,
                   )
                 }
-                onCodingOptions={ticketCommands.openCodingOptions}
                 codingOptionsOpen={Boolean(presentation.preparingImplementation())}
                 implementationAvailable={modelRelayConfigured()}
                 computeWait={agentState.agent().computeWait}

@@ -333,9 +333,9 @@ export class RuntimeHub {
     request: Request,
     path: string,
     identity: BrowserAppIdentity,
-    beforeSend: (send: () => void) => Promise<void>,
+    beforeSend?: (send: () => void) => Promise<void>,
   ) {
-    return this.#streams.browserApps.open(attemptID, channel, request, path, identity, beforeSend);
+    return this.#streams.openBrowserApp(attemptID, channel, request, path, identity, beforeSend);
   }
 
   allow(
@@ -346,7 +346,7 @@ export class RuntimeHub {
     actorUID?: string,
   ) {
     this.#channels.allow(attemptID, generation, parentHash, childHash, actorUID);
-    this.#streams.browserApps.checkAttempt(attemptID);
+    this.#streams.checkBrowserApps(attemptID);
   }
 
   open(socket: ServerWebSocket<RuntimeSocketData>) {
@@ -369,7 +369,7 @@ export class RuntimeHub {
     }
     if (
       this.#channels.handleLifecycleMessage(socket, message, (attemptID) =>
-        this.#streams.browserApps.checkAttempt(attemptID),
+        this.#streams.checkBrowserApps(attemptID),
       ) ||
       this.#operations.handleOperationResponse(socket, message)
     )
@@ -427,7 +427,7 @@ export class RuntimeHub {
     channel: string,
     request: Request,
     path: string,
-    beforeSend: (send: () => void) => Promise<void>,
+    beforeSend?: (send: () => void) => Promise<void>,
   ) {
     this.#channels.requireBrowserAppChannel(attemptID, channel);
     return this.#streams.requestHTTP(
@@ -439,13 +439,13 @@ export class RuntimeHub {
         this.#channels.requireBrowserAppChannel(attemptID, channel);
         return browserAppRequestHeaders(request.headers);
       },
-      async (send) => beforeSend(send),
+      beforeSend,
     );
   }
 
   stop(attemptID: string) {
     this.#channels.revokeAuthority(attemptID);
-    this.#streams.browserApps.closeAttempt(attemptID, "Browser App WebSocket authority ended");
+    this.#streams.closeBrowserApps(attemptID, "Browser App WebSocket authority ended");
     return this.#channels.stop(attemptID);
   }
 

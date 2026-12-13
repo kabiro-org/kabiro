@@ -7,7 +7,6 @@ import { SettingsCard, SettingsCardSkeleton } from "../../app/ui/settings-contro
 import { FreshAuthentication } from "../../platform/access/fresh-authentication";
 import { getRepositoryMirrorProjects } from "../../platform/server-functions/integrations";
 import { serverCall } from "../../platform/server-functions/result";
-import type { ProjectsLoadState } from "./mirror-state";
 import { ProjectMirrors } from "./project-mirrors";
 
 export function RepositoryMirrorSettings(props: {
@@ -26,33 +25,19 @@ export function RepositoryMirrorSettings(props: {
     formatError: () => t("settingsOps.mirrorProjectsLoadError"),
   });
 
-  const projectsState = createMemo<ProjectsLoadState>(() => {
-    const value = projectsQuery.data();
-    if (value !== undefined) {
-      const override = selectedOverride();
-      return {
-        kind: "loaded",
-        projects: value,
-        selectedID:
-          value.find((item) => item.id === override)?.id ??
-          value.find((item) => item.id === props.projectID)?.id ??
-          value[0]?.id ??
-          "",
-      };
-    }
-    const message = projectsQuery.error();
-    if (message) return { kind: "error", message };
-    return { kind: "loading" };
+  const projects = () => projectsQuery.data();
+  const loadError = () => (projects() === undefined ? (projectsQuery.error() ?? "") : "");
+  const selectedID = createMemo(() => {
+    const value = projects();
+    if (!value) return "";
+    const override = selectedOverride();
+    return (
+      value.find((item) => item.id === override)?.id ??
+      value.find((item) => item.id === props.projectID)?.id ??
+      value[0]?.id ??
+      ""
+    );
   });
-
-  const loaded = () => {
-    const current = projectsState();
-    return current.kind === "loaded" ? current : undefined;
-  };
-  const loadError = () => {
-    const current = projectsState();
-    return current.kind === "error" ? current.message : "";
-  };
 
   return (
     <section
@@ -71,37 +56,34 @@ export function RepositoryMirrorSettings(props: {
         </button>
       </Show>
       <Show
-        when={loaded()}
+        when={projects()}
         fallback={
           <Show when={!loadError()}>
             <SettingsCardSkeleton rows={3} label={t("settingsOps.mirrorLoadingProjects")} />
           </Show>
         }
       >
-        {(state) => (
+        {(list) => (
           <SettingsCard
             title={t("common.repositoryMirrors")}
             description={t("settingsOps.mirrorIntro1")}
           >
             <div class="grid gap-4">
               <p class="text-xs text-ink-muted">{t("settingsOps.mirrorIntro2")}</p>
-              <Show
-                when={state().projects.length}
-                fallback={<p>{t("settingsOps.mirrorNoProjects")}</p>}
-              >
+              <Show when={list().length} fallback={<p>{t("settingsOps.mirrorNoProjects")}</p>}>
                 <div class="control-field">
                   <span class="text-sm font-medium">{t("common.project")}</span>
                   <ChoiceSelect
                     aria-label={t("common.project")}
-                    value={state().selectedID}
-                    options={state().projects.map((item) => ({
+                    value={selectedID()}
+                    options={list().map((item) => ({
                       value: item.id,
                       label: item.name,
                     }))}
-                    onChange={(selectedID) => setSelectedOverride(selectedID)}
+                    onChange={(nextID) => setSelectedOverride(nextID)}
                   />
                 </div>
-                <Show when={state().selectedID}>
+                <Show when={selectedID()}>
                   {(id) => <ProjectMirrors projectID={id()} active={props.active} />}
                 </Show>
               </Show>

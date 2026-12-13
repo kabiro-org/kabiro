@@ -81,12 +81,21 @@ const startupSelection = sourceModule<
   "./kabiro-workspace-location": { requestedWorkspace, selectedWorkspaceLocation },
 });
 
-function startup(href: string) {
-  const previous = {
-    window: Object.getOwnPropertyDescriptor(globalThis, "window"),
-    document: Object.getOwnPropertyDescriptor(globalThis, "document"),
-    fetch: globalThis.fetch,
+function stubGlobals(overrides: Record<string, unknown>) {
+  const previous = Object.entries(overrides).map(([key, value]) => {
+    const descriptor = Object.getOwnPropertyDescriptor(globalThis, key);
+    Object.defineProperty(globalThis, key, { configurable: true, value });
+    return [key, descriptor] as const;
+  });
+  return () => {
+    for (const [key, descriptor] of previous) {
+      if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+      else Reflect.deleteProperty(globalThis, key);
+    }
   };
+}
+
+function startup(href: string) {
   const messages = new EventTarget();
   const posted: { type: string; workspaceID?: string }[] = [];
   const parent = {
@@ -95,9 +104,8 @@ function startup(href: string) {
     },
   };
   const location = new URL(href);
-  Object.defineProperty(globalThis, "window", {
-    configurable: true,
-    value: Object.assign(messages, {
+  const restoreGlobals = stubGlobals({
+    window: Object.assign(messages, {
       parent,
       location,
       history: {
@@ -106,14 +114,9 @@ function startup(href: string) {
         },
       },
     }),
+    document: { referrer: "" },
+    fetch: mock(async () => Response.json({ kabiroOrigin: "https://kabiro.example" })),
   });
-  Object.defineProperty(globalThis, "document", {
-    configurable: true,
-    value: { referrer: "" },
-  });
-  globalThis.fetch = mock(async () =>
-    Response.json({ kabiroOrigin: "https://kabiro.example" }),
-  ) as unknown as typeof fetch;
   const reads: string[] = [];
   const watches: string[] = [];
   const errors: string[] = [];
@@ -183,12 +186,7 @@ function startup(href: string) {
     },
     dispose() {
       source.onStop();
-      for (const key of ["window", "document"] as const) {
-        const descriptor = previous[key];
-        if (descriptor) Object.defineProperty(globalThis, key, descriptor);
-        else Reflect.deleteProperty(globalThis, key);
-      }
-      globalThis.fetch = previous.fetch;
+      restoreGlobals();
     },
   };
 }
@@ -377,11 +375,9 @@ test("Explorer installation consumes the selected root snapshot without reading 
 });
 
 test("Workspace selection acknowledges the new Explorer only after its root is installed", async () => {
-  const previous = globalThis.window;
   const posted: unknown[] = [];
-  Object.defineProperty(globalThis, "window", {
-    configurable: true,
-    value: {
+  const restore = stubGlobals({
+    window: {
       location: new URL("http://editor.localhost/editor/user/1/"),
       parent: { postMessage: (message: unknown) => posted.push(message) },
     },
@@ -407,7 +403,7 @@ test("Workspace selection acknowledges the new Explorer only after its root is i
     expect(posted.at(-1)).toEqual({ type: "kabiro:workspace-selected", workspaceID: b });
     expect(posted).toHaveLength(3);
   } finally {
-    Object.defineProperty(globalThis, "window", { configurable: true, value: previous });
+    restore();
   }
 });
 

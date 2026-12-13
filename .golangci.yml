@@ -10,6 +10,7 @@ linters:
     - unused
     - bodyclose
     - misspell
+    - unparam
   settings:
     errcheck:
       check-type-assertions: false

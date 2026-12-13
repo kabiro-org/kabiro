@@ -4,10 +4,10 @@ import { drizzleTransaction } from "#db/client";
 import type { WikiPageSnapshot } from "#domain/knowledge";
 import { ModelExecutionBoundError } from "../../apps/kabiro/src/agents/models/execution-policy";
 import {
-  createPlanningService,
   moveKnowledgePage,
   setKnowledgePageIcon,
-} from "../../apps/kabiro/src/planning/board/api";
+} from "../../apps/kabiro/src/planning/board/knowledge-mutations";
+import { createPlanningService } from "../../apps/kabiro/src/planning/board/service";
 import {
   knowledgeHistorySchema,
   knowledgeSaveSchema,
@@ -173,7 +173,6 @@ const addGen = (
     sourceCommitSha,
     createdBy,
     pageCount: extra.pageCount ?? null,
-    conflictCount: null,
     failure: null,
     modelId: extra.modelId ?? null,
     attemptId: extra.attemptId ?? null,

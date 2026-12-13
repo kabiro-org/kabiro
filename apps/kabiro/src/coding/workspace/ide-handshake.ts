@@ -1,76 +1,10 @@
 import { APIRequestError } from "../../shared/api-client";
 import { CommandError } from "../../shared/command-error";
 
-const POLL_BACKOFF_STEPS_MS = [250, 500, 1_000, 1_500] as const;
-
-export type WaitTimers = {
-  pause(signal: AbortSignal): Promise<void>;
-  outagePause(signal: AbortSignal): Promise<void>;
-  resetBackoff?(): void;
-};
-
 type TimerAPI = {
   setTimeout: (callback: () => void, milliseconds: number) => ReturnType<typeof setTimeout>;
   clearTimeout: (id: ReturnType<typeof setTimeout>) => void;
 };
-
-export function createWaitTimers(
-  timers: TimerAPI = {
-    setTimeout: (callback, milliseconds) => globalThis.setTimeout(callback, milliseconds),
-    clearTimeout: (id) => globalThis.clearTimeout(id),
-  },
-): WaitTimers {
-  const { setTimeout: schedule, clearTimeout: cancel } = timers;
-  const backoffBySignal = new WeakMap<AbortSignal, { epoch: number; step: number }>();
-  let backoffEpoch = 0;
-  return {
-    resetBackoff() {
-      backoffEpoch++;
-    },
-    pause(signal) {
-      const current = backoffBySignal.get(signal);
-      const stepIndex = current && current.epoch === backoffEpoch ? current.step : 0;
-      const delay =
-        POLL_BACKOFF_STEPS_MS[Math.min(stepIndex, POLL_BACKOFF_STEPS_MS.length - 1)] ?? 1_500;
-      backoffBySignal.set(signal, {
-        epoch: backoffEpoch,
-        step: Math.min(stepIndex + 1, POLL_BACKOFF_STEPS_MS.length - 1),
-      });
-      return new Promise<void>((resolve, reject) => {
-        const abort = () => {
-          cancel(timer);
-          reject(signal.reason);
-        };
-        const timer = schedule(() => {
-          signal.removeEventListener("abort", abort);
-          resolve();
-        }, delay);
-        if (signal.aborted) abort();
-        else signal.addEventListener("abort", abort, { once: true });
-      });
-    },
-    // Waits for the browser to report a connection again, or two seconds, whichever comes first.
-    outagePause(signal) {
-      return new Promise<void>((resolve, reject) => {
-        const finish = () => {
-          cancel(timer);
-          window.removeEventListener("online", finish);
-          signal.removeEventListener("abort", abort);
-          resolve();
-        };
-        const abort = () => {
-          cancel(timer);
-          window.removeEventListener("online", finish);
-          reject(signal.reason);
-        };
-        const timer = schedule(finish, 2_000);
-        window.addEventListener("online", finish, { once: true });
-        if (signal.aborted) abort();
-        else signal.addEventListener("abort", abort, { once: true });
-      });
-    },
-  };
-}
 
 export const WORKSPACE_SELECTION_RETRY_DELAYS_MS = [500, 1_500, 3_000, 5_000] as const;
 const PERSONAL_WORKSPACE_RETRY_DELAYS_MS = [3_000, 8_000, 15_000] as const;

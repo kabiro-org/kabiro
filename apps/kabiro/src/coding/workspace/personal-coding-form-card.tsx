@@ -12,234 +12,224 @@ import type {
   PersonalCodingPendingForm,
 } from "./contracts";
 
-type FieldDraft =
-  | {
-      readonly kind: "single";
-      readonly selected: string;
-      readonly customText: string;
-      readonly usingCustom: boolean;
-    }
-  | { readonly kind: "multi"; readonly selected: string[]; readonly customText: string }
-  | { readonly kind: "boolean"; readonly checked: boolean }
-  | { readonly kind: "text"; readonly value: string };
+type PersonalCodingFormAnswerValue = string | number | boolean | string[];
+export type PersonalCodingFormAnswer = Record<string, PersonalCodingFormAnswerValue>;
 
-type FormDraftMap = Record<string, FieldDraft>;
-type FieldOption = NonNullable<PersonalCodingFormField["options"]>[number];
+type FormState = {
+  answers: PersonalCodingFormAnswer;
+  customText: Record<string, string>;
+  usingCustom: Record<string, boolean>;
+};
 
 const RECOMMENDED_PATTERN = /(\(recommended\)|\[recommended\]|\brecommended\b)/i;
+const TEXT_INPUT_CLASS =
+  "w-full h-8 min-h-8 px-2.5 py-0 border border-line-subtle rounded-xs bg-input text-xs text-ink placeholder:text-ink-faint transition-[border-color,background-color] duration-[var(--duration-fast)] ease-standard focus-visible:outline-2 focus-visible:outline-focus focus-visible:-outline-offset-1 focus-visible:border-line-accent disabled:cursor-not-allowed disabled:opacity-50";
 
-function isRecommendedLabel(label: string): boolean {
-  return RECOMMENDED_PATTERN.test(label);
-}
-
-function isChoiceSingleField(field: PersonalCodingFormField): boolean {
-  return field.type === "string" && Boolean(field.options && field.options.length > 0);
-}
-
-function isMultiSelectField(field: PersonalCodingFormField): boolean {
-  return field.type === "multiselect" && Boolean(field.options && field.options.length > 0);
-}
-
-function defaultSingleDraft(
-  field: PersonalCodingFormField,
-  options: readonly FieldOption[],
-): FieldDraft {
-  if (typeof field.default === "string" && field.default.length > 0) {
-    const exact = options.find((opt) => opt.value === field.default);
-    if (exact) {
-      return { kind: "single", selected: exact.value, customText: "", usingCustom: false };
-    }
-    if (field.custom) {
-      return { kind: "single", selected: "", customText: field.default, usingCustom: true };
-    }
-  }
-  const recommended = options.find((opt) => isRecommendedLabel(opt.label));
-  return {
-    kind: "single",
-    selected: recommended?.value ?? "",
-    customText: "",
-    usingCustom: false,
-  };
-}
-
-function defaultMultiDraft(
-  field: PersonalCodingFormField,
-  options: readonly FieldOption[],
-): FieldDraft {
-  if (!Array.isArray(field.default)) {
-    const recommended = options
-      .filter((opt) => isRecommendedLabel(opt.label))
-      .map((opt) => opt.value);
-    return { kind: "multi", selected: recommended, customText: "" };
-  }
-  const optionValues = new Set(options.map((opt) => opt.value));
-  const selected: string[] = [];
-  const extras: string[] = [];
-  for (const entry of field.default) {
-    if (typeof entry !== "string" || !entry.trim()) continue;
-    if (optionValues.has(entry)) {
-      if (!selected.includes(entry)) selected.push(entry);
-    } else if (field.custom) {
-      extras.push(entry.trim());
-    }
-  }
-  return { kind: "multi", selected, customText: extras.join(", ") };
-}
-
-function splitCustomValues(raw: string): string[] {
-  return raw
+const isChoiceSingleField = (field: PersonalCodingFormField) =>
+  field.type === "string" && Boolean(field.options?.length);
+const isMultiSelectField = (field: PersonalCodingFormField) =>
+  field.type === "multiselect" && Boolean(field.options?.length);
+const splitCustomValues = (raw: string) =>
+  raw
     .split(",")
     .map((entry) => entry.trim())
     .filter(Boolean);
+
+function initChoiceField(field: PersonalCodingFormField, state: FormState) {
+  const options = field.options ?? [];
+  if (isChoiceSingleField(field)) {
+    if (typeof field.default === "string" && field.default.length > 0) {
+      if (options.some((opt) => opt.value === field.default)) {
+        state.answers[field.key] = field.default;
+        return;
+      }
+      if (field.custom) {
+        state.answers[field.key] = "";
+        state.customText[field.key] = field.default;
+        state.usingCustom[field.key] = true;
+        return;
+      }
+    }
+    state.answers[field.key] =
+      options.find((opt) => RECOMMENDED_PATTERN.test(opt.label))?.value ?? "";
+    return;
+  }
+  if (!Array.isArray(field.default)) {
+    state.answers[field.key] = options
+      .filter((opt) => RECOMMENDED_PATTERN.test(opt.label))
+      .map((opt) => opt.value);
+    return;
+  }
+  const known = new Set(options.map((opt) => opt.value));
+  const entries = field.default.filter(
+    (entry): entry is string => typeof entry === "string" && entry.trim().length > 0,
+  );
+  state.answers[field.key] = [...new Set(entries.filter((entry) => known.has(entry)))];
+  if (field.custom) {
+    const extras = entries.filter((entry) => !known.has(entry)).map((entry) => entry.trim());
+    if (extras.length) state.customText[field.key] = extras.join(", ");
+  }
 }
 
-function defaultScalarDraft(field: PersonalCodingFormField): FieldDraft {
-  if (field.type === "boolean") {
-    return { kind: "boolean", checked: typeof field.default === "boolean" ? field.default : false };
-  }
+function initScalarField(field: PersonalCodingFormField): PersonalCodingFormAnswerValue {
+  if (field.type === "boolean") return typeof field.default === "boolean" ? field.default : false;
   if (field.type === "multiselect") {
-    const values = Array.isArray(field.default)
+    return Array.isArray(field.default)
       ? field.default
           .filter((entry): entry is string => typeof entry === "string" && entry.trim().length > 0)
           .map((entry) => entry.trim())
-      : [];
-    return { kind: "text", value: values.join(", ") };
+          .join(", ")
+      : "";
   }
-  if (field.type === "number" || field.type === "integer") {
-    if (typeof field.default === "number" && Number.isFinite(field.default)) {
-      return { kind: "text", value: String(field.default) };
-    }
-    return { kind: "text", value: typeof field.default === "string" ? field.default : "" };
+  if (
+    (field.type === "number" || field.type === "integer") &&
+    typeof field.default === "number" &&
+    Number.isFinite(field.default)
+  ) {
+    return String(field.default);
   }
-  return { kind: "text", value: typeof field.default === "string" ? field.default : "" };
+  return typeof field.default === "string" ? field.default : "";
 }
 
-function defaultDraftForField(field: PersonalCodingFormField): FieldDraft {
-  const options = field.options ?? [];
-  if (isChoiceSingleField(field)) return defaultSingleDraft(field, options);
-  if (isMultiSelectField(field)) return defaultMultiDraft(field, options);
-  return defaultScalarDraft(field);
-}
-
-function buildInitialDrafts(fields: readonly PersonalCodingFormField[]): FormDraftMap {
-  const drafts: FormDraftMap = {};
+function buildInitialFormState(fields: readonly PersonalCodingFormField[]): FormState {
+  const state: FormState = { answers: {}, customText: {}, usingCustom: {} };
   for (const field of fields) {
-    drafts[field.key] = defaultDraftForField(field);
+    if (isChoiceSingleField(field) || isMultiSelectField(field)) initChoiceField(field, state);
+    else state.answers[field.key] = initScalarField(field);
   }
-  return drafts;
+  return state;
 }
 
-function isNumericValid(type: "number" | "integer", raw: string, required: boolean): boolean {
-  if (!raw) return !required;
-  const parsed = Number(raw);
-  if (!Number.isFinite(parsed)) return false;
-  return type === "integer" ? Number.isInteger(parsed) : true;
-}
-
-function isFieldValid(field: PersonalCodingFormField, draft: FieldDraft | undefined): boolean {
-  if (!draft) return !field.required;
-  if (draft.kind === "boolean") return true;
-  if (draft.kind === "single") {
+function isFieldValid(field: PersonalCodingFormField, state: FormState): boolean {
+  const raw = state.answers[field.key];
+  const custom = state.customText[field.key] ?? "";
+  if (field.type === "boolean") return true;
+  if (isChoiceSingleField(field)) {
     if (!field.required) return true;
-    return draft.usingCustom ? draft.customText.trim().length > 0 : draft.selected.length > 0;
+    return state.usingCustom[field.key]
+      ? custom.trim().length > 0
+      : typeof raw === "string" && raw.length > 0;
   }
-  if (draft.kind === "multi") {
+  if (isMultiSelectField(field)) {
     if (!field.required) return true;
     return (
-      draft.selected.length > 0 ||
-      (Boolean(field.custom) && splitCustomValues(draft.customText).length > 0)
+      (Array.isArray(raw) && raw.length > 0) ||
+      (Boolean(field.custom) && splitCustomValues(custom).length > 0)
     );
   }
-  const trimmed = draft.value.trim();
-  if (field.type === "multiselect") {
-    return !field.required || splitCustomValues(draft.value).length > 0;
-  }
+  const text = typeof raw === "string" ? raw : "";
+  const trimmed = text.trim();
+  if (field.type === "multiselect") return !field.required || splitCustomValues(text).length > 0;
   if (field.type === "number" || field.type === "integer") {
-    return isNumericValid(field.type, trimmed, Boolean(field.required));
+    if (!trimmed) return !field.required;
+    const parsed = Number(trimmed);
+    return Number.isFinite(parsed) && (field.type === "number" || Number.isInteger(parsed));
   }
   return !field.required || trimmed.length > 0;
 }
 
-type PersonalCodingFormAnswerValue = string | number | boolean | string[];
-export type PersonalCodingFormAnswer = Record<string, PersonalCodingFormAnswerValue>;
-
-function serializeTextDraft(
+function serializeScalarAnswer(
   field: PersonalCodingFormField,
-  raw: string,
+  text: string,
 ): PersonalCodingFormAnswerValue | undefined {
-  const trimmed = raw.trim();
+  const trimmed = text.trim();
   if (field.type === "number" || field.type === "integer") {
     if (!trimmed) return undefined;
     const parsed = Number(trimmed);
     if (!Number.isFinite(parsed)) return undefined;
     return field.type === "integer" ? Math.trunc(parsed) : parsed;
   }
-  if (field.type === "multiselect") {
-    const out: string[] = [];
-    for (const item of splitCustomValues(raw)) {
-      if (!out.includes(item)) out.push(item);
-    }
-    return out;
-  }
+  if (field.type === "multiselect") return [...new Set(splitCustomValues(text))];
   return trimmed || field.required ? trimmed : undefined;
 }
 
-function serializeFieldDraft(
+function serializeFieldAnswer(
   field: PersonalCodingFormField,
-  draft: FieldDraft,
+  state: FormState,
 ): PersonalCodingFormAnswerValue | undefined {
-  if (draft.kind === "boolean") return draft.checked;
-  if (draft.kind === "single") {
-    const value = draft.usingCustom ? draft.customText.trim() : draft.selected;
+  const raw = state.answers[field.key];
+  const custom = state.customText[field.key] ?? "";
+  if (field.type === "boolean") return Boolean(raw);
+  if (isChoiceSingleField(field)) {
+    const value = state.usingCustom[field.key] ? custom.trim() : typeof raw === "string" ? raw : "";
     return value || field.required ? value : undefined;
   }
-  if (draft.kind === "multi") {
-    const out = [...draft.selected];
-    if (field.custom) {
-      for (const item of splitCustomValues(draft.customText)) {
-        if (!out.includes(item)) out.push(item);
-      }
-    }
-    return out;
+  if (isMultiSelectField(field)) {
+    const base = Array.isArray(raw) ? raw : [];
+    const extras = field.custom ? splitCustomValues(custom) : [];
+    return [...new Set([...base, ...extras])];
   }
-  return serializeTextDraft(field, draft.value);
+  return serializeScalarAnswer(field, typeof raw === "string" ? raw : "");
 }
 
 function buildAnswerPayload(
   fields: readonly PersonalCodingFormField[],
-  drafts: FormDraftMap,
+  state: FormState,
 ): PersonalCodingFormAnswer {
   const answer: PersonalCodingFormAnswer = {};
   for (const field of fields) {
-    const value = serializeFieldDraft(field, drafts[field.key] ?? defaultDraftForField(field));
+    const value = serializeFieldAnswer(field, state);
     if (value !== undefined) answer[field.key] = value;
   }
   return answer;
 }
 
-const TEXT_INPUT_CLASS =
-  "w-full h-8 min-h-8 px-2.5 py-0 border border-line-subtle rounded-xs bg-input text-xs text-ink placeholder:text-ink-faint transition-[border-color,background-color] duration-[var(--duration-fast)] ease-standard focus-visible:outline-2 focus-visible:outline-focus focus-visible:-outline-offset-1 focus-visible:border-line-accent disabled:cursor-not-allowed disabled:opacity-50";
-
-function FormBooleanField(props: {
-  field: PersonalCodingFormField;
-  draft: FieldDraft;
-  labelText: string;
+function FormOptionRow(props: {
+  mode: "single" | "multi";
+  radioName?: string | undefined;
+  value: string;
+  label: string;
+  description?: string | undefined;
+  selected: boolean;
   disabled: boolean;
-  onUpdate: (next: FieldDraft) => void;
+  onSelect: (checked: boolean) => void;
 }) {
   return (
-    <label class="flex items-start gap-2 px-2.5 py-2 rounded-xs border border-line-subtle bg-input cursor-pointer transition-[border-color] duration-[var(--duration-fast)] ease-standard hover:border-line-strong">
-      <Checkbox
-        class="mt-0.5"
-        disabled={props.disabled}
-        checked={props.draft.kind === "boolean" ? props.draft.checked : false}
-        onCheckedChange={(nextChecked) =>
-          props.onUpdate({ kind: "boolean", checked: nextChecked === true })
+    <label
+      class={`flex items-start gap-2 w-full px-3 py-2 text-left cursor-pointer transition-colors duration-[var(--duration-fast)] ease-standard has-[input:focus-visible]:outline-2 has-[input:focus-visible]:-outline-offset-2 has-[input:focus-visible]:outline-focus ${
+        props.disabled ? "cursor-not-allowed opacity-50" : ""
+      } ${
+        props.selected
+          ? "bg-river-soft/65 text-ink"
+          : "bg-transparent text-ink hover:bg-river-soft/35"
+      }`}
+    >
+      <Show
+        when={props.mode === "single"}
+        fallback={
+          <Checkbox
+            class="mt-0.5"
+            disabled={props.disabled}
+            checked={props.selected}
+            onCheckedChange={(next) => props.onSelect(next === true)}
+          />
         }
-      />
+      >
+        <input
+          type="radio"
+          class="sr-only"
+          name={props.radioName}
+          value={props.value}
+          checked={props.selected}
+          disabled={props.disabled}
+          onChange={() => props.onSelect(true)}
+        />
+        <span
+          class={`mt-0.5 inline-grid size-3.5 flex-none place-items-center rounded-full border transition-colors ${
+            props.selected
+              ? "border-river-deep bg-river-deep"
+              : "border-line-default bg-transparent"
+          }`}
+          aria-hidden="true"
+        >
+          <Show when={props.selected}>
+            <span class="size-1.5 rounded-full bg-ink-inverse" />
+          </Show>
+        </span>
+      </Show>
       <span class="flex min-w-0 flex-1 flex-col gap-0.5">
-        <span class="text-xs font-medium leading-tight text-ink">{props.labelText}</span>
-        <Show when={props.field.description}>
+        <span class="text-xs font-medium leading-tight text-ink">{props.label}</span>
+        <Show when={props.description}>
           {(desc) => <span class="text-[11px] leading-snug text-ink-muted">{desc()}</span>}
         </Show>
       </span>
@@ -247,32 +237,111 @@ function FormBooleanField(props: {
   );
 }
 
-function FormScalarInput(props: {
+function FormChoiceList(props: {
+  formId: string;
   field: PersonalCodingFormField;
-  draft: FieldDraft;
+  mode: "single" | "multi";
   labelText: string;
+  state: FormState;
   disabled: boolean;
-  onUpdate: (next: FieldDraft) => void;
+  onPatch: (patch: (prev: FormState) => FormState) => void;
 }) {
-  const inputType = () =>
-    props.field.type === "number" || props.field.type === "integer" ? "number" : "text";
-  const step = () =>
-    props.field.type === "integer" ? "1" : props.field.type === "number" ? "any" : undefined;
-  const placeholder = () =>
-    props.field.placeholder ||
-    (props.field.type === "multiselect" ? t("desktop.formCustomMultiPlaceholder") : undefined);
+  const selectedSingle = () => {
+    const v = props.state.answers[props.field.key];
+    return typeof v === "string" ? v : "";
+  };
+  const selectedMulti = () => {
+    const v = props.state.answers[props.field.key];
+    return Array.isArray(v) ? v : [];
+  };
+  const customText = () => props.state.customText[props.field.key] ?? "";
+  const usingCustom = () => Boolean(props.state.usingCustom[props.field.key]);
 
   return (
-    <Input
-      type={inputType()}
-      step={step()}
-      disabled={props.disabled}
-      class={TEXT_INPUT_CLASS}
+    <fieldset
       aria-label={props.labelText}
-      placeholder={placeholder()}
-      value={props.draft.kind === "text" ? props.draft.value : ""}
-      onValueChange={(value) => props.onUpdate({ kind: "text", value })}
-    />
+      class="m-0 -mx-3 flex flex-col divide-y divide-line-subtle/75 border-0 border-y border-line-subtle/80 p-0"
+    >
+      <For each={props.field.options ?? []}>
+        {(option) => (
+          <FormOptionRow
+            mode={props.mode}
+            radioName={
+              props.mode === "single" ? `pc-form-${props.formId}-${props.field.key}` : undefined
+            }
+            value={option.value}
+            label={option.label}
+            description={option.description}
+            selected={
+              props.mode === "single"
+                ? !usingCustom() && selectedSingle() === option.value
+                : selectedMulti().includes(option.value)
+            }
+            disabled={props.disabled}
+            onSelect={(checked) =>
+              props.onPatch((prev) => {
+                if (props.mode === "single") {
+                  return {
+                    ...prev,
+                    answers: { ...prev.answers, [props.field.key]: option.value },
+                    usingCustom: { ...prev.usingCustom, [props.field.key]: false },
+                  };
+                }
+                const current = prev.answers[props.field.key];
+                const list = Array.isArray(current) ? current : [];
+                const next = checked
+                  ? list.includes(option.value)
+                    ? list
+                    : [...list, option.value]
+                  : list.filter((item) => item !== option.value);
+                return { ...prev, answers: { ...prev.answers, [props.field.key]: next } };
+              })
+            }
+          />
+        )}
+      </For>
+      <Show when={props.field.custom}>
+        <div class="px-3 py-1.5">
+          <Input
+            type="text"
+            disabled={props.disabled}
+            class={`${TEXT_INPUT_CLASS} ${props.mode === "single" && usingCustom() ? "border-line-accent" : ""}`}
+            aria-label={t("desktop.formCustomValueAria", { label: props.labelText })}
+            placeholder={
+              props.field.placeholder ||
+              t(
+                props.mode === "single"
+                  ? "desktop.formCustomSinglePlaceholder"
+                  : "desktop.formCustomMultiPlaceholder",
+              )
+            }
+            value={customText()}
+            onFocus={() => {
+              if (props.mode === "single" && customText().trim()) {
+                props.onPatch((prev) => ({
+                  ...prev,
+                  usingCustom: { ...prev.usingCustom, [props.field.key]: true },
+                }));
+              }
+            }}
+            onValueChange={(value) =>
+              props.onPatch((prev) => ({
+                ...prev,
+                customText: { ...prev.customText, [props.field.key]: value },
+                ...(props.mode === "single"
+                  ? {
+                      usingCustom: {
+                        ...prev.usingCustom,
+                        [props.field.key]: value.trim().length > 0,
+                      },
+                    }
+                  : {}),
+              }))
+            }
+          />
+        </div>
+      </Show>
+    </fieldset>
   );
 }
 
@@ -284,29 +353,24 @@ export type PersonalCodingFormCardProps = {
 };
 
 export function PersonalCodingFormCard(props: PersonalCodingFormCardProps) {
-  const [drafts, setDrafts] = createSignal<FormDraftMap>(buildInitialDrafts(props.form.fields));
+  const [state, setState] = createSignal<FormState>(buildInitialFormState(props.form.fields));
 
   createChangeEffect(
     () => props.form.id,
-    () => {
-      setDrafts(buildInitialDrafts(props.form.fields));
-    },
+    () => setState(buildInitialFormState(props.form.fields)),
   );
 
   const isValid = createMemo(() => {
-    const current = drafts();
-    return props.form.fields.every((field) => isFieldValid(field, current[field.key]));
+    const current = state();
+    return props.form.fields.every((field) => isFieldValid(field, current));
   });
-
   const isSubmitting = () => Boolean(props.submitting);
-
-  function updateField(key: string, next: FieldDraft) {
-    setDrafts((prev) => ({ ...prev, [key]: next }));
-  }
+  const setAnswer = (key: string, value: PersonalCodingFormAnswerValue) =>
+    setState((prev) => ({ ...prev, answers: { ...prev.answers, [key]: value } }));
 
   function submitCurrent() {
     if (isSubmitting() || !isValid()) return;
-    props.onReply(buildAnswerPayload(props.form.fields, drafts()));
+    props.onReply(buildAnswerPayload(props.form.fields, state()));
   }
 
   return (
@@ -333,8 +397,13 @@ export function PersonalCodingFormCard(props: PersonalCodingFormCardProps) {
       <div class="flex flex-col gap-2.5 px-3 py-1.5">
         <For each={props.form.fields}>
           {(field) => {
-            const fieldDraft = () => drafts()[field.key] ?? defaultDraftForField(field);
             const labelText = () => field.title || field.key;
+            const choiceMode = (): "single" | "multi" | undefined =>
+              isChoiceSingleField(field)
+                ? "single"
+                : isMultiSelectField(field)
+                  ? "multi"
+                  : undefined;
 
             return (
               <div class="flex flex-col gap-1">
@@ -357,217 +426,60 @@ export function PersonalCodingFormCard(props: PersonalCodingFormCardProps) {
                   </Show>
                 </Show>
 
-                <Show when={isChoiceSingleField(field)}>
-                  <fieldset
-                    aria-label={labelText()}
-                    class="m-0 -mx-3 flex flex-col divide-y divide-line-subtle/75 border-0 border-y border-line-subtle/80 p-0"
-                  >
-                    <For each={field.options ?? []}>
-                      {(option) => {
-                        const selected = () => {
-                          const d = fieldDraft();
-                          return (
-                            d.kind === "single" && !d.usingCustom && d.selected === option.value
-                          );
-                        };
-                        return (
-                          <label
-                            class={`flex items-start gap-2 w-full px-3 py-2 text-left cursor-pointer transition-colors duration-[var(--duration-fast)] ease-standard has-[input:focus-visible]:outline-2 has-[input:focus-visible]:-outline-offset-2 has-[input:focus-visible]:outline-focus ${
-                              props.submitting ? "cursor-not-allowed opacity-50" : ""
-                            } ${
-                              selected()
-                                ? "bg-river-soft/65 text-ink"
-                                : "bg-transparent text-ink hover:bg-river-soft/35"
-                            }`}
-                          >
-                            <input
-                              type="radio"
-                              class="sr-only"
-                              name={`pc-form-${props.form.id}-${field.key}`}
-                              value={option.value}
-                              checked={selected()}
-                              disabled={isSubmitting()}
-                              onChange={() => {
-                                const current = fieldDraft();
-                                updateField(field.key, {
-                                  kind: "single",
-                                  selected: option.value,
-                                  customText: current.kind === "single" ? current.customText : "",
-                                  usingCustom: false,
-                                });
-                              }}
-                            />
-                            <span
-                              class={`mt-0.5 inline-grid size-3.5 flex-none place-items-center rounded-full border transition-colors ${
-                                selected()
-                                  ? "border-river-deep bg-river-deep"
-                                  : "border-line-default bg-transparent"
-                              }`}
-                              aria-hidden="true"
-                            >
-                              <Show when={selected()}>
-                                <span class="size-1.5 rounded-full bg-ink-inverse" />
-                              </Show>
-                            </span>
-                            <span class="flex min-w-0 flex-1 flex-col gap-0.5">
-                              <span class="text-xs font-medium leading-tight text-ink">
-                                {option.label}
-                              </span>
-                              <Show when={option.description}>
-                                {(desc) => (
-                                  <span class="text-[11px] leading-snug text-ink-muted">
-                                    {desc()}
-                                  </span>
-                                )}
-                              </Show>
-                            </span>
-                          </label>
-                        );
-                      }}
-                    </For>
-                    <Show when={field.custom}>
-                      <div class="px-3 py-1.5">
-                        <Input
-                          type="text"
-                          disabled={isSubmitting()}
-                          class={`${TEXT_INPUT_CLASS} ${
-                            fieldDraft().kind === "single" &&
-                            (fieldDraft() as Extract<FieldDraft, { kind: "single" }>).usingCustom
-                              ? "border-line-accent"
-                              : ""
-                          }`}
-                          aria-label={t("desktop.formCustomValueAria", { label: labelText() })}
-                          placeholder={
-                            field.placeholder || t("desktop.formCustomSinglePlaceholder")
-                          }
-                          value={
-                            fieldDraft().kind === "single"
-                              ? (fieldDraft() as Extract<FieldDraft, { kind: "single" }>).customText
-                              : ""
-                          }
-                          onFocus={() => {
-                            const current = fieldDraft();
-                            if (current.kind === "single" && current.customText.trim()) {
-                              updateField(field.key, { ...current, usingCustom: true });
-                            }
-                          }}
-                          onValueChange={(value) => {
-                            const current = fieldDraft();
-                            updateField(field.key, {
-                              kind: "single",
-                              selected: current.kind === "single" ? current.selected : "",
-                              customText: value,
-                              usingCustom: value.trim().length > 0,
-                            });
-                          }}
-                        />
-                      </div>
-                    </Show>
-                  </fieldset>
-                </Show>
-
-                <Show when={isMultiSelectField(field)}>
-                  <div class="-mx-3 flex flex-col divide-y divide-line-subtle/75 border-y border-line-subtle/80">
-                    <For each={field.options ?? []}>
-                      {(option) => {
-                        const checked = () => {
-                          const d = fieldDraft();
-                          return d.kind === "multi" && d.selected.includes(option.value);
-                        };
-                        return (
-                          <label
-                            class={`flex items-start gap-2 px-3 py-2 cursor-pointer transition-colors duration-[var(--duration-fast)] ease-standard ${
-                              checked()
-                                ? "bg-river-soft/65"
-                                : "bg-transparent hover:bg-river-soft/35"
-                            }`}
-                          >
-                            <Checkbox
-                              class="mt-0.5"
-                              disabled={isSubmitting()}
-                              checked={checked()}
-                              onCheckedChange={(nextChecked) => {
-                                const current = fieldDraft();
-                                const prev = current.kind === "multi" ? current.selected : [];
-                                const selected =
-                                  nextChecked === true
-                                    ? prev.includes(option.value)
-                                      ? prev
-                                      : [...prev, option.value]
-                                    : prev.filter((item) => item !== option.value);
-                                updateField(field.key, {
-                                  kind: "multi",
-                                  selected,
-                                  customText: current.kind === "multi" ? current.customText : "",
-                                });
-                              }}
-                            />
-                            <span class="flex min-w-0 flex-1 flex-col gap-0.5">
-                              <span class="text-xs font-medium leading-tight text-ink">
-                                {option.label}
-                              </span>
-                              <Show when={option.description}>
-                                {(desc) => (
-                                  <span class="text-[11px] leading-snug text-ink-muted">
-                                    {desc()}
-                                  </span>
-                                )}
-                              </Show>
-                            </span>
-                          </label>
-                        );
-                      }}
-                    </For>
-                    <Show when={field.custom}>
-                      <div class="px-3 py-1.5">
-                        <Input
-                          type="text"
-                          disabled={isSubmitting()}
-                          class={TEXT_INPUT_CLASS}
-                          aria-label={t("desktop.formCustomValueAria", { label: labelText() })}
-                          placeholder={field.placeholder || t("desktop.formCustomMultiPlaceholder")}
-                          value={
-                            fieldDraft().kind === "multi"
-                              ? (fieldDraft() as Extract<FieldDraft, { kind: "multi" }>).customText
-                              : ""
-                          }
-                          onValueChange={(value) => {
-                            const current = fieldDraft();
-                            updateField(field.key, {
-                              kind: "multi",
-                              selected: current.kind === "multi" ? current.selected : [],
-                              customText: value,
-                            });
-                          }}
-                        />
-                      </div>
-                    </Show>
-                  </div>
+                <Show when={choiceMode()}>
+                  {(mode) => (
+                    <FormChoiceList
+                      formId={props.form.id}
+                      field={field}
+                      mode={mode()}
+                      labelText={labelText()}
+                      state={state()}
+                      disabled={isSubmitting()}
+                      onPatch={setState}
+                    />
+                  )}
                 </Show>
 
                 <Show when={field.type === "boolean"}>
-                  <FormBooleanField
-                    field={field}
-                    draft={fieldDraft()}
-                    labelText={labelText()}
-                    disabled={isSubmitting()}
-                    onUpdate={(next) => updateField(field.key, next)}
-                  />
+                  <label class="flex items-start gap-2 px-2.5 py-2 rounded-xs border border-line-subtle bg-input cursor-pointer transition-[border-color] duration-[var(--duration-fast)] ease-standard hover:border-line-strong">
+                    <Checkbox
+                      class="mt-0.5"
+                      disabled={isSubmitting()}
+                      checked={Boolean(state().answers[field.key])}
+                      onCheckedChange={(nextChecked) => setAnswer(field.key, nextChecked === true)}
+                    />
+                    <span class="flex min-w-0 flex-1 flex-col gap-0.5">
+                      <span class="text-xs font-medium leading-tight text-ink">{labelText()}</span>
+                      <Show when={field.description}>
+                        {(desc) => (
+                          <span class="text-[11px] leading-snug text-ink-muted">{desc()}</span>
+                        )}
+                      </Show>
+                    </span>
+                  </label>
                 </Show>
 
-                <Show
-                  when={
-                    !isChoiceSingleField(field) &&
-                    !isMultiSelectField(field) &&
-                    field.type !== "boolean"
-                  }
-                >
-                  <FormScalarInput
-                    field={field}
-                    draft={fieldDraft()}
-                    labelText={labelText()}
+                <Show when={!choiceMode() && field.type !== "boolean"}>
+                  <Input
+                    type={field.type === "number" || field.type === "integer" ? "number" : "text"}
+                    step={
+                      field.type === "integer" ? "1" : field.type === "number" ? "any" : undefined
+                    }
                     disabled={isSubmitting()}
-                    onUpdate={(next) => updateField(field.key, next)}
+                    class={TEXT_INPUT_CLASS}
+                    aria-label={labelText()}
+                    placeholder={
+                      field.placeholder ||
+                      (field.type === "multiselect"
+                        ? t("desktop.formCustomMultiPlaceholder")
+                        : undefined)
+                    }
+                    value={
+                      typeof state().answers[field.key] === "string"
+                        ? (state().answers[field.key] as string)
+                        : ""
+                    }
+                    onValueChange={(value) => setAnswer(field.key, value)}
                   />
                 </Show>
               </div>
@@ -612,11 +524,8 @@ function queuedPromptLabel(item: QueuedCodingPromptItem): string {
   return combined.length > 56 ? `${combined.slice(0, 55)}…` : combined;
 }
 
-function dirtyFileMarker(status: PersonalCodingDirtyFile["status"]): string {
-  if (status === "untracked" || status === "added") return "+";
-  if (status === "deleted") return "-";
-  return "~";
-}
+const dirtyFileMarker = (status: PersonalCodingDirtyFile["status"]) =>
+  status === "untracked" || status === "added" ? "+" : status === "deleted" ? "-" : "~";
 
 export function PersonalCodingQueuedStrip(props: {
   items: readonly QueuedCodingPromptItem[];

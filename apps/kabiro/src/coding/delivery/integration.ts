@@ -3,7 +3,7 @@ import { and, eq, inArray, isNotNull, isNull, ne, notExists, or, sql as query } 
 import { alias } from "drizzle-orm/pg-core";
 import { type createDatabase, drizzleTransaction } from "#db/client";
 import { notifyChangeById, notifyInvalidation } from "#db/invalidation";
-import { agentTurn, change, project, runtimeAttempt, ticket } from "#db/schema";
+import { agentTurn, change, project, runtimeAttempt } from "#db/schema";
 import { substrateRepositoryCloneURL } from "#domain/runtime";
 import type { createAgentController } from "../../agents/agent/api";
 import { projectAuthorityIn } from "../../platform/access/authority";
@@ -11,7 +11,7 @@ import { hasActiveCodingTurnIn, lockChangeIn } from "../../platform/access/works
 import { reportFailure } from "../../platform/server/failure-log";
 import { CommandError, plainErrorMessage } from "../../shared/command-error";
 import { type RuntimeHub, RuntimeParentOperationError } from "../runtime/api";
-import { currentPromotionSubquery, hasOpenReviewThread } from "./controller-projection";
+import { currentPromotionSubquery, isChangeBlockedForDelivery } from "./controller-projection";
 
 function deterministicIntegrationOperationId(
   changeID: string,
@@ -43,40 +43,6 @@ export function createDeliveryCoordination(database: ReturnType<typeof createDat
         ne(promotionState, "succeeded"),
       ),
     );
-  async function isSlotHolderBlockedIn(
-    db: ReturnType<typeof drizzleTransaction>,
-    slotChangeID: string,
-  ): Promise<boolean> {
-    const [holder] = await db
-      .select({
-        state: change.state,
-        headSha: change.headSha,
-        deliveryWaitingSha: query<string | null>`${change.meta}->>'deliveryWaitingSha'`,
-        sessionState: change.sessionState,
-        sessionStopPending: change.sessionStopPending,
-        trashedAt: ticket.trashedAt,
-        hasReviewAuthority: query<boolean>`(${agentTurn.authority}->'review') IS NOT NULL`,
-      })
-      .from(change)
-      .innerJoin(ticket, eq(ticket.id, change.ticketId))
-      .leftJoin(agentTurn, eq(agentTurn.id, change.sessionActiveTurnId))
-      .where(eq(change.id, slotChangeID));
-    if (!holder) return false;
-    if (
-      ["cancelled", "cancelling", "failed", "delivered"].includes(holder.state) ||
-      holder.trashedAt !== null ||
-      (holder.headSha !== null && holder.deliveryWaitingSha === holder.headSha) ||
-      holder.sessionStopPending ||
-      (holder.sessionState !== null &&
-        ["failed", "stopped", "waiting"].includes(holder.sessionState)) ||
-      (holder.sessionState !== null &&
-        ["starting", "working"].includes(holder.sessionState) &&
-        !holder.hasReviewAuthority)
-    ) {
-      return true;
-    }
-    return hasOpenReviewThread(db, slotChangeID);
-  }
   return {
     async claim(projectID: string, changeID: string) {
       return database.client.begin(async (sql) => {
@@ -104,7 +70,7 @@ export function createDeliveryCoordination(database: ReturnType<typeof createDat
         if (
           slot.changeID &&
           slot.changeID !== changeID &&
-          !(await isSlotHolderBlockedIn(db, slot.changeID))
+          !(await isChangeBlockedForDelivery(db, slot.changeID, { includeSlotState: true }))
         ) {
           return false;
         }
@@ -190,7 +156,6 @@ export function createChangeIntegration(
     attemptID: string;
     parentSHA: string;
     repositoryURL: string;
-    forward: () => void;
   }) {
     const currentAttempt = alias(runtimeAttempt, "current");
     const lockedProject = alias(project, "project");
@@ -221,8 +186,7 @@ export function createChangeIntegration(
             eq(currentAttempt.state, "ready"),
             isNotNull(currentAttempt.atespace),
           ),
-        )
-        .for("share", { of: [currentAttempt, lockedProject] });
+        );
       if (!valid)
         throw new CommandError(
           "conflict",
@@ -230,7 +194,6 @@ export function createChangeIntegration(
         );
       if (substrateRepositoryCloneURL(valid.repository, valid.nativeIntent) !== input.repositoryURL)
         throw new CommandError("conflict", "Integration destination changed before dispatch.");
-      input.forward();
     });
   }
 
@@ -402,17 +365,16 @@ export function createChangeIntegration(
           username: process.env["KABIRO_FORGEJO_OWNER"] ?? "kabiro",
           password: process.env["KABIRO_FORGEJO_TOKEN"] ?? "",
         };
-        const send = (action: "git-prepare-integration" | "git-push", commitSha = "") =>
-          hub.parentOperation(ready.id, { ...basePayload, action, commitSha }, (forward) =>
-            authorizeIntegrationSend({
-              changeID,
-              userID: row.userID,
-              attemptID: ready.id,
-              parentSHA: headSHA,
-              repositoryURL,
-              forward,
-            }),
-          );
+        const send = async (action: "git-prepare-integration" | "git-push", commitSha = "") => {
+          await authorizeIntegrationSend({
+            changeID,
+            userID: row.userID,
+            attemptID: ready.id,
+            parentSHA: headSHA,
+            repositoryURL,
+          });
+          return hub.parentOperation(ready.id, { ...basePayload, action, commitSha });
+        };
 
         const prepared = await send("git-prepare-integration");
         if (!prepared.commitSHA) throw new Error("Integrated commit was not confirmed.");

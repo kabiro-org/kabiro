@@ -168,20 +168,6 @@ describe("UI motion, tooltip timing/placement, and feedback states", () => {
       mustNotContain: ['cx="5" cy="12" r="1"', "L13 3m-5 9 7-7"],
     },
     {
-      label: "TicketChecks collapsible selectors and line tokens",
-      file: "../styles/surfaces.css",
-      mustContain: [
-        ".ticket-checks[data-open]",
-        '.ticket-checks > [data-slot="collapsible-trigger"]',
-      ],
-      mustNotContain: [
-        ".ticket-checks[open]",
-        ".ticket-checks > summary",
-        "--border-subtle",
-        "--border-default",
-      ],
-    },
-    {
       label: "Popover/menu open animation scoped away from @ui-sdk slotted popups",
       file: "../styles/materials.css",
       mustContain: ["&:not([data-slot])"],
@@ -198,12 +184,6 @@ describe("UI motion, tooltip timing/placement, and feedback states", () => {
         "reloadReview",
         "retryAutoReview",
       ],
-    },
-    {
-      label: "Ticket checks uses text-danger for danger outcomes",
-      file: "../../planning/tickets/ticket-checks.tsx",
-      mustContain: ['outcome() === "danger"', "attention text-danger"],
-      mustNotContain: ["TicketSecondaryActions", "useTicketSecondaryMenu"],
     },
     {
       label: "Ticket people picker uses embedded menu context and flat option rows",

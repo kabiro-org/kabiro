@@ -1,6 +1,4 @@
 import { describe, expect, test } from "bun:test";
-import { resolve } from "node:path";
-import { pathToFileURL } from "node:url";
 import { createChangeAdmission } from "../../apps/kabiro/src/agents/agent/change-admission";
 import { createCodingContexts } from "../../apps/kabiro/src/agents/agent/conversation-contexts";
 import { createAgentTurnStore } from "../../apps/kabiro/src/agents/agent/turn-store";
@@ -13,12 +11,11 @@ import { persistProjectOutput } from "../../apps/kabiro/src/agents/orchestrator/
 import { createSkillService } from "../../apps/kabiro/src/agents/skills/api";
 import { createSkillController } from "../../apps/kabiro/src/agents/skills/controller";
 import { createAccessController } from "../../apps/kabiro/src/platform/access/controller";
-import { kabiroBuildDirectory } from "../../apps/kabiro/src/platform/server/build-directory";
 import type { KabiroServices } from "../../apps/kabiro/src/platform/server-functions/context";
-import { createServerFunctionEndpoint } from "../../apps/kabiro/src/platform/server-functions/endpoint";
 import { buildModelID, fixture } from "../fixtures/change-agent-turns";
-import { withOwnedResource } from "../fixtures/integration-helpers";
+import { seedMember, seedUser, withOwnedResource } from "../fixtures/integration-helpers";
 import {
+  compiledKabiroEndpoint,
   decodeKabiroResponse as decodeResponse,
   kabiroFunctionRequest,
 } from "../fixtures/server-functions";
@@ -184,11 +181,10 @@ describe("chat conversation contexts", () => {
 
   test("personal Project conversations cannot be selected through another person's Project scope", async () => {
     await withOwned(async (owned) => {
-      const other = crypto.randomUUID();
-      await owned.database
-        .client`INSERT INTO auth."user"(id,name,email,email_verified) VALUES(${other},'Other',${`${other}@kabiro.local`},true)`;
-      await owned.database
-        .client`INSERT INTO kabiro.project_membership(project_id,user_id,role,updated_by) VALUES(${owned.projectID},${other},'developer',${owned.userID})`;
+      const other = await seedUser(owned.database.client, { name: "Other" });
+      await seedMember(owned.database.client, owned.projectID, other, {
+        updatedBy: owned.userID,
+      });
       const project = createProjectAgentController(owned.database);
       const commandID = crypto.randomUUID();
       const personal = await project.newConversation(
@@ -356,10 +352,7 @@ describe("chat skill invocations", () => {
   test("chat Skill discovery follows eligible guidance and freezes an existing Change's exact revisions", async () => {
     await withOwned(async (owned) => {
       const skills = createSkillController(owned.database);
-      const entry: typeof import("../../apps/kabiro/src/start-server") = await import(
-        pathToFileURL(resolve(kabiroBuildDirectory(), "server/entry.js")).href
-      );
-      const endpoint = createServerFunctionEndpoint({
+      const endpoint = await compiledKabiroEndpoint({
         origin: "http://kabiro.test",
         services: {
           skills: createSkillService(skills, createAccessController(owned.database)),
@@ -367,7 +360,6 @@ describe("chat skill invocations", () => {
         session: async () => ({ user: { id: owned.userID } }),
         maintenance: async () => false,
         requireFresh: async () => {},
-        handle: async (request, options) => entry.default.fetch(request, options),
       });
       const [revisionID, libraryID] = [crypto.randomUUID(), crypto.randomUUID()];
       const [admin] = await owned.database.client<{ id: string }[]>`

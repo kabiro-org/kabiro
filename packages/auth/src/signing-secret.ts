@@ -2,16 +2,20 @@ export const developmentSigningSecret = "local-development-secret-change-before-
 
 const loopbackHosts = new Set(["localhost", "127.0.0.1", "::1", "[::1]"]);
 
-function loopbackListener(environment: Record<string, string | undefined>) {
-  let baseHost: string;
+export function isDevelopmentOrigin(
+  baseURL: string,
+  environment: Record<string, string | undefined> = process.env,
+): boolean {
   try {
-    baseHost = new URL(environment["KABIRO_BASE_URL"] ?? "http://127.0.0.1:3000").hostname;
+    return environment["NODE_ENV"] !== "production" && loopbackHosts.has(new URL(baseURL).hostname);
   } catch {
     return false;
   }
+}
+
+function loopbackListener(environment: Record<string, string | undefined>) {
   return (
-    environment["NODE_ENV"] !== "production" &&
-    loopbackHosts.has(baseHost) &&
+    isDevelopmentOrigin(environment["KABIRO_BASE_URL"] ?? "http://127.0.0.1:3000", environment) &&
     loopbackHosts.has(environment["KABIRO_HOST"] ?? "127.0.0.1")
   );
 }

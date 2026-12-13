@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { and, desc, eq, sql as expression, notExists } from "drizzle-orm";
+import { and, asc, desc, eq, sql as expression, inArray, notExists } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import type { z } from "zod";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
@@ -156,29 +156,26 @@ export async function saveTechnicalDesignIn(
       throw new CommandError("conflict", "This technical design command has different input.");
     return;
   }
-  const [revision] = await db
-    .select({ id: ticketRevision.id, canonical: ticketRevision.canonicalContent })
-    .from(ticketRevision)
-    .where(and(eq(ticketRevision.ticketId, input.ticketID), eq(ticketRevision.kind, "requirement")))
-    .orderBy(desc(ticketRevision.ordinal))
-    .limit(1);
-  const [document] = await db
-    .select({
+  const latestRows = await db
+    .selectDistinctOn([ticketRevision.kind], {
+      kind: ticketRevision.kind,
       id: ticketRevision.id,
+      ordinal: ticketRevision.ordinal,
+      canonical: ticketRevision.canonicalContent,
       revisionID: ticketRevision.requirementRevisionId,
     })
     .from(ticketRevision)
-    .where(and(eq(ticketRevision.ticketId, input.ticketID), eq(ticketRevision.kind, "document")))
-    .orderBy(desc(ticketRevision.ordinal))
-    .limit(1);
-  const [previous] = await db
-    .select({ id: ticketRevision.id, ordinal: ticketRevision.ordinal })
-    .from(ticketRevision)
     .where(
-      and(eq(ticketRevision.ticketId, input.ticketID), eq(ticketRevision.kind, "technical_design")),
+      and(
+        eq(ticketRevision.ticketId, input.ticketID),
+        inArray(ticketRevision.kind, ["requirement", "document", "technical_design"]),
+      ),
     )
-    .orderBy(desc(ticketRevision.ordinal))
-    .limit(1);
+    .orderBy(asc(ticketRevision.kind), desc(ticketRevision.ordinal));
+  const latestByKind = new Map(latestRows.map((row) => [row.kind, row]));
+  const revision = latestByKind.get("requirement");
+  const document = latestByKind.get("document");
+  const previous = latestByKind.get("technical_design");
   if (
     savedTicket.admitted ||
     savedTicket.trashed ||

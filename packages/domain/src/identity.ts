@@ -64,7 +64,7 @@ export type IdentityConfigurationView = {
     commandID: string;
     mode: IdentityMode;
     issuer: string | null;
-    state: "write-intended" | "saved" | "active" | "superseded";
+    state: "saved" | "active" | "superseded";
     tested: boolean;
   }>;
 };

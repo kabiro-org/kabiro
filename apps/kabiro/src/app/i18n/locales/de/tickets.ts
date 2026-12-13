@@ -122,13 +122,8 @@ export const ticketsDe: MatchingTranslations<typeof ticketsEn> = {
   epicProposalMemberTitleAria: "Titel von Ticket {{ number }}",
   epicProposalMemberDescAria: "Beschreibung von Ticket {{ number }}",
   epicProposalMemberOutcomeAria: "Ergebnis von Ticket {{ number }}",
-  epicProposalMemberCriterionAria: "Ticket {{ member }} Kriterium {{ criterion }}",
-  epicProposalCriterionPlaceholder: "Überprüfbares Ergebnis hinzufügen",
-  epicProposalMemberNonGoalAria: "Ticket {{ member }} Ausschluss {{ nonGoal }}",
-  epicProposalNonGoalPlaceholder: "Expliziten Ausschluss hinzufügen",
   epicProposalAfter: "Nach {{ items }}",
   epicProposalDependsOn: "Hängt ab von",
-  noneSpecified: "Keine angegeben",
 
   // Ticket draft workspace
   draftWorkspaceAria: "Neuer Ticket-Entwurf",
@@ -189,20 +184,6 @@ export const ticketsDe: MatchingTranslations<typeof ticketsEn> = {
   showLess: "Weniger anzeigen",
   showMore: "Mehr anzeigen",
   outOfScope: "Nicht im Umfang",
-  criteriaCountOne: "{{ count }} Kriterium",
-  criteriaCountOther: "{{ count }} Kriterien",
-  criteriaAddPlaceholder: "Überprüfbares Ergebnis beschreiben…",
-  criteriaAddButton: "Akzeptanzkriterium hinzufügen",
-  criteriaItemAria: "Akzeptanzkriterium {{ index }}",
-  criteriaRemoveAria: "Akzeptanzkriterium {{ index }} entfernen",
-  criteriaMoveUpAria: "Akzeptanzkriterium {{ index }} nach oben verschieben",
-  criteriaMoveDownAria: "Akzeptanzkriterium {{ index }} nach unten verschieben",
-  outOfScopeAddButton: "Ausschluss hinzufügen",
-  outOfScopePlaceholder: "Was ausdrücklich ausgeschlossen ist…",
-  outOfScopeItemAria: "Ausschluss {{ index }}",
-  outOfScopeRemoveAria: "Ausschluss {{ index }} entfernen",
-  outOfScopeMoveUpAria: "Ausschluss {{ index }} nach oben verschieben",
-  outOfScopeMoveDownAria: "Ausschluss {{ index }} nach unten verschieben",
   techPlanningIncomplete:
     "Das technische Design ist noch nicht fertig. Führe es im Assistenten fort oder plane neu.",
   closeTechnicalNotesAria: "Technisches Design schließen",
@@ -342,23 +323,14 @@ export const ticketsDe: MatchingTranslations<typeof ticketsEn> = {
   // Ticket checks
   checksCapacityMessage:
     "Die Prüfungen starten automatisch, sobald Kapazität frei ist. Dein eingereichter Stand bleibt sicher — Veröffentlichen wird freigeschaltet, sobald Prüfungen und Auto-Review bestanden sind.",
-  checksPaused: "Prüfungen pausiert",
   checksAutoReviewInterrupted: "Auto-Review unterbrochen",
   checksEnvFailed: "Prüfumgebung fehlgeschlagen",
-  checksPrepNeedsAttention: "Prüf-Setup braucht Aufmerksamkeit",
-  checksWaitingCapacity: "Wartet auf freie Prüfkapazität",
   checksDetailPaused:
     "Dein eingereichter Stand bleibt sicher. Setze die Prüfungen fort, um ohne neuen Build weiterzumachen.",
   checksLastPrepIssue: "Letztes Setup-Problem: {{ issue }}",
-  checksMainPreviewState: "Live-App · {{ state }}",
   checksMainPreviewNeedsAttention: "Live-App-Aktualisierung braucht Aufmerksamkeit",
-  checksCleanupAttention: "Bereinigung braucht Aufmerksamkeit",
   checksMainPreviewNotReady:
     "Das Update der Live-App konnte nicht gestartet werden. Die vorherige Version bleibt live.",
-  promotionStatePending: "in Warteschlange",
-  promotionStateSucceeded: "live",
-  promotionStateSuperseded: "abgelöst",
-  promotionStateUnknown: "in Bearbeitung",
 
   // Ticket action reasons & tooltips
   incompleteRequirementsReason:

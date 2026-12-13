@@ -7,14 +7,10 @@ import (
 	"time"
 
 	"kabiro.dev/services/runtime-connector/internal/protocol"
+	"kabiro.dev/services/runtime-connector/internal/testutil"
 )
 
-func must(t testing.TB, err error) {
-	t.Helper()
-	if err != nil {
-		t.Fatal(err)
-	}
-}
+var must = testutil.Must
 
 func TestTerminalCommandUsesExistingPTYWithoutStealingBrowserAttachment(t *testing.T) {
 	t.Setenv("SHELL", "/bin/sh")
@@ -102,7 +98,7 @@ func TestTerminalAttachReleasesMutexBeforeClosingReplacedStream(t *testing.T) {
 		t.Fatal("replacement Attach did not send stream-close for replaced stream")
 	}
 	countDone := make(chan int, 1)
-	go func() { countDone <- mgr.SessionCount() }()
+	go func() { countDone <- *mgr.Observation().TerminalCount }()
 	select {
 	case c := <-countDone:
 		if c != 1 {

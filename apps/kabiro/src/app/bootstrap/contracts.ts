@@ -1,7 +1,6 @@
 import { z } from "zod";
 import { attachmentLimits } from "#domain/conversation";
 import { sessionSchema } from "../../platform/access/contracts";
-import { uiPreferenceSchema } from "../preferences/contracts";
 
 const bootstrapAttachmentLimitsSchema = z.object({
   fileBytes: z.number().int().positive(),
@@ -13,7 +12,6 @@ export type BootstrapAttachmentLimits = z.infer<typeof bootstrapAttachmentLimits
 
 export const bootstrapSchema = z.object({
   session: sessionSchema.nullable(),
-  uiPreference: uiPreferenceSchema,
   forgeOrigins: z.object({ browser: z.url(), transport: z.url() }).optional(),
   modelRelayConfigured: z.boolean(),
   attachmentLimits: bootstrapAttachmentLimitsSchema.default({

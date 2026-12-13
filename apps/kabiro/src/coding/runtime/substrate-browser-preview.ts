@@ -222,54 +222,56 @@ export function createBrowserRelay(
     if (!declared) throw new Error(`${label} App is not declared`);
     return declared;
   };
-  const gate = (request: Request) => async (send: () => void) =>
-    authorize
-      ? authorize(() => {
-          request.signal.throwIfAborted();
-          send();
-        })
-      : send();
+  const authorizeOnce = async (signal: AbortSignal, missingMessage: string): Promise<string> => {
+    if (!authorize) {
+      signal.throwIfAborted();
+      return "";
+    }
+    let expiresAt: string | undefined;
+    await authorize((expiry) => {
+      signal.throwIfAborted();
+      expiresAt = expiry;
+    });
+    if (expiresAt === undefined) throw new Error(missingMessage);
+    signal.throwIfAborted();
+    return expiresAt;
+  };
   return {
     async openAppSocket(app: string, request: Request, path: string) {
       const declared = assertApp(app);
-      return hub.openBrowserAppSocket(
-        fixed.attemptID,
-        app,
-        request,
-        path,
-        { actorUID: parentActorUID, generation: fixed.generation, target: declared.target },
-        gate(request),
-      );
+      await authorizeOnce(request.signal, `${label} App WebSocket was not admitted`);
+      return hub.openBrowserAppSocket(fixed.attemptID, app, request, path, {
+        actorUID: parentActorUID,
+        generation: fixed.generation,
+        target: declared.target,
+      });
     },
     async requestApp(app: string, request: Request, path: string) {
       assertApp(app);
-      return hub.requestBrowserApp(fixed.attemptID, app, request, path, gate(request));
+      await authorizeOnce(request.signal, `${label} App request was not admitted`);
+      return hub.requestBrowserApp(fixed.attemptID, app, request, path);
     },
     async inspect(app: string, signal: AbortSignal) {
       if (!authorize) return {};
       assertApp(app);
-      let pending: ReturnType<RuntimeHub["parentOperation"]> | undefined;
-      await authorize((expiresAt) => {
-        signal.throwIfAborted();
-        if (pending) throw new Error("Native Browser Source observation was already dispatched");
-        pending = hub.parentOperation(fixed.attemptID, {
-          operationId: crypto.randomUUID(),
-          action: "browser-inspection",
-          runtimeAttemptId: fixed.attemptID,
-          generation: fixed.generation,
-          data: JSON.stringify({
-            sessionId: fixed.id,
-            turnId: fixed.turnID,
-            agentSessionId: fixed.agentSessionID,
-            ownerId: fixed.ownerID,
-            expiresAt,
-            call: { name: "browser-inspection", arguments: { app } },
-          }),
-        });
-        void pending.catch(() => {});
+      const expiresAt = await authorizeOnce(
+        signal,
+        "Native Browser Source observation was not admitted",
+      );
+      const response = await hub.parentOperation(fixed.attemptID, {
+        operationId: crypto.randomUUID(),
+        action: "browser-inspection",
+        runtimeAttemptId: fixed.attemptID,
+        generation: fixed.generation,
+        data: JSON.stringify({
+          sessionId: fixed.id,
+          turnId: fixed.turnID,
+          agentSessionId: fixed.agentSessionID,
+          ownerId: fixed.ownerID,
+          expiresAt,
+          call: { name: "browser-inspection", arguments: { app } },
+        }),
       });
-      if (!pending) throw new Error("Native Browser Source observation was not admitted");
-      const response = await pending;
       signal.throwIfAborted();
       const ctx = buildBrowserResultInput.shape.structuredContent
         .unwrap()

@@ -18,6 +18,11 @@ import {
   type VariableFilters,
 } from "./settings-state";
 
+export const ENV_PROTECTED_TEXTAREA_CLASS =
+  "environment-protected-value h-auto min-h-[var(--editor-format-control-height)] data-[masked=true]:[-webkit-text-security:disc]";
+export const ENV_CHECK_LABEL_CLASS =
+  "control-check environment-check flex items-center gap-2 text-xs min-w-0 max-[600px]:min-h-11 pointer-coarse:min-h-11";
+
 export function EnvironmentHeader(props: {
   navigation?: JSX.Element;
   environment: ProjectEnvironment;
@@ -28,9 +33,7 @@ export function EnvironmentHeader(props: {
   importID: string;
   importOpen: boolean;
   importButtonRef(button: HTMLButtonElement): void;
-  addButtonRef(button: HTMLButtonElement): void;
   onOpenImport(): void;
-  onAddVariable(): void;
   onEnvironmentChange(scope: ProjectEnvironment): void;
 }) {
   return (
@@ -67,7 +70,7 @@ export function EnvironmentHeader(props: {
           ]}
           value={props.environment}
           disabled={props.busy}
-          onChange={(next) => props.onEnvironmentChange(next)}
+          onChange={props.onEnvironmentChange}
         />
         <Show when={props.loaded !== false}>
           <SettingsAuthorityBadge
@@ -97,6 +100,8 @@ export function EnvironmentStatusNotices(props: { current: EnvironmentSettingsVi
     </>
   );
 }
+
+const FILTER_SELECT_CLASS = "w-full min-w-0 text-sm max-[600px]:min-h-11";
 
 export function EnvironmentFilterToolbar(props: {
   filtersID: string;
@@ -139,7 +144,7 @@ export function EnvironmentFilterToolbar(props: {
         hidden={!props.filters.open}
       >
         <ChoiceSelect
-          class="w-full min-w-0 text-sm max-[600px]:min-h-11"
+          class={FILTER_SELECT_CLASS}
           aria-label={t("settingsCore.envFilterUsageAria")}
           value={props.filters.usage}
           options={[
@@ -147,14 +152,11 @@ export function EnvironmentFilterToolbar(props: {
             ...grants.map((grant) => ({ value: grant, label: grantLabel(grant) })),
           ]}
           onChange={(value) =>
-            props.onFiltersChange((f) => ({
-              ...f,
-              usage: value as "all" | EnvironmentGrant,
-            }))
+            props.onFiltersChange((f) => ({ ...f, usage: value as "all" | EnvironmentGrant }))
           }
         />
         <ChoiceSelect
-          class="w-full min-w-0 text-sm max-[600px]:min-h-11"
+          class={FILTER_SELECT_CLASS}
           aria-label={t("settingsCore.envFilterStateAria")}
           value={props.filters.state}
           options={[
@@ -163,14 +165,11 @@ export function EnvironmentFilterToolbar(props: {
             { value: "draft", label: t("settingsCore.unsavedChanges") },
           ]}
           onChange={(value) =>
-            props.onFiltersChange((f) => ({
-              ...f,
-              state: value as "all" | "saved" | "draft",
-            }))
+            props.onFiltersChange((f) => ({ ...f, state: value as "all" | "saved" | "draft" }))
           }
         />
         <ChoiceSelect
-          class="w-full min-w-0 text-sm max-[600px]:min-h-11 max-[600px]:col-span-full"
+          class={`${FILTER_SELECT_CLASS} max-[600px]:col-span-full`}
           aria-label={t("settingsCore.envSortAria")}
           value={props.sort}
           options={[
@@ -178,7 +177,7 @@ export function EnvironmentFilterToolbar(props: {
             { value: "name-desc", label: t("settingsCore.envSortNameDesc") },
             { value: "draft-first", label: t("settingsCore.envSortDraftFirst") },
           ]}
-          onChange={(value) => props.onSortChange(value)}
+          onChange={props.onSortChange}
         />
       </fieldset>
     </search>
@@ -222,13 +221,11 @@ export function EnvironmentActionsMenu(props: {
       setOpener(button);
       props.onToggle(true);
     },
-    close() {
-      props.onToggle(false);
-    },
+    close: () => props.onToggle(false),
   });
 
   return (
-    <Menu open={props.open} onOpenChange={(next) => props.onToggle(next)}>
+    <Menu open={props.open} onOpenChange={props.onToggle}>
       <MenuContent
         class="environment-actions-menu min-w-[11rem] max-w-[calc(100vw-var(--space-4))]"
         anchor={opener() ?? null}
@@ -301,7 +298,7 @@ export function EnvironmentImportPanel(props: {
               }
               aria-label={t("settingsCore.envImportPasteAria")}
               rows={5}
-              class="environment-protected-value h-auto min-h-[var(--editor-format-control-height)] data-[masked=true]:[-webkit-text-security:disc]"
+              class={ENV_PROTECTED_TEXTAREA_CLASS}
               data-masked={current().shown ? "false" : "true"}
               autocomplete="off"
               spellcheck={false}
@@ -309,7 +306,7 @@ export function EnvironmentImportPanel(props: {
               onValueChange={props.onTextChange}
             />
           </label>
-          <label class="control-check environment-check flex items-center gap-2 text-xs min-w-0 max-[600px]:min-h-11 pointer-coarse:min-h-11">
+          <label class={ENV_CHECK_LABEL_CLASS}>
             <Checkbox
               checked={current().shown}
               onCheckedChange={(checked) => props.onShownChange(checked === true)}

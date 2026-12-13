@@ -5,7 +5,6 @@ const DEFAULT_PREVIEW_DESKTOP_IDLE_MS = 10 * 60 * 1_000;
 export type DesktopVncSocketData = {
   kind: "desktop-vnc";
   userID: string;
-  sessionId?: string;
   sessionID?: string;
   attemptID?: string;
 };
@@ -103,9 +102,7 @@ export function createDesktopVncHandler(
   }
 
   function resolveSessionId(data: DesktopVncSocketData) {
-    const existing =
-      data.sessionId ??
-      (data.attemptID ? backend.findLiveSessionForAttempt(data.attemptID) : undefined);
+    const existing = data.attemptID ? backend.findLiveSessionForAttempt(data.attemptID) : undefined;
     if (existing) return Promise.resolve(existing);
     if (data.attemptID && options.ensurePreviewSession)
       return options.ensurePreviewSession(data.attemptID, data.userID);

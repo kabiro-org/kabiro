@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { and, eq, gt, inArray, isNull, lt, sql as typedSQL } from "drizzle-orm";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
-import { learningCase as caseTable, learningProposal, learningReview, project } from "#db/schema";
+import { learningCase as caseTable, learningProposal, learningReview } from "#db/schema";
 import {
   type LearningCase,
   LearningResultRejected,
@@ -26,10 +26,10 @@ import { reviewWork } from "./judge";
 import { collectLearningCases, type LearningSourceCursor } from "./sources";
 import {
   eligiblePendingCasePredicate,
+  hasRunningReview,
   learningAuthorityIn,
   learningEnabledIn,
   learningRejectionReason,
-  ownerPredicate,
   pendingReviewRequests,
   type ReviewRequest,
   readLearningCaseSnapshot,
@@ -64,9 +64,9 @@ async function selectPendingCaseBatch(
   if (missing.length) {
     if (lock) return { status: "needs-decode" as const, missing };
     await Promise.all(
-      missing.map(async (row) => {
-        decodedById.set(row.id, await readLearningCaseSnapshot(row.snapshot));
-      }),
+      missing.map(async (row) =>
+        decodedById.set(row.id, await readLearningCaseSnapshot(row.snapshot)),
+      ),
     );
   }
   const cases = rows.flatMap((row) => {
@@ -84,69 +84,30 @@ async function selectPendingCaseBatch(
   };
 }
 
-async function findAuthorizedActorIn(
-  sql: DatabaseTransaction,
+async function findAuthorizedActor(
+  sql: Database["client"] | DatabaseTransaction,
   scope: Group,
   candidates: readonly string[],
   managerOnly: boolean,
+  lock: boolean,
 ): Promise<string | undefined> {
   for (const candidate of candidates) {
+    if (scope.ownerId && scope.ownerId !== candidate) continue;
     try {
-      await learningAuthorityIn(sql, candidate, { ...scope, managerOnly });
+      if (lock) {
+        await learningAuthorityIn(sql as DatabaseTransaction, candidate, { ...scope, managerOnly });
+      } else {
+        await projectAuthorityIn(sql, candidate, scope.projectId, managerOnly, false);
+        if (scope.developerOnly) {
+          await projectDevelopmentAuthorityIn(sql, candidate, scope.projectId, false);
+        }
+      }
       return candidate;
     } catch (cause) {
       if (!(cause instanceof CommandError)) throw cause;
     }
   }
   return undefined;
-}
-
-async function isLearningPreAdmitReady(
-  database: Database,
-  scope: Group,
-  preview: ReadyBatch,
-): Promise<boolean> {
-  const [[policyRow], [busy]] = await Promise.all([
-    database.db
-      .select({ learningPolicy: project.learningPolicy })
-      .from(project)
-      .where(eq(project.id, scope.projectId))
-      .limit(1),
-    database.db
-      .select({ id: learningReview.id })
-      .from(learningReview)
-      .where(
-        and(
-          eq(learningReview.projectId, scope.projectId),
-          ownerPredicate(learningReview.ownerId, scope.ownerId),
-          eq(learningReview.developerOnly, scope.developerOnly),
-          eq(learningReview.state, "running"),
-        ),
-      )
-      .limit(1),
-  ]);
-  if (busy) return false;
-  const policies = policyRow?.learningPolicy;
-  if (
-    policies &&
-    (policies["project"]?.enabled === false ||
-      (scope.ownerId !== null && policies[scope.ownerId]?.enabled === false))
-  ) {
-    return false;
-  }
-  for (const candidate of preview.candidates) {
-    if (scope.ownerId && scope.ownerId !== candidate) continue;
-    try {
-      await projectAuthorityIn(database.client, candidate, scope.projectId, preview.manager, false);
-      if (scope.developerOnly) {
-        await projectDevelopmentAuthorityIn(database.client, candidate, scope.projectId, false);
-      }
-      return true;
-    } catch (cause) {
-      if (!(cause instanceof CommandError)) throw cause;
-    }
-  }
-  return false;
 }
 
 async function admitInTransaction(
@@ -156,12 +117,12 @@ async function admitInTransaction(
   models: ReturnType<typeof createModelSettingsController>,
   connections: ReturnType<typeof createModelConnections>,
   decodedById: Map<string, LearningCase>,
+  preparedInput: PreparedInput,
   request?: ReviewRequest,
-  preparedInput?: PreparedInput,
 ) {
   const db = drizzleTransaction(sql);
   // Strict global lock order: account_access -> project_membership -> project -> learning_case.
-  const actorId = await findAuthorizedActorIn(sql, scope, preview.candidates, preview.manager);
+  const actorId = await findAuthorizedActor(sql, scope, preview.candidates, preview.manager, true);
   if (!actorId) return null;
 
   const modelId = await models.resolve("planning", sql, {
@@ -172,34 +133,16 @@ async function admitInTransaction(
   const reference = (await connections.reference("planning", sql)) ?? null;
   const fallback = reference ? null : installationPlanningConnection();
   if (!(await learningEnabledIn(sql, scope.projectId, scope.ownerId))) return null;
-  const [busy] = await db
-    .select({ id: learningReview.id })
-    .from(learningReview)
-    .where(
-      and(
-        eq(learningReview.projectId, scope.projectId),
-        ownerPredicate(learningReview.ownerId, scope.ownerId),
-        eq(learningReview.developerOnly, scope.developerOnly),
-        eq(learningReview.state, "running"),
-      ),
-    );
-  if (busy) return null;
+  if (await hasRunningReview(db, scope)) return null;
 
   const locked = await selectPendingCaseBatch(db, scope, decodedById, request, true);
   if (locked.status === "empty") return null;
   if (locked.status === "needs-decode") return { retry: { decode: locked.missing } } as const;
 
   const digest = hash(locked.cases);
-  if (locked.manager && !preview.manager) {
-    return {
-      retry: {
-        preview: locked,
-        ...(preparedInput?.digest !== digest ? { encodeDigest: digest } : {}),
-      },
-    } as const;
+  if ((locked.manager && !preview.manager) || preparedInput.digest !== digest) {
+    return { retry: { preview: locked, digest } } as const;
   }
-  if (preparedInput?.digest !== digest)
-    return { retry: { preview: locked, encodeDigest: digest } } as const;
 
   const id = crypto.randomUUID();
   const token = crypto.randomUUID();
@@ -260,10 +203,7 @@ async function expireRunningReviews(database: Database): Promise<boolean> {
 
 export function createLearningWorker(
   database: Database,
-  input: {
-    signingKey: string;
-    review?: typeof reviewWork;
-  },
+  input: { signingKey: string; review?: typeof reviewWork },
 ) {
   const models = createModelSettingsController(database);
   const connections = createModelConnections(
@@ -281,59 +221,60 @@ export function createLearningWorker(
   let groupCursor = "";
   let sourceCursor: LearningSourceCursor | null = null;
 
-  async function runAdmitAttempts(
-    scope: Group,
-    initial: ReadyBatch,
-    decodedById: Map<string, LearningCase>,
-    request?: ReviewRequest,
-  ) {
-    let preview: ReadyBatch = initial;
-    // Pre-store initial.cases outside the lock so attempt 0 commits in one
-    // transaction on the happy path instead of always aborting to encode.
-    let prepared: PreparedInput = {
-      digest: hash(initial.cases),
-      stored: await storeLearningReviewInput(initial.cases),
-    };
-    for (let attempt = 0; attempt < 4; attempt++) {
-      const outcome = await database.client.begin((sql) =>
-        admitInTransaction(
-          sql,
-          scope,
-          preview,
-          models,
-          connections,
-          decodedById,
-          request,
-          prepared,
-        ),
-      );
-      if (!outcome || !("retry" in outcome)) return outcome;
-      if ("decode" in outcome.retry) {
-        await Promise.all(
-          outcome.retry.decode.map(async (row) => {
-            decodedById.set(row.id, await readLearningCaseSnapshot(row.snapshot));
-          }),
-        );
-      }
-      if ("preview" in outcome.retry) preview = outcome.retry.preview;
-      if ("encodeDigest" in outcome.retry && outcome.retry.encodeDigest) {
-        prepared = {
-          digest: outcome.retry.encodeDigest,
-          stored: await storeLearningReviewInput(preview.cases),
-        };
-      }
-    }
-    return null;
-  }
-
   async function admit(scope: Group, request?: ReviewRequest) {
     return serializeLearningGroup(scope, async () => {
-      // Decode object-storage case snapshots and filter due batches outside any PG lock.
       const decodedById = new Map<string, LearningCase>();
       const initial = await selectPendingCaseBatch(database.db, scope, decodedById, request, false);
       if (initial.status !== "ready") return null;
-      if (!(await isLearningPreAdmitReady(database, scope, initial))) return null;
-      return runAdmitAttempts(scope, initial, decodedById, request);
+      if (
+        (await hasRunningReview(database.db, scope)) ||
+        !(await learningEnabledIn(database.client, scope.projectId, scope.ownerId, false)) ||
+        !(await findAuthorizedActor(
+          database.client,
+          scope,
+          initial.candidates,
+          initial.manager,
+          false,
+        ))
+      )
+        return null;
+
+      let preview: ReadyBatch = initial;
+      let prepared: PreparedInput = {
+        digest: hash(initial.cases),
+        stored: await storeLearningReviewInput(initial.cases),
+      };
+      for (let attempt = 0; attempt < 4; attempt++) {
+        const outcome = await database.client.begin((sql) =>
+          admitInTransaction(
+            sql,
+            scope,
+            preview,
+            models,
+            connections,
+            decodedById,
+            prepared,
+            request,
+          ),
+        );
+        if (!outcome || !("retry" in outcome)) return outcome;
+        if ("decode" in outcome.retry) {
+          await Promise.all(
+            outcome.retry.decode.map(async (row) =>
+              decodedById.set(row.id, await readLearningCaseSnapshot(row.snapshot)),
+            ),
+          );
+          continue;
+        }
+        preview = outcome.retry.preview;
+        if (prepared.digest !== outcome.retry.digest) {
+          prepared = {
+            digest: outcome.retry.digest,
+            stored: await storeLearningReviewInput(preview.cases),
+          };
+        }
+      }
+      return null;
     });
   }
 
@@ -401,11 +342,7 @@ export function createLearningWorker(
         const db = drizzleTransaction(sql);
         const [owned] = await db
           .update(learningReview)
-          .set({
-            state: "completed",
-            result,
-            completedAt: typedSQL`now()`,
-          })
+          .set({ state: "completed", result, completedAt: typedSQL`now()` })
           .where(ownedWhere)
           .returning({ id: learningReview.id });
         if (!owned)
@@ -501,13 +438,7 @@ export function createLearningWorker(
       if (sourceCursor !== null) didWork = true;
       for (const req of await pendingReviewRequests(database.client)) {
         if (closed) return didWork;
-        if (
-          await tryRunGroup(
-            { projectId: req.projectId, ownerId: req.ownerId, developerOnly: req.developerOnly },
-            req,
-          )
-        )
-          return true;
+        if (await tryRunGroup(req, req)) return true;
       }
       if (await runPendingGroups()) didWork = true;
       return didWork;

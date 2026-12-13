@@ -1,5 +1,4 @@
 import { expect, type Page } from "@playwright/test";
-import { createDatabase } from "#db/client";
 import { notifyInvalidation, type ReadInvalidationScope } from "#db/invalidation";
 import type {
   PersonalCodingMessage,
@@ -9,8 +8,8 @@ import { developerIDEOrigin } from "../../apps/kabiro/src/coding/workspace/devel
 import type { KabiroServices } from "../../apps/kabiro/src/platform/server-functions/context";
 import { CommandError } from "../../apps/kabiro/src/shared/command-error";
 import { test } from "../fixtures/browser-test";
-import { browserBootstrap, mockKabiroFunctions } from "../fixtures/server-functions";
-import { deleteKabiroProject, signIn } from "../support/kabiro-fixture";
+import { mockKabiroFunctions } from "../fixtures/server-functions";
+import { createBrowserSession, unavailableWorkspaceMocks } from "./support/browser-seed";
 
 test.use({ viewport: { width: 1440, height: 900 }, reducedMotion: "reduce" });
 test.setTimeout(120_000);
@@ -21,25 +20,20 @@ type ProbeWin = Window & {
 };
 type QueryOpts = { space?: string; sessionId?: string };
 type PromptLog = { text: string; mode?: string | undefined; space?: string | undefined };
-let database: ReturnType<typeof createDatabase> | undefined;
-let userID = "";
+let session: Awaited<ReturnType<typeof createBrowserSession>>;
 let errors: string[] = [];
-const createdProjects: string[] = [];
 const expectReturn = <T>(actual: string, expected: string, value: T): T => {
   expect(actual).toBe(expected);
   return value;
 };
-const failCompute = async () => {
-  throw new CommandError("unavailable", "Compute is outside this UI fixture.");
-};
-const unavailableCompute = { ensurePersonalSource: failCompute };
+const unavailableCompute = unavailableWorkspaceMocks("Compute is outside this UI fixture.");
 const readyAttempt = (projectId: string, workspaceId: string) => ({
   id: crypto.randomUUID(),
   projectId,
   workspaceId,
   workspaceKind: "personal" as const,
   runtimeKind: "personal" as const,
-  ownerUserId: userID,
+  ownerUserId: session.userID,
   state: "ready" as const,
   generation: "1",
   revision: "a".repeat(40),
@@ -87,19 +81,13 @@ async function openSystemPanel(page: Page, projectID: string) {
 }
 const mockIDEHtml = (parentOrigin: string) =>
   `<!doctype html><html><body><div id="mock-ide-status" data-select-count="0">Mock IDE Ready</div><script>const p=${JSON.stringify(parentOrigin)};let n=0;const el=document.getElementById("mock-ide-status");window.addEventListener("message",(e)=>{if(e.origin!==p)return;const d=e.data;if(!d||typeof d!=="object"||d.type!=="kabiro:select-workspace")return;n+=1;if(el){el.dataset.selectCount=String(n);el.textContent="select-workspace:"+n;}if(n>=2)window.parent.postMessage({type:"kabiro:workspace-selected",workspaceID:d.workspaceID},p);});window.parent.postMessage({type:"kabiro:ide-ready"},p);</script></body></html>`;
-async function addProject(name: string, slug: string) {
-  if (!database) throw new Error("Database not initialized");
-  const id = crypto.randomUUID();
-  createdProjects.push(id);
-  await database.client`INSERT INTO kabiro.project(id,slug,name,repository_url,default_branch,actor_template_path,created_by,desktop_background_key)
-    VALUES(${id},${`${slug}-${id.slice(0, 8)}`},${name},'https://example.invalid/personal-coding.git','main','.kabiro/actor-template.json',${userID},'seaport-at-sunrise')`;
-  return id;
-}
-const notify = (p: string, s: ReadInvalidationScope, r: string, a = "shared") => {
-  if (!database) throw new Error("Database not initialized");
-  const ev = { projectId: p, scope: s, resourceId: r, audience: a };
-  return notifyInvalidation(database.client, ev);
-};
+const notify = (p: string, s: ReadInvalidationScope, r: string, a = "shared") =>
+  notifyInvalidation(session.database.client, {
+    projectId: p,
+    scope: s,
+    resourceId: r,
+    audience: a,
+  });
 
 async function mountCodingStore(
   page: Page,
@@ -188,25 +176,25 @@ test.beforeEach(async ({ page }) => {
       return origClear(id);
     }) as typeof window.clearInterval;
   });
-  await signIn(page);
-  userID = (await browserBootstrap(page)).session.user.id;
-  database = createDatabase(1);
+  session = await createBrowserSession(page, {
+    projectDefaults: {
+      repositoryUrl: "https://example.invalid/personal-coding.git",
+      desktopBackgroundKey: "seaport-at-sunrise",
+    },
+  });
 });
 
 test.afterEach(async ({ page }) => {
-  await page.close();
-  try {
-    for (const id of createdProjects.splice(0)) await deleteKabiroProject(id, database);
-  } finally {
-    await database?.client.end();
-    database = undefined;
-  }
+  await session?.dispose(page);
 });
 
 test("Personal Coding panel supports hydrated sessions, Plan/Build toggle, inline diff, Undo/Ship, and SSE push refresh without polling", async ({
   page,
 }) => {
-  const projectID = await addProject("System Coding Studio", "system-coding");
+  const { projectId: projectID } = await session.addProject({
+    name: "System Coding Studio",
+    slugPrefix: "system-coding",
+  });
   const workspaceID = crypto.randomUUID();
   const sessionID = crypto.randomUUID();
   let panelViewCalls = 0;
@@ -325,7 +313,7 @@ test("Personal Coding panel supports hydrated sessions, Plan/Build toggle, inlin
   await notify(projectID, "lifecycle", projectID);
   const sseText = "Scoped personal-coding SSE refreshed workspace state.";
   store.set({ messages: [...store.get().messages, msg("msg-a3", "assistant", sseText)] });
-  await notify(projectID, "personal-coding", workspaceID, userID);
+  await notify(projectID, "personal-coding", workspaceID, session.userID);
   await expect(text(sseText)).toBeVisible();
   expect(panelViewCalls).toBe(panelCallsBeforePush + 1);
   expect(store.calls()).toBeLessThanOrEqual(callsBeforePush + 2);
@@ -338,7 +326,10 @@ test("Personal Coding panel supports hydrated sessions, Plan/Build toggle, inlin
 test("Personal Coding silently auto-wakes and self-heals after a transient start failure without polling or manual Retry", async ({
   page,
 }) => {
-  const projectID = await addProject("Personal Coding Auto-Wake", "personal-auto-wake");
+  const { projectId: projectID } = await session.addProject({
+    name: "Personal Coding Auto-Wake",
+    slugPrefix: "personal-auto-wake",
+  });
   const workspaceID = crypto.randomUUID();
   const sessionID = crypto.randomUUID();
   let startCalls = 0;
@@ -391,7 +382,7 @@ test("Personal Coding silently auto-wakes and self-heals after a transient start
   expect(secondAttemptAt - firstFailedAt).toBeGreaterThanOrEqual(2_500);
   await expect(panel.getByText("main", { exact: true })).toHaveCount(0);
   store.set({ available: true, workspaceState: "ready", state: "idle", branch: "main" });
-  await notify(projectID, "personal-coding", workspaceID, userID);
+  await notify(projectID, "personal-coding", workspaceID, session.userID);
   await expect(panel.getByText("main", { exact: true })).toBeVisible();
   await expect(retryButtons).toHaveCount(0);
   const promptText = "Confirm workspace is ready after silent auto-wake";
@@ -407,10 +398,13 @@ test("Personal Coding silently auto-wakes and self-heals after a transient start
 test("Developer IDE self-heals a dropped kabiro:select-workspace postMessage handshake without manual Retry", async ({
   page,
 }) => {
-  const projectID = await addProject("Developer IDE Handshake", "ide-handshake");
+  const { projectId: projectID } = await session.addProject({
+    name: "Developer IDE Handshake",
+    slugPrefix: "ide-handshake",
+  });
   const workspaceID = crypto.randomUUID();
   const kabiroOrigin = new URL(page.url()).origin;
-  const editorOrigin = developerIDEOrigin(kabiroOrigin, userID, 1);
+  const editorOrigin = developerIDEOrigin(kabiroOrigin, session.userID, 1);
   const sourceView = {
     workspaceID,
     label: "Personal · IDE Self-Heal",
@@ -425,7 +419,7 @@ test("Developer IDE self-heals a dropped kabiro:select-workspace postMessage han
     getSource: async (_a, id) => expectReturn(id, workspaceID, sourceView),
   });
   let accessRequests = 0;
-  const mockIDEURL = `${editorOrigin}/editor/${userID}/1/mock-ide`;
+  const mockIDEURL = `${editorOrigin}/editor/${session.userID}/1/mock-ide`;
   const html = (body: string) => ({ status: 200, contentType: "text/html; charset=utf-8", body });
   await page.route("**/api/developer-ide/access*", async (route) => {
     accessRequests += 1;

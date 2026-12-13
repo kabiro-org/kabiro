@@ -1,5 +1,5 @@
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
-import { and, desc, eq, inArray, isNotNull, or, sql as query } from "drizzle-orm";
+import { and, desc, eq, inArray, isNotNull, sql as query } from "drizzle-orm";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { notifyRuntimeAttemptById } from "#db/invalidation";
 import { agentTurn, browserSession, change, runtimeAttempt } from "#db/schema";
@@ -44,8 +44,6 @@ export type BrowserSession = {
   state: BrowserSessionState;
 };
 
-type BrowserAuthorizationPurpose = "active" | "reopen" | "facade";
-
 export type BrowserAction =
   | "browser-call"
   | "desktop-call"
@@ -76,17 +74,10 @@ export const READ_ONLY_OBSERVATION_CALLS = new Set<BuildBrowserCall["name"]>([
   "browser_http_observations",
 ]);
 
-const isSessionUsableForPurpose = (
-  state: BrowserSessionState,
-  purpose: BrowserAuthorizationPurpose,
-): boolean =>
-  purpose === "facade" || state !== "closed" || (purpose === "reopen" && state === "closed");
-
 export const ownerIdentity = (token: string) => createHash("sha256").update(token).digest("hex");
 
-function browserIdentity(turnID: string, ownerID: string, ordinal = 1) {
-  const key = `kabiro-browser-v1:${turnID}:${ownerID}${ordinal > 1 ? `:${ordinal}` : ""}`;
-  const hex = createHash("sha256").update(key).digest("hex");
+function browserIdentity(turnID: string, ownerID: string) {
+  const hex = createHash("sha256").update(`kabiro-browser-v1:${turnID}:${ownerID}`).digest("hex");
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-5${hex.slice(13, 16)}-a${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
 }
 
@@ -289,8 +280,8 @@ const ACTIVE_BROWSER_ROW = and(
   query`(${browserSession.meta}->>'cleanupIntendedAt') IS NULL`,
 );
 
-function browserLeaseExpiryFromRemaining(remainingMS: number, elapsedMS: number): string {
-  const remaining = Math.min(25_000, remainingMS - elapsedMS - 250);
+function browserLeaseExpiryFromRemaining(remainingMS: number): string {
+  const remaining = Math.min(25_000, remainingMS - 250);
   if (remaining < 1_000) {
     throw new CommandError("conflict", "Browser execution authority is expiring");
   }
@@ -302,7 +293,6 @@ export async function readBrowserLeaseExpiry(
   session: BrowserSession,
   ownerToken: string,
 ): Promise<string> {
-  const started = performance.now();
   const [current] = await database.db
     .select({
       remainingMS: query<number>`EXTRACT(EPOCH FROM (${agentTurn.ownerExpiresAt} - clock_timestamp()))::float8 * 1000`,
@@ -324,16 +314,15 @@ export async function readBrowserLeaseExpiry(
   if (!current || ownerIdentity(ownerToken) !== session.ownerID) {
     throw new CommandError("conflict", "Browser requires live Build authority");
   }
-  return browserLeaseExpiryFromRemaining(current.remainingMS, performance.now() - started);
+  return browserLeaseExpiryFromRemaining(current.remainingMS);
 }
 
 export async function validateBrowserAuthorityIn(
   sql: DatabaseTransaction,
   session: BrowserSession,
   ownerToken: string,
-  purpose: BrowserAuthorizationPurpose = "active",
+  allowClosed = false,
 ) {
-  const started = performance.now();
   const current = await assertActiveBuildTurnIn(sql, {
     turnID: session.turnID,
     changeID: session.changeID,
@@ -345,18 +334,6 @@ export async function validateBrowserAuthorityIn(
     lock: "no-key-update-attempt",
     errorMessage: "Browser no longer owns this Build execution",
   });
-  const purposeFilter =
-    purpose === "facade"
-      ? undefined
-      : purpose === "reopen"
-        ? or(
-            ACTIVE_BROWSER_ROW,
-            and(
-              eq(browserSession.state, "closed"),
-              query`COALESCE((${browserSession.meta}->>'reopenAllowed')::boolean, false)`,
-            ),
-          )
-        : ACTIVE_BROWSER_ROW;
   const [browser] = await drizzleTransaction(sql)
     .select({ id: browserSession.id })
     .from(browserSession)
@@ -368,7 +345,7 @@ export async function validateBrowserAuthorityIn(
         eq(browserSession.changeId, session.changeID),
         eq(browserSession.agentSessionId, session.agentSessionID),
         eq(browserSession.generation, current.attemptGeneration),
-        purposeFilter,
+        allowClosed ? undefined : ACTIVE_BROWSER_ROW,
       ),
     )
     .for("share");
@@ -376,46 +353,24 @@ export async function validateBrowserAuthorityIn(
     throw new CommandError("conflict", "Browser no longer owns this Build execution");
   }
   await projectAuthorityIn(sql, current.userID, current.projectID);
-  return browserLeaseExpiryFromRemaining(current.leaseRemainingMS, performance.now() - started);
+  return browserLeaseExpiryFromRemaining(current.leaseRemainingMS);
 }
 
 async function verifyAuthorizedBrowserSession(
   ctx: BrowserSessionContext,
   session: BrowserSession,
   ownerToken: string,
-  purpose: BrowserAuthorizationPurpose,
+  allowClosed: boolean,
 ) {
-  if (!isSessionUsableForPurpose(session.state, purpose)) return null;
+  if (!allowClosed && session.state === "closed") return null;
   try {
     const allowed = await ctx.turns.validateExecution(session.turnID, ownerToken, async (sql) => {
-      await validateBrowserAuthorityIn(sql, session, ownerToken, purpose);
+      await validateBrowserAuthorityIn(sql, session, ownerToken, allowClosed);
     });
     return allowed ? { session, ownerToken } : null;
   } catch {
     return null;
   }
-}
-
-async function insertOrReadBrowserSessionIn(
-  sql: DatabaseTransaction,
-  values: typeof browserSession.$inferInsert,
-): Promise<BrowserSession | undefined> {
-  const db = drizzleTransaction(sql);
-  const [inserted] = await db
-    .insert(browserSession)
-    .values(values)
-    .onConflictDoNothing()
-    .returning(browserSessionColumns);
-  if (inserted) {
-    await notifyRuntimeAttemptById(sql, values.runtimeAttemptId);
-    return toBrowserSession(inserted);
-  }
-  const [existing] = await db
-    .select(browserSessionColumns)
-    .from(browserSession)
-    .where(eq(browserSession.id, values.id))
-    .limit(1);
-  return existing ? toBrowserSession(existing) : undefined;
 }
 
 export async function prepareBrowserSession(
@@ -455,20 +410,35 @@ export async function prepareBrowserSession(
       .where(eq(runtimeAttempt.id, turn.attemptID))
       .for("share");
     if (!attempt) return;
-    session = await insertOrReadBrowserSessionIn(sql, {
-      id,
-      runtimeAttemptId: attempt.id,
-      projectId: attempt.projectId,
-      turnId: turnID,
-      changeId: turn.changeID,
-      generation: attempt.generation,
-      agentSessionId: turn.agentSessionID,
-      ownerId: ownerID,
-      ordinal: 1,
-      state: "active",
-      meta: {},
-      native: null,
-    });
+    const [inserted] = await db
+      .insert(browserSession)
+      .values({
+        id,
+        runtimeAttemptId: attempt.id,
+        projectId: attempt.projectId,
+        turnId: turnID,
+        changeId: turn.changeID,
+        generation: attempt.generation,
+        agentSessionId: turn.agentSessionID,
+        ownerId: ownerID,
+        ordinal: 1,
+        state: "active",
+        meta: {},
+        native: null,
+      })
+      .onConflictDoNothing()
+      .returning(browserSessionColumns);
+    if (inserted) {
+      await notifyRuntimeAttemptById(sql, attempt.id);
+      session = toBrowserSession(inserted);
+    } else {
+      const [existing] = await db
+        .select(browserSessionColumns)
+        .from(browserSession)
+        .where(eq(browserSession.id, id))
+        .limit(1);
+      session = existing ? toBrowserSession(existing) : undefined;
+    }
     if (attempt.atespace !== null) bindingIntent = attempt.bindingIntent;
   });
   if (!allowed || session?.state !== "active") {
@@ -489,7 +459,7 @@ export async function authorizeBrowserSession(
   ctx: BrowserSessionContext,
   id: string,
   authorization: string | null,
-  purpose: BrowserAuthorizationPurpose = "active",
+  allowClosed = false,
 ) {
   if (!matchesBearer(authorization, sessionCapability(ctx.secret, id))) return null;
   const [row] = await ctx.database.db
@@ -513,7 +483,7 @@ export async function authorizeBrowserSession(
     ctx,
     toBrowserSession(row.session),
     row.ownerToken,
-    purpose,
+    allowClosed,
   );
 }
 
@@ -522,7 +492,7 @@ export async function authorizeRuntimeBrowser(
   attemptID: string,
   turnID: string,
   authorization: string | null,
-  purpose: "browser" | "facade" = "browser",
+  allowClosed = false,
 ) {
   const rows = await ctx.database.db
     .select({
@@ -562,58 +532,6 @@ export async function authorizeRuntimeBrowser(
     ctx,
     toBrowserSession(match.session),
     match.ownerToken,
-    purpose === "facade" ? "facade" : "reopen",
+    allowClosed,
   );
-}
-
-export async function reopenBrowserSession(
-  ctx: BrowserSessionContext,
-  previous: BrowserSession,
-  ownerToken: string,
-) {
-  const ordinal = previous.ordinal + 1;
-  const id = browserIdentity(previous.turnID, previous.ownerID, ordinal);
-  let session: BrowserSession | undefined;
-  const allowed = await ctx.turns.validateExecution(previous.turnID, ownerToken, async (sql) => {
-    await validateBrowserAuthorityIn(sql, previous, ownerToken, "reopen");
-    const db = drizzleTransaction(sql);
-    const [prev] = await db
-      .select()
-      .from(browserSession)
-      .where(
-        and(
-          eq(browserSession.id, previous.id),
-          eq(browserSession.runtimeAttemptId, previous.attemptID),
-        ),
-      )
-      .for("no key update");
-    if (
-      prev?.state !== "closed" ||
-      prev.meta.reopenAllowed !== true ||
-      !prev.meta.cleanupConfirmedAt
-    ) {
-      return;
-    }
-    session = await insertOrReadBrowserSessionIn(sql, {
-      id,
-      runtimeAttemptId: prev.runtimeAttemptId,
-      projectId: prev.projectId,
-      turnId: prev.turnId,
-      changeId: prev.changeId,
-      generation: prev.generation,
-      agentSessionId: prev.agentSessionId,
-      ownerId: prev.ownerId,
-      ordinal,
-      state: "active",
-      meta: {},
-      native: null,
-    });
-  });
-  if (!allowed || session?.state !== "active") {
-    throw new CommandError(
-      "conflict",
-      "A fresh browser requires confirmed cleanup and current Build authority",
-    );
-  }
-  return session;
 }

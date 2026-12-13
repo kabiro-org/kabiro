@@ -99,28 +99,18 @@ describe("readServerConfig", () => {
 });
 
 describe("createWiringHooks", () => {
-  test("fails explicitly before registration, blocks duplicates, preserves stopCoding CommandError, and orders ready hooks", async () => {
+  test("fails explicitly before registration, blocks duplicates, and preserves stopCoding optional/required behavior", async () => {
     const hooks = createWiringHooks();
     const fakeSql = {} as DatabaseTransaction;
-    for (const [invoke, name] of [
-      [() => hooks.runtimeStatus("att-1", "ready"), "runtimeStatus"],
-      [() => hooks.onMonitoringTrigger("proj-1"), "onMonitoringTrigger"],
-      [() => hooks.onProjectRegistered("proj-1", "user-1", false), "onProjectRegistered"],
-      [() => hooks.stopAgent("chg-1"), "stopCoding"],
-      [
-        () =>
-          hooks.admitTechnical(fakeSql, {
-            commandID: "cmd-1",
-            projectID: "proj-1",
-            ticketID: "tkt-1",
-            userID: "user-1",
-            sourceCommit: "abc",
-          }),
-        "admitTechnical",
-      ],
-    ] as const) {
-      expect(invoke).toThrow(`Kabiro wiring hook "${name}" was invoked before registration`);
-    }
+    expect(() =>
+      hooks.admitTechnical(fakeSql, {
+        commandID: "cmd-1",
+        projectID: "proj-1",
+        ticketID: "tkt-1",
+        userID: "user-1",
+        sourceCommit: "abc",
+      }),
+    ).toThrow('Kabiro wiring hook "admitTechnical" was invoked before registration');
 
     await expect(hooks.stopCoding("chg-1")).rejects.toMatchObject({
       code: "unavailable",
@@ -132,18 +122,17 @@ describe("createWiringHooks", () => {
       expect(error).toBeInstanceOf(CommandError);
     }
 
-    hooks.registerMonitoringTrigger(() => {});
-    expect(() => hooks.registerMonitoringTrigger(() => {})).toThrow(
-      'Kabiro wiring hook "onMonitoringTrigger" is already registered',
+    hooks.registerAdmitTechnical(async () => ({}));
+    expect(() => hooks.registerAdmitTechnical(async () => ({}))).toThrow(
+      'Kabiro wiring hook "admitTechnical" is already registered',
     );
 
     const order: string[] = [];
     hooks.onRuntimeActivity();
     await hooks.onRuntimeReady("att-early");
     await hooks.dispatchPendingCoding("chg-early");
-    expect(await hooks.tryStopCoding("chg-early")).toBeUndefined();
+    expect(await hooks.stopCoding("chg-early", true)).toBeUndefined();
 
-    hooks.registerBuildBrowserReady(async (id) => void order.push(`browser:${id}`));
     hooks.registerAgent({
       stopCoding: async (id) => void order.push(`stop:${id}`),
       onRuntimeActivity: () => void order.push("activity"),
@@ -154,13 +143,7 @@ describe("createWiringHooks", () => {
     await hooks.onRuntimeReady("att-1");
     await hooks.dispatchPendingCoding("chg-1");
     await hooks.stopCoding("chg-1");
-    expect(order).toEqual([
-      "activity",
-      "agent:att-1",
-      "browser:att-1",
-      "dispatch:chg-1",
-      "stop:chg-1",
-    ]);
+    expect(order).toEqual(["activity", "agent:att-1", "dispatch:chg-1", "stop:chg-1"]);
   });
 });
 
@@ -259,13 +242,13 @@ describe("createBackgroundJobs", () => {
     }
   });
 
-  test("backs off smoothly on clean idle sweeps, keeps fast cadence on active work, and snaps back immediately on wake()", async () => {
+  test("backs off smoothly on clean idle sweeps, keeps fast cadence on active work, and snaps back when work appears", async () => {
     const jobs = createBackgroundJobs();
     const idleTimestamps: number[] = [];
     const activeTimestamps: number[] = [];
     let isActive = false;
     try {
-      const idleHandle = jobs.every(
+      jobs.every(
         "idle sweep failed",
         async () => {
           idleTimestamps.push(Date.now());
@@ -273,7 +256,7 @@ describe("createBackgroundJobs", () => {
         },
         15,
         true,
-        { maxIdleDelayMs: 160 },
+        { maxIdleDelayMs: 80 },
       );
       jobs.every(
         "active sweep failed",
@@ -283,24 +266,20 @@ describe("createBackgroundJobs", () => {
         },
         15,
         true,
-        { maxIdleDelayMs: 160 },
+        { maxIdleDelayMs: 80 },
       );
 
-      // Let both lanes run over ~250ms: active stays at ~15ms while idle steps 15 -> 30 -> 60 -> 120 -> 160ms.
+      // Let both lanes run over ~250ms: active stays at ~15ms while idle backs off up to 80ms.
       await Bun.sleep(250);
-      const idleBeforeWake = idleTimestamps.length;
+      const idleBeforeActive = idleTimestamps.length;
       const activeCount = activeTimestamps.length;
-      expect(activeCount).toBeGreaterThan(idleBeforeWake);
-      expect(idleBeforeWake).toBeLessThanOrEqual(7);
+      expect(activeCount).toBeGreaterThan(idleBeforeActive);
+      expect(idleBeforeActive).toBeLessThanOrEqual(8);
 
-      // Calling wake() while backed off runs immediately and snaps cadence back to 15ms.
+      // Once active work is observed, backoff snaps back to the 15ms base cadence.
       isActive = true;
-      idleHandle.wake();
-      await Bun.sleep(10);
-      expect(idleTimestamps.length).toBeGreaterThanOrEqual(idleBeforeWake + 1);
-      const afterWake = idleTimestamps.length;
-      await Bun.sleep(65);
-      expect(idleTimestamps.length).toBeGreaterThanOrEqual(afterWake + 2);
+      await Bun.sleep(150);
+      expect(idleTimestamps.length).toBeGreaterThanOrEqual(idleBeforeActive + 3);
     } finally {
       await jobs.close();
     }

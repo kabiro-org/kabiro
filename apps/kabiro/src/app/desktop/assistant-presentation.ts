@@ -1,4 +1,3 @@
-import type { Accessor, SourceAccessor } from "solid-js";
 import { createMemo } from "solid-js";
 import {
   type ConversationMode,
@@ -6,130 +5,100 @@ import {
   unansweredClarification,
 } from "#domain/conversation";
 import { assistantContext } from "#domain/interface";
-import type { CodingReasoning } from "#domain/models";
-import type { AgentView } from "../../agents/agent/contracts";
 import {
   conversationTimeline,
   groupConversationActivities,
 } from "../../agents/conversations/client";
-import type { ConversationView } from "../../agents/orchestrator/contracts";
 import { requirementContent } from "../../planning/projects/contracts";
 import { isActiveTurnState } from "../../planning/tickets/client";
 import { t } from "../i18n/client";
-import type { TicketDetail } from "./contracts";
-import { buildAgentNeedsStart } from "./kabiro-agent-state";
+import { buildAgentNeedsStart, type createKabiroAgentState } from "./kabiro-agent-state";
+import type { DesktopCore } from "./kabiro-workspace-state";
 
-interface AssistantPresentationDependencies {
-  selectedTicketID: SourceAccessor<string | undefined>;
-  changeFor: (ticketID: string) =>
-    | {
-        id: string;
-        projectId: string;
-        ticketId: string;
-        branchName: string;
-        baseSha: string;
-        state: string;
-        approvedRequirementRevisionId?: string | undefined;
-        version?: number | undefined;
-        runtimeAttemptId?: string | undefined;
-        runtimeState?: string | undefined;
-        verificationState?: string | undefined;
-        buildTurnState?: string | undefined;
-        buildTurnPurpose?: string | undefined;
-        implementationState?: string | undefined;
-        deliveryApprovedAt?: string | undefined;
-        mergeState?: string | undefined;
-        promotionState?: string | undefined;
-        failure?: string | undefined;
-      }
-    | undefined;
-  observedAgentChangeID: SourceAccessor<string | undefined>;
-  implementationPreparation: SourceAccessor<
-    | {
-        projectID: string;
-        ticketID: string;
-        revisionID: string;
-        reasoning: CodingReasoning | undefined;
-        failure: string | undefined;
-      }
-    | undefined
-  >;
-  selectedProjectID: SourceAccessor<string | undefined>;
-  assistantTicketID: () => string | undefined;
-  detail: Accessor<TicketDetail | undefined>;
-  canDevelopProject: () => boolean;
-  conversation: Accessor<ConversationView | undefined>;
-  correctionTarget: SourceAccessor<string | undefined>;
-  pendingInterviewAnswer: SourceAccessor<
-    { key: string; questionID: string; text: string } | undefined
-  >;
-  assistantKey: () => string;
-  assistantPending: () => boolean;
-  agentOpen: Accessor<boolean>;
-  agent: Accessor<AgentView>;
-  agentCommandScope: (
-    kind: string,
-    identity?: string | null | undefined,
-    projectID?: string | undefined,
-  ) => string;
-  messageDrafts: ReadonlyMap<string, string>;
-  userID: string;
-  agentCommandIds: {
-    forInput(scope: string, input: string, draft?: string): string;
-    latest(
-      scope: string,
-    ): { scope: string; input: string; commandId: string; draft?: string | undefined } | undefined;
-    forget(scope: string, ...commandIds: string[]): boolean;
+export interface AssistantPresentationDependencies {
+  core: {
+    userID: string;
+    signals: Pick<
+      DesktopCore["signals"],
+      | "selectedProjectID"
+      | "selectedTicketID"
+      | "assistantTicketID"
+      | "detail"
+      | "implementationPreparation"
+      | "correctionTarget"
+      | "pendingInterviewAnswer"
+    >;
+    board: Pick<DesktopCore["board"], "changeFor">;
+    permissions: Pick<DesktopCore["permissions"], "canDevelopProject">;
+    windowState: Pick<DesktopCore["windowState"], "agentOpen">;
+    conversationSelection: Pick<DesktopCore["conversationSelection"], "key">;
+    conversationState: Pick<DesktopCore["conversationState"], "current">;
+    assistantPending: DesktopCore["assistantPending"];
   };
+  agentState: Pick<
+    ReturnType<typeof createKabiroAgentState>,
+    "agent" | "observedAgentChangeID" | "agentCommandScope" | "messageDrafts" | "agentCommandIds"
+  >;
 }
 
 export function createAssistantPresentation(dependencies: AssistantPresentationDependencies) {
+  const {
+    userID,
+    signals,
+    board,
+    permissions,
+    windowState,
+    conversationSelection,
+    conversationState,
+    assistantPending,
+  } = dependencies.core;
+  const { agentState } = dependencies;
+  const conversation = conversationState.current;
+  const assistantKey = conversationSelection.key;
+
   function selectedChange() {
-    const ticketID = dependencies.selectedTicketID();
-    return ticketID ? dependencies.changeFor(ticketID) : undefined;
+    const ticketID = signals.selectedTicketID();
+    return ticketID ? board.changeFor(ticketID) : undefined;
   }
 
   const threadChange = () => {
-    const ticketID = dependencies.assistantTicketID();
-    return ticketID ? dependencies.changeFor(ticketID) : undefined;
+    const ticketID = signals.assistantTicketID();
+    return ticketID ? board.changeFor(ticketID) : undefined;
   };
 
   const agentViewLoaded = () => {
     const changeID = threadChange()?.id ?? selectedChange()?.id;
-    return Boolean(changeID && dependencies.observedAgentChangeID() === changeID);
+    return Boolean(changeID && agentState.observedAgentChangeID() === changeID);
   };
 
   const preparingImplementation = () => {
-    const prepared = dependencies.implementationPreparation();
+    const prepared = signals.implementationPreparation();
     return prepared &&
-      prepared.projectID === dependencies.selectedProjectID() &&
-      prepared.ticketID === dependencies.selectedTicketID() &&
-      prepared.ticketID === dependencies.assistantTicketID() &&
-      prepared.revisionID === dependencies.detail()?.revisions[0]?.id &&
-      dependencies.detail()?.ticket.state === "ready" &&
-      !dependencies.detail()?.ticket.trashedAt &&
-      !dependencies.detail()?.ticket.convertedToEpicId &&
-      dependencies.canDevelopProject() &&
+      prepared.projectID === signals.selectedProjectID() &&
+      prepared.ticketID === signals.selectedTicketID() &&
+      prepared.ticketID === signals.assistantTicketID() &&
+      prepared.revisionID === signals.detail()?.revisions[0]?.id &&
+      signals.detail()?.ticket.state === "ready" &&
+      !signals.detail()?.ticket.trashedAt &&
+      !signals.detail()?.ticket.convertedToEpicId &&
+      permissions.canDevelopProject() &&
       !selectedChange()
       ? prepared
       : undefined;
   };
 
   const conversationMode = (): ConversationMode => {
-    const ticketID = dependencies.assistantTicketID();
+    const ticketID = signals.assistantTicketID();
     if (!ticketID) {
       // Main Orchestrator (Router) stays in conversational planning mode
       // regardless of which Ticket, IDE, or Preview is open on the right.
       return "plan";
     }
-    return dependencies
-      .conversation()
-      ?.contexts.find((context) => context.id === dependencies.conversation()?.contextId)?.kind ===
-      "research"
-      ? (dependencies.conversation()?.mode ?? "plan")
-      : dependencies.conversation()?.mode === "build" ||
-          (dependencies.correctionTarget() &&
-            dependencies.correctionTarget() === threadChange()?.id)
+    return conversation()?.contexts.find((context) => context.id === conversation()?.contextId)
+      ?.kind === "research"
+      ? (conversation()?.mode ?? "plan")
+      : conversation()?.mode === "build" ||
+          (signals.correctionTarget() && signals.correctionTarget() === threadChange()?.id)
         ? "build"
         : assistantContext({
             ticketChangeId: threadChange()?.id,
@@ -138,7 +107,7 @@ export function createAssistantPresentation(dependencies: AssistantPresentationD
 
   const interviewAnswers = createMemo(() => {
     const answers = new Map<string, string>();
-    for (const entry of dependencies.conversation()?.entries ?? [])
+    for (const entry of conversation()?.entries ?? [])
       if (entry.kind === "answer" && entry.inReplyToEntryId && !answers.has(entry.inReplyToEntryId))
         answers.set(entry.inReplyToEntryId, entry.body);
     return answers;
@@ -147,39 +116,39 @@ export function createAssistantPresentation(dependencies: AssistantPresentationD
   const answeredQuestionIDs = () => interviewAnswers();
 
   const currentInterviewQuestion = createMemo(() =>
-    unansweredClarification(dependencies.conversation()?.entries ?? []),
+    unansweredClarification(conversation()?.entries ?? []),
   );
 
   const pendingInterview = () =>
-    dependencies.pendingInterviewAnswer()?.key !== dependencies.assistantKey() &&
+    signals.pendingInterviewAnswer()?.key !== assistantKey() &&
     conversationMode() === "plan" &&
     !!currentInterviewQuestion();
 
   const ticketClarificationAction = () => ({
     ...clarificationAction({
       question: !!currentInterviewQuestion(),
-      working: dependencies.assistantPending(),
-      open: dependencies.agentOpen(),
+      working: assistantPending(),
+      open: windowState.agentOpen(),
       started: Boolean(
-        dependencies
-          .conversation()
-          ?.entries.some((entry) => entry.kind === "question" || entry.kind === "requirement"),
+        conversation()?.entries.some(
+          (entry) => entry.kind === "question" || entry.kind === "requirement",
+        ),
       ),
     }),
-    question: !!currentInterviewQuestion() && !dependencies.assistantPending(),
-    working: dependencies.assistantPending(),
+    question: !!currentInterviewQuestion() && !assistantPending(),
+    working: assistantPending(),
   });
 
   const conversationPlaceholder = () =>
-    dependencies.assistantTicketID()
+    signals.assistantTicketID()
       ? t("desktop.placeholderClarifyTicket")
       : t("desktop.placeholderPlanProject");
 
   const answerSummary = (questionID: string) => {
-    const pendingAnswer = dependencies.pendingInterviewAnswer();
+    const pendingAnswer = signals.pendingInterviewAnswer();
     return (
       interviewAnswers().get(questionID) ??
-      (pendingAnswer?.key === dependencies.assistantKey() && pendingAnswer.questionID === questionID
+      (pendingAnswer?.key === assistantKey() && pendingAnswer.questionID === questionID
         ? pendingAnswer.text
         : undefined)
     );
@@ -189,24 +158,24 @@ export function createAssistantPresentation(dependencies: AssistantPresentationD
     const change = threadChange();
     if (!change) return false;
     if (
-      dependencies.detail()?.ticket.id === dependencies.assistantTicketID() &&
-      dependencies.detail()?.ticket.trashedAt
+      signals.detail()?.ticket.id === signals.assistantTicketID() &&
+      signals.detail()?.ticket.trashedAt
     )
       return false;
     return (
       ["active", "starting"].includes(change.state) ||
       (change.state === "failed" &&
         ["failed", "stopped"].includes(change.runtimeState ?? "") &&
-        ["failed", "stopped"].includes(dependencies.agent().state))
+        ["failed", "stopped"].includes(agentState.agent().state))
     );
   };
 
   const canPromptBuild = () => {
-    const conversation = dependencies.conversation();
+    const current = conversation();
     const separateCodingContext =
-      conversation?.contexts.some(
+      current?.contexts.some(
         (context) =>
-          context.id === conversation.contextId && context.kind === "coding" && !context.original,
+          context.id === current.contextId && context.kind === "coding" && !context.original,
       ) ?? false;
     // The original Build already has an approved initial request. Its context
     // does not replace Start/Retry when native startup failed before a session.
@@ -215,51 +184,51 @@ export function createAssistantPresentation(dependencies: AssistantPresentationD
       agentCanRun() &&
       !historicalCoding() &&
       (separateCodingContext ||
-        dependencies.correctionTarget() === threadChange()?.id ||
-        !buildAgentNeedsStart(dependencies.agent()))
+        signals.correctionTarget() === threadChange()?.id ||
+        !buildAgentNeedsStart(agentState.agent()))
     );
   };
 
   const historicalCoding = () =>
-    dependencies.conversation()?.mode === "build" && !dependencies.conversation()?.isActiveCoding;
+    conversation()?.mode === "build" && !conversation()?.isActiveCoding;
 
   const retainedCodingDraft = () => {
     if (!historicalCoding()) return "";
-    const scope = dependencies.agentCommandScope("change-prompt", threadChange()?.id);
+    const scope = agentState.agentCommandScope("change-prompt", threadChange()?.id);
     try {
       return (
-        dependencies.messageDrafts.get(scope) ??
-        sessionStorage.getItem(`chat-draft:${dependencies.userID}:${scope}`) ??
-        dependencies.agentCommandIds.latest(scope)?.draft ??
+        agentState.messageDrafts.get(scope) ??
+        sessionStorage.getItem(`chat-draft:${userID}:${scope}`) ??
+        agentState.agentCommandIds.latest(scope)?.draft ??
         ""
       );
     } catch {
-      return dependencies.messageDrafts.get(scope) ?? "";
+      return agentState.messageDrafts.get(scope) ?? "";
     }
   };
 
   const agentTurnBusy = () =>
-    ["starting", "working"].includes(dependencies.agent().state) ||
-    isActiveTurnState(dependencies.agent().turn?.state);
+    ["starting", "working"].includes(agentState.agent().state) ||
+    isActiveTurnState(agentState.agent().turn?.state);
 
-  const agentNeedsResolution = () => dependencies.agent().turn?.state === "uncertain";
+  const agentNeedsResolution = () => agentState.agent().turn?.state === "uncertain";
 
-  const latestRevision = () => dependencies.detail()?.revisions[0];
+  const latestRevision = () => signals.detail()?.revisions[0];
 
   const latestRequirement = () =>
-    requirementContent(dependencies.detail()?.documentRevisions[0] ?? latestRevision());
+    requirementContent(signals.detail()?.documentRevisions[0] ?? latestRevision());
 
   const visibleConversation = createMemo(() =>
     groupConversationActivities(
       conversationTimeline(
-        dependencies.conversation()?.entries ?? [],
-        dependencies.assistantTicketID() && threadChange() && conversationMode() === "build"
+        conversation()?.entries ?? [],
+        signals.assistantTicketID() && threadChange() && conversationMode() === "build"
           ? historicalCoding()
             ? [
-                ...(dependencies.conversation()?.codingHistory?.messages ?? []),
-                ...(dependencies.conversation()?.codingHistory?.admittedMessages ?? []),
+                ...(conversation()?.codingHistory?.messages ?? []),
+                ...(conversation()?.codingHistory?.admittedMessages ?? []),
               ]
-            : [...dependencies.agent().messages, ...(dependencies.agent().admittedMessages ?? [])]
+            : [...agentState.agent().messages, ...(agentState.agent().admittedMessages ?? [])]
           : [],
       ),
     ),

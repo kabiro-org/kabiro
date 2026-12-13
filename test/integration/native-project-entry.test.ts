@@ -143,7 +143,7 @@ async function entryFixture(
         VALUES(${attemptID},${f.projectID},${f.workspaceID},${f.kind === "ticket" ? f.changeID : null},
           ${generation},${"a".repeat(40)},'create-intended',${f.userID},${`fa-${attemptID.replaceAll("-", "")}`},${actorUID},
           jsonb_build_object('parentConnectorTokenHash',${hashConnectorToken(tokens.parent)}::text,'createIntendedAt',now()::text,
-            'actorName',${`runtime-${attemptID.replaceAll("-", "")}`}::text,'bindingIntent','{}'::jsonb,'createAttemptedAt',now()::text),
+            'actorName',${`runtime-${attemptID.replaceAll("-", "")}`}::text,'bindingIntent','{}'::jsonb),
           ${provisionIntent}::jsonb)`;
       await recordRuntimeEnvironmentIntent(sql, attemptID);
       await sql`UPDATE kabiro.runtime_attempt SET state='starting' WHERE id=${attemptID}`;
@@ -181,7 +181,16 @@ async function isolatedEntryFixture(
   projectTemplate: unknown = nativeProjectTemplate,
 ) {
   const f = await entryFixture({ kind: "ticket" });
+  const previousForgePublicURL = process.env["KABIRO_FORGEJO_PUBLIC_URL"];
+  const restoreForgeEnv = () => {
+    if (previousForgePublicURL === undefined) delete process.env["KABIRO_FORGEJO_PUBLIC_URL"];
+    else process.env["KABIRO_FORGEJO_PUBLIC_URL"] = previousForgePublicURL;
+  };
   try {
+    process.env["KABIRO_FORGEJO_PUBLIC_URL"] = "https://kabiro.test";
+    const repositoryURL = "https://kabiro.test/owned-runtime-fixture/fixture.git";
+    await f.database
+      .client`UPDATE kabiro.project SET repository_url=${repositoryURL} WHERE id=${f.projectID}`;
     if (kind === "staging")
       await f.environments.save(f.projectID, f.userID, "main-preview", {
         commandID: crypto.randomUUID(),
@@ -243,7 +252,7 @@ async function isolatedEntryFixture(
       const intent = {
         configuration: { projectID: f.projectID, database: scope.database, connectorURL },
         revision: "a".repeat(40),
-        repository: "https://example.invalid/fixture.git",
+        repository: repositoryURL,
         actorTemplatePath: nativeProjectTemplate.path,
         projectTemplate,
         templateSHA256: "d".repeat(64),
@@ -275,11 +284,11 @@ async function isolatedEntryFixture(
         VALUES(${attemptID},${f.projectID},${kind},${kind === "verification" ? null : ownerID},${kind === "verification" ? ownerID : null},1,
           ${"a".repeat(40)},'create-intended',${f.userID},${`fa-${attemptID.replaceAll("-", "")}`},${actorUID},
           jsonb_build_object('parentConnectorTokenHash',${hashConnectorToken(tokens.parent)}::text,'createIntendedAt',now()::text,
-            'actorName',${`runtime-${attemptID.replaceAll("-", "")}`}::text,'bindingIntent',${JSON.stringify(binding)}::jsonb,'createAttemptedAt',now()::text),
+            'actorName',${`runtime-${attemptID.replaceAll("-", "")}`}::text,'bindingIntent',${JSON.stringify(binding)}::jsonb),
           ${JSON.stringify(intent)}::text::jsonb,
-          jsonb_build_object('atespace',jsonb_build_object('attemptedAt',to_jsonb(now()),'value',${JSON.stringify(atespace)}::text::jsonb),
-            'policy',jsonb_build_object('attemptedAt',to_jsonb(now()),'value','{}'::jsonb),
-            'template',jsonb_build_object('attemptedAt',to_jsonb(now()),'value',${JSON.stringify(template)}::text::jsonb)))`;
+          jsonb_build_object('atespace',jsonb_build_object('value',${JSON.stringify(atespace)}::text::jsonb),
+            'policy',jsonb_build_object('value','{}'::jsonb),
+            'template',jsonb_build_object('value',${JSON.stringify(template)}::text::jsonb)))`;
       await recordRuntimeEnvironmentIntent(sql, attemptID);
       if (kind === "verification")
         await sql`UPDATE kabiro.verification SET runtime_attempt_id=${attemptID} WHERE id=${ownerID}`;
@@ -296,8 +305,13 @@ async function isolatedEntryFixture(
       actorUID,
       ownerID,
       tokens,
+      async dispose() {
+        restoreForgeEnv();
+        await f.dispose();
+      },
     };
   } catch (cause) {
+    restoreForgeEnv();
     await f.dispose();
     throw cause;
   }
@@ -552,7 +566,6 @@ test.each([
   "create-intended",
   "delete-intended",
   "deleted",
-  "rejected-create",
   "revoked",
   "demoted",
   "disabled",
@@ -567,8 +580,6 @@ test.each([
         await sql`UPDATE kabiro.runtime_attempt SET state=${scenario} WHERE id=${f.attemptID}`;
       else if (scenario === "delete-intended" || scenario === "deleted")
         await sql`UPDATE kabiro.runtime_attempt SET state='stopping',deleted_at=CASE WHEN ${scenario === "deleted"} THEN now() END WHERE id=${f.attemptID}`;
-      else if (scenario === "rejected-create")
-        await sql`UPDATE kabiro.runtime_attempt SET meta=meta || '{"createRejected":true}'::jsonb WHERE id=${f.attemptID}`;
       else if (scenario === "revoked")
         await sql`DELETE FROM kabiro.project_membership WHERE project_id=${f.projectID} AND user_id=${f.userID}`;
       else if (scenario === "demoted")

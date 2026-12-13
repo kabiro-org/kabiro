@@ -48,7 +48,7 @@ const DEFAULT_VALIDATION_CACHE_TTL_MS = 10_000;
 const STATIC_ASSET_PATH =
   /\.(?:m?js|cjs|css|map|wasm|woff2?|ttf|otf|eot|svg|png|jpe?g|gif|ico|webp|avif)$/i;
 
-function isCacheableAssetRequest(request: Request) {
+function isCacheableAssetRequest(request: Request, url?: URL) {
   if (
     (request.method !== "GET" && request.method !== "HEAD") ||
     request.headers.has("upgrade") ||
@@ -56,7 +56,7 @@ function isCacheableAssetRequest(request: Request) {
   )
     return false;
   try {
-    const { pathname } = new URL(request.url);
+    const pathname = url ? url.pathname : new URL(request.url).pathname;
     if (
       pathname.includes("/__kabiro/") ||
       pathname.startsWith("/api/") ||
@@ -67,6 +67,109 @@ function isCacheableAssetRequest(request: Request) {
   } catch {
     return false;
   }
+}
+
+export function readGrantCookie(request: Request, cookieName: string): string | undefined {
+  return request.headers
+    .get("cookie")
+    ?.split(";")
+    .map((part) => part.trim().split("="))
+    .find(([name]) => name === cookieName)?.[1];
+}
+
+export function buildGrantRedeemResponse(options: {
+  url: URL;
+  cookieName: string;
+  accessToken: string;
+  cookiePath: string;
+  embedded: boolean;
+  clearPaths?: readonly string[] | undefined;
+  noStore?: boolean | undefined;
+}): Response {
+  const attributes = options.embedded
+    ? "HttpOnly; SameSite=None; Secure; Partitioned"
+    : `HttpOnly; SameSite=Lax${options.url.protocol === "https:" ? "; Secure" : ""}`;
+  const headers = new Headers({
+    location: options.url.toString(),
+    "referrer-policy": "no-referrer",
+    ...(options.noStore ? { "cache-control": "no-store" } : {}),
+    "set-cookie": `${options.cookieName}=${options.accessToken}; Path=${options.cookiePath}; ${attributes}; Max-Age=28800`,
+  });
+  for (const path of options.clearPaths ?? [])
+    headers.append("set-cookie", `${options.cookieName}=; Path=${path}; ${attributes}; Max-Age=0`);
+  return new Response(null, { status: 302, headers });
+}
+
+type CachedGrantEntry<TGrant, TMeta> = {
+  grant: TGrant;
+  validUntil?: number;
+  meta?: TMeta;
+};
+
+export function createGrantValidationCache<TGrant extends { expires: number }, TMeta = undefined>(
+  onRevoke: (token: string) => void,
+  options?: { now?: () => number; validationCacheTTLMS?: number },
+) {
+  const now = options?.now ?? Date.now;
+  const ttlMS = options?.validationCacheTTLMS ?? DEFAULT_VALIDATION_CACHE_TTL_MS;
+  const entries = new Map<string, CachedGrantEntry<TGrant, TMeta>>();
+  let validationEpoch = 0;
+
+  function markValidated(token: string, grant: TGrant, meta?: TMeta) {
+    const t = now();
+    const until = Math.min(t + ttlMS, grant.expires);
+    entries.set(
+      token,
+      ttlMS > 0 && until > t
+        ? { grant, validUntil: until, ...(meta !== undefined ? { meta } : {}) }
+        : { grant },
+    );
+  }
+  function forget(token: string) {
+    validationEpoch++;
+    entries.delete(token);
+    onRevoke(token);
+  }
+  function invalidate(predicate?: (grant: TGrant, token: string) => boolean) {
+    validationEpoch++;
+    for (const [token, entry] of entries) {
+      if (!predicate || predicate(entry.grant, token)) {
+        delete entry.validUntil;
+        delete entry.meta;
+      }
+    }
+  }
+  return {
+    now,
+    entries,
+    epoch: () => validationEpoch,
+    get: (token: string) => entries.get(token)?.grant,
+    set: (token: string, grant: TGrant) => entries.set(token, { grant }),
+    markValidated,
+    forget,
+    invalidate,
+    has: (token: string) => {
+      const grant = entries.get(token)?.grant;
+      return Boolean(grant && grant.expires > now());
+    },
+    readCached(token: string, request: Request, url?: URL) {
+      if (!isCacheableAssetRequest(request, url)) return undefined;
+      const entry = entries.get(token);
+      const t = now();
+      if (!entry?.validUntil || entry.validUntil <= t || entry.grant.expires <= t) return undefined;
+      return { grant: entry.grant, meta: entry.meta };
+    },
+    deleteUnrevoked: (token: string) => entries.delete(token),
+    prune(maxGrants: number) {
+      const t = now();
+      for (const [token, entry] of entries) if (entry.grant.expires <= t) entries.delete(token);
+      while (entries.size >= maxGrants) {
+        const oldest = entries.keys().next().value;
+        if (oldest === undefined) break;
+        forget(oldest);
+      }
+    },
+  };
 }
 
 function matchesGrantScope(
@@ -94,40 +197,6 @@ function stripInternalAppPrefix(url: URL, attemptID: string, appChannel: string)
   }
 }
 
-function buildRedeemHeaders(
-  url: URL,
-  accessToken: string,
-  cookiePath: string,
-  grant: Grant,
-  attemptID: string,
-  channel: "app" | "ide",
-  appChannel: string,
-) {
-  const attributes =
-    grant.mode === "embedded"
-      ? "HttpOnly; SameSite=None; Secure; Partitioned"
-      : `HttpOnly; SameSite=Lax${url.protocol === "https:" ? "; Secure" : ""}`;
-  const headers = new Headers({
-    location: url.toString(),
-    "referrer-policy": "no-referrer",
-    "set-cookie": `kabiro_runtime_access=${accessToken}; Path=${cookiePath}; ${attributes}; Max-Age=28800`,
-  });
-  if (channel === "app" && cookiePath === "/") {
-    // A newly redeemed origin-scoped credential replaces the exact
-    // path-scoped credentials previously issued on this same App host.
-    // Otherwise a stale, more-specific cookie shadows the fresh grant.
-    for (const path of [
-      `/runtime/${attemptID}/app/`,
-      `/runtime/${attemptID}/preview/${appChannel}/`,
-    ])
-      headers.append(
-        "set-cookie",
-        `kabiro_runtime_access=; Path=${path}; ${attributes}; Max-Age=0`,
-      );
-  }
-  return headers;
-}
-
 export type RuntimeIdentityPolicy = {
   readonly companySignIn: boolean;
   readonly emergencyOnly: boolean;
@@ -148,31 +217,11 @@ export function createRuntimeAccess(
   onRevoke: (token: string) => void,
   options?: RuntimeAccessOptions,
 ) {
-  const now = options?.now ?? Date.now;
-  const validationCacheTTLMS = options?.validationCacheTTLMS ?? DEFAULT_VALIDATION_CACHE_TTL_MS;
   const access = createAccessController(database);
-  const grants = new Map<string, Grant>();
-  const validatedUntil = new Map<string, number>();
-  let validationEpoch = 0;
+  const cache = createGrantValidationCache<Grant>(onRevoke, options);
+  const { entries, now } = cache;
+  const revoke = cache.forget;
 
-  function markValidated(token: string, grant: Grant) {
-    const currentTime = now();
-    const until = Math.min(currentTime + validationCacheTTLMS, grant.expires);
-    if (validationCacheTTLMS > 0 && until > currentTime) validatedUntil.set(token, until);
-    else validatedUntil.delete(token);
-  }
-  function invalidateUserValidation(userID: string) {
-    validationEpoch++;
-    for (const [token, grant] of grants) {
-      if (grant.userID === userID) validatedUntil.delete(token);
-    }
-  }
-  function revoke(token: string) {
-    validationEpoch++;
-    grants.delete(token);
-    validatedUntil.delete(token);
-    onRevoke(token);
-  }
   async function validCredential(
     grant: Grant,
     currentPolicy: RuntimeIdentityPolicy | undefined,
@@ -223,26 +272,12 @@ export function createRuntimeAccess(
     }
   }
   const MAX_GRANTS = 4_096;
-  function pruneGrants() {
-    const currentTime = now();
-    for (const [token, existing] of grants) {
-      if (existing.expires <= currentTime) {
-        grants.delete(token);
-        validatedUntil.delete(token);
-      }
-    }
-    while (grants.size >= MAX_GRANTS) {
-      const oldest = grants.keys().next().value;
-      if (oldest === undefined) break;
-      revoke(oldest);
-    }
-  }
   return {
     async issue(grant: Grant) {
       if (!(await valid(grant))) throw new CommandError("forbidden", "Runtime access required");
-      pruneGrants();
+      cache.prune(MAX_GRANTS);
       const token = crypto.randomUUID();
-      grants.set(token, grant);
+      cache.set(token, grant);
       return token;
     },
     async authorize(
@@ -251,26 +286,17 @@ export function createRuntimeAccess(
       channel: "app" | "ide",
       appChannel = "app",
     ) {
-      const token = request.headers
-        .get("cookie")
-        ?.split(";")
-        .map((part) => part.trim().split("="))
-        .find(([name]) => name === "kabiro_runtime_access")?.[1];
+      const token = readGrantCookie(request, "kabiro_runtime_access");
       if (!token) return undefined;
-      const grant = grants.get(token);
+      const grant = cache.get(token);
       if (!matchesGrantScope(grant, attemptID, channel, appChannel)) return undefined;
-      if (isCacheableAssetRequest(request)) {
-        const validUntil = validatedUntil.get(token);
-        const currentTime = now();
-        if (validUntil !== undefined && validUntil > currentTime && grant.expires > currentTime)
-          return token;
-      }
-      const epochBefore = validationEpoch;
-      if (!(await valid(grant)) || grants.get(token) !== grant) {
+      if (cache.readCached(token, request)) return token;
+      const epochBefore = cache.epoch();
+      if (!(await valid(grant)) || cache.get(token) !== grant) {
         revoke(token);
         return undefined;
       }
-      if (validationEpoch === epochBefore) markValidated(token, grant);
+      if (cache.epoch() === epochBefore) cache.markValidated(token, grant);
       return token;
     },
     async redeem(
@@ -281,67 +307,59 @@ export function createRuntimeAccess(
       appChannel = "app",
     ) {
       const token = url.searchParams.get("kabiro-grant");
-      const grant = token ? grants.get(token) : undefined;
+      const grant = token ? cache.get(token) : undefined;
       if (!token || !matchesGrantScope(grant, attemptID, channel, appChannel)) return undefined;
-      if (!(await valid(grant)) || grants.get(token) !== grant) {
+      if (!(await valid(grant)) || cache.get(token) !== grant) {
         revoke(token);
         return undefined;
       }
-      grants.delete(token);
-      validatedUntil.delete(token);
+      cache.deleteUnrevoked(token);
       const accessToken = crypto.randomUUID();
-      grants.set(accessToken, grant);
-      markValidated(accessToken, grant);
+      cache.markValidated(accessToken, grant);
       url.searchParams.delete("kabiro-grant");
       if (channel === "app" && cookiePath === "/")
         stripInternalAppPrefix(url, attemptID, appChannel);
-      const headers = buildRedeemHeaders(
+      return buildGrantRedeemResponse({
         url,
+        cookieName: "kabiro_runtime_access",
         accessToken,
         cookiePath,
-        grant,
-        attemptID,
-        channel,
-        appChannel,
-      );
-      return new Response(null, {
-        status: 302,
-        headers,
+        embedded: grant.mode === "embedded",
+        clearPaths:
+          channel === "app" && cookiePath === "/"
+            ? [`/runtime/${attemptID}/app/`, `/runtime/${attemptID}/preview/${appChannel}/`]
+            : undefined,
       });
     },
-    has(token: string) {
-      const grant = grants.get(token);
-      return Boolean(grant && grant.expires > now());
-    },
+    has: cache.has,
     async user(token: string) {
-      const grant = grants.get(token);
-      if (!grant || !(await valid(grant)) || grants.get(token) !== grant)
+      const grant = cache.get(token);
+      if (!grant || !(await valid(grant)) || cache.get(token) !== grant)
         throw new CommandError("forbidden", "Runtime access revoked");
       return grant.userID;
     },
     revoke,
     revokeAttempt(attemptID: string) {
-      for (const [token, grant] of grants) {
+      for (const [token, { grant }] of entries) {
         if (grant.attemptID === attemptID) revoke(token);
       }
     },
     async revokeMember(projectID: string, userID: string) {
-      invalidateUserValidation(userID);
+      cache.invalidate((grant) => grant.userID === userID);
       const attempts = await drizzleTransaction(database.client)
         .select({ id: runtimeAttempt.id })
         .from(runtimeAttempt)
         .where(eq(runtimeAttempt.projectId, projectID));
       const ids = new Set(attempts.map((attempt) => attempt.id));
-      for (const [token, grant] of grants) {
+      for (const [token, { grant }] of entries) {
         if (grant.userID === userID && ids.has(grant.attemptID)) revoke(token);
       }
     },
     async sweep(): Promise<boolean> {
-      if (grants.size === 0) return false;
-      validationEpoch++;
-      validatedUntil.clear();
+      if (entries.size === 0) return false;
+      cache.invalidate();
       let revoked = false;
-      for (const [token, grant] of grants) {
+      for (const [token, { grant }] of entries) {
         if (!(await valid(grant))) {
           revoke(token);
           revoked = true;

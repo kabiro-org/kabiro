@@ -1,4 +1,4 @@
-import { createHash, timingSafeEqual } from "node:crypto";
+import { timingSafeEqual } from "node:crypto";
 import { and, asc, eq, sql as expression, inArray, isNotNull, isNull } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
@@ -17,29 +17,29 @@ import {
 import { systemContract } from "#domain/system-contract";
 import { runtimeAgentProcess, runtimeVerificationProcess } from "#runtime-kubernetes/agent-process";
 import {
-  parseSubstrateProjectTemplate,
+  type SubstrateProjectTemplate,
   substrateProjectSource,
 } from "#runtime-kubernetes/substrate-project-template";
 import { modelEnvironment } from "../../agents/models/api";
 import { json } from "../../platform/server/http";
 import { CommandError } from "../../shared/command-error";
-import { runtimeSourceCapability } from "./git-http";
 import {
   ensureLatestIsolatedAttemptIn,
   latestWorkspaceAttemptWhere,
   liveNativeActorWhere,
-  substrateIsolatedAuthorityIn,
   substrateIsolatedGrantIn,
   substrateIsolatedPrincipalIn,
   substrateRetainedSourceIn,
   substrateRuntimePrincipalIn,
-  substrateVerificationAuthorityIn,
   substrateVerificationGrantIn,
   substrateVerificationPrincipalIn,
   substrateWorkspaceGrantIn,
 } from "./substrate-authority";
 import {
   buildDeclaredAppAssignment,
+  buildRuntimeSourceURL,
+  type FrozenProjectTemplate,
+  parseVerifiedProjectTemplate,
   type SubstrateAssignmentChannel,
   type SubstrateAssignmentProcess,
   VERIFICATION_CHANNEL,
@@ -145,15 +145,15 @@ function cleanProcesses(processes: readonly SubstrateAssignmentProcess[]) {
   });
 }
 
-function parseVerifiedTemplate(raw: unknown) {
+function parseFrozenTemplate(
+  raw: unknown,
+): { frozen: FrozenProjectTemplate; template: SubstrateProjectTemplate } | null {
   const parsed = frozenTemplateSchema.safeParse(raw);
   if (!parsed.success) return null;
-  if (createHash("sha256").update(parsed.data.content).digest("hex") !== parsed.data.sha256)
-    return null;
   try {
     return {
       frozen: parsed.data,
-      template: parseSubstrateProjectTemplate(parsed.data.content),
+      template: parseVerifiedProjectTemplate(parsed.data),
     };
   } catch {
     return null;
@@ -279,13 +279,40 @@ type WorkloadResult = {
   actorTemplatePath: string;
   config: z.infer<typeof provisionConfigSchema>;
   environmentVersion: number;
-  projectTemplate: NonNullable<ReturnType<typeof parseVerifiedTemplate>>;
+  projectTemplate: NonNullable<ReturnType<typeof parseFrozenTemplate>>;
 };
 
 type WorkloadBase = Pick<
   WorkloadResult,
   "actorTemplatePath" | "config" | "environmentVersion" | "projectTemplate"
 >;
+
+function buildDynamicRuntimeAssignment(
+  row: Pick<AttemptRecord, "id" | "projectID" | "generation" | "revision">,
+  workload: WorkloadResult,
+  repositoryURL: string,
+  paths?: { workspaceFolder: string; connectorStateDir: string },
+): DynamicRuntimeAssignment {
+  const base: DynamicRuntimeAssignment = {
+    version: 1,
+    runtimeAttemptId: row.id,
+    generation: row.generation,
+    controlUrl: workload.config.connectorURL,
+    environmentVersion: workload.environmentVersion,
+  };
+  if (!paths) return base;
+  return {
+    ...base,
+    workspaceFolder: paths.workspaceFolder,
+    repositoryUrl: repositoryURL,
+    repositoryIdentity: row.projectID,
+    revision: row.revision,
+    actorTemplatePath: workload.actorTemplatePath,
+    connectorStateDir: paths.connectorStateDir,
+    channels: workload.channels,
+    processes: cleanProcesses(workload.processes),
+  };
+}
 
 async function buildWorkspaceWorkloadIn(
   database: Database,
@@ -343,14 +370,13 @@ async function buildVerificationWorkloadIn(
     row.state === "starting" || row.state === "ready"
       ? await substrateVerificationPrincipalIn(sql, row.id)
       : row.createdBy;
-  const scope = await substrateVerificationAuthorityIn(
+  const scope = await substrateVerificationGrantIn(
     sql,
     row.projectID,
     row.verificationID,
-    principal,
     row.id,
+    principal,
   );
-  await substrateVerificationGrantIn(sql, row.projectID, row.verificationID, row.id, principal);
   const forgeURL = new URL(substrateRepositoryCloneURL(scope.repository, base.config)).origin;
   return {
     ...base,
@@ -404,8 +430,7 @@ async function buildIsolatedWorkloadIn(
     row.state === "starting" || row.state === "ready"
       ? await substrateIsolatedPrincipalIn(sql, row.id)
       : row.createdBy;
-  const scope = await substrateIsolatedAuthorityIn(sql, row.projectID, owner, principal, row.id);
-  await substrateIsolatedGrantIn(sql, row.projectID, owner, row.id, principal);
+  const scope = await substrateIsolatedGrantIn(sql, row.projectID, owner, row.id, principal);
 
   if (row.isolatedKind === "staging") {
     return {
@@ -454,7 +479,7 @@ async function authorizeAndBuildWorkloadIn(
 ): Promise<WorkloadResult> {
   const intent = row.provisionIntent;
   const config = provisionConfigSchema.parse(intent["configuration"]);
-  const projectTemplate = parseVerifiedTemplate(intent["projectTemplate"]);
+  const projectTemplate = parseFrozenTemplate(intent["projectTemplate"]);
   if (!projectTemplate)
     throw new CommandError("forbidden", "Native Project ActorTemplate is invalid");
   const actorTemplatePath =
@@ -499,15 +524,6 @@ async function authorizeAndBuildWorkloadIn(
   throw new CommandError("forbidden", "Native runtime attempt owner is invalid");
 }
 
-function buildRepositoryURL(connectorURL: string, attemptID: string) {
-  const parsed = new URL(connectorURL);
-  const scheme = parsed.protocol === "ws:" ? "http:" : "https:";
-  return new URL(
-    `/internal/runtime-source/${attemptID}/${runtimeSourceCapability(attemptID)}`,
-    `${scheme}//${parsed.host}`,
-  ).href;
-}
-
 export async function resolveActorEnvironmentEntryIn(
   database: Database,
   sql: DatabaseTransaction,
@@ -526,32 +542,18 @@ export async function resolveActorEnvironmentEntryIn(
 
   const tokens = runtimeConnectorTokens(secret, row.id, row.generation);
   const isWork = container === "work";
-  const workCheckout = `${substrateProjectSource(workload.projectTemplate.template)}/project`;
-  const repositoryURL = buildRepositoryURL(workload.config.connectorURL, row.id);
-
-  const assignment: DynamicRuntimeAssignment = isWork
-    ? {
-        version: 1,
-        runtimeAttemptId: row.id,
-        generation: row.generation,
-        workspaceFolder: workCheckout,
-        repositoryUrl: repositoryURL,
-        repositoryIdentity: row.projectID,
-        revision: row.revision,
-        actorTemplatePath: workload.actorTemplatePath,
-        controlUrl: workload.config.connectorURL,
-        connectorStateDir: "/tmp/kabiro-connector",
-        channels: workload.channels,
-        processes: cleanProcesses(workload.processes),
-        environmentVersion: workload.environmentVersion,
-      }
-    : {
-        version: 1,
-        runtimeAttemptId: row.id,
-        generation: row.generation,
-        controlUrl: workload.config.connectorURL,
-        environmentVersion: workload.environmentVersion,
-      };
+  const repositoryURL = buildRuntimeSourceURL(workload.config.connectorURL, row.id);
+  const assignment = buildDynamicRuntimeAssignment(
+    row,
+    workload,
+    repositoryURL,
+    isWork
+      ? {
+          workspaceFolder: `${substrateProjectSource(workload.projectTemplate.template)}/project`,
+          connectorStateDir: "/tmp/kabiro-connector",
+        }
+      : undefined,
+  );
 
   return {
     ok: true,
@@ -610,26 +612,15 @@ export function createRuntimeBootstrapEndpoint(database: Database, secret: strin
 
         const workload = await authorizeAndBuildWorkloadIn(database, sql, secret, row);
         const tokens = runtimeConnectorTokens(secret, row.id, row.generation);
-        const repositoryURL = buildRepositoryURL(workload.config.connectorURL, row.id);
+        const repositoryURL = buildRuntimeSourceURL(workload.config.connectorURL, row.id);
         const payload: DynamicRuntimeBootstrapResponse = {
           attemptId: row.id,
           generation: row.generation,
           parentToken: tokens.parent,
-          assignment: {
-            version: 1,
-            runtimeAttemptId: row.id,
-            generation: row.generation,
+          assignment: buildDynamicRuntimeAssignment(row, workload, repositoryURL, {
             workspaceFolder: "/var/lib/kabiro/source/project",
-            repositoryUrl: repositoryURL,
-            repositoryIdentity: row.projectID,
-            revision: row.revision,
-            actorTemplatePath: workload.actorTemplatePath,
-            controlUrl: workload.config.connectorURL,
             connectorStateDir: "/var/lib/kabiro/control",
-            channels: workload.channels,
-            processes: cleanProcesses(workload.processes),
-            environmentVersion: workload.environmentVersion,
-          },
+          }),
           source: {
             workspaceId: workload.sourceWorkspaceID,
             projectId: row.projectID,

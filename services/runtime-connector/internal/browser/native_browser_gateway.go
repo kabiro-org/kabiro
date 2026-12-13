@@ -28,12 +28,12 @@ const (
 )
 
 type nativeBrowserBootstrap struct {
-	Version    int                   `json:"version"`
-	AttemptID  string                `json:"runtimeAttemptId"`
-	Generation uint64                `json:"generation"`
-	Scope      browserRuntimeRequest `json:"scope"`
-	Apps       []protocol.Channel    `json:"apps"`
-	Token      string                `json:"token"`
+	Version    int                `json:"version"`
+	AttemptID  string             `json:"runtimeAttemptId"`
+	Generation uint64             `json:"generation"`
+	Scope      RuntimeRequest     `json:"scope"`
+	Apps       []protocol.Channel `json:"apps"`
+	Token      string             `json:"token"`
 }
 
 func (bootstrap nativeBrowserBootstrap) validate() error {
@@ -159,7 +159,7 @@ func (gateway *nativeBrowserGateway) ServeHTTP(writer http.ResponseWriter, reque
 	}, gateway.bootstrap.Scope)
 	worker.observe = peer.observation
 	worker.startProxy = func(ctx context.Context) (func(), error) {
-		proxy, err := newNativeBrowserAppProxy(ctx, gateway.bootstrap.Apps, peer)
+		proxy, err := newBrowserAppProxy(ctx, gateway.bootstrap.Apps, peer)
 		if err != nil {
 			return nil, err
 		}
@@ -179,11 +179,6 @@ func (gateway *nativeBrowserGateway) ServeHTTP(writer http.ResponseWriter, reque
 			return nil, err
 		}
 		return func() { stop(); proxy.close() }, nil
-	}
-	// start validates the callback before it creates the proxy. This function
-	// is replaced with the actual sanitized-ring reader during that startup.
-	worker.httpRead = func(context.Context, string, uint64) (json.RawMessage, error) {
-		return nil, errors.New("native Browser App observations are not ready")
 	}
 	defer worker.close()
 	defer peer.close()
@@ -220,7 +215,7 @@ func (gateway *nativeBrowserGateway) ServeHTTP(writer http.ResponseWriter, reque
 			}
 		}
 	}()
-	defer func() { cancel(); peer.close(); worker.runtime.cancel(); <-done }()
+	defer func() { cancel(); peer.close(); worker.cancel(); <-done }()
 	seen := make(map[string]bool)
 	for {
 		kind, data, err := connection.ReadMessage()
@@ -264,7 +259,7 @@ func (gateway *nativeBrowserGateway) ServeHTTP(writer http.ResponseWriter, reque
 			continue
 		}
 		if operation.Action == "browser-close" {
-			worker.runtime.cancel()
+			worker.cancel()
 		}
 		if seen[operation.OperationID] || len(seen) >= 16384 {
 			response := protocol.Message{Type: "operation-response", OperationID: operation.OperationID,
@@ -281,18 +276,6 @@ func (gateway *nativeBrowserGateway) ServeHTTP(writer http.ResponseWriter, reque
 			_ = peer.send(nativeBrowserFrame{Type: "operation-response", Operation: &response})
 		}
 	}
-}
-
-func newNativeBrowserAppProxy(ctx context.Context, channels []protocol.Channel, peer *nativeBrowserPeer) (*browserAppProxy, error) {
-	proxy, err := newBrowserLoopbackAppProxy(ctx, channels)
-	if err != nil {
-		return nil, err
-	}
-	// Transport.Clone does not copy registered protocols. Install the native
-	// relay on both completed transports so GET/HEAD cannot dial loopback.
-	proxy.transport.ordinary.RegisterProtocol("http", peer)
-	proxy.transport.read.RegisterProtocol("http", peer)
-	return proxy, nil
 }
 
 func serveNativeBrowserAppSocket(ctx context.Context, proxy *browserAppProxy) (func(), error) {

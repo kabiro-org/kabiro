@@ -27,6 +27,7 @@ import {
   nativeActor,
   nativeRuntime,
   type SubstrateCall,
+  SubstrateRPCError,
   substrateConnection,
 } from "#runtime-kubernetes/substrate-control";
 import { type CodingRuntimeShutdown, requireStoppedAgentInputsIn } from "../../agents/agent/api";
@@ -41,13 +42,10 @@ import { trackNativeOperation } from "./native-lock";
 import {
   activeAgentTurnExistsSQL,
   activeChangeSessionExistsSQL,
-  hasUnsettledBootstrapIn,
-  substrateBootstrapContinuationBlocked,
   substrateIsolatedGrantIn,
   substrateIsolatedPrincipalIn,
   substrateRetainedSourceIn,
   substrateRuntimePrincipalIn,
-  substrateTicketSourcePauseIn,
   substrateVerificationGrantIn,
   substrateVerificationPrincipalIn,
   substrateWorkspaceGrantIn,
@@ -55,37 +53,21 @@ import {
 } from "./substrate-authority";
 import {
   absentBoundNativeResource,
-  boundNativeCreateRejected,
+  ensureActorEgressPolicy,
   ensureProjectBaseTag,
   invalidateCachedBaseTag,
-  invalidateVerifiedSubstrateMetadata,
   isSourceTagFallbackRPC,
   projectAtespaceName,
-  verifySubstrateEgress,
-  verifySubstrateProfile,
 } from "./substrate-configuration";
 import {
   requireDurableROOTFS,
-  requireRecordedPause,
-  requireROOTFSSnapshot,
   requireSubstrateActor,
-  retainedPauseProgress,
-  runtimeActorObservationSchema,
   toRuntimeActorObservation,
-  validateObservation,
 } from "./substrate-observation";
 import { substrateResourceReservation, substrateResources } from "./substrate-resources";
 import { substrateTemplateSHA256 } from "./substrate-template";
 
-export {
-  requireDurableROOTFS,
-  requireROOTFSSnapshot,
-  requireSubstrateActor,
-  runtimeActorObservationSchema,
-  substrateTemplateSHA256,
-  toRuntimeActorObservation,
-  validateObservation,
-};
+export { requireDurableROOTFS, requireSubstrateActor, substrateTemplateSHA256 };
 export type Database = ReturnType<typeof createDatabase>;
 
 const configurationSchema = z.strictObject({
@@ -166,9 +148,7 @@ export type Binding = {
   atespace: string;
   actorName: string;
   actorUID: string | null;
-  attemptedAt: string | null;
   deleted: boolean;
-  createRejected: boolean;
   checkpoint: unknown;
   observation: RuntimeActorObservation | null;
 };
@@ -226,8 +206,7 @@ export function createSubstrateExecContext(
   const attemptID = runtimeIdentity(ownerID, config.generation).attemptID;
   const compactID = attemptID.replaceAll("-", "");
   const atespace = config.atespace ?? projectAtespaceName(config.projectID);
-  const templateName =
-    config.templateName ?? (config.atespace ? `runtime-${compactID}` : "runtime");
+  const templateName = config.templateName ?? "runtime";
   const actorName = `runtime-${compactID}`;
   const endpoint = new URL(config.connectorURL);
   return {
@@ -293,7 +272,7 @@ export async function updateAttemptIn(
   }
 }
 
-export function patchAttemptMetaIn(
+function patchAttemptMetaIn(
   sql: Database["client"] | DatabaseTransaction,
   attemptID: string,
   metaExpr: SQL,
@@ -404,23 +383,7 @@ export async function insertAttemptIntentIn(
 }
 
 export const egress = (ctx: SubstrateExecContext) =>
-  verifySubstrateEgress({
-    call: ctx.call,
-    atespace: ctx.atespace,
-    actorName: ctx.actorName,
-    templateName: ctx.templateName,
-    templateVersion: ctx.config.templateVersion,
-    templateUID: ctx.config.templateUID,
-    ref: ctx.ref,
-    egressRules: ctx.egressRules,
-  });
-
-const bindingIdentitySchema = z.object({
-  projectID: z.string(),
-  generation: z.number(),
-  atespaceUID: z.string(),
-  templateUID: z.string(),
-});
+  ensureActorEgressPolicy(ctx.call, ctx.ref, ctx.egressRules);
 
 export async function binding(
   ctx: SubstrateExecContext,
@@ -428,12 +391,9 @@ export async function binding(
 ): Promise<LoadedBinding> {
   const [row] = await drizzleTransaction(sql)
     .select({
-      intent: expression<unknown>`NULLIF(${runtimeAttempt.meta}->'bindingIntent', 'null'::jsonb)`,
       atespace: runtimeAttempt.atespace,
       actorName: expression<string | null>`${runtimeAttempt.meta}->>'actorName'`,
       actorUID: runtimeAttempt.actorUid,
-      attemptedAt: expression<string | null>`${runtimeAttempt.meta}->>'createAttemptedAt'`,
-      createRejected: expression<boolean>`COALESCE((${runtimeAttempt.meta}->>'createRejected')::boolean, false)`,
       stopping: expression<boolean>`${runtimeAttempt.state} IN ('stopping', 'stopped')`,
       deleted: expression<boolean>`${runtimeAttempt.deletedAt} IS NOT NULL`,
       checkpoint: expression<unknown>`NULLIF(${runtimeAttempt.meta}->'checkpoint', 'null'::jsonb)`,
@@ -441,19 +401,13 @@ export async function binding(
     })
     .from(runtimeAttempt)
     .where(and(eq(runtimeAttempt.id, ctx.attemptID), isNotNull(runtimeAttempt.atespace)));
-  const identity = bindingIdentitySchema.safeParse(row?.intent);
   if (
     !row?.atespace ||
     !row.actorName ||
     row.atespace !== ctx.atespace ||
-    row.actorName !== ctx.actorName ||
-    !identity.success ||
-    identity.data.projectID !== ctx.config.projectID ||
-    identity.data.generation !== ctx.config.generation ||
-    identity.data.atespaceUID !== ctx.config.atespaceUID ||
-    identity.data.templateUID !== ctx.config.templateUID
+    row.actorName !== ctx.actorName
   )
-    throw new Error("Native current configuration differs from immutable binding");
+    throw new Error("Native current configuration differs from binding");
   return { ...row, atespace: row.atespace, actorName: row.actorName, intent: ctx.retainedIntent };
 }
 
@@ -466,17 +420,6 @@ export function locked<T>(
   );
 }
 
-export const profile = (ctx: SubstrateExecContext) =>
-  verifySubstrateProfile({
-    call: ctx.call,
-    atespace: ctx.atespace,
-    templateName: ctx.templateName,
-    atespaceUID: ctx.config.atespaceUID,
-    templateUID: ctx.config.templateUID,
-    templateVersion: ctx.config.templateVersion,
-    templateSHA256: ctx.config.templateSHA256,
-  });
-
 export const getActor = (ctx: SubstrateExecContext) =>
   absentBoundNativeResource(ctx.call, "GetActor", { actor: ctx.ref });
 
@@ -486,12 +429,12 @@ async function remember(
   saved: Binding,
   value: unknown,
 ) {
-  const actor = validateObservation(saved, value);
+  const actor = requireSubstrateActor(value, saved);
   const result = await drizzleTransaction(sql)
     .update(runtimeAttempt)
     .set({
       actorUid: expression`COALESCE(${runtimeAttempt.actorUid},${actor.metadata.uid}::uuid)`,
-      observation: toRuntimeActorObservation(actor, saved),
+      observation: toRuntimeActorObservation(actor),
     })
     .where(
       and(
@@ -522,15 +465,7 @@ export async function createNativeActorOnce(
   grantMode: boolean | "start" = false,
 ) {
   await currentGrant(ctx, sql, userID, true, grantMode);
-  if (await getActor(ctx)) throw new Error("Foreign or already-existing Actor was not adopted");
-  await patchAttemptMetaIn(
-    sql,
-    ctx.attemptID,
-    expression`${runtimeAttempt.meta} || jsonb_build_object('createAttemptedAt', now()::text)`,
-    [expression`(${runtimeAttempt.meta}->>'createAttemptedAt') IS NULL`],
-  );
   let saved = await binding(ctx, sql);
-  invalidateVerifiedSubstrateMetadata(ctx.atespace, ctx.actorName, "actor");
   const createActor = (includeSourceTag: boolean) =>
     ctx.call("CreateActor", {
       actor: {
@@ -542,10 +477,12 @@ export async function createNativeActorOnce(
     });
   let created: unknown;
   try {
-    try {
-      created = await createActor(true);
-    } catch (error) {
-      if (!ctx.config.sourceTag || !isSourceTagFallbackRPC(error)) throw error;
+    created = await createActor(true);
+  } catch (error) {
+    if (error instanceof SubstrateRPCError && error.code === "AlreadyExists") {
+      created = await getActor(ctx);
+      if (!created) throw error;
+    } else if (ctx.config.sourceTag && isSourceTagFallbackRPC(error)) {
       invalidateCachedBaseTag(ctx.config.sourceTag.atespace, ctx.config.sourceTag.name);
       delete ctx.config.sourceTag;
       delete ctx.retainedIntent.sourceTag;
@@ -557,16 +494,19 @@ export async function createNativeActorOnce(
         })
         .where(eq(runtimeAttempt.id, ctx.attemptID));
       saved = await binding(ctx, sql);
-      created = await createActor(false);
+      try {
+        created = await createActor(false);
+      } catch (retryError) {
+        if (retryError instanceof SubstrateRPCError && retryError.code === "AlreadyExists") {
+          created = await getActor(ctx);
+          if (!created) throw retryError;
+        } else {
+          throw retryError;
+        }
+      }
+    } else {
+      throw error;
     }
-  } catch (error) {
-    if (boundNativeCreateRejected(error))
-      await patchAttemptMetaIn(
-        sql,
-        ctx.attemptID,
-        expression`${runtimeAttempt.meta} || '{"createRejected":true}'::jsonb`,
-      );
-    throw error;
   }
   await remember(ctx, sql, saved, created);
   return binding(ctx, sql);
@@ -576,13 +516,9 @@ export async function observe(
   ctx: SubstrateExecContext,
   sql: Database["client"] | DatabaseTransaction,
   saved: Binding,
-  options?: { profileVerified?: boolean },
 ) {
-  if (saved.createRejected)
-    throw new Error("Native Create was rejected; an existing Actor is never adopted");
-  if (!options?.profileVerified) await profile(ctx);
   const value = await getActor(ctx);
-  if (!value) throw new Error("Original native Actor not observed; create is never replayed");
+  if (!value) throw new Error("Original native Actor not observed");
   const actor = await remember(ctx, sql, saved, value);
   if (
     (ctx.verificationID || ctx.workspaceID) &&
@@ -690,22 +626,6 @@ export async function authorizeWithPrincipalFallback(
   }
 }
 
-export const retainedTicketPause = (ctx: SubstrateExecContext, sql: Database["client"]) =>
-  ctx.workspaceID ? sql.begin((tx) => substrateTicketSourcePauseIn(tx, ctx.attemptID)) : null;
-
-export async function requireSettledBootstrap(
-  ctx: SubstrateExecContext,
-  sql: Database["client"],
-  saved: Binding,
-  generation = 0,
-) {
-  if (
-    (saved.checkpoint || generation > 0) &&
-    (await hasUnsettledBootstrapIn(sql, ctx.config.deployment, ctx.workspaceID, ctx.attemptID))
-  )
-    throw new CommandError("conflict", substrateBootstrapContinuationBlocked);
-}
-
 export async function recordCrashedAttemptIn(
   ctx: SubstrateExecContext,
   sql: Database["client"],
@@ -728,14 +648,6 @@ export async function recordCrashedAttemptIn(
 }
 
 async function assertFreshPauseAllowed(ctx: SubstrateExecContext, sql: Database["client"]) {
-  if (
-    (await hasUnsettledBootstrapIn(sql, ctx.config.deployment, ctx.workspaceID, ctx.attemptID)) &&
-    !ctx.hub.sourceConnected(ctx.attemptID)
-  )
-    throw new CommandError(
-      "unavailable",
-      "Initial Source is unavailable. No native checkpoint was dispatched because workload liveness is unconfirmed.",
-    );
   if (!ctx.workspaceID) return;
   const [active] = await drizzleTransaction(sql).execute<{ id: string }>(expression`
     SELECT a.id FROM kabiro.runtime_attempt a WHERE a.id=${ctx.attemptID}
@@ -772,17 +684,6 @@ function baseTagEnvVersion(
   return envVersion;
 }
 
-function canAcceptPendingDurable(
-  durability: SuspendDurability,
-  continuation: ReturnType<typeof requireRecordedPause> | ReturnType<typeof retainedPauseProgress>,
-) {
-  const state =
-    continuation && "durableSnapshot" in continuation
-      ? continuation.durableSnapshot.state
-      : continuation?.state;
-  return durability === "asynchronous" && state !== "SNAPSHOT_STORAGE_STATE_COMPLETED";
-}
-
 export async function suspendIn(
   ctx: SubstrateExecContext,
   sql: Database["client"],
@@ -799,11 +700,10 @@ export async function suspendIn(
     })
     .from(runtimeAttempt)
     .where(eq(runtimeAttempt.id, ctx.attemptID));
-  const reentering =
-    before.status.state === "ACTOR_STATE_SUSPENDING" && recorded?.state === "pausing";
   if (
-    !["ACTOR_STATE_RUNNING", "ACTOR_STATE_SUSPENDED"].includes(before.status.state) &&
-    !reentering
+    !["ACTOR_STATE_RUNNING", "ACTOR_STATE_SUSPENDED", "ACTOR_STATE_SUSPENDING"].includes(
+      before.status.state,
+    )
   )
     throw new CommandError(
       "unavailable",
@@ -816,13 +716,8 @@ export async function suspendIn(
   const tagEnvVersion = baseTagEnvVersion(ctx, recorded?.changeId, wasHealthy);
   const durability: SuspendDurability =
     options?.durability ?? (tagEnvVersion !== null ? "synchronous" : "asynchronous");
-  const continuation = reentering
-    ? requireRecordedPause(before, saved)
-    : alreadySuspended
-      ? retainedPauseProgress(saved)
-      : undefined;
-  const allowPendingDurable = canAcceptPendingDurable(durability, continuation);
-  if (!alreadySuspended && !reentering) await assertFreshPauseAllowed(ctx, sql);
+  const allowPendingDurable = durability === "asynchronous";
+  if (before.status.state === "ACTOR_STATE_RUNNING") await assertFreshPauseAllowed(ctx, sql);
   await updateAttemptIn(sql, ctx.attemptID, { state: "pausing", updatedAt: expression`now()` }, [
     notInArray(runtimeAttempt.state, ["stopping", "stopped"]),
   ]);
@@ -844,19 +739,13 @@ export async function suspendIn(
         ).actor,
         boundActor,
       );
-  if (!alreadySuspended && BigInt(returned.metadata.version) < BigInt(before.metadata.version))
-    throw new Error("Stale native resource version");
-  const checkpoint = requireDurableROOTFS(returned, boundActor, continuation, {
-    allowPendingDurable,
-  });
+  const checkpoint = requireDurableROOTFS(returned, boundActor, { allowPendingDurable });
   if (
     before.status.state === "ACTOR_STATE_RUNNING" &&
     checkpoint.generation <= (before.status.lastAssignedGeneration ?? 0)
   )
     throw new Error("Suspend did not produce the next snapshot generation");
-  const nextObservation = alreadySuspended
-    ? undefined
-    : toRuntimeActorObservation(returned, boundActor);
+  const nextObservation = alreadySuspended ? undefined : toRuntimeActorObservation(returned);
   await sql.begin(async (tx) => {
     await patchAttemptMetaIn(
       tx,
@@ -894,19 +783,17 @@ async function deleteNativeActor(
   saved: Binding,
 ) {
   const value = await getActor(ctx);
-  invalidateVerifiedSubstrateMetadata(ctx.atespace, ctx.actorName, "actor");
-  if (value) {
-    if (!saved.actorUID) throw new Error("Delete requires previously observed original Actor UID");
-    const actor = await remember(ctx, sql, saved, value);
+  if (!value) return;
+  const actor = await remember(ctx, sql, saved, value);
+  try {
     await ctx.call("DeleteActor", {
       actor: ctx.ref,
-      options: { uid: saved.actorUID, version: actor.metadata.version },
+      options: { uid: actor.metadata.uid, version: actor.metadata.version },
     });
-    if (await getActor(ctx)) throw new Error("Native Delete has not completed");
-  } else if (!saved.actorUID && !saved.createRejected)
-    throw new Error(
-      "Unknown create outcome retained; absent Actor without an original UID is not confirmed deletion",
-    );
+  } catch (error) {
+    if (error instanceof SubstrateRPCError && error.code === "NotFound") return;
+    throw error;
+  }
 }
 
 export async function stopIn(ctx: SubstrateExecContext, sql: Database["client"]) {

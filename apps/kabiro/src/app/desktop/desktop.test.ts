@@ -25,7 +25,6 @@ import {
   defaultStageSlot,
   desktopSpaceLabel,
   dockChat,
-  dockChatIfExpanded,
   isSplitSwappable,
   openBeside,
   openSolo,
@@ -88,7 +87,6 @@ function makeWindowState(
     selectedProject: () => undefined,
     setProjectMenuOpen: noop as never,
     canManageProject: () => true,
-    defaultBackgroundKey: () => "the-harvesters",
     planningStore: {} as never,
     setError: noop as never,
     ...overrides,
@@ -120,20 +118,6 @@ function withConversationState<T>(
   } finally {
     owned.dispose();
   }
-}
-
-async function runFixtureScript(scriptRelPath: string, scenario: string, passPrefix: string) {
-  const child = Bun.spawn(
-    [process.execPath, "--no-env-file", new URL(scriptRelPath, import.meta.url).pathname, scenario],
-    { stdout: "pipe", stderr: "pipe", env: process.env },
-  );
-  const [stdout, stderr, code] = await Promise.all([
-    new Response(child.stdout).text(),
-    new Response(child.stderr).text(),
-    child.exited,
-  ]);
-  expect({ code, stderr }, stdout).toEqual({ code: 0, stderr: "" });
-  expect(stdout).toContain(`PASS ${passPrefix} ${scenario}`);
 }
 
 const SOLID_JSX_MOCK = `
@@ -577,10 +561,6 @@ describe("desktop-space-state and workspace provider", () => {
       split: false,
       primary: "preview",
       secondary: null,
-    });
-    expect(dockChatIfExpanded(chatExpanded, "document")).toMatchObject({
-      primary: "chat",
-      secondary: "document",
     });
     expect(closePane(chatDockedTicket, "document", "document")).toMatchObject({
       workspaceVisible: false,
@@ -1122,29 +1102,39 @@ describe("assistant-presentation", () => {
         const [corr] = createSignal<string | undefined>(undefined);
         const [ans] = createSignal<undefined>(undefined);
         const [open] = createSignal(true);
+        const [detail] = createSignal<undefined>(undefined);
+        const [agentSignal] = createSignal(agent);
         const p = createAssistantPresentation({
-          selectedTicketID: selTicket,
-          changeFor: (id) => (id === ticketB ? changeB : undefined),
-          observedAgentChangeID: obsChange,
-          implementationPreparation: prep,
-          selectedProjectID: proj,
-          assistantTicketID: () => assistantTicketID,
-          detail: () => undefined,
-          canDevelopProject: () => true,
-          conversation: () => conversation,
-          correctionTarget: corr,
-          pendingInterviewAnswer: ans,
-          assistantKey: () => `proj-1:${assistantTicketID ?? "none"}:original`,
-          assistantPending: () => false,
-          agentOpen: open,
-          agent: () => agent,
-          agentCommandScope: (kind, id) => `${kind}:${id ?? "none"}`,
-          messageDrafts: new Map(),
-          userID: "user-1",
-          agentCommandIds: {
-            forInput: () => "cmd-1",
-            latest: () => undefined,
-            forget: () => false,
+          core: {
+            userID: "user-1",
+            signals: {
+              selectedTicketID: selTicket,
+              implementationPreparation: prep,
+              selectedProjectID: proj,
+              assistantTicketID: () => assistantTicketID,
+              detail,
+              correctionTarget: corr,
+              pendingInterviewAnswer: ans,
+            },
+            board: { changeFor: (id) => (id === ticketB ? changeB : undefined) },
+            permissions: { canDevelopProject: () => true },
+            windowState: { agentOpen: open },
+            conversationSelection: {
+              key: () => `proj-1:${assistantTicketID ?? "none"}:original`,
+            },
+            conversationState: { current: () => conversation },
+            assistantPending: () => false,
+          },
+          agentState: {
+            observedAgentChangeID: obsChange,
+            agent: agentSignal,
+            agentCommandScope: (kind, id) => `${kind}:${id ?? "none"}`,
+            messageDrafts: new Map(),
+            agentCommandIds: {
+              forInput: () => "cmd-1",
+              latest: () => undefined,
+              forget: () => false,
+            },
           },
         });
         return {
@@ -1282,7 +1272,7 @@ describe("window-state-machine, command-state, and board-projection", () => {
           changes, dependencies: { ...empty, data: edges }, attempts: () => [],
           projects: empty, selectedProjectID: () => undefined, projectSearchQuery: () => "",
           tickets: { ...empty, data: tickets }, ticketLimit: () => 200, history: empty,
-          historyLimit: () => 50, prerequisiteTickets: empty, foundTickets: empty,
+          historyLimit: () => 50, prerequisiteTickets: empty,
           trashTickets: empty, detail: () => undefined, epics: empty, boardHistoryOpen: () => false,
         }));
         const projection = view();
@@ -1304,7 +1294,7 @@ describe("window-state-machine, command-state, and board-projection", () => {
 });
 
 describe("first-conversation and promotion-retry command fixtures", () => {
-  test.each([
+  const firstConversationScenarios = [
     "first",
     "before-completion",
     "recovered",
@@ -1314,15 +1304,9 @@ describe("first-conversation and promotion-retry command fixtures", () => {
     "recovered-running",
     "recovered-missing",
     "recovered-other",
-  ] as const)("first-conversation scenario: %s", (scenario) =>
-    runFixtureScript(
-      "../../../../../test/fixtures/first-conversation.ts",
-      scenario,
-      "first-conversation",
-    ),
-  );
+  ] as const;
 
-  test.each([
+  const promotionRetryScenarios = [
     "failed",
     "stopped",
     "cleanup-retry",
@@ -1330,13 +1314,350 @@ describe("first-conversation and promotion-retry command fixtures", () => {
     "ready",
     "starting",
     "another-ticket",
-  ] as const)("promotion-retry scenario: %s", (scenario) =>
-    runFixtureScript(
-      "../../../../../test/fixtures/promotion-retry.ts",
-      scenario,
-      "promotion-retry",
-    ),
-  );
+  ] as const;
+
+  type ScenarioResults = Record<string, { ok: true } | { ok: false; error: string }>;
+  let firstConvResults: Promise<ScenarioResults> | undefined;
+  let promotionResults: Promise<ScenarioResults> | undefined;
+
+  function loadFirstConversationResults(): Promise<ScenarioResults> {
+    if (!firstConvResults) {
+      const agentsURL = new URL("../../platform/server-functions/agents.ts", import.meta.url)
+        .pathname;
+      const contractsURL = new URL("../../agents/orchestrator/contracts.ts", import.meta.url)
+        .pathname;
+      const agentStateURL = new URL("./kabiro-agent-state.ts", import.meta.url).pathname;
+      const commandsURL = new URL("./conversation-commands.ts", import.meta.url).pathname;
+      firstConvResults = runBrowserEval(`
+        import { mock } from "bun:test";
+        import assert from "node:assert/strict";
+        import { conversationViewSchema } from ${JSON.stringify(contractsURL)};
+        import { createAgentCommandIds } from ${JSON.stringify(agentStateURL)};
+
+        let active = null;
+        mock.module(${JSON.stringify(agentsURL)}, () => ({
+          sendConversationMessage: async (args) => active.send(args),
+          getConversation: async () => ({ ok: true, value: active.getSaved() }),
+          answerConversationQuestion: () => { throw new Error("No answer was commissioned"); },
+          stopConversationTurn: async () => ({ ok: true, value: active.getSaved() }),
+        }));
+        const { createConversationCommands } = await import(${JSON.stringify(commandsURL)});
+
+        const recoveryNotices = {
+          "recovered-failed": "Your message was saved, but the Project Agent could not finish its response.",
+          "recovered-stopped": "Your message was saved. The Project Agent was stopped before completing its response.",
+          "recovered-uncertain": "Your message was saved. The response outcome is unconfirmed; no request was replayed.",
+          "recovered-running": "Your message was saved. The Project Agent is still working; no request was replayed.",
+          "recovered-missing": "Your message was saved, but its response could not be confirmed. No request was replayed.",
+          "recovered-other": "Your message was saved, but its response could not be confirmed. No request was replayed.",
+        };
+        const recoveryStates = {
+          "recovered-failed": "failed",
+          "recovered-stopped": "stopped",
+          "recovered-uncertain": "uncertain",
+        };
+        const noop = () => {};
+        const out = {};
+
+        for (const scenario of ${JSON.stringify(firstConversationScenarios)}) {
+          try {
+            const projectID = crypto.randomUUID();
+            const ticketID = crypto.randomUUID();
+            const contextID = crypto.randomUUID();
+            const otherContextID = crypto.randomUUID();
+            const turnID = crypto.randomUUID();
+            const initial = conversationViewSchema.parse({
+              id: crypto.randomUUID(), projectId: projectID, ticketId: ticketID,
+              mode: "plan", version: 1, contextId: contextID, entries: [],
+            });
+            const completed = conversationViewSchema.parse({
+              ...initial,
+              version: 2,
+              entries: [{
+                id: crypto.randomUUID(), ordinal: 1, kind: "question", actor: "project-agent",
+                mode: "plan", body: "Which behavior should the help explain?",
+                payload: {}, citations: [], createdAt: new Date().toISOString(),
+              }],
+            });
+            let saved = completed, current, key = \`assistant:\${projectID}:\${ticketID}:original\`;
+            const pending = new Set(), publications = [], errors = [];
+            let commissions = 0, refreshes = 0, pendingAtAdmission = false, sentContext;
+            const switchContext = () => {
+              current = { ...initial, contextId: otherContextID };
+              key = \`assistant:\${projectID}:\${ticketID}:\${otherContextID}\`;
+            };
+            active = {
+              getSaved: () => saved,
+              send: async (args) => {
+                commissions++;
+                sentContext = args.data[1].contextId;
+                pendingAtAdmission = pending.has(key);
+                saved = conversationViewSchema.parse({
+                  ...completed,
+                  turn: {
+                    id: turnID, commandId: args.data[1].commandId, state: "completed",
+                    engine: "mastra", mode: "plan", modelId: "owned-no-provider", skills: [],
+                  },
+                  entries: [
+                    { ...completed.entries[0], id: crypto.randomUUID(), kind: "user-message", actor: "user", payload: { commandId: args.data[1].commandId }, ordinal: 1 },
+                    { ...completed.entries[0], ordinal: 2 },
+                  ],
+                });
+                if (scenario.startsWith("recovered-")) {
+                  if (scenario === "recovered-missing") delete saved.turn;
+                  else if (saved.turn) {
+                    saved.turn = {
+                      ...saved.turn,
+                      state: recoveryStates[scenario] ?? "running",
+                      ...(scenario === "recovered-other" ? { commandId: crypto.randomUUID(), state: "completed" } : {}),
+                    };
+                  }
+                  saved.entries = saved.entries.filter((entry) => entry.kind === "user-message");
+                }
+                return {
+                  ok: true,
+                  value: new ReadableStream({
+                    start(controller) {
+                      controller.enqueue({ type: "admitted", turnId: turnID });
+                      if (scenario.startsWith("recovered")) {
+                        controller.error(new Error("Controlled stream disconnection after server completion"));
+                        return;
+                      }
+                      if (scenario === "before-completion") switchContext();
+                      controller.enqueue({ type: "complete", conversation: saved });
+                      controller.close();
+                    },
+                  }),
+                };
+              },
+            };
+            const commands = createConversationCommands({
+              core: {
+                signals: {
+                  selectedProjectID: () => projectID,
+                  assistantTicketID: () => ticketID,
+                  selectedTicketID: () => ticketID,
+                  setSelectedTicketID: () => ticketID,
+                  detail: () => ({ ticket: { id: ticketID, state: "ready" } }),
+                  clarificationOrigins: new Set(),
+                },
+                studio: {},
+                windowState: { setAgentOpen: () => true },
+                conversationSelection: { key: () => key },
+                conversationState: {
+                  current: () => current,
+                  publish(value) {
+                    current = value;
+                    if (value) {
+                      publications.push(value);
+                      key = \`assistant:\${projectID}:\${ticketID}:\${value.contextId ?? "original"}\`;
+                    }
+                  },
+                  publishProvisional: noop,
+                  clearProvisional: noop,
+                  trackStream: () => noop,
+                },
+                lifecycle: { disposed: false },
+                async mutate(operation, _current, pendingKey) {
+                  pending.add(pendingKey);
+                  try { return { ok: true, value: await operation() }; }
+                  catch (cause) { errors.push(String(cause)); return { ok: false }; }
+                  finally { pending.delete(pendingKey); }
+                },
+                setError: (message) => { errors.push(message); return message; },
+                assistantContextLoading: () => false,
+                assistantPending: () => pending.has(key),
+              },
+              agentState: {
+                agentCommandScope: () => \`\${projectID}:\${ticketID}:message\`,
+                agentCommandIds: createAgentCommandIds(),
+                acknowledgeCommand: noop,
+              },
+              presentation: {
+                canPromptBuild: () => false,
+                pendingInterview: () => false,
+                threadChange: () => undefined,
+              },
+              reads: {
+                refreshConversation: async () => { refreshes++; },
+                refreshTicketDetail: async () => undefined,
+              },
+              promptAgent: async () => {},
+              moveTicket: async () => true,
+            });
+            await commands.beginRequirementsInterview("full-planning");
+            if (!scenario.startsWith("recovered")) assert.deepEqual(errors, []);
+            if (scenario === "first") {
+              assert(current?.entries.some((entry) => entry.kind === "question"), "First Planning must display its completed question without reload");
+              assert.equal(commissions, 1, "Exactly one model commission");
+              assert.equal(sentContext, undefined, "First Planning sends directly without a mode pre-flight");
+              assert.equal(pendingAtAdmission, true, "Keep first Planning busy while its context is prepared");
+              assert.equal(refreshes, 1, "Observe the admitted turn");
+              assert.equal(publications.length, 1, "Publish the completed conversation once");
+            } else if (scenario === "recovered") {
+              assert(current?.entries.some((entry) => entry.kind === "question"), "Recover the saved completed answer by observation");
+              assert.equal(errors.at(-1), "", "A recovered completed turn must clear the transport error, not claim Agent failure");
+              assert.equal(commissions, 1, "Recovery must not repeat inference");
+            } else if (scenario in recoveryNotices) {
+              assert.equal(errors.at(-1), recoveryNotices[scenario]);
+              assert.equal(commissions, 1, "Recovery must not repeat inference");
+              assert.equal(current?.entries.length, 1, "Keep the saved user message without inventing a response");
+            } else {
+              assert.equal(current?.contextId, otherContextID, "Do not overwrite a later human context selection");
+              assert.equal(commissions, scenario === "before-mode" ? 0 : 1);
+            }
+            assert.equal(pending.size, 0);
+            out[scenario] = { ok: true };
+          } catch (cause) {
+            out[scenario] = { ok: false, error: cause instanceof Error ? cause.stack || cause.message : String(cause) };
+          }
+        }
+        process.stdout.write(JSON.stringify(out));
+      `).then((stdout) => JSON.parse(stdout) as ScenarioResults);
+    }
+    return firstConvResults;
+  }
+
+  function loadPromotionRetryResults(): Promise<ScenarioResults> {
+    if (!promotionResults) {
+      const agentsURL = new URL("../../platform/server-functions/agents.ts", import.meta.url)
+        .pathname;
+      const planningURL = new URL("../../platform/server-functions/planning.ts", import.meta.url)
+        .pathname;
+      const codingURL = new URL("../../platform/server-functions/coding.ts", import.meta.url)
+        .pathname;
+      const deliveryURL = new URL("../../coding/delivery/contracts.ts", import.meta.url).pathname;
+      const agentStateURL = new URL("./kabiro-agent-state.ts", import.meta.url).pathname;
+      const commandsURL = new URL("./ticket-commands.ts", import.meta.url).pathname;
+      promotionResults = runBrowserEval(`
+        import { mock } from "bun:test";
+        import assert from "node:assert/strict";
+        import { deliveryViewSchema } from ${JSON.stringify(deliveryURL)};
+        import { createAgentCommandIds } from ${JSON.stringify(agentStateURL)};
+
+        const unused = () => { throw new Error("Uncommissioned command"); };
+        let active = null;
+        mock.module(${JSON.stringify(agentsURL)}, () => ({ confirmEpicProposal: unused }));
+        mock.module(${JSON.stringify(planningURL)}, () => ({
+          createTicketFollowUp: unused, getTicketDetail: unused, implementTicket: unused,
+          restoreTicket: unused, saveTicketDocument: unused, saveTicketTechnicalDesign: unused, trashTicket: unused,
+        }));
+        mock.module(${JSON.stringify(codingURL)}, () => ({
+          stopRuntimeAttempt: (args) => active.stop(args),
+          approveDelivery: unused,
+          resumeVerification: unused,
+          retryCandidateReview: unused,
+          retryStagingPromotion: (args) => active.retry(args),
+        }));
+        const { createTicketCommands } = await import(${JSON.stringify(commandsURL)});
+
+        const out = {};
+        for (const scenario of ${JSON.stringify(promotionRetryScenarios)}) {
+          try {
+            const changeID = crypto.randomUUID();
+            const projectID = crypto.randomUUID();
+            const implementationID = crypto.randomUUID();
+            const replacementID = crypto.randomUUID();
+            const promotionID = crypto.randomUUID();
+            const scope = \`retry-promotion:\${changeID}\`;
+            const ids = createAgentCommandIds();
+            const events = [], errors = [], acknowledgements = [], publications = [];
+            let selected = scenario === "another-ticket" ? crypto.randomUUID() : changeID;
+            let stops = 0;
+            const state = ["ready", "starting", "stopped"].includes(scenario) ? scenario : "failed";
+            const delivery = deliveryViewSchema.parse({
+              openReviewThreads: 0, mergeState: "succeeded", promotionState: "failed",
+              promotionId: promotionID, replacementRuntimeAttemptId: replacementID, replacementRuntimeState: state,
+            });
+            active = {
+              stop: async ({ data }) => {
+                assert.deepEqual(data, [replacementID]);
+                assert.notEqual(data[0], implementationID);
+                assert(ids.latest(scope), "Retain the deliberate retry identity before cleanup");
+                events.push("stop");
+                stops++;
+                if (scenario === "cleanup-retry" && stops === 1)
+                  return { ok: false, status: 503, message: "Owned cleanup remains unconfirmed" };
+                if (scenario === "switch-ticket") selected = crypto.randomUUID();
+                return { ok: true, value: { id: replacementID, projectId: projectID, runtimeKind: "staging", state: "stopped" } };
+              },
+              retry: async ({ data: [id, input] }) => {
+                events.push("retry");
+                assert.equal(id, changeID);
+                assert.equal(input.promotionId, promotionID);
+                assert.equal(input.commandId, ids.latest(scope)?.commandId);
+                if (state === "ready" || state === "starting")
+                  return { ok: false, status: 409, message: "Replacement is not eligible for cleanup" };
+                assert(stops > 0, "A fresh Preview cannot precede cleanup of its failed predecessor");
+                return { ok: true, value: { ...delivery, promotionState: "starting" } };
+              },
+            };
+            const commands = createTicketCommands({
+              core: {
+                signals: { delivery: () => delivery, setDelivery: (value) => void publications.push(value) },
+                board: {}, planning: {}, permissions: {}, windowState: {},
+                mutate: async (operation) => {
+                  try { return { ok: true, value: await operation() }; }
+                  catch (error) { errors.push(error instanceof Error ? error.message : String(error)); return { ok: false }; }
+                },
+              },
+              agentState: {
+                agentCommandScope: () => scope,
+                agentCommandIds: ids,
+                acknowledgeCommand: (key, command) => {
+                  assert.equal(key, scope);
+                  acknowledgements.push(command);
+                  ids.forget(key, command);
+                },
+              },
+              presentation: { selectedChange: () => ({ id: selected, runtimeAttemptId: implementationID }) },
+              workspaceActions: {},
+              reads: { refreshLifecycleState: async () => void events.push("refresh") },
+            });
+            await commands.retryPromotion(changeID);
+            if (scenario === "another-ticket") {
+              assert.deepEqual(events, []);
+              assert.equal(acknowledgements.length, 0);
+            } else if (state === "ready" || state === "starting") {
+              assert.deepEqual(events, ["retry"]);
+              assert.equal(acknowledgements.length, 0);
+              assert.equal(publications.length, 0);
+            } else {
+              if (scenario === "cleanup-retry") {
+                assert.deepEqual(events, ["stop"]);
+                assert.equal(acknowledgements.length, 0);
+                assert.equal(publications.length, 0);
+                const original = ids.latest(scope)?.commandId;
+                assert(original);
+                await commands.retryPromotion(changeID);
+                assert.deepEqual(acknowledgements, [original]);
+                assert.deepEqual(events, ["stop", "stop", "retry", "refresh"]);
+              } else {
+                assert.deepEqual(events, ["stop", "retry", "refresh"]);
+                assert.equal(acknowledgements.length, 1);
+              }
+              assert.equal(publications.length, scenario === "switch-ticket" ? 0 : 1);
+              assert.equal(ids.latest(scope), undefined);
+            }
+            assert.equal(errors.length, scenario === "cleanup-retry" || state === "ready" || state === "starting" ? 1 : 0);
+            out[scenario] = { ok: true };
+          } catch (cause) {
+            out[scenario] = { ok: false, error: cause instanceof Error ? cause.stack || cause.message : String(cause) };
+          }
+        }
+        process.stdout.write(JSON.stringify(out));
+      `).then((stdout) => JSON.parse(stdout) as ScenarioResults);
+    }
+    return promotionResults;
+  }
+
+  test.each(firstConversationScenarios)("first-conversation scenario: %s", async (scenario) => {
+    expect((await loadFirstConversationResults())[scenario]).toEqual({ ok: true });
+  });
+
+  test.each(promotionRetryScenarios)("promotion-retry scenario: %s", async (scenario) => {
+    expect((await loadPromotionRetryResults())[scenario]).toEqual({ ok: true });
+  });
 });
 
 describe("flat thread-switcher coding sessions and coding composer mode", () => {
@@ -1563,18 +1884,10 @@ describe("desktop localStorage persistence", () => {
   const userID = "00000000-0000-4000-8000-000000000001";
   const projectID = "00000000-0000-4000-8000-000000000002";
   const ticketID = "00000000-0000-4000-8000-000000000003";
-  const defaultState = { chatOpen: false, activeThreadTicketId: null, completedReceipts: [] };
-  const sampleReceipt = {
-    id: "r1",
-    ticketId: ticketID,
-    ref: "TCK-1",
-    label: "Done",
-    completedAt: "2026-12-12T00:00:00.000Z",
-  };
+  const defaultState = { chatOpen: false, activeThreadTicketId: null };
   const validStored = {
     chatOpen: true,
     activeThreadTicketId: ticketID,
-    completedReceipts: [sampleReceipt],
   };
 
   const readCases = [
@@ -1585,7 +1898,6 @@ describe("desktop localStorage persistence", () => {
       JSON.stringify({
         chatOpen: "yes",
         activeThreadTicketId: "not-a-uuid",
-        completedReceipts: [],
       }),
       defaultState,
     ],
@@ -1596,7 +1908,6 @@ describe("desktop localStorage persistence", () => {
     | Promise<{
         key: string;
         reads: unknown[];
-        writtenCount: number;
         writtenChatOpen: boolean;
         writtenTicketId: string | null;
         errorFallback: unknown;
@@ -1632,22 +1943,17 @@ describe("desktop localStorage persistence", () => {
           return mod.readStoredDesktopState(input.userID, input.projectID);
         });
         store.clear();
-        const receipts = Array.from({ length: 15 }, (_, index) => ({
-          id: "receipt-" + index, ticketId: input.ticketID, ref: "TCK-" + index,
-          label: "Receipt " + index, completedAt: "2026-12-12T00:00:00.000Z",
-        }));
         mod.writeStoredDesktopState(input.userID, input.projectID, {
-          chatOpen: true, activeThreadTicketId: input.ticketID, completedReceipts: receipts,
+          chatOpen: true, activeThreadTicketId: input.ticketID,
         });
         const roundTrip = mod.readStoredDesktopState(input.userID, input.projectID);
         throwMode = true;
         mod.writeStoredDesktopState(input.userID, input.projectID, {
-          chatOpen: false, activeThreadTicketId: null, completedReceipts: [],
+          chatOpen: false, activeThreadTicketId: null,
         });
         const errorFallback = mod.readStoredDesktopState(input.userID, input.projectID);
         process.stdout.write(JSON.stringify({
           key, reads,
-          writtenCount: roundTrip.completedReceipts.length,
           writtenChatOpen: roundTrip.chatOpen,
           writtenTicketId: roundTrip.activeThreadTicketId,
           errorFallback,
@@ -1668,11 +1974,10 @@ describe("desktop localStorage persistence", () => {
     },
   );
 
-  test("writeStoredDesktopState caps receipts at 12 and tolerates storage errors", async () => {
+  test("writeStoredDesktopState round-trips and tolerates storage errors", async () => {
     const results = await loadPersistenceResults();
     expect(results.writtenChatOpen).toBe(true);
     expect(results.writtenTicketId).toBe(ticketID);
-    expect(results.writtenCount).toBe(12);
     expect(results.errorFallback).toEqual(defaultState);
   });
 

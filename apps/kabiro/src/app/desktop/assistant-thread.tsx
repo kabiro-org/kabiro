@@ -412,7 +412,7 @@ export function AssistantThread(props: {
   const { bootstrap, core, agentState, presentation, controllers, commands } = props.desktop;
   const { signals, permissions, board, windowState, conversationState } = core;
   const { workspaceActions, inboxState } = controllers;
-  const { runtimeNavigation, spaceActions, conversationCommands } = commands;
+  const { runtimeNavigation, conversationCommands } = commands;
 
   const [showColdLoading, setShowColdLoading] = createSignal(false);
   const [atBottom, setAtBottom] = createSignal(true);
@@ -474,18 +474,7 @@ export function AssistantThread(props: {
     ),
   );
 
-  const provisionalUsers = createMemo(() => {
-    const list = conversationState.provisionalUserMessages();
-    if (list.length === 0) return list;
-    const persisted = new Set<string>();
-    for (const item of presentation.visibleConversation()) {
-      if (item.kind === "conversation" && item.entry.kind === "user-message") {
-        const commandId = item.entry.payload["commandId"];
-        if (typeof commandId === "string") persisted.add(commandId);
-      }
-    }
-    return persisted.size > 0 ? list.filter((msg) => !persisted.has(msg.commandId)) : list;
-  });
+  const provisionalUsers = () => conversationState.provisionalUserMessages();
 
   const previousRequirementByEntryID = createMemo(() => {
     const map = new Map<string, SpecProposalSnapshot>();
@@ -701,9 +690,6 @@ export function AssistantThread(props: {
                                   reviewTicketID={reviewTicketID()}
                                   selectedTicketID={signals.selectedTicketID()}
                                   onOpen={(ticketID) => workspaceActions.selectTicket(ticketID)}
-                                  onOpenThread={(ticketID) =>
-                                    void spaceActions.openTicketThread(ticketID)
-                                  }
                                 />
                               </Show>
                             </>

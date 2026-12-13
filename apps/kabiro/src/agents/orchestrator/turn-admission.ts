@@ -20,7 +20,6 @@ import type { createAgentTurnStore, createUsageObservations } from "../agent/api
 import type { AgentTurnRecord } from "../agent/turn-record";
 import {
   appendConversationEntry,
-  type BroadcastPhraser,
   type ConversationEntry,
   type ConversationRow,
   ensureConversationIn,
@@ -83,7 +82,6 @@ export type ProjectTurnExecutionDeps = {
   knowledge?: ProjectKnowledgeTools;
   mcp?: ReturnType<typeof createMCPConnections>;
   coordinator?: WorkerCoordinator;
-  broadcastPhraser?: BroadcastPhraser;
 };
 
 export function filterVisibleEntries(history: ConversationEntry[], developer: boolean) {

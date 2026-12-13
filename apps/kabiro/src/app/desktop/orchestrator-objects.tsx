@@ -162,8 +162,6 @@ function OrchestratorTicketCard(props: {
   selected?: boolean | undefined;
   compact?: boolean | undefined;
   onOpen: (ticketID: string, splitHint?: boolean) => void;
-  onOpenThread?: ((ticketID: string) => void) | undefined;
-  onAsk?: ((ticket: Ticket) => void) | undefined;
 }) {
   const stageInfo = () => resolveOrchestratorTicketStage(props.ticket, props.reviewTicketID);
   const refCode = () => ticketReference(props.ticket.id);
@@ -209,7 +207,6 @@ export function OrchestratorTicketCardRow(props: {
   reviewTicketID?: string | undefined;
   selectedTicketID?: string | undefined;
   onOpen: (ticketID: string, splitHint?: boolean) => void;
-  onOpenThread?: ((ticketID: string) => void) | undefined;
 }) {
   return (
     <Show when={props.tickets.length > 0}>
@@ -225,7 +222,6 @@ export function OrchestratorTicketCardRow(props: {
               selected={props.selectedTicketID === ticket().id}
               compact
               onOpen={props.onOpen}
-              onOpenThread={props.onOpenThread}
             />
           )}
         </For>

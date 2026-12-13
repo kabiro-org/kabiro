@@ -1,9 +1,9 @@
 import { mkdir } from "node:fs/promises";
 import { expect, type Page, type Request } from "@playwright/test";
 import { CommandError } from "../../apps/kabiro/src/shared/command-error";
-import { openProjectMenu, test } from "../fixtures/browser-test";
+import { test } from "../fixtures/browser-test";
 import { mockKabiroFunctions } from "../fixtures/server-functions";
-import { createBrowserSession } from "./support/browser-seed";
+import { createBrowserSession, selectProjectFromMenu } from "./support/browser-seed";
 
 const evidence = ".kabiro/test-results/board-efficiency";
 test.setTimeout(120_000);
@@ -48,11 +48,7 @@ test.afterEach(async () => {
 });
 
 async function openBoard(page: Page) {
-  await openProjectMenu(page);
-  await page
-    .getByRole("button")
-    .filter({ hasText: `efficiency-${projectID}` })
-    .click();
+  await selectProjectFromMenu(page, `efficiency-${projectID}`);
   await expect(page.getByRole("region", { name: "Ticket board" })).toBeVisible();
   await expect(page.locator(".ticket-card-body")).toHaveCount(3);
 }

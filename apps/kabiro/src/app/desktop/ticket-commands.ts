@@ -1,11 +1,8 @@
-import type { Accessor, Setter, SourceAccessor } from "solid-js";
-import { z } from "zod";
 import type { EpicProposal } from "#domain/conversation";
-import { type CodingReasoning, codingReasoningInput } from "#domain/models";
+import type { CodingReasoning } from "#domain/models";
 import type { TechnicalDesignContent } from "#domain/requirement";
-import type { Change, Ticket, TicketDraft } from "../../coding/change/contracts";
+import type { TicketDraft } from "../../coding/change/contracts";
 import type { DeliveryView } from "../../coding/delivery/contracts";
-import type { createProjectPlanning } from "../../planning/projects/planning";
 import { confirmEpicProposal } from "../../platform/server-functions/agents";
 import {
   approveDelivery as requestDeliveryApproval,
@@ -25,65 +22,94 @@ import {
 } from "../../platform/server-functions/planning";
 import { serverCall } from "../../platform/server-functions/result";
 import { plainErrorMessage } from "../../shared/command-error";
-import type { WorkspaceTab } from "../../shared/workspace-tabs";
 import { t } from "../i18n/client";
-import type { DesktopMutation, ReadTicketDetail, TicketDetail } from "./contracts";
-import type { ChatTarget } from "./desktop-space-state";
-import type { createAgentCommandIds, ImplementationPreparation } from "./kabiro-agent-state";
+import type { createAssistantPresentation } from "./assistant-presentation";
+import type { createKabiroAgentState } from "./kabiro-agent-state";
+import type { DesktopControllers, DesktopCore } from "./kabiro-workspace-state";
 
-interface TicketCommandsDependencies {
-  detail: Accessor<TicketDetail | undefined>;
-  latestRevision: () => TicketDetail["revisions"][number] | undefined;
-  mutate: DesktopMutation;
-  agentCommandIds: ReturnType<typeof createAgentCommandIds>;
-  acknowledgeCommand: (scope: string, ...commandIds: string[]) => void;
-  refreshTicketDetail: ReadTicketDetail;
-  setAgentOpen: (value: boolean | ((previous: boolean) => boolean)) => boolean;
-  setChatTarget?: Setter<ChatTarget> | undefined;
+export interface TicketCommandsDependencies {
+  core: Pick<
+    DesktopCore,
+    "signals" | "board" | "planning" | "permissions" | "windowState" | "mutate"
+  >;
+  agentState: Pick<
+    ReturnType<typeof createKabiroAgentState>,
+    | "agentCommandIds"
+    | "acknowledgeCommand"
+    | "agentCommandScope"
+    | "rememberCodingReasoning"
+    | "readCodingReasoning"
+  >;
+  presentation: Pick<
+    ReturnType<typeof createAssistantPresentation>,
+    "latestRevision" | "selectedChange" | "preparingImplementation"
+  >;
+  workspaceActions: Pick<
+    DesktopControllers["workspaceActions"],
+    "closeWorkspaceTab" | "selectTicket" | "openWorkspaceTab"
+  >;
+  reads: Pick<
+    DesktopControllers["reads"],
+    "refreshTicketDetail" | "refreshConversation" | "refreshServerState" | "refreshLifecycleState"
+  >;
   openTicketThread?: ((ticketID: string, recordHistory?: boolean) => Promise<void>) | undefined;
-  refreshConversation: (
-    projectID?: string | undefined,
-    ticketID?: string | undefined,
-  ) => Promise<void>;
-  canDevelopProject: () => boolean;
-  selectedProjectID: SourceAccessor<string | undefined>;
-  setSelectedEpicID: ReturnType<typeof createProjectPlanning>["setSelectedEpicID"];
-  closeWorkspaceTab: (tabID: string) => void;
-  selectTicket: (ticketID: string, fromInbox?: boolean, read?: boolean, publish?: boolean) => void;
-  refreshServerState: () => Promise<void>;
-  selectedTicketID: SourceAccessor<string | undefined>;
-  setSelectedTicketID: Setter<string | undefined>;
-  setDetail: Setter<TicketDetail | undefined>;
-  openWorkspaceTab: (tab: WorkspaceTab, publish?: boolean) => void;
-  ticketList: () => Ticket[];
-  selectedChange: Accessor<Change | undefined>;
-  implementationPreparation: SourceAccessor<ImplementationPreparation | undefined>;
-  setError: Setter<string>;
-  setImplementationPreparation: Setter<ImplementationPreparation | undefined>;
-  preparingImplementation: () => ImplementationPreparation | undefined;
-  assistantTicketID: () => string | undefined;
-  changeFor: (ticketID: string) => Change | undefined;
-  setCorrectionTarget: Setter<string | undefined>;
-  setDelivery: Setter<DeliveryView | undefined>;
-  refreshLifecycleState: () => Promise<void>;
-  onAutoTechnicalPlanning?: () => Promise<void>;
-  delivery: Accessor<DeliveryView | undefined>;
-  agentCommandScope: (
-    kind: string,
-    identity?: string | null | undefined,
-    projectID?: string | undefined,
-  ) => string;
+  onAutoTechnicalPlanning?: (() => Promise<void>) | undefined;
 }
 
-export function createTicketCommands(dependencies: TicketCommandsDependencies) {
+function forwardFlat<T extends object>(
+  raw: Record<string, unknown>,
+  aliases: Readonly<Record<string, string>> = {},
+): T {
+  return new Proxy({} as T, {
+    get(_target, key) {
+      if (typeof key !== "string") return undefined;
+      const sourceKey = aliases[key] ?? key;
+      return sourceKey in raw ? raw[sourceKey] : undefined;
+    },
+  });
+}
+
+function normalizeTicketDeps(rawDeps: TicketCommandsDependencies): TicketCommandsDependencies {
+  if ("core" in rawDeps) return rawDeps;
+  const raw = rawDeps as unknown as Record<string, unknown>;
+  const flat = <T extends object>() => forwardFlat<T>(raw);
+  return {
+    core: {
+      signals: flat(),
+      board: flat(),
+      planning: flat(),
+      permissions: flat(),
+      windowState: flat(),
+      mutate: (...args) => (raw["mutate"] as DesktopCore["mutate"])(...args),
+    },
+    agentState: flat(),
+    presentation: flat(),
+    workspaceActions: flat(),
+    reads: flat(),
+    openTicketThread:
+      "openTicketThread" in raw
+        ? (raw["openTicketThread"] as TicketCommandsDependencies["openTicketThread"])
+        : undefined,
+    onAutoTechnicalPlanning:
+      "onAutoTechnicalPlanning" in raw
+        ? (raw["onAutoTechnicalPlanning"] as TicketCommandsDependencies["onAutoTechnicalPlanning"])
+        : undefined,
+  };
+}
+
+export function createTicketCommands(rawDependencies: TicketCommandsDependencies) {
+  const dependencies = normalizeTicketDeps(rawDependencies);
+  const { signals, board, planning, permissions, windowState, mutate } = dependencies.core;
+  const { agentState, presentation, workspaceActions, reads } = dependencies;
+
   async function runIdempotentCommand<T>(
     scope: string,
     input: unknown,
     execute: (commandId: string) => Promise<T>,
   ): Promise<T> {
-    const commandId = dependencies.agentCommandIds.forInput(scope, JSON.stringify(input));
+    const commandId = agentState.agentCommandIds.forInput(scope, JSON.stringify(input));
     const value = await execute(commandId);
-    dependencies.acknowledgeCommand(scope, commandId);
+    agentState.acknowledgeCommand(scope, commandId);
     return value;
   }
 
@@ -92,15 +118,16 @@ export function createTicketCommands(dependencies: TicketCommandsDependencies) {
     execute: () => Promise<DeliveryView>,
     refreshLifecycle = false,
   ): Promise<void> {
-    await dependencies.mutate(async () => {
+    await mutate(async () => {
       const value = await execute();
-      if (dependencies.selectedChange()?.id === changeID) dependencies.setDelivery(value);
-      if (refreshLifecycle) await dependencies.refreshLifecycleState();
+      if (presentation.selectedChange()?.id === changeID) signals.setDelivery(value);
+      if (refreshLifecycle) await reads.refreshLifecycleState();
     });
   }
+
   async function saveTicketDocument(input: TicketDraft, ticketID: string) {
-    const current = dependencies.detail();
-    const revision = dependencies.latestRevision();
+    const current = signals.detail();
+    const revision = presentation.latestRevision();
     const owned = current?.ticket.id === ticketID ? current : undefined;
     const expectedVersion = input.expectedVersion ?? owned?.ticket.version;
     // A disposed editor can never borrow the selected Ticket's revision base.
@@ -125,27 +152,27 @@ export function createTicketCommands(dependencies: TicketCommandsDependencies) {
       description: input.description,
       requirement: input.requirement,
     };
-    const result = await dependencies.mutate(
+    const result = await mutate(
       async () => {
         const saved = await runIdempotentCommand(scope, payload, (commandId) =>
           serverCall(saveTicket({ data: [ticketID, { commandId, ...payload }] })),
         );
         // A competing read may supersede this refresh. The write's exact base
         // comes from its acknowledgement, never whichever projection arrives first.
-        await dependencies.refreshTicketDetail(ticketID).catch(() => undefined);
+        await reads.refreshTicketDetail(ticketID).catch(() => undefined);
         return saved;
       },
-      () => dependencies.selectedTicketID() === ticketID,
+      () => signals.selectedTicketID() === ticketID,
       `autosave:${ticketID}`,
     );
     return result.ok ? result.value : undefined;
   }
 
   async function confirmRequirements(draft: TicketDraft, ticketID: string) {
-    const current = dependencies.detail();
+    const current = signals.detail();
     const proposal = current?.proposal;
     if (current?.ticket.id !== ticketID || !proposal) return undefined;
-    const result = await dependencies.mutate(async () => {
+    const result = await mutate(async () => {
       const payload = {
         expectedVersion: proposal.base.version,
         expectedDocumentId: proposal.base.documentId,
@@ -161,12 +188,12 @@ export function createTicketCommands(dependencies: TicketCommandsDependencies) {
         (commandId) =>
           serverCall(saveTicket({ data: [current.ticket.id, { commandId, ...payload }] })),
       );
-      await dependencies.refreshTicketDetail(current.ticket.id).catch(() => undefined);
+      await reads.refreshTicketDetail(current.ticket.id).catch(() => undefined);
       if (proposal.fullPlanning) {
-        dependencies.setAgentOpen(true);
-        await dependencies.refreshConversation();
+        windowState.setAgentOpen(true);
+        await reads.refreshConversation();
       } else if (
-        dependencies.canDevelopProject() &&
+        permissions.canDevelopProject() &&
         !(current.technicalDesigns?.length ?? 0) &&
         dependencies.onAutoTechnicalPlanning
       ) {
@@ -178,10 +205,10 @@ export function createTicketCommands(dependencies: TicketCommandsDependencies) {
   }
 
   async function saveTechnicalDesign(revisionID: string, content: TechnicalDesignContent) {
-    const current = dependencies.detail();
-    if (!current || !dependencies.canDevelopProject()) return false;
+    const current = signals.detail();
+    if (!current || !permissions.canDevelopProject()) return false;
     let failure: string | undefined;
-    const result = await dependencies.mutate(async () => {
+    const result = await mutate(async () => {
       const payload = { expectedRevisionId: revisionID, content };
       await runIdempotentCommand(
         `technical-design:${current.ticket.id}`,
@@ -197,7 +224,7 @@ export function createTicketCommands(dependencies: TicketCommandsDependencies) {
           }
         },
       );
-      await dependencies.refreshTicketDetail(current.ticket.id);
+      await reads.refreshTicketDetail(current.ticket.id);
     });
     // The editor shows the reason beside the draft, where the person fixes it.
     if (!result.ok && failure) throw new Error(failure);
@@ -205,46 +232,45 @@ export function createTicketCommands(dependencies: TicketCommandsDependencies) {
   }
 
   async function confirmEpicWork(entryID: string, proposal: EpicProposal) {
-    const projectID = dependencies.selectedProjectID();
+    const projectID = signals.selectedProjectID();
     if (!projectID) return false;
-    const result = await dependencies.mutate(async () => {
+    const result = await mutate(async () => {
       const value = await runIdempotentCommand(`epic-confirm:${entryID}`, proposal, (commandId) =>
         serverCall(confirmEpicProposal({ data: [projectID, entryID, { commandId, proposal }] })),
       );
-      if (dependencies.selectedProjectID() !== projectID) return;
-      dependencies.setSelectedEpicID(value.epicId);
-      dependencies.setAgentOpen(false);
-      dependencies.closeWorkspaceTab(`epic-proposal:${entryID}`);
+      if (signals.selectedProjectID() !== projectID) return;
+      planning.setSelectedEpicID(value.epicId);
+      windowState.setAgentOpen(false);
+      workspaceActions.closeWorkspaceTab(`epic-proposal:${entryID}`);
       const first = value.ticketIds[0];
-      if (first) dependencies.selectTicket(first, false, false);
-      await dependencies.refreshServerState();
+      if (first) workspaceActions.selectTicket(first, false, false);
+      await reads.refreshServerState();
     });
     return result.ok;
   }
 
   async function createFollowUp() {
-    const current = dependencies.detail();
-    const revision = dependencies.latestRevision();
+    const current = signals.detail();
+    const revision = presentation.latestRevision();
     if (!current || !revision) return;
-    const projectID = dependencies.selectedProjectID();
+    const projectID = signals.selectedProjectID();
     const stillSelected = () =>
-      dependencies.selectedProjectID() === projectID &&
-      dependencies.selectedTicketID() === current.ticket.id;
+      signals.selectedProjectID() === projectID && signals.selectedTicketID() === current.ticket.id;
     const scope = `follow-up:${current.ticket.id}`;
     const input = {
       requirementRevisionId: revision.id,
       expectedDocumentId: current.documentRevisions[0]?.id ?? null,
     };
-    await dependencies.mutate(async () => {
+    await mutate(async () => {
       const result = await runIdempotentCommand(scope, input, (commandId) =>
         serverCall(createTicketFollowUp({ data: [current.ticket.id, { commandId, ...input }] })),
       );
       if (!stillSelected()) return;
       const next = await serverCall(getTicketDetail({ data: [result.ticketId] }));
       if (!stillSelected()) return;
-      dependencies.setSelectedTicketID(result.ticketId);
-      dependencies.setDetail(next);
-      dependencies.openWorkspaceTab({
+      signals.setSelectedTicketID(result.ticketId);
+      signals.setDetail(next);
+      workspaceActions.openWorkspaceTab({
         id: `ticket:${result.ticketId}`,
         view: "ticket",
         label: next.ticket.title,
@@ -255,51 +281,33 @@ export function createTicketCommands(dependencies: TicketCommandsDependencies) {
 
   async function ticketTrashCommand(ticketID: string, action: "trash" | "restore") {
     const ticket =
-      dependencies.detail()?.ticket.id === ticketID
-        ? dependencies.detail()?.ticket
-        : dependencies.ticketList().find((item) => item.id === ticketID);
+      signals.detail()?.ticket.id === ticketID
+        ? signals.detail()?.ticket
+        : board.ticketList().find((item) => item.id === ticketID);
     if (action === "restore" && !ticket) return;
-    await dependencies.mutate(async () => {
+    await mutate(async () => {
       if (action === "restore" && ticket)
         await serverCall(restoreTicket({ data: [ticketID, ticket.version] }));
       else await serverCall(trashTicket({ data: [ticketID] }));
-      await dependencies.refreshServerState();
+      await reads.refreshServerState();
     });
   }
 
   function openCodingOptions(revisionID: string) {
-    const projectID = dependencies.selectedProjectID();
-    const ticket = dependencies.detail()?.ticket;
-    if (!projectID || !ticket || !dependencies.canDevelopProject() || dependencies.selectedChange())
+    const projectID = signals.selectedProjectID();
+    const ticket = signals.detail()?.ticket;
+    if (!projectID || !ticket || !permissions.canDevelopProject() || presentation.selectedChange())
       return;
-    const previous = dependencies.implementationPreparation();
-    let reasoning =
+    const previous = signals.implementationPreparation();
+    const previousReasoning =
       previous?.projectID === projectID &&
       previous.ticketID === ticket.id &&
       previous.revisionID === revisionID
         ? previous.reasoning
         : undefined;
-    try {
-      const saved = dependencies.agentCommandIds.latest(`implement:${ticket.id}`);
-      if (saved) {
-        const input = z
-          .object({
-            ticketID: z.literal(ticket.id),
-            revisionID: z.literal(revisionID),
-            codingReasoning: codingReasoningInput.optional(),
-          })
-          .safeParse(JSON.parse(saved.input));
-        if (input.success) reasoning = input.data.codingReasoning;
-      }
-    } catch (cause) {
-      dependencies.setError(
-        cause instanceof Error
-          ? plainErrorMessage(cause.message)
-          : t("desktop.errBrowserRecoveryUnavailable"),
-      );
-      return;
-    }
-    dependencies.setImplementationPreparation({
+    const reasoning =
+      agentState.readCodingReasoning?.(`implement:${ticket.id}`, revisionID) ?? previousReasoning;
+    signals.setImplementationPreparation({
       projectID,
       ticketID: ticket.id,
       revisionID,
@@ -309,36 +317,34 @@ export function createTicketCommands(dependencies: TicketCommandsDependencies) {
   }
 
   async function focusTicketCodingThread(projectID: string, ticketID: string) {
-    if (
-      dependencies.selectedProjectID() !== projectID ||
-      dependencies.selectedTicketID() !== ticketID
-    )
+    if (signals.selectedProjectID() !== projectID || signals.selectedTicketID() !== ticketID)
       return;
     if (dependencies.openTicketThread) {
       await dependencies.openTicketThread(ticketID);
       return;
     }
-    dependencies.setChatTarget?.({ kind: "ticket", ticketID });
-    dependencies.setAgentOpen(true);
-    await dependencies.refreshConversation(projectID, ticketID).catch(() => undefined);
+    signals.setChatTarget({ kind: "ticket", ticketID });
+    windowState.setAgentOpen(true);
+    await reads.refreshConversation(projectID, ticketID).catch(() => undefined);
   }
 
   async function implementTicket(revisionID: string, codingReasoning?: CodingReasoning) {
-    const projectID = dependencies.selectedProjectID();
-    const ticket = dependencies.detail()?.ticket;
+    const projectID = signals.selectedProjectID();
+    const ticket = signals.detail()?.ticket;
     if (!ticket || !projectID) return;
-    const prepared = dependencies.preparingImplementation();
+    const prepared = presentation.preparingImplementation();
     const scope = `implement:${ticket.id}`;
-    await dependencies.mutate(async () => {
-      const technicalID = dependencies.detail()?.technicalDesigns?.[0]?.id;
+    await mutate(async () => {
+      const technicalID = signals.detail()?.technicalDesigns?.[0]?.id;
       const options = {
         ...(codingReasoning ? { codingReasoning } : {}),
         ...(technicalID ? { technicalDesignRevisionId: technicalID } : {}),
       };
-      const commandId = dependencies.agentCommandIds.forInput(
+      const commandId = agentState.agentCommandIds.forInput(
         scope,
         JSON.stringify({ ticketID: ticket.id, revisionID, ...options }),
       );
+      agentState.rememberCodingReasoning?.(scope, codingReasoning, revisionID);
       try {
         await serverCall(
           requestImplementation({
@@ -347,7 +353,7 @@ export function createTicketCommands(dependencies: TicketCommandsDependencies) {
         );
       } catch (cause) {
         if (!prepared) throw cause;
-        dependencies.setImplementationPreparation((current) =>
+        signals.setImplementationPreparation((current) =>
           current?.projectID === projectID &&
           current.ticketID === ticket.id &&
           current.revisionID === revisionID
@@ -362,22 +368,22 @@ export function createTicketCommands(dependencies: TicketCommandsDependencies) {
         );
         return;
       }
-      dependencies.acknowledgeCommand(scope, commandId);
+      agentState.acknowledgeCommand(scope, commandId);
       await Promise.all([
-        dependencies.refreshLifecycleState(),
-        dependencies.refreshTicketDetail(ticket.id).catch(() => undefined),
+        reads.refreshLifecycleState(),
+        reads.refreshTicketDetail(ticket.id).catch(() => undefined),
       ]);
       await focusTicketCodingThread(projectID, ticket.id);
       if (
         prepared &&
-        dependencies.implementationPreparation() === prepared &&
-        dependencies.selectedProjectID() === projectID &&
-        dependencies.selectedTicketID() === ticket.id &&
-        dependencies.assistantTicketID() === ticket.id
+        signals.implementationPreparation() === prepared &&
+        signals.selectedProjectID() === projectID &&
+        signals.selectedTicketID() === ticket.id &&
+        signals.assistantTicketID() === ticket.id
       ) {
-        dependencies.setImplementationPreparation(undefined);
-        const change = dependencies.changeFor(ticket.id);
-        if (change) dependencies.setCorrectionTarget(change.id);
+        signals.setImplementationPreparation(undefined);
+        const change = board.changeFor(ticket.id);
+        if (change) signals.setCorrectionTarget(change.id);
       }
     });
   }
@@ -393,11 +399,9 @@ export function createTicketCommands(dependencies: TicketCommandsDependencies) {
   async function retryReview(changeID: string, explicitReviewID?: string) {
     const reviewId =
       explicitReviewID ??
-      (dependencies.selectedChange()?.id === changeID
-        ? dependencies.delivery()?.reviewId
-        : undefined);
+      (presentation.selectedChange()?.id === changeID ? signals.delivery()?.reviewId : undefined);
     if (!reviewId) return;
-    const scope = dependencies.agentCommandScope("retry-review", changeID);
+    const scope = agentState.agentCommandScope("retry-review", changeID);
     await runDeliveryMutation(changeID, () =>
       runIdempotentCommand(scope, { changeID, reviewId }, (commandId) =>
         serverCall(retryCandidateReview({ data: [changeID, { commandId, reviewId }] })),
@@ -406,11 +410,10 @@ export function createTicketCommands(dependencies: TicketCommandsDependencies) {
   }
 
   async function retryPromotion(changeID: string) {
-    const target =
-      dependencies.selectedChange()?.id === changeID ? dependencies.delivery() : undefined;
+    const target = presentation.selectedChange()?.id === changeID ? signals.delivery() : undefined;
     const promotionId = target?.promotionId;
     if (!promotionId) return;
-    const scope = dependencies.agentCommandScope("retry-promotion", changeID);
+    const scope = agentState.agentCommandScope("retry-promotion", changeID);
     await runDeliveryMutation(
       changeID,
       () =>
@@ -433,8 +436,7 @@ export function createTicketCommands(dependencies: TicketCommandsDependencies) {
   }
 
   async function resumeChecks(changeID: string) {
-    const target =
-      dependencies.selectedChange()?.id === changeID ? dependencies.delivery() : undefined;
+    const target = presentation.selectedChange()?.id === changeID ? signals.delivery() : undefined;
     const verificationId = target?.verificationId;
     const stopId = target?.checksStopId;
     const runtimeAttemptId = target?.checksRetryAttemptId;

@@ -1,6 +1,7 @@
 import type { FrontendApplicationContribution } from "@theia/core/lib/browser/frontend-application-contribution";
 import { StatusBar, StatusBarAlignment } from "@theia/core/lib/browser/status-bar/status-bar";
 import { inject, injectable } from "@theia/core/shared/inversify";
+import { el, menuItem } from "./kabiro-dom";
 import {
   type KabiroRuntimeState,
   kabiroRuntimeContext,
@@ -18,6 +19,20 @@ import {
 import { kabiroWriteContext } from "./kabiro-write-context";
 
 const STATUS_BAR_ID = "kabiro-compute-corner";
+
+const STATE_STATUS_COPY: Record<string, readonly [text: string, tooltip: string]> = {
+  paused: [
+    "$(debug-pause) Paused",
+    "Workspace compute is paused. Files and edits are preserved. Click to resume.",
+  ],
+  pausing: ["$(loading~spin) Pausing…", "Pausing workspace compute…"],
+  starting: ["$(loading~spin) Starting…", "Preparing workspace compute…"],
+  "create-intended": ["$(loading~spin) Starting…", "Preparing workspace compute…"],
+  resuming: ["$(loading~spin) Resuming…", "Preparing workspace compute…"],
+  "pause-uncertain": ["$(question) Pause uncertain", "Pause state is uncertain. Click to verify."],
+  failed: ["$(error) Compute failed", "Workspace compute failed. Click to retry."],
+  stopped: ["$(debug-stop) Stopped", "Workspace compute is stopped. Click to start."],
+};
 
 @injectable()
 export class KabiroComputeStatusContribution implements FrontendApplicationContribution {
@@ -76,28 +91,9 @@ export class KabiroComputeStatusContribution implements FrontendApplicationContr
         text = `$(vm-running) Workspace · ${runningApps} ${runningApps === 1 ? "app" : "apps"}`;
         tooltip = "Workspace is running. Click for compute and service controls.";
       }
-    } else if (state.state === "paused") {
-      text = "$(debug-pause) Paused";
-      tooltip = "Workspace compute is paused. Files and edits are preserved. Click to resume.";
-    } else if (state.state === "pausing") {
-      text = "$(loading~spin) Pausing…";
-      tooltip = "Pausing workspace compute…";
-    } else if (
-      state.state === "starting" ||
-      state.state === "resuming" ||
-      state.state === "create-intended"
-    ) {
-      text = state.state === "resuming" ? "$(loading~spin) Resuming…" : "$(loading~spin) Starting…";
-      tooltip = "Preparing workspace compute…";
-    } else if (state.state === "pause-uncertain") {
-      text = "$(question) Pause uncertain";
-      tooltip = "Pause state is uncertain. Click to verify.";
-    } else if (state.state === "failed") {
-      text = "$(error) Compute failed";
-      tooltip = "Workspace compute failed. Click to retry.";
-    } else if (state.state === "stopped") {
-      text = "$(debug-stop) Stopped";
-      tooltip = "Workspace compute is stopped. Click to start.";
+    } else {
+      const entry = STATE_STATUS_COPY[state.state];
+      if (entry) [text, tooltip] = entry;
     }
 
     void this.statusBar.setElement(STATUS_BAR_ID, {
@@ -121,61 +117,42 @@ export class KabiroComputeStatusContribution implements FrontendApplicationContr
     if (!state) return;
     const runtime = readyRuntime(state);
     const canWrite = kabiroWriteContext.allows(state.workspaceID);
-    const menu = document.createElement("div");
-    menu.className = "kabiro-console-menu kabiro-compute-menu";
-    menu.setAttribute("role", "menu");
-    menu.setAttribute("aria-label", "Workspace compute controls");
-
-    const addSection = (label: string) => {
-      const heading = document.createElement("div");
-      heading.className = "kabiro-console-menu-heading";
-      heading.textContent = label;
-      menu.append(heading);
-    };
-
+    const menu = el("div", {
+      class: "kabiro-console-menu kabiro-compute-menu",
+      role: "menu",
+      "aria-label": "Workspace compute controls",
+    });
+    const addSection = (label: string) =>
+      menu.append(el("div", "kabiro-console-menu-heading", label));
     const addItem = (
       label: string,
       icon: string,
       disabled: boolean,
       action: () => void,
       detail?: string,
-    ) => {
-      const item = document.createElement("button");
-      item.type = "button";
-      item.setAttribute("role", "menuitem");
-      item.disabled = disabled;
-      const glyph = document.createElement("span");
-      glyph.className = `codicon codicon-${icon}`;
-      glyph.setAttribute("aria-hidden", "true");
-      const copy = document.createElement("span");
-      copy.className = "kabiro-console-menu-copy";
-      const title = document.createElement("span");
-      title.textContent = label;
-      copy.append(title);
-      if (detail) {
-        const sub = document.createElement("small");
-        sub.textContent = detail;
-        copy.append(sub);
-      }
-      item.append(glyph, copy);
-      item.addEventListener("click", () => {
-        this.#closeMenu();
-        action();
-      });
-      menu.append(item);
-    };
+    ) =>
+      menu.append(
+        menuItem(
+          label,
+          icon,
+          disabled,
+          () => {
+            this.#closeMenu();
+            action();
+          },
+          detail,
+        ),
+      );
 
     addSection("Workspace Compute");
     if (runtime) {
+      const openConsole = (after: () => void) => () =>
+        void this.consoleContribution.openView({ activate: true, reveal: true }).then(after);
       addItem(
         "New Linux terminal",
         "terminal",
         !canWrite,
-        () => {
-          void this.consoleContribution.openView({ activate: true, reveal: true }).then(() => {
-            kabiroProcessHub.openTerminal();
-          });
-        },
+        openConsole(() => kabiroProcessHub.openTerminal()),
         "Open interactive bash shell",
       );
       const apps = this.#processes.filter((process) => process.name !== "setup");
@@ -203,11 +180,7 @@ export class KabiroComputeStatusContribution implements FrontendApplicationContr
             `${processLabel(process)} · logs`,
             process.state === "failed" ? "error" : "output",
             false,
-            () => {
-              void this.consoleContribution.openView({ activate: true, reveal: true }).then(() => {
-                kabiroProcessHub.focusService(process.name);
-              });
-            },
+            openConsole(() => kabiroProcessHub.focusService(process.name)),
             process.state === "running" ? "Running" : process.state,
           );
           if (process.state === "running") {

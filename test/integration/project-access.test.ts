@@ -3,11 +3,8 @@ import { eq } from "drizzle-orm";
 import { z } from "zod";
 import { drizzleTransaction } from "#db/client";
 import { accountAccess, projectMembership } from "#db/schema";
-import {
-  searchProjectKnowledge,
-  searchProjectTickets,
-} from "../../apps/kabiro/src/agents/orchestrator/controller";
-import { createPlanningService } from "../../apps/kabiro/src/planning/board/api";
+import { searchResearch } from "../../apps/kabiro/src/agents/orchestrator/research-service";
+import { createPlanningService } from "../../apps/kabiro/src/planning/board/service";
 import { projectDevelopmentAuthorityIn } from "../../apps/kabiro/src/platform/access/authority";
 import { createAccessController } from "../../apps/kabiro/src/platform/access/controller";
 import { createRuntimeAccess } from "../../apps/kabiro/src/platform/access/runtime";
@@ -380,14 +377,11 @@ test(
         await expect(planning.getProjectBoard(user.id, second.projectID)).rejects.toThrow(
           "Project not found",
         );
-        expect(
-          await searchProjectTickets(database, first.projectID, "regression", user.id),
-        ).not.toEqual([]);
+        expect(await searchResearch(database, first.projectID, user.id, "regression")).not.toEqual(
+          [],
+        );
         await expect(
-          searchProjectTickets(database, second.projectID, "regression", user.id),
-        ).rejects.toThrow("Project not found");
-        await expect(
-          searchProjectKnowledge(database, second.projectID, "regression", user.id),
+          searchResearch(database, second.projectID, user.id, "regression"),
         ).rejects.toThrow("Project not found");
 
         const ticketID = uid();
@@ -468,7 +462,7 @@ test(
           "Project not found",
         );
         await expect(
-          searchProjectTickets(database, first.projectID, "regression", user.id),
+          searchResearch(database, first.projectID, user.id, "regression"),
         ).rejects.toThrow("Project not found");
         await expect(
           planning.moveTicket(user.id, {

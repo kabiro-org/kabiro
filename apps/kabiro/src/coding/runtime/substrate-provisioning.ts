@@ -12,55 +12,37 @@ import { prepareRuntimeRepository } from "./git-http";
 import { stagingPromotionExistsWhere, withRuntimeSingleflight } from "./substrate-authority";
 import {
   absentBoundNativeResource,
-  getCachedVerifiedProfile,
-  invalidateVerifiedSubstrateMetadata,
   previousCrashedOomResources,
+  projectAtespaceName,
   resolveProjectBaseTag,
   resolveProjectSubstrateConfig,
   retainedSubstrateConfiguration,
   type SubstrateDatabase,
   type SubstrateWorkspaceConfiguration,
-  setCachedVerifiedProfile,
-  substrateAtespaceName,
-  verifiedSubstrateTemplateSchema,
 } from "./substrate-configuration";
-import { type renderSubstrateTemplate, substrateTemplateSHA256 } from "./substrate-template";
+import type { renderSubstrateTemplate } from "./substrate-template";
 
 type SubstrateSQL = SubstrateDatabase["client"] | DatabaseTransaction;
 
-export const boundNativeProvisioningResource = z.object({ metadata: nativeMetadata }).loose();
+const boundNativeProvisioningResource = z.object({ metadata: nativeMetadata }).loose();
 type Resource = z.infer<typeof boundNativeProvisioningResource>;
-export const boundNativeProvisioningKinds = ["atespace", "policy", "template"] as const;
+const boundNativeProvisioningKinds = ["atespace", "policy", "template"] as const;
 type Kind = (typeof boundNativeProvisioningKinds)[number];
 
 export type BoundNativeProvisioningFacts = {
   atespace: Resource | null;
   policy: Resource | null;
   template: Resource | null;
-  atespaceAttemptedAt: Date | null;
-  policyAttemptedAt: Date | null;
-  templateAttemptedAt: Date | null;
-  atespaceRejected: boolean;
-  policyRejected: boolean;
-  templateRejected: boolean;
 };
 
 function readProvisionResources(
   resources: SubstrateProvisionResources | null | undefined,
 ): BoundNativeProvisioningFacts {
-  const ts = (k: Kind) =>
-    typeof resources?.[k]?.attemptedAt === "string" ? new Date(resources[k].attemptedAt) : null;
   const val = (k: Kind) => (resources?.[k]?.value ? (resources[k].value as Resource) : null);
   return {
     atespace: val("atespace"),
     policy: val("policy"),
     template: val("template"),
-    atespaceAttemptedAt: ts("atespace"),
-    policyAttemptedAt: ts("policy"),
-    templateAttemptedAt: ts("template"),
-    atespaceRejected: resources?.atespace?.rejected === true,
-    policyRejected: resources?.policy?.rejected === true,
-    templateRejected: resources?.template?.rejected === true,
   };
 }
 
@@ -108,7 +90,6 @@ export async function loadSavedProvision<
   const retained = retainedSubstrateConfiguration(
     await resolveProjectSubstrateConfig(sql, config),
     row.intent.configuration,
-    { allowRevokedEgress: true },
   );
   return { ...row, retained, ...readProvisionResources(row.resources) };
 }
@@ -143,27 +124,12 @@ export function buildBoundSubstrateBase(
   };
 }
 
-const patchProvisionResourceIn = (
-  sql: SubstrateSQL,
-  where: SQL | undefined,
-  kind: Kind,
-  patch: SQL,
-) =>
-  drizzleTransaction(sql)
-    .update(runtimeAttempt)
-    .set({
-      provisionResources: query`jsonb_set(${runtimeAttempt.provisionResources}, ARRAY[${kind}::text], COALESCE(${runtimeAttempt.provisionResources} -> ${kind}::text, '{}'::jsonb) || ${patch}, true)`,
-    })
-    .where(where);
-
-export function boundNativeProvisioningChecks(
-  label: "Workspace" | "Verification" | "isolated",
+function resourceSpecs(
   atespace: string,
   editorPrincipal: string,
   template: { metadata: { name: string } } & Record<string, unknown>,
-  templateSHA256: string,
 ) {
-  const decl = {
+  return {
     atespace: {
       name: atespace,
       getMethod: "GetAtespace",
@@ -192,134 +158,24 @@ export function boundNativeProvisioningChecks(
       createRequest: { actorTemplate: template },
     },
   };
-  return (kind: Kind) => ({
-    ...decl[kind],
-    atespace,
-    templateSHA256,
-    requireOriginal(value: Resource, original: Resource | null, attempted: Date | null) {
-      if (
-        !attempted ||
-        value.metadata.name !== decl[kind].name ||
-        value.metadata.atespace !== (kind === "template" ? atespace : undefined) ||
-        (original &&
-          (original.metadata.uid !== value.metadata.uid ||
-            original.metadata.version !== value.metadata.version))
-      )
-        throw new Error(`Native ${label} provisioning resource differs from its original identity`);
-      if (kind === "template" && substrateTemplateSHA256(value) !== templateSHA256)
-        throw new Error(`Native ${label} template differs from its frozen intent`);
-      if (kind === "policy") {
-        const parsed = z
-          .array(z.object({ role: z.string(), members: z.array(z.string()) }))
-          .safeParse(value["bindings"]);
-        if (
-          !parsed.success ||
-          parsed.data.length !== 1 ||
-          parsed.data[0]?.role !== "editor" ||
-          parsed.data[0].members.length !== 1 ||
-          parsed.data[0].members[0] !== editorPrincipal
-        )
-          throw new Error(`Native ${label} editor grant differs from intent`);
-      }
-    },
-  });
 }
 
-type ProvisionBoundInput<T extends BoundNativeProvisioningFacts> = {
-  label: string;
-  checks: ReturnType<typeof boundNativeProvisioningChecks>;
+export type ProvisionBoundInput<T extends BoundNativeProvisioningFacts> = {
+  atespace: string;
+  editorPrincipal: string;
+  template: { metadata: { name: string } } & Record<string, unknown>;
   editor: SubstrateCall;
   owner: SubstrateCall;
   projectID?: string;
-  sharedAtespace?: boolean;
   read(): Promise<T>;
   authorize(): Promise<unknown>;
-  dispatch(kind: Kind): Promise<unknown>;
-  reject(kind: Kind): Promise<unknown>;
   remember(kind: Kind, value: Resource): Promise<unknown>;
 };
-
-async function createOrObserveBoundResource(
-  check: ReturnType<ReturnType<typeof boundNativeProvisioningChecks>>,
-  kind: Kind,
-  creator: SubstrateCall,
-  observer: SubstrateCall,
-  onInvalidArgument: () => Promise<unknown>,
-): Promise<Resource> {
-  if (kind !== "policy")
-    invalidateVerifiedSubstrateMetadata(
-      check.atespace,
-      kind === "template" ? check.name : undefined,
-    );
-  try {
-    return boundNativeProvisioningResource.parse(
-      await creator(check.createMethod, check.createRequest),
-    );
-  } catch (error) {
-    if (error instanceof SubstrateRPCError && error.code === "AlreadyExists") {
-      return boundNativeProvisioningResource.parse(
-        await observer(check.getMethod, check.getRequest),
-      );
-    }
-    if (error instanceof SubstrateRPCError && error.code === "InvalidArgument") {
-      await onInvalidArgument();
-    }
-    throw error;
-  }
-}
-
-async function ensureBoundResource<T extends BoundNativeProvisioningFacts>(
-  input: ProvisionBoundInput<T>,
-  kind: Kind,
-  initial: T,
-  authorizeOnce: () => Promise<unknown>,
-): Promise<{ row: T; observed: Resource }> {
-  let row = initial;
-  const check = input.checks(kind);
-  const rememberVal = (v: Resource) => (kind === "template" ? { metadata: v.metadata } : v);
-  const isShared = Boolean(input.sharedAtespace && kind !== "template");
-  const creator = kind === "template" ? input.editor : input.owner;
-  const observer = isShared || kind === "template" || row.policy ? input.editor : input.owner;
-  const recordAttempt = async () => {
-    if (row[`${kind}AttemptedAt`]) return;
-    await authorizeOnce();
-    await input.dispatch(kind);
-    row = { ...row, [`${kind}AttemptedAt`]: new Date() };
-  };
-
-  const actual: Resource = isShared
-    ? boundNativeProvisioningResource.parse(await observer(check.getMethod, check.getRequest))
-    : await withRuntimeSingleflight(
-        kind === "template"
-          ? `project-template:${check.atespace}:${check.name}`
-          : `project-${kind}:${input.projectID ?? check.atespace}`,
-        async (): Promise<Resource> => {
-          const existing = await absentBoundNativeResource(
-            observer,
-            check.getMethod,
-            check.getRequest,
-          );
-          if (existing) return boundNativeProvisioningResource.parse(existing);
-          await recordAttempt();
-          return createOrObserveBoundResource(check, kind, creator, observer, () =>
-            input.reject(kind),
-          );
-        },
-      );
-
-  await recordAttempt();
-  check.requireOriginal(actual, row[kind], row[`${kind}AttemptedAt`]);
-  if (!row[kind]) {
-    const remembered = rememberVal(actual);
-    await input.remember(kind, remembered);
-    row = { ...row, [kind]: remembered };
-  }
-  return { row, observed: actual };
-}
 
 export async function provisionBoundNativeResources<T extends BoundNativeProvisioningFacts>(
   input: ProvisionBoundInput<T>,
 ): Promise<T> {
+  const specs = resourceSpecs(input.atespace, input.editorPrincipal, input.template);
   let row = await input.read();
   let authorized = false;
   const authorizeOnce = async () => {
@@ -327,96 +183,47 @@ export async function provisionBoundNativeResources<T extends BoundNativeProvisi
     await input.authorize();
     authorized = true;
   };
-  const observed: Partial<Record<Kind, Resource>> = {};
   for (const kind of boundNativeProvisioningKinds) {
-    if (row[`${kind}Rejected`])
-      throw new Error(
-        `Native ${input.label} Create was rejected; foreign resources are never adopted`,
-      );
-    const result = await ensureBoundResource(input, kind, row, authorizeOnce);
-    row = result.row;
-    observed[kind] = result.observed;
-  }
-  const space = observed.atespace;
-  const templateCheck = input.checks("template");
-  const parsedTemplate = observed.template
-    ? verifiedSubstrateTemplateSchema.safeParse(observed.template)
-    : null;
-  if (space && parsedTemplate?.success) {
-    setCachedVerifiedProfile(
-      {
-        atespace: templateCheck.atespace,
-        templateName: parsedTemplate.data.metadata.name,
-        templateVersion: parsedTemplate.data.metadata.version,
-        atespaceUID: space.metadata.uid,
-        templateUID: parsedTemplate.data.metadata.uid,
-        templateSHA256: templateCheck.templateSHA256,
-      },
-      parsedTemplate.data,
-    );
+    const spec = specs[kind];
+    const creator = kind === "template" ? input.editor : input.owner;
+    const observer = kind === "template" || row.policy ? input.editor : input.owner;
+    const lockKey =
+      kind === "template"
+        ? `project-template:${input.atespace}:${spec.name}`
+        : `project-${kind}:${input.projectID ?? input.atespace}`;
+    const actual = await withRuntimeSingleflight(lockKey, async (): Promise<Resource> => {
+      const existing = await absentBoundNativeResource(observer, spec.getMethod, spec.getRequest);
+      if (existing) return boundNativeProvisioningResource.parse(existing);
+      await authorizeOnce();
+      try {
+        return boundNativeProvisioningResource.parse(
+          await creator(spec.createMethod, spec.createRequest),
+        );
+      } catch (error) {
+        if (error instanceof SubstrateRPCError && error.code === "AlreadyExists") {
+          return boundNativeProvisioningResource.parse(
+            await observer(spec.getMethod, spec.getRequest),
+          );
+        }
+        throw error;
+      }
+    });
+    if (!row[kind]) {
+      const remembered: Resource = kind === "template" ? { metadata: actual.metadata } : actual;
+      await input.remember(kind, remembered);
+      row = { ...row, [kind]: remembered };
+    }
   }
   return row;
-}
-
-export async function verifyRetainedWorkspaceResources(
-  editor: SubstrateCall,
-  atespace: string,
-  editorPrincipal: string,
-  templateSHA256: string,
-  original: BoundNativeProvisioningFacts,
-  options?: { templateName?: string },
-) {
-  const templateName = options?.templateName ?? original.template?.metadata.name ?? "runtime";
-  const checks = boundNativeProvisioningChecks(
-    "Workspace",
-    atespace,
-    editorPrincipal,
-    { metadata: { name: templateName } },
-    templateSHA256,
-  );
-  const profileKey =
-    original.atespace &&
-    original.template &&
-    original.atespaceAttemptedAt &&
-    original.templateAttemptedAt
-      ? {
-          atespace,
-          templateName,
-          templateVersion: original.template.metadata.version,
-          atespaceUID: original.atespace.metadata.uid,
-          templateUID: original.template.metadata.uid,
-          templateSHA256,
-        }
-      : null;
-  const profileCached = profileKey !== null && getCachedVerifiedProfile(profileKey) !== undefined;
-  const kindsToVerify: readonly Kind[] = profileCached ? ["policy"] : boundNativeProvisioningKinds;
-  const verified: Partial<Record<Kind, Resource>> = {};
-  await Promise.all(
-    kindsToVerify.map(async (kind) => {
-      const check = checks(kind);
-      const actual = boundNativeProvisioningResource.parse(
-        await editor(check.getMethod, check.getRequest),
-      );
-      check.requireOriginal(actual, original[kind], original[`${kind}AttemptedAt`]);
-      verified[kind] = actual;
-    }),
-  );
-  if (!profileCached && profileKey && verified.atespace && verified.template) {
-    const parsedTemplate = verifiedSubstrateTemplateSchema.safeParse(verified.template);
-    if (parsedTemplate.success) setCachedVerifiedProfile(profileKey, parsedTemplate.data);
-  }
 }
 
 export async function provisionAndPrepareBoundResources<T extends BoundNativeProvisioningFacts>(
   sql: SubstrateDatabase["client"],
   options: {
-    label: "Workspace" | "Verification" | "isolated";
     atespace: string;
     projectID?: string;
-    sharedAtespace?: boolean;
     editorPrincipal: string;
     template: ReturnType<typeof renderSubstrateTemplate>;
-    templateSHA256: string;
     identity: SQL | undefined;
     editor: SubstrateCall;
     owner: SubstrateCall;
@@ -428,36 +235,21 @@ export async function provisionAndPrepareBoundResources<T extends BoundNativePro
   },
 ): Promise<T> {
   const row = await provisionBoundNativeResources({
-    label: options.label,
-    checks: boundNativeProvisioningChecks(
-      options.label,
-      options.atespace,
-      options.editorPrincipal,
-      options.template,
-      options.templateSHA256,
-    ),
+    atespace: options.atespace,
+    editorPrincipal: options.editorPrincipal,
+    template: options.template,
     editor: options.editor,
     owner: options.owner,
     ...(options.projectID ? { projectID: options.projectID } : {}),
-    ...(options.sharedAtespace ? { sharedAtespace: true } : {}),
     authorize: options.authorize,
     read: options.read,
-    dispatch: (k) =>
-      patchProvisionResourceIn(
-        sql,
-        options.identity,
-        k,
-        query`jsonb_build_object('attemptedAt', to_jsonb(now()))`,
-      ),
-    reject: (k) =>
-      patchProvisionResourceIn(sql, options.identity, k, query`'{"rejected":true}'::jsonb`),
     remember: (k, v) =>
-      patchProvisionResourceIn(
-        sql,
-        options.identity,
-        k,
-        query`jsonb_build_object('value', ${JSON.stringify(v)}::text::jsonb)`,
-      ),
+      drizzleTransaction(sql)
+        .update(runtimeAttempt)
+        .set({
+          provisionResources: query`jsonb_set(${runtimeAttempt.provisionResources}, ARRAY[${k}::text], jsonb_build_object('value', ${JSON.stringify(v)}::text::jsonb), true)`,
+        })
+        .where(options.identity),
   });
   if (options.repository?.startsWith("file://") && options.attemptID && options.revision)
     await prepareRuntimeRepository(options.attemptID, options.repository, options.revision);
@@ -539,7 +331,6 @@ export async function provisionOwnedSubstrateAttempt<
 >(
   sql: SubstrateDatabase["client"],
   opts: {
-    label: "Verification" | "isolated";
     config: SubstrateWorkspaceConfiguration;
     ownerID: string;
     userID: string;
@@ -636,13 +427,10 @@ export async function provisionOwnedSubstrateAttempt<
     });
   }
   return provisionAndPrepareBoundResources(sql, {
-    label: opts.label,
-    atespace: substrateAtespaceName(selected.projectID, selected.atespace),
+    atespace: projectAtespaceName(selected.projectID),
     projectID: selected.projectID,
-    ...(selected.atespace ? { sharedAtespace: true } : {}),
     editorPrincipal: selected.editorPrincipal,
     template: plan.template,
-    templateSHA256: plan.intent.templateSHA256,
     identity: opts.identity(attemptID),
     editor: opts.editor,
     owner: opts.owner,

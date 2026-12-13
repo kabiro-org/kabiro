@@ -1,6 +1,5 @@
 import { expect, spyOn, test } from "bun:test";
 import type { ServerWebSocket } from "bun";
-import { createRuntimeWriterBoundary } from "./browser-writer";
 import {
   appRuntimeHeaders,
   appRuntimeSocketContext,
@@ -338,40 +337,25 @@ test.each("denied actor generation target child cancel stop suspend".split(" "))
 );
 
 test.each("actor generation target child cancel stop suspend".split(" "))(
-  "Browser App WS: held data send cannot outlive %s",
+  "Browser App WS: data send cannot outlive %s",
   (ended) =>
     withAppSocketFx(async (f) => {
-      let sendGuard: Guard | undefined;
-      const opened = f.open(
-        async (send) => {
-          if (sendGuard) await sendGuard(send);
-          else send();
-        },
-        { authorization: "Bearer isolated-app" },
-      );
+      const opened = f.open(admit, { authorization: "Bearer isolated-app" });
       f.ready();
       const sock = await opened;
-      const res = await runHeldGuard(
-        (g) => {
-          sendGuard = g;
-          return sock.send(1, Buffer.from("never replay"));
-        },
-        () => f.endAuth(ended),
-      );
-      expect(res).not.toBe("sent");
+      f.endAuth(ended);
+      await expect(sock.send(1, Buffer.from("never replay"))).rejects.toThrow();
       expect(f.sent.filter((v) => v.type === "websocket-message")).toEqual([]);
       expect(f.hub.attended("attempt")).toBe(false);
     }),
 );
 
-test("Browser App WS: sends recheck authority, copy buffers, survive re-allow, and enforce isolation", () =>
+test("Browser App WS: authorizes once on open, copies buffers, survives re-allow, and enforces isolation", () =>
   withAppSocketFx(async (f) => {
     let checks = 0;
-    let permit = true;
     const opened = f.open(async (send) => {
       checks++;
       await Bun.sleep(0);
-      if (!permit) throw new Error("private revoked");
       send();
     });
     await Bun.sleep(0);
@@ -389,9 +373,9 @@ test("Browser App WS: sends recheck authority, copy buffers, survive re-allow, a
       messageType: 2,
       data: "AP8C",
     });
-    permit = false;
+    expect(checks).toBe(1);
+    f.hub.stop("attempt");
     await expect(sock.send(1, Buffer.from("denied"))).rejects.toThrow();
-    expect(checks).toBe(3);
     expect(f.sent.filter((v) => v.type === "websocket-message")).toHaveLength(1);
     expect(f.hub.attended("attempt")).toBe(false);
     expect(JSON.stringify(f.sent)).not.toContain("private");
@@ -426,42 +410,20 @@ test("Browser App WS: sends recheck authority, copy buffers, survive re-allow, a
     expect(JSON.stringify(fr)).not.toMatch(/kabiro-private|kabiro-cookie/);
   }));
 
-test.each("frame queue backpressure dropped".split(" "))(
+test.each("frame backpressure dropped".split(" "))(
   "Browser App WS: bounds %s input",
   async (bound) => {
-    const gate = Promise.withResolvers<void>();
-    const entered = Promise.withResolvers<void>();
-    try {
-      await withAppSocketFx(async (f) => {
-        let checks = 0;
-        const opened = f.open(async (send) => {
-          if (++checks > 1 && bound === "queue") {
-            entered.resolve();
-            await gate.promise;
-          }
-          send();
-        });
-        f.ready();
-        const sock = await opened;
-        if (bound === "backpressure") f.child.getBufferedAmount = () => (1 << 20) + 1;
-        if (bound === "dropped") f.child.send = () => 0;
-        const sending = sock.send(2, Buffer.alloc(bound === "frame" ? (64 << 10) + 1 : 0));
-        void sending.catch(() => {});
-        if (bound === "queue") {
-          await entered.promise;
-          const queued = Array.from({ length: 16 }, () => sock.send(1, Buffer.from("queued")));
-          for (const p of queued) void p.catch(() => {});
-          gate.resolve();
-          expect(
-            (await Promise.allSettled([sending, ...queued])).every((r) => r.status === "rejected"),
-          ).toBe(true);
-        } else await expect(sending).rejects.toThrow();
-        expect(f.sent.filter((v) => v.type === "websocket-message")).toEqual([]);
-        sock.close();
-      });
-    } finally {
-      gate.resolve();
-    }
+    await withAppSocketFx(async (f) => {
+      const opened = f.open();
+      f.ready();
+      const sock = await opened;
+      if (bound === "backpressure") f.child.getBufferedAmount = () => (1 << 20) + 1;
+      if (bound === "dropped") f.child.send = () => 0;
+      const sending = sock.send(2, Buffer.alloc(bound === "frame" ? (64 << 10) + 1 : 0));
+      await expect(sending).rejects.toThrow();
+      expect(f.sent.filter((v) => v.type === "websocket-message")).toEqual([]);
+      sock.close();
+    });
   },
 );
 
@@ -1416,47 +1378,6 @@ test("Revocation blocks streaming request, closes only revoked sockets and live 
     expect(await retRead).toBe("still connected");
     expect(f.hub.connected("attempt")).toBe(true);
   }));
-
-test.each(["terminal", "language", "ssh"])(
-  "Writer boundary: %s rechecks authority in order",
-  async (ch) => {
-    const hub = new RuntimeHub(async () => {});
-    const sent: string[] = [];
-    hub.open = () => sent.push("open");
-    hub.message = (_s, raw) => sent.push(String(raw));
-    hub.close = () => {};
-    const first = Promise.withResolvers<void>();
-    let allowed = true;
-    let calls = 0;
-    const closed: number[] = [];
-    const sock = browserSock(
-      ch,
-      { attemptID: crypto.randomUUID(), path: "/owned" },
-      undefined,
-      closed,
-    );
-    const boundary = createRuntimeWriterBoundary(hub, async (_d, send) => {
-      if (++calls === 1) await first.promise;
-      if (!allowed) throw new Error("Revoked writer");
-      send();
-    });
-    boundary.open(sock);
-    boundary.message(sock, "one");
-    boundary.message(sock, "two");
-    expect(sent).toEqual([]);
-    first.resolve();
-    await Bun.sleep(5);
-    expect(sent).toEqual(["open", "one", "two"]);
-    allowed = false;
-    boundary.message(sock, "must not send");
-    await Bun.sleep(5);
-    expect(sent).toEqual(["open", "one", "two"]);
-    expect(closed).toEqual([1008]);
-    boundary.close(sock);
-    boundary.message(sock, "closed input");
-    expect(calls).toBe(4);
-  },
-);
 
 test("RuntimeProcessEvents coalesces, reconciles slow readers, and bounds subscriptions", async () => {
   let reads = 0;

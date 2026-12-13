@@ -818,7 +818,6 @@ function makeGeneration(
     state,
     sourceCommitSha: "a".repeat(40),
     pageCount: null,
-    conflictCount: null,
     failure: null,
     createdBy: crypto.randomUUID(),
     modelId: null,

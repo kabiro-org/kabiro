@@ -192,7 +192,6 @@ export async function wireServerServices({
   const buildDirectory = kabiroBuildDirectory();
   const bootstrapService = createBootstrapService({
     policy: () => platform.kabiroAuth.policy,
-    preference: platform.uiPreferenceController.get,
     forgeOrigins: { browser: forgePublicOrigin, transport: forgeTransportOrigin },
     async modelAvailability() {
       return Boolean(
@@ -250,7 +249,7 @@ export async function wireServerServices({
       setup: setupService,
       skills: platform.skillService,
       mcp: createMCPService(platform.mcpConnections),
-      monitoring: createMonitoringService(product.monitoringController, platform.accessController),
+      monitoring: createMonitoringService(product.monitoringController),
       review: createReviewService({
         controller: runtime.visualReview,
         admit: (changeID, userID, tx, text, commandID) =>

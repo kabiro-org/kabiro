@@ -1,16 +1,14 @@
-import type { Accessor, Setter, SourceAccessor } from "solid-js";
 import { onSettled } from "solid-js";
 import {
   type InterviewQuestion,
   type NonTicketConversationSpace,
   normalizeInterviewAnswer,
   type PlanningIntent,
-  type ProjectAgentProgress,
   type StudioFocus,
 } from "#domain/conversation";
 import { streamConversation } from "../../agents/conversations/client";
 import type { ConversationView } from "../../agents/orchestrator/contracts";
-import type { Change, Ticket } from "../../coding/change/contracts";
+import type { Ticket } from "../../coding/change/contracts";
 import { readAttachmentContent } from "../../planning/attachments/composer";
 import {
   answerConversationQuestion,
@@ -21,15 +19,14 @@ import {
 import { serverCall } from "../../platform/server-functions/result";
 import { plainErrorMessage } from "../../shared/command-error";
 import { resolvedLocale, t } from "../i18n/client";
-import type { DesktopMutation, ReadTicketDetail, TicketDetail } from "./contracts";
+import type { createAssistantPresentation } from "./assistant-presentation";
 import {
-  clearProvisionalUserMessage as clearActiveProvisionalUserMessage,
-  markProvisionalUserMessageFailed as markActiveProvisionalUserMessageFailed,
-  type ProvisionalUserMessage,
-  publishProvisionalUserMessage as publishActiveProvisionalUserMessage,
+  clearProvisionalUserMessage,
+  markProvisionalUserMessageFailed,
+  publishProvisionalUserMessage,
 } from "./conversation-state";
-import type { ChatTarget } from "./desktop-space-state";
-import type { createAgentCommandIds } from "./kabiro-agent-state";
+import type { createKabiroAgentState } from "./kabiro-agent-state";
+import type { DesktopControllers, DesktopCore } from "./kabiro-workspace-state";
 
 function savedResponseNotice(turn: ConversationView["turn"], commandID: string) {
   if (turn?.commandId === commandID) {
@@ -95,67 +92,108 @@ function latestOpenViewHint(
   return undefined;
 }
 
-interface ConversationCommandsDependencies {
-  assistantContextLoading: () => boolean;
-  assistantPending: () => boolean;
-  canPromptBuild: () => boolean;
-  promptAgent: (event: SubmitEvent) => Promise<void>;
-  selectedProjectID: SourceAccessor<string | undefined>;
-  assistantTicketID: () => string | undefined;
-  assistantSpace?: () => NonTicketConversationSpace;
-  activeStudioFocus?: () => StudioFocus | undefined;
-  setChatTarget?: Setter<ChatTarget>;
-  detail: Accessor<TicketDetail | undefined>;
-  setAgentOpen: (value: boolean | ((previous: boolean) => boolean)) => boolean;
-  pendingInterview: () => boolean;
-  clarificationOrigins: Set<string>;
-  assistantKey: () => string;
-  selectedChange: Accessor<Change | undefined>;
-  moveTicket: (ticket: Ticket, state: "inbox" | "ready") => Promise<boolean>;
-  conversation: Accessor<ConversationView | undefined>;
-  agentCommandScope: (
-    kind: string,
-    identity?: string | null | undefined,
-    projectID?: string | undefined,
-  ) => string;
-  publishProvisionalAnswer(scope: string, turnId: string, text: string): void;
-  publishProvisionalProgress?(scope: string, turnId: string, progress: ProjectAgentProgress): void;
-  clearProvisionalAnswer(scope: string, turnId: string | undefined): void;
-  activeStreamTurnId?: () => string | undefined;
-  publishProvisionalUserMessage?: (scope: string, message: ProvisionalUserMessage) => void;
-  markProvisionalUserMessageFailed?: (scope: string, commandId: string) => void;
-  clearProvisionalUserMessage?: (scope: string, commandId: string) => void;
-  workspaceDisposed: boolean;
-  acknowledgeCommand: (scope: string, ...commandIds: string[]) => void;
-  mutate: DesktopMutation;
-  publishConversation: (value: ConversationView | undefined) => void;
-  agentCommandIds: ReturnType<typeof createAgentCommandIds>;
-  trackConversationStream(
-    controller: AbortController,
-    turnId?: () => string | undefined,
-  ): () => void;
-  refreshConversation: (
-    projectID?: string | undefined,
-    ticketID?: string | undefined,
-  ) => Promise<void>;
-  selectedTicketID: SourceAccessor<string | undefined>;
-  setSelectedTicketID: Setter<string | undefined>;
-  refreshTicketDetail: ReadTicketDetail;
-  setError: Setter<string>;
-  setPendingInterviewAnswer: Setter<{ key: string; questionID: string; text: string } | undefined>;
-  pendingInterviewAnswer: SourceAccessor<
-    { key: string; questionID: string; text: string } | undefined
+export interface ConversationCommandsDependencies {
+  core: Pick<
+    DesktopCore,
+    | "signals"
+    | "studio"
+    | "windowState"
+    | "conversationSelection"
+    | "conversationState"
+    | "lifecycle"
+    | "mutate"
+    | "setError"
+    | "assistantContextLoading"
+    | "assistantPending"
   >;
+  agentState: Pick<
+    ReturnType<typeof createKabiroAgentState>,
+    "agentCommandIds" | "agentCommandScope" | "acknowledgeCommand" | "rememberInterviewAnswer"
+  >;
+  presentation: Pick<
+    ReturnType<typeof createAssistantPresentation>,
+    "canPromptBuild" | "pendingInterview" | "threadChange"
+  >;
+  reads: Pick<DesktopControllers["reads"], "refreshConversation" | "refreshTicketDetail">;
+  promptAgent: (event: SubmitEvent) => Promise<void>;
+  moveTicket: (ticket: Ticket, state: "inbox" | "ready") => Promise<boolean>;
   onOpenView?: ((hint: OrchestratorOpenViewHint) => void) | undefined;
 }
 
-export function createConversationCommands(dependencies: ConversationCommandsDependencies) {
+function forwardFlat<T extends object>(
+  raw: Record<string, unknown>,
+  aliases: Readonly<Record<string, string>> = {},
+): T {
+  return new Proxy({} as T, {
+    get(_target, key) {
+      if (typeof key !== "string") return undefined;
+      const sourceKey = aliases[key] ?? key;
+      return sourceKey in raw ? raw[sourceKey] : undefined;
+    },
+  });
+}
+
+function normalizeConversationDeps(
+  rawDeps: ConversationCommandsDependencies,
+): ConversationCommandsDependencies {
+  if ("core" in rawDeps) return rawDeps;
+  const raw = rawDeps as unknown as Record<string, unknown>;
+  return {
+    core: {
+      signals: forwardFlat(raw),
+      studio: forwardFlat(raw),
+      windowState: forwardFlat(raw),
+      conversationSelection: forwardFlat(raw, { key: "assistantKey" }),
+      conversationState: forwardFlat(raw, {
+        current: "conversation",
+        publish: "publishConversation",
+        publishProvisional: "publishProvisionalAnswer",
+        publishProgress: "publishProvisionalProgress",
+        clearProvisional: "clearProvisionalAnswer",
+        trackStream: "trackConversationStream",
+      }),
+      lifecycle: forwardFlat(raw, { disposed: "workspaceDisposed" }),
+      mutate: (...args) => (raw["mutate"] as DesktopCore["mutate"])(...args),
+      setError: (...args) => (raw["setError"] as DesktopCore["setError"])(...args),
+      assistantContextLoading: () =>
+        (raw["assistantContextLoading"] as DesktopCore["assistantContextLoading"])(),
+      assistantPending: () => (raw["assistantPending"] as DesktopCore["assistantPending"])(),
+    },
+    agentState: forwardFlat(raw),
+    presentation: forwardFlat(raw, { threadChange: "selectedChange" }),
+    reads: forwardFlat(raw),
+    promptAgent: (...args) =>
+      (raw["promptAgent"] as ConversationCommandsDependencies["promptAgent"])(...args),
+    moveTicket: (...args) =>
+      (raw["moveTicket"] as ConversationCommandsDependencies["moveTicket"])(...args),
+    onOpenView:
+      "onOpenView" in raw
+        ? (raw["onOpenView"] as ConversationCommandsDependencies["onOpenView"])
+        : undefined,
+  };
+}
+
+export function createConversationCommands(rawDependencies: ConversationCommandsDependencies) {
+  const dependencies = normalizeConversationDeps(rawDependencies);
+  const {
+    signals,
+    studio,
+    windowState,
+    conversationSelection,
+    conversationState,
+    lifecycle,
+    mutate,
+    setError,
+    assistantContextLoading,
+    assistantPending,
+  } = dependencies.core;
+  const { agentState, presentation, reads } = dependencies;
   const handledOpenViews = new Set<string>();
+
   async function sendConversationMessage(event: SubmitEvent) {
     event.preventDefault();
-    if (dependencies.assistantContextLoading()) return;
-    if (dependencies.assistantPending()) return;
-    if (dependencies.canPromptBuild()) {
+    if (assistantContextLoading() || assistantPending()) return;
+    if (presentation.canPromptBuild()) {
       await dependencies.promptAgent(event);
       return;
     }
@@ -167,31 +205,27 @@ export function createConversationCommands(dependencies: ConversationCommandsDep
   }
 
   async function beginRequirementsInterview(intent: PlanningIntent = "requirements-interview") {
-    const projectID = dependencies.selectedProjectID();
-    const ticketID = dependencies.selectedTicketID() ?? dependencies.assistantTicketID();
-    if (!projectID || !ticketID || dependencies.detail()?.ticket.id !== ticketID) return;
-    if (dependencies.assistantTicketID() !== ticketID && dependencies.setChatTarget) {
-      dependencies.setChatTarget({ kind: "ticket", ticketID });
-      dependencies.setAgentOpen(true);
+    const projectID = signals.selectedProjectID();
+    const ticketID = signals.selectedTicketID() ?? signals.assistantTicketID();
+    if (!projectID || !ticketID || signals.detail()?.ticket.id !== ticketID) return;
+    if (signals.assistantTicketID() !== ticketID) {
+      signals.setChatTarget({ kind: "ticket", ticketID });
+      windowState.setAgentOpen(true);
       await new Promise<void>((resolve) => onSettled(resolve));
-      await dependencies.refreshConversation(projectID, ticketID).catch(() => {});
+      await reads.refreshConversation(projectID, ticketID).catch(() => {});
     } else {
-      dependencies.setAgentOpen(true);
+      windowState.setAgentOpen(true);
     }
-    if (dependencies.assistantPending()) return;
-    if (!dependencies.assistantTicketID() || dependencies.assistantPending()) return;
-    if (dependencies.pendingInterview() && intent !== "technical-planning") return;
-    dependencies.clarificationOrigins.add(dependencies.assistantKey());
-    const ticket = dependencies.detail()?.ticket;
-    if (ticket && ticket.state !== "ready" && !dependencies.selectedChange()) {
+    if (!signals.assistantTicketID() || assistantPending()) return;
+    if (presentation.pendingInterview() && intent !== "technical-planning") return;
+    signals.clarificationOrigins.add(conversationSelection.key());
+    const ticket = signals.detail()?.ticket;
+    if (ticket && ticket.state !== "ready" && !presentation.threadChange()) {
       if (!(await dependencies.moveTicket(ticket, "ready"))) return;
     }
     // Moving the Ticket is planning only. Start this explicit request only if
     // the user is still in the same Project/Ticket after that acknowledgement.
-    if (
-      dependencies.selectedProjectID() !== projectID ||
-      dependencies.assistantTicketID() !== ticketID
-    )
+    if (signals.selectedProjectID() !== projectID || signals.assistantTicketID() !== ticketID)
       return;
     await sendProjectMessage(
       intent === "full-planning"
@@ -213,13 +247,13 @@ export function createConversationCommands(dependencies: ConversationCommandsDep
     value: ConversationView,
     streamTurnId: string | undefined,
   ) {
-    dependencies.publishConversation(value);
+    conversationState.publish(value);
     const openViewHint = latestOpenViewHint(value, streamTurnId, handledOpenViews);
     if (openViewHint) dependencies.onOpenView?.(openViewHint);
     if (value.ticketId) {
-      if (value.ticketId !== dependencies.selectedTicketID())
-        dependencies.setSelectedTicketID(value.ticketId);
-      await dependencies.refreshTicketDetail(value.ticketId);
+      if (value.ticketId !== signals.selectedTicketID())
+        signals.setSelectedTicketID(value.ticketId);
+      await reads.refreshTicketDetail(value.ticketId);
     }
   }
 
@@ -253,8 +287,6 @@ export function createConversationCommands(dependencies: ConversationCommandsDep
     commandId: string | undefined;
     contextIsCurrent: () => boolean;
     clearSubmittedDraft: () => void;
-    markProvisionalUserFailed: (scope: string, commandId: string) => void;
-    clearProvisionalUser: (scope: string, commandId: string) => void;
   }): Promise<boolean> {
     const {
       projectID,
@@ -265,8 +297,6 @@ export function createConversationCommands(dependencies: ConversationCommandsDep
       commandId,
       contextIsCurrent,
       clearSubmittedDraft,
-      markProvisionalUserFailed,
-      clearProvisionalUser,
     } = input;
     const refreshed = await serverCall(
       getConversation({
@@ -275,22 +305,22 @@ export function createConversationCommands(dependencies: ConversationCommandsDep
     ).catch(() => null);
     if (!refreshed || !contextIsCurrent()) {
       if (commandId) {
-        if (contextIsCurrent()) markProvisionalUserFailed(streamKey, commandId);
-        else clearProvisionalUser(streamKey, commandId);
+        if (contextIsCurrent()) markProvisionalUserMessageFailed(streamKey, commandId);
+        else clearProvisionalUserMessage(streamKey, commandId);
       }
       return false;
     }
-    dependencies.publishConversation(refreshed);
+    conversationState.publish(refreshed);
     if (!conversationHasAdmittedCommand(refreshed, commandId)) {
-      if (commandId) markProvisionalUserFailed(streamKey, commandId);
+      if (commandId) markProvisionalUserMessageFailed(streamKey, commandId);
       return false;
     }
-    clearProvisionalUser(streamKey, commandId);
+    clearProvisionalUserMessage(streamKey, commandId);
     try {
       clearSubmittedDraft();
-      dependencies.setError(savedResponseNotice(refreshed.turn, commandId));
+      setError(savedResponseNotice(refreshed.turn, commandId));
     } catch (cause) {
-      dependencies.setError(
+      setError(
         cause instanceof Error
           ? plainErrorMessage(cause.message)
           : t("desktop.errBrowserRecoveryUnavailable"),
@@ -305,69 +335,62 @@ export function createConversationCommands(dependencies: ConversationCommandsDep
     intent?: PlanningIntent,
     studioFocusOverride?: StudioFocus,
   ): Promise<boolean> {
-    const projectID = dependencies.selectedProjectID();
+    const projectID = signals.selectedProjectID();
     if (!projectID) return false;
-    const ticketID = dependencies.assistantTicketID();
+    const ticketID = signals.assistantTicketID();
     const space: NonTicketConversationSpace = ticketID
       ? "project"
-      : (dependencies.assistantSpace?.() ?? "project");
+      : (signals.assistantSpace?.() ?? "project");
     const studioFocus = ticketID
       ? undefined
-      : (studioFocusOverride ?? dependencies.activeStudioFocus?.());
-    const initialContextID = dependencies.conversation()?.contextId ?? undefined;
-    const initialKey = dependencies.assistantKey();
-    const contextID = initialContextID;
-    const scope = dependencies.agentCommandScope("project-message");
-    const streamKey = dependencies.assistantKey();
-    const publishProvisionalUser =
-      dependencies.publishProvisionalUserMessage ?? publishActiveProvisionalUserMessage;
-    const markProvisionalUserFailed =
-      dependencies.markProvisionalUserMessageFailed ?? markActiveProvisionalUserMessageFailed;
-    const clearProvisionalUser =
-      dependencies.clearProvisionalUserMessage ?? clearActiveProvisionalUserMessage;
+      : (studioFocusOverride ?? studio.activeStudioFocus?.());
+    const contextID = conversationState.current()?.contextId ?? undefined;
+    const initialKey = conversationSelection.key();
+    const scope = agentState.agentCommandScope("project-message");
+    const streamKey = initialKey;
     let streamTurnId: string | undefined;
-    const clearStreamedAnswer = () => dependencies.clearProvisionalAnswer(streamKey, streamTurnId);
+    const clearStreamedAnswer = () => conversationState.clearProvisional(streamKey, streamTurnId);
     let commandId: string | undefined;
     const contextIsCurrent = () => {
-      const currentContextID = dependencies.conversation()?.contextId ?? undefined;
+      const currentContextID = conversationState.current()?.contextId ?? undefined;
       const matchesContext =
         contextID !== undefined
           ? currentContextID === contextID
-          : currentContextID === undefined && dependencies.assistantKey() === initialKey;
+          : currentContextID === undefined && conversationSelection.key() === initialKey;
       return (
-        !dependencies.workspaceDisposed &&
-        dependencies.selectedProjectID() === projectID &&
-        dependencies.assistantTicketID() === ticketID &&
+        !lifecycle.disposed &&
+        signals.selectedProjectID() === projectID &&
+        signals.assistantTicketID() === ticketID &&
         matchesContext
       );
     };
     const clearSubmittedDraft = () => {
-      if (commandId) dependencies.acknowledgeCommand(scope, commandId);
+      if (commandId) agentState.acknowledgeCommand(scope, commandId);
       if (form && contextIsCurrent() && formHasSubmittedText(form, text)) form.reset();
     };
     const observeStreamEvent = (event: Parameters<Parameters<typeof streamConversation>[2]>[0]) => {
-      if (dependencies.workspaceDisposed) return;
+      if (lifecycle.disposed) return;
       if (event.type === "admitted") {
         streamTurnId = event.turnId;
         clearSubmittedDraft();
-        if (contextIsCurrent()) void dependencies.refreshConversation().catch(() => {});
+        if (contextIsCurrent()) void reads.refreshConversation().catch(() => {});
       } else if (event.type === "progress" && event.turnId === streamTurnId) {
-        dependencies.publishProvisionalProgress?.(streamKey, event.turnId, event.progress);
+        conversationState.publishProgress?.(streamKey, event.turnId, event.progress);
       } else if (event.type === "answer" && event.turnId === streamTurnId) {
-        dependencies.publishProvisionalAnswer(streamKey, event.turnId, event.text);
+        conversationState.publishProvisional(streamKey, event.turnId, event.text);
       } else if (event.type === "complete") {
         clearStreamedAnswer();
       }
     };
     const executeSend = async () => {
       if (!contextIsCurrent()) return;
-      commandId = dependencies.agentCommandIds.forInput(
+      commandId = agentState.agentCommandIds.forInput(
         scope,
         JSON.stringify({ projectID, ticketID, text, intent }),
         text,
       );
       if (!intent) {
-        publishProvisionalUser(streamKey, {
+        publishProvisionalUserMessage(streamKey, {
           commandId,
           text,
           createdAt: new Date().toISOString(),
@@ -375,10 +398,7 @@ export function createConversationCommands(dependencies: ConversationCommandsDep
         });
       }
       const streamController = new AbortController();
-      const detachStream = dependencies.trackConversationStream(
-        streamController,
-        () => streamTurnId,
-      );
+      const detachStream = conversationState.trackStream(streamController, () => streamTurnId);
       const message = {
         ...conversationScopePayload(ticketID, space, contextID),
         text,
@@ -394,22 +414,18 @@ export function createConversationCommands(dependencies: ConversationCommandsDep
         observeStreamEvent,
       ).finally(detachStream);
       clearSubmittedDraft();
-      if (commandId) clearProvisionalUser(streamKey, commandId);
+      if (commandId) clearProvisionalUserMessage(streamKey, commandId);
       if (!contextIsCurrent()) return;
       await publishCompletedConversation(value, streamTurnId);
     };
-    const result = await dependencies.mutate(
-      executeSend,
-      contextIsCurrent,
-      dependencies.assistantKey(),
-    );
+    const result = await mutate(executeSend, contextIsCurrent, conversationSelection.key());
     clearStreamedAnswer();
     if (result.ok) {
-      if (commandId) clearProvisionalUser(streamKey, commandId);
+      if (commandId) clearProvisionalUserMessage(streamKey, commandId);
       return true;
     }
     if (!contextIsCurrent()) {
-      if (commandId) clearProvisionalUser(streamKey, commandId);
+      if (commandId) clearProvisionalUserMessage(streamKey, commandId);
       return false;
     }
     return recoverFailedProjectMessage({
@@ -421,8 +437,6 @@ export function createConversationCommands(dependencies: ConversationCommandsDep
       commandId,
       contextIsCurrent,
       clearSubmittedDraft,
-      markProvisionalUserFailed,
-      clearProvisionalUser,
     });
   }
 
@@ -431,64 +445,64 @@ export function createConversationCommands(dependencies: ConversationCommandsDep
     question: InterviewQuestion,
     answer: { selectedOptionIds: string[]; customText: string },
   ) {
-    dependencies.clarificationOrigins.add(dependencies.assistantKey());
-    if (dependencies.assistantPending()) return;
-    const projectID = dependencies.selectedProjectID();
+    signals.clarificationOrigins.add(conversationSelection.key());
+    if (assistantPending()) return;
+    const projectID = signals.selectedProjectID();
     if (!projectID) return;
-    const ticketID = dependencies.assistantTicketID();
+    const ticketID = signals.assistantTicketID();
     const space: NonTicketConversationSpace = ticketID
       ? "project"
-      : (dependencies.assistantSpace?.() ?? "project");
-    const contextKey = dependencies.assistantKey();
-    const contextID = dependencies.conversation()?.contextId ?? undefined;
+      : (signals.assistantSpace?.() ?? "project");
+    const contextKey = conversationSelection.key();
+    const contextID = conversationState.current()?.contextId ?? undefined;
     const contextIsCurrent = () =>
-      dependencies.selectedProjectID() === projectID &&
-      dependencies.assistantTicketID() === ticketID &&
-      dependencies.assistantKey() === contextKey;
-    const scope = dependencies.agentCommandScope("project-answer", questionEntryID);
+      signals.selectedProjectID() === projectID &&
+      signals.assistantTicketID() === ticketID &&
+      conversationSelection.key() === contextKey;
+    const scope = agentState.agentCommandScope("project-answer", questionEntryID);
     const pendingAnswer = {
-      key: dependencies.assistantKey(),
+      key: contextKey,
       questionID: questionEntryID,
       text: normalizeInterviewAnswer(question, answer).labels.join(", "),
     };
-    dependencies.setPendingInterviewAnswer(pendingAnswer);
+    signals.setPendingInterviewAnswer(pendingAnswer);
     try {
-      await dependencies.mutate(
+      await mutate(
         async () => {
-          const commandId = dependencies.agentCommandIds.forInput(
+          const commandId = agentState.agentCommandIds.forInput(
             scope,
             JSON.stringify({ projectID, ticketID, questionEntryID, answer }),
           );
+          agentState.rememberInterviewAnswer?.(scope, answer);
           const value = await serverCall(
             answerConversationQuestion({
               data: [
                 projectID,
                 {
-                  ...(ticketID ? { ticketId: ticketID } : space !== "project" ? { space } : {}),
+                  ...conversationScopePayload(ticketID, space, contextID),
                   questionEntryId: questionEntryID,
                   commandId,
                   answer,
                   locale: resolvedLocale(),
-                  ...(contextID ? { contextId: contextID } : {}),
                 },
               ],
             }),
           );
-          dependencies.acknowledgeCommand(scope, commandId);
+          agentState.acknowledgeCommand(scope, commandId);
           if (!contextIsCurrent()) return;
-          dependencies.publishConversation(value);
+          conversationState.publish(value);
           if (value.ticketId) {
-            if (value.ticketId !== dependencies.selectedTicketID())
-              dependencies.setSelectedTicketID(value.ticketId);
-            await dependencies.refreshTicketDetail(value.ticketId);
+            if (value.ticketId !== signals.selectedTicketID())
+              signals.setSelectedTicketID(value.ticketId);
+            await reads.refreshTicketDetail(value.ticketId);
           }
         },
         contextIsCurrent,
-        dependencies.assistantKey(),
+        contextKey,
       );
     } finally {
-      if (dependencies.pendingInterviewAnswer() === pendingAnswer)
-        dependencies.setPendingInterviewAnswer(undefined);
+      if (signals.pendingInterviewAnswer() === pendingAnswer)
+        signals.setPendingInterviewAnswer(undefined);
     }
   }
 
@@ -513,19 +527,19 @@ export function createConversationCommands(dependencies: ConversationCommandsDep
   function activeStoppableTurnID(conv: ConversationView | undefined): string | undefined {
     const turn = conv?.turn;
     if (turn && ["pending", "dispatching", "running"].includes(turn.state)) return turn.id;
-    return dependencies.activeStreamTurnId?.();
+    return conversationState.activeStreamTurnId?.();
   }
 
   async function stopProjectTurn() {
-    const projectID = dependencies.selectedProjectID();
+    const projectID = signals.selectedProjectID();
     if (!projectID) return;
-    const conv = dependencies.conversation();
+    const conv = conversationState.current();
     const turnID = activeStoppableTurnID(conv);
     if (!turnID) return;
-    const ticketID = dependencies.assistantTicketID();
+    const ticketID = signals.assistantTicketID();
     const space: NonTicketConversationSpace = ticketID
       ? "project"
-      : (dependencies.assistantSpace?.() ?? "project");
+      : (signals.assistantSpace?.() ?? "project");
     const contextID = conv?.contextId ?? undefined;
     try {
       const value = await serverCall(
@@ -540,15 +554,15 @@ export function createConversationCommands(dependencies: ConversationCommandsDep
         }),
       );
       if (
-        !dependencies.workspaceDisposed &&
-        dependencies.selectedProjectID() === projectID &&
-        dependencies.assistantTicketID() === ticketID
+        !lifecycle.disposed &&
+        signals.selectedProjectID() === projectID &&
+        signals.assistantTicketID() === ticketID
       ) {
-        dependencies.clearProvisionalAnswer(dependencies.assistantKey(), turnID);
-        dependencies.publishConversation(value);
+        conversationState.clearProvisional(conversationSelection.key(), turnID);
+        conversationState.publish(value);
       }
     } catch (cause) {
-      dependencies.setError(
+      setError(
         cause instanceof Error
           ? plainErrorMessage(cause.message)
           : t("desktop.errSavedAgentStopped"),

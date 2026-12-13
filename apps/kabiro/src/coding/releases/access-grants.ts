@@ -37,51 +37,41 @@ export function createReleaseSecrets(options?: OpenBaoOptions): ReleaseSecrets {
 
 export const publicationWorkflow = ".forgejo/workflows/kabiro-release.yml";
 const publicationLabel = "kabiro-publication";
+const REQUIRED_RELEASE_INPUTS = ["kabiro_release_id", "version", "package_owner"] as const;
+
 export function validatePublicationWorkflow(source: string) {
   if (source.length > 65_536) throw new Error("Release workflow is too large");
-  const value = z
-    .object({
-      on: z.record(z.string(), z.unknown()),
-      jobs: z.record(
-        z.string(),
-        z
-          .object({
-            "runs-on": z.unknown(),
-            strategy: z.unknown().optional(),
-            needs: z.unknown().optional(),
-            uses: z.unknown().optional(),
-          })
-          .loose(),
-      ),
-    })
-    .loose()
-    .parse(parse(source));
-  const triggers = value.on;
-  if (!triggers || Object.keys(triggers).join() !== "workflow_dispatch")
+  const parsed = parse(source) as {
+    on?: Record<string, { inputs?: Record<string, { required?: unknown }> }>;
+    jobs?: Record<
+      string,
+      { "runs-on"?: unknown; strategy?: unknown; needs?: unknown; uses?: unknown }
+    >;
+  } | null;
+  if (!parsed || typeof parsed !== "object" || !parsed.on || typeof parsed.on !== "object")
+    throw new Error("Release workflow is invalid");
+  if (Object.keys(parsed.on).join() !== "workflow_dispatch")
     throw new Error("Release workflow must run only on workflow_dispatch");
-  const dispatch = z
-    .object({
-      inputs: z.record(z.string(), z.object({ required: z.boolean() }).loose()),
-    })
-    .parse(triggers["workflow_dispatch"]);
-  const inputs = dispatch.inputs;
+  const inputs = parsed.on["workflow_dispatch"]?.inputs;
   if (
-    Object.keys(inputs).sort().join() !==
-    ["kabiro_release_id", "version", "package_owner"].sort().join()
+    !inputs ||
+    typeof inputs !== "object" ||
+    Object.keys(inputs).length !== REQUIRED_RELEASE_INPUTS.length ||
+    REQUIRED_RELEASE_INPUTS.some((name) => inputs[name]?.required !== true)
   )
-    throw new Error("Release workflow may declare only the three frozen publication inputs");
-  for (const name of ["kabiro_release_id", "version", "package_owner"])
-    if (inputs?.[name]?.required !== true)
-      throw new Error(`Release workflow must declare required ${name} input`);
-  if (Object.keys(value.jobs).join() !== "publish")
+    throw new Error("Release workflow must declare only the three required publication inputs");
+  const jobs = parsed.jobs;
+  if (!jobs || typeof jobs !== "object" || Object.keys(jobs).join() !== "publish")
     throw new Error("Release workflow must contain one publish job");
-  const job = value.jobs["publish"];
-  if (!job) throw new Error("Publication job is missing");
-  if (job.strategy || job.needs || job.uses)
+  const job = jobs["publish"];
+  if (!job || job.strategy || job.needs || job.uses)
     throw new Error("Release matrix, dependent jobs and reusable jobs are not supported");
+  const runsOn = job["runs-on"];
   if (
-    JSON.stringify(job["runs-on"]) !==
-    JSON.stringify([publicationLabel, `kabiro-release-\${{ inputs.kabiro_release_id }}`])
+    !Array.isArray(runsOn) ||
+    runsOn.length !== 2 ||
+    runsOn[0] !== publicationLabel ||
+    runsOn[1] !== `kabiro-release-\${{ inputs.kabiro_release_id }}`
   )
     throw new Error("Release workflow must use the isolated Kabiro publication labels");
 }
@@ -193,20 +183,14 @@ export function createReleaseAccessGrants(options: ReleaseControllerOptions) {
     return releaseLocks.run(`release:${key}`, () => execute(database.client));
   }
 
-  async function authorizeIn(
-    tx: DatabaseTransaction,
+  async function authorize(
+    sql: ReleaseSQL | DatabaseTransaction,
     userID: string,
     projectID: string,
     manage = false,
+    forUpdate = false,
   ) {
-    const caps = await projectAccessIn(tx, userID, projectID, true);
-    if (manage && !caps.manage)
-      throw new CommandError("forbidden", "Project Manager access required");
-    if (!caps.develop) throw new CommandError("forbidden", "Developer access required");
-  }
-
-  async function authorize(sql: ReleaseSQL, userID: string, projectID: string, manage = false) {
-    const caps = await projectAccessIn(sql, userID, projectID, false);
+    const caps = await projectAccessIn(sql, userID, projectID, forUpdate);
     if (manage && !caps.manage)
       throw new CommandError("forbidden", "Project Manager access required");
     if (!caps.develop) throw new CommandError("forbidden", "Developer access required");
@@ -260,9 +244,7 @@ export function createReleaseAccessGrants(options: ReleaseControllerOptions) {
     releaseID: string,
     attemptID: string,
     mutate: (locked: {
-      projectId: string;
       state: ReleaseState;
-      attempt: Record<string, unknown> | null;
       matchingAttempt: Record<string, unknown> | null;
       now: string;
     }) => {
@@ -287,13 +269,7 @@ export function createReleaseAccessGrants(options: ReleaseControllerOptions) {
       const now = new Date().toISOString();
       const matchingAttempt =
         locked.attempt && locked.attempt["id"] === attemptID ? locked.attempt : null;
-      const outcome = mutate({
-        projectId: locked.projectId,
-        state: locked.state,
-        attempt: locked.attempt,
-        matchingAttempt,
-        now,
-      });
+      const outcome = mutate({ state: locked.state, matchingAttempt, now });
       if (!outcome) return;
       const nextAttempt =
         outcome.attemptPatch && matchingAttempt
@@ -348,16 +324,24 @@ export function createReleaseAccessGrants(options: ReleaseControllerOptions) {
     tx: ReleaseDb | undefined,
     mutate: (
       grants: ReleaseAccessGrantRecord[],
+      repositoryURL: string,
     ) => { grants: ReleaseAccessGrantRecord[]; result: T } | { skip: true; result: T },
+    options?: { allowMissing?: boolean; missingResult?: T },
   ): Promise<T> {
     const run = async (db: ReleaseDb): Promise<T> => {
       const [row] = await db
-        .select({ releaseGrants: projectTable.releaseGrants })
+        .select({
+          repositoryURL: projectTable.repositoryUrl,
+          releaseGrants: projectTable.releaseGrants,
+        })
         .from(projectTable)
         .where(eq(projectTable.id, projectID))
         .for("no key update");
-      if (!row) throw new CommandError("not-found", "Project not found");
-      const outcome = mutate(row.releaseGrants);
+      if (!row) {
+        if (options?.allowMissing) return options.missingResult as T;
+        throw new CommandError("not-found", "Project not found");
+      }
+      const outcome = mutate(row.releaseGrants, row.repositoryURL);
       if ("skip" in outcome) return outcome.result;
       await db
         .update(projectTable)
@@ -402,15 +386,7 @@ export function createReleaseAccessGrants(options: ReleaseControllerOptions) {
       })
       .from(projectTable)
       .where(eq(projectTable.id, projectID));
-    const grantRow = projectRow?.releaseGrants.find((g) => g.id === id);
-    const grant = grantRow
-      ? {
-          projectID,
-          username: grantRow.username,
-          secretKey: grantRow.secretKey,
-          scope: grantRow.scope,
-        }
-      : undefined;
+    const grant = projectRow?.releaseGrants.find((g) => g.id === id);
     if (!projectRow || !grant || !secrets.configured)
       throw new CommandError("unavailable", "Release credential store is unavailable");
     const intended: ReleaseCredential = {
@@ -432,11 +408,17 @@ export function createReleaseAccessGrants(options: ReleaseControllerOptions) {
     if (grant.scope === "git") await publication.gitGrant(repo, grant.username);
     else
       await publication.packageGrant(
-        releasePackageOwner(grant.projectID),
+        releasePackageOwner(projectID),
         grant.username,
         grant.scope === "publish",
       );
-    return { ...grant, ...credential, repository: repo };
+    return {
+      projectID,
+      secretKey: grant.secretKey,
+      scope: grant.scope,
+      ...credential,
+      repository: repo,
+    };
   }
 
   async function grantIntent(
@@ -476,35 +458,39 @@ export function createReleaseAccessGrants(options: ReleaseControllerOptions) {
     });
   }
 
-  async function revoke(projectID: string, id: string) {
-    const target = await database.client.begin(async (tx) => {
-      const db = drizzleTransaction(tx);
-      const [row] = await db
-        .select({
-          repositoryURL: projectTable.repositoryUrl,
-          releaseGrants: projectTable.releaseGrants,
-        })
-        .from(projectTable)
-        .where(eq(projectTable.id, projectID))
-        .for("no key update");
-      const grantRow = row?.releaseGrants.find((g) => g.id === id);
-      if (!row || !grantRow || grantRow.state === "revoked") return null;
-      if (grantRow.state !== "revoking" || grantRow.activeKey !== null) {
+  async function revoke(
+    projectID: string,
+    id: string,
+    onlyStates?: readonly ReleaseAccessGrantRecord["state"][],
+  ): Promise<boolean> {
+    const target = await mutateProjectGrants(
+      projectID,
+      undefined,
+      (grants, repositoryURL) => {
+        const grantRow = grants.find((g) => g.id === id);
+        if (
+          !grantRow ||
+          grantRow.state === "revoked" ||
+          (onlyStates && !onlyStates.includes(grantRow.state))
+        )
+          return { skip: true, result: null };
+        const result = { username: grantRow.username, repo: repository(repositoryURL) };
+        if (grantRow.state === "revoking" && grantRow.activeKey === null) {
+          return { skip: true, result };
+        }
         const now = new Date().toISOString();
-        const next = row.releaseGrants.map((grant) =>
-          grant.id === id
-            ? { ...grant, state: "revoking" as const, activeKey: null, updatedAt: now }
-            : grant,
-        );
-        await db
-          .update(projectTable)
-          .set({ releaseGrants: pruneReleaseGrants(next), updatedAt: query`now()` })
-          .where(eq(projectTable.id, projectID));
-        await notifyInvalidation(tx, { projectId: projectID, scope: "releases" });
-      }
-      return { username: grantRow.username, repo: repository(row.repositoryURL) };
-    });
-    if (!target) return;
+        return {
+          grants: grants.map((grant) =>
+            grant.id === id
+              ? { ...grant, state: "revoking" as const, activeKey: null, updatedAt: now }
+              : grant,
+          ),
+          result,
+        };
+      },
+      { allowMissing: true, missingResult: null },
+    );
+    if (!target) return false;
     await publication.revokeMachine(target.repo, releasePackageOwner(projectID), target.username);
     const now = new Date().toISOString();
     await updateGrant(projectID, id, {
@@ -514,6 +500,7 @@ export function createReleaseAccessGrants(options: ReleaseControllerOptions) {
       updatedAt: now,
       revokedAt: now,
     });
+    return true;
   }
 
   async function cleanup(row: ReleaseRow) {
@@ -582,7 +569,7 @@ export function createReleaseAccessGrants(options: ReleaseControllerOptions) {
         command.commandID,
       );
       await sql.begin(async (tx) => {
-        await authorizeIn(tx, userID, projectID, true);
+        await authorize(tx, userID, projectID, true, true);
         await updateGrant(
           projectID,
           command.commandID,
@@ -642,41 +629,6 @@ export function createReleaseAccessGrants(options: ReleaseControllerOptions) {
     });
   }
 
-  async function resolvePackagePullCredential(
-    projectID: string,
-    userID: string,
-  ): Promise<{ username: string; password: string } | null> {
-    if (!secrets.configured) return null;
-    const rows = (await readProjectReleaseGrants(database.db, projectID))
-      .filter((g) => g.state === "active")
-      .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))
-      .slice(0, 10);
-
-    for (const row of rows) {
-      if (row.scope !== "packages") continue;
-      if (!row.secretKey) continue;
-      const cred = await secrets.read(row.secretKey).catch(() => undefined);
-      if (cred?.username && (cred.token || cred.password)) {
-        return { username: cred.username, password: cred.token || cred.password };
-      }
-    }
-
-    if (!publication.configuredAccess) return null;
-    try {
-      const created = await createAccess(userID, projectID, {
-        commandID: crypto.randomUUID(),
-        name: "Kabiro Deploy Targets (auto)",
-        scope: "packages",
-      });
-      if (created.username && created.token) {
-        return { username: created.username, password: created.token };
-      }
-    } catch {
-      /* Auto-provisioning requires PM authority or configured Forgejo; never block planning */
-    }
-    return null;
-  }
-
   return {
     access,
     project,
@@ -694,7 +646,6 @@ export function createReleaseAccessGrants(options: ReleaseControllerOptions) {
     createAccess,
     rotateAccess,
     revokeAccess,
-    resolvePackagePullCredential,
   };
 }
 

@@ -1,101 +1,131 @@
 import { and, eq, isNotNull, isNull, lte } from "drizzle-orm";
-import { z } from "zod";
 import { agentTurn, change, ticket } from "#db/schema";
-import { type BroadcastPhraser, broadcastWorkerGateIn } from "../conversations/api";
-import type { createModelConnections, createModelSettingsController } from "../models/api";
-import type { ResolvedModelConnection } from "../models/inference-contracts";
+import { broadcastWorkerGateIn } from "../conversations/api";
 import type { Database } from "./controller-types";
 
-const workerWatchdogVerdictSchema = z.object({
-  verdict: z.enum(["progressing", "looping", "drifting", "needs-decision"]),
-  reason: z.string().trim().min(1).max(160),
-});
+export type WorkerWatchdogVerdict = {
+  verdict: "progressing" | "looping" | "drifting" | "needs-decision";
+  reason: string;
+};
 
-export type WorkerWatchdogVerdict = z.infer<typeof workerWatchdogVerdictSchema>;
+export type WorkerWatchdogInput = {
+  elapsedMinutes: number;
+  messages: readonly unknown[];
+  messagesAvailable: boolean;
+  previousSignature?: string | undefined;
+  currentSignature: string;
+};
 
-const WATCHDOG_INSTRUCTIONS = [
-  "You are Kabiro's external Worker Watchdog.",
-  "Given a Ticket title/goal and a bounded excerpt of a long-running Coding Worker's recent activity, decide whether the worker is genuinely progressing or stuck.",
-  "Return ONLY JSON matching { verdict, reason }:",
-  '- "progressing": steady forward progress, testing, or implementing toward the goal.',
-  '- "looping": repeating the same failing command, error, or edit cycle without progress.',
-  '- "drifting": pursuing unrelated work outside the Ticket scope.',
-  '- "needs-decision": blocked on missing credentials, ambiguous product choice, or external input.',
-  "Keep reason to one crisp plain-language sentence (max 150 chars). Stay conservative: prefer 'progressing' unless there is clear evidence of a stall or loop.",
-].join("\n");
-
-function summarizeRecentMessages(messages: unknown[]): string {
-  const parts: string[] = [];
-  let bytes = 0;
-  for (const item of messages.slice(-10)) {
-    if (!item || typeof item !== "object") continue;
-    const record = item as Record<string, unknown>;
-    const role = typeof record["role"] === "string" ? record["role"] : "event";
-    const text =
-      typeof record["text"] === "string"
-        ? record["text"]
-        : typeof record["body"] === "string"
-          ? record["body"]
-          : typeof record["summary"] === "string"
-            ? record["summary"]
-            : JSON.stringify(record).slice(0, 320);
-    const line = `[${role}] ${text.replace(/\s+/g, " ").trim().slice(0, 360)}`;
-    const lineBytes = Buffer.byteLength(line);
-    if (bytes + lineBytes > 3_600) break;
-    parts.push(line);
-    bytes += lineBytes;
-  }
-  return parts.join("\n");
+function messageText(item: unknown): string {
+  if (!item || typeof item !== "object") return "";
+  const record = item as Record<string, unknown>;
+  const raw =
+    typeof record["text"] === "string"
+      ? record["text"]
+      : typeof record["body"] === "string"
+        ? record["body"]
+        : typeof record["summary"] === "string"
+          ? record["summary"]
+          : "";
+  return raw.replace(/\s+/g, " ").trim();
 }
 
-export async function evaluateWorkerProgress(input: {
-  ticketTitle: string;
-  ticketDescription: string;
-  elapsedMinutes: number;
-  recentActivity: string;
-  modelId: string;
-  connection: ResolvedModelConnection;
-  signal: AbortSignal;
-}): Promise<WorkerWatchdogVerdict | undefined> {
-  const [{ Agent }, { nativeModel }, { getKabiroMastraRuntime }] = await Promise.all([
-    import("@mastra/core/agent"),
-    import("../models/native"),
-    import("../mastra/api"),
-  ]);
-  const runtime = getKabiroMastraRuntime();
-  const agent = new Agent({
-    id: "kabiro-worker-watchdog",
-    name: "Kabiro Worker Watchdog",
-    instructions: WATCHDOG_INSTRUCTIONS,
-    model: await nativeModel(input.connection, input.modelId),
-    durable: false,
-  });
-  const mastra = runtime.createHost({ agents: { watchdog: agent } });
-  const prompt = [
-    `Ticket: ${input.ticketTitle}`,
-    ...(input.ticketDescription ? [`Goal excerpt: ${input.ticketDescription.slice(0, 500)}`] : []),
-    `Running for: ${input.elapsedMinutes} minutes without settling`,
-    "Recent worker activity:",
-    input.recentActivity || "(no retained messages captured yet)",
-  ].join("\n");
-  try {
-    const response = await mastra.getAgent("watchdog").generate(prompt, {
-      abortSignal: AbortSignal.any([input.signal, AbortSignal.timeout(10_000)]),
-      maxSteps: 1,
-      structuredOutput: { schema: workerWatchdogVerdictSchema },
-    });
-    const parsed = workerWatchdogVerdictSchema.safeParse(response.object);
-    return parsed.success ? parsed.data : undefined;
-  } catch {
-    // Watchdog is strictly fail-open: never disrupt running coding work.
-    return undefined;
+function stalledToolInPart(part: unknown): string | undefined {
+  if (!part || typeof part !== "object") return undefined;
+  const p = part as Record<string, unknown>;
+  const state =
+    p["state"] && typeof p["state"] === "object"
+      ? (p["state"] as Record<string, unknown>)
+      : undefined;
+  const status = state?.["status"] ?? p["status"] ?? p["state"];
+  if (status !== "running" && status !== "pending") return undefined;
+  const name =
+    typeof p["name"] === "string" ? p["name"] : typeof p["tool"] === "string" ? p["tool"] : "tool";
+  return name.slice(0, 60);
+}
+
+function messageParts(item: unknown): unknown[] {
+  if (!item || typeof item !== "object") return [];
+  const record = item as Record<string, unknown>;
+  if (Array.isArray(record["content"])) return record["content"];
+  if (Array.isArray(record["parts"])) return record["parts"];
+  return [record];
+}
+
+function findStalledToolName(messages: readonly unknown[]): string | undefined {
+  for (const item of messages.slice(-6).reverse()) {
+    for (const part of messageParts(item)) {
+      const stalled = stalledToolInPart(part);
+      if (stalled) return stalled;
+    }
   }
+  return undefined;
+}
+
+function buildMessageSignature(messages: readonly unknown[], fallback: string): string {
+  if (!messages.length) return `empty:${fallback.slice(0, 120)}`;
+  const tail = messages.slice(-4).map((item) => {
+    if (!item || typeof item !== "object") return String(item ?? "");
+    const record = item as Record<string, unknown>;
+    const id = typeof record["id"] === "string" ? record["id"] : "";
+    return `${id}:${messageText(record).slice(0, 160)}`;
+  });
+  return `${messages.length}|${tail.join("|")}`;
+}
+
+function hasRepeatedLoop(messages: readonly unknown[]): boolean {
+  const recentTexts = messages
+    .slice(-6)
+    .map((item) => messageText(item).toLowerCase())
+    .filter((text) => text.length >= 16);
+  if (recentTexts.length < 3) return false;
+  const counts = new Map<string, number>();
+  for (const text of recentTexts) {
+    const next = (counts.get(text) ?? 0) + 1;
+    if (next >= 3) return true;
+    counts.set(text, next);
+  }
+  return false;
+}
+
+/**
+ * Deterministic check for stalled or looping Coding Workers based on elapsed
+ * runtime, OpenCode message delta, repeated outputs, and stalled tool calls.
+ */
+export function evaluateWorkerProgress(input: WorkerWatchdogInput): WorkerWatchdogVerdict {
+  const stalledTool = findStalledToolName(input.messages);
+  if (stalledTool) {
+    return {
+      verdict: "looping",
+      reason: `Tool call "${stalledTool}" has remained in-flight after ${input.elapsedMinutes} minutes.`,
+    };
+  }
+  if (hasRepeatedLoop(input.messages)) {
+    return {
+      verdict: "looping",
+      reason: `Worker repeated the same output across recent steps over ${input.elapsedMinutes} minutes.`,
+    };
+  }
+  if (input.previousSignature !== undefined && input.previousSignature === input.currentSignature) {
+    return {
+      verdict: "looping",
+      reason: `No new worker activity observed after ${input.elapsedMinutes} minutes.`,
+    };
+  }
+  if (input.messages.length === 0) {
+    return {
+      verdict: "looping",
+      reason: `Worker has been running for ${input.elapsedMinutes} minutes with no captured activity.`,
+    };
+  }
+  return {
+    verdict: "progressing",
+    reason: "Worker shows distinct recent activity.",
+  };
 }
 
 export function createWorkerWatchdog(deps: {
   database: Database;
-  modelSettings: ReturnType<typeof createModelSettingsController>;
-  modelConnections: ReturnType<typeof createModelConnections>;
   retainedMessages: (
     conversationID: string,
     contextID?: string,
@@ -104,42 +134,15 @@ export function createWorkerWatchdog(deps: {
   signal: AbortSignal;
   stallThresholdMs?: number;
   cooldownMs?: number;
-  evaluate?: typeof evaluateWorkerProgress;
-  broadcastPhraser?: BroadcastPhraser;
+  evaluate?: (
+    input: WorkerWatchdogInput,
+  ) => Promise<WorkerWatchdogVerdict | undefined> | WorkerWatchdogVerdict | undefined;
 }) {
   const stallThresholdMs = deps.stallThresholdMs ?? 8 * 60_000;
   const cooldownMs = deps.cooldownMs ?? 10 * 60_000;
   const evaluate = deps.evaluate ?? evaluateWorkerProgress;
   const checkedAt = new Map<string, number>();
-
-  async function resolveWatchdogModel(
-    projectID: string,
-    userID: string,
-  ): Promise<{ modelId: string; connection: ResolvedModelConnection } | null> {
-    // Background work never inherits personal user model configuration.
-    try {
-      const resolved = await deps.database.client.begin(async (sql) => {
-        const id = await deps.modelSettings.resolve("planning", sql, {
-          projectID,
-          userID,
-          personal: false,
-        });
-        const reference = await deps.modelConnections.reference("planning", sql);
-        return { id, reference };
-      });
-      if (resolved.reference) {
-        const connection = await deps.modelConnections.resolve(
-          resolved.reference.connectionID,
-          resolved.reference.version,
-        );
-        return { modelId: resolved.id, connection };
-      }
-      const { installationPlanningConnection } = await import("../models/resolver");
-      return { modelId: resolved.id, connection: installationPlanningConnection() };
-    } catch {
-      return null;
-    }
-  }
+  const lastSignature = new Map<string, string>();
 
   async function inspectStalledCandidate(
     row: {
@@ -147,34 +150,30 @@ export function createWorkerWatchdog(deps: {
       projectId: string;
       ticketId: string;
       conversationId: string | null;
-      createdBy: string;
       createdAt: Date;
       outcomeSummary: string | null;
-      ticketTitle: string;
-      ticketDescription: string;
     },
     now: number,
   ): Promise<{ checked: boolean; escalated: boolean }> {
-    const model = await resolveWatchdogModel(row.projectId, row.createdBy);
-    if (!model) return { checked: false, escalated: false };
+    if (deps.signal.aborted) return { checked: false, escalated: false };
     const retained = row.conversationId
       ? await deps.retainedMessages(row.conversationId).catch(() => undefined)
       : undefined;
-    const recentActivity = retained?.messages.length
-      ? summarizeRecentMessages(retained.messages)
-      : (row.outcomeSummary ?? "");
+    const messages = retained?.messages ?? [];
+    const currentSignature = buildMessageSignature(messages, row.outcomeSummary ?? "");
+    const previousSignature = lastSignature.get(row.turnId);
+    lastSignature.set(row.turnId, currentSignature);
+
     const elapsedMinutes = Math.max(
       1,
       Math.round((now - new Date(row.createdAt).getTime()) / 60_000),
     );
     const verdict = await evaluate({
-      ticketTitle: row.ticketTitle,
-      ticketDescription: row.ticketDescription,
       elapsedMinutes,
-      recentActivity,
-      modelId: model.modelId,
-      connection: model.connection,
-      signal: deps.signal,
+      messages,
+      messagesAvailable: retained?.messagesAvailable ?? false,
+      previousSignature,
+      currentSignature,
     });
     if (!verdict || verdict.verdict === "progressing") return { checked: true, escalated: false };
     await deps.database.client.begin(async (tx) => {
@@ -182,17 +181,13 @@ export function createWorkerWatchdog(deps: {
       const [stillRunning] = await tx<{ id: string }[]>`
         SELECT id FROM kabiro.agent_turn WHERE id = ${row.turnId} AND state = 'running' LIMIT 1`;
       if (!stillRunning) return;
-      await broadcastWorkerGateIn(
-        tx,
-        {
-          projectId: row.projectId,
-          ticketId: row.ticketId,
-          gate: "blocked",
-          gateKey: `watchdog:${row.turnId}:${verdict.verdict}`,
-          summary: verdict.reason,
-        },
-        deps.broadcastPhraser,
-      );
+      await broadcastWorkerGateIn(tx, {
+        projectId: row.projectId,
+        ticketId: row.ticketId,
+        gate: "blocked",
+        gateKey: `watchdog:${row.turnId}:${verdict.verdict}`,
+        summary: verdict.reason,
+      });
     });
     return { checked: true, escalated: true };
   }
@@ -202,22 +197,21 @@ export function createWorkerWatchdog(deps: {
       if (deps.isClosed()) return { checked: 0, escalated: 0 };
       const now = Date.now();
       for (const [turnId, at] of checkedAt) {
-        if (now - at > cooldownMs * 3) checkedAt.delete(turnId);
+        if (now - at > cooldownMs * 3) {
+          checkedAt.delete(turnId);
+          lastSignature.delete(turnId);
+        }
       }
       const cutoff = new Date(now - stallThresholdMs);
 
-      // Fast Path (deterministic SQL, 0 LLM calls when no worker exceeds stall threshold).
       const candidates = await deps.database.db
         .select({
           turnId: agentTurn.id,
           projectId: agentTurn.projectId,
           ticketId: agentTurn.ticketId,
           conversationId: agentTurn.conversationId,
-          createdBy: agentTurn.createdBy,
           createdAt: agentTurn.createdAt,
           outcomeSummary: agentTurn.outcomeSummary,
-          ticketTitle: ticket.title,
-          ticketDescription: ticket.description,
         })
         .from(agentTurn)
         .innerJoin(change, eq(change.id, agentTurn.changeId))

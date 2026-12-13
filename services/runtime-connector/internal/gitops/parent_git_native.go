@@ -3,6 +3,7 @@ package gitops
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"strings"
 
@@ -33,7 +34,7 @@ func nativeRemoteRepository(ctx context.Context) (string, func(), error) {
 // credentials or working files. The process touching Source runs as its normal
 // development user. The Parent only interprets pack data in its private repo.
 func transferNativeCommit(ctx context.Context, workspace, private, sha string, intoSource bool) error {
-	if !ValidCommitSHA(sha) {
+	if !protocol.ValidCommitSHA(sha) {
 		return errors.New("native Git transfer requires an exact commit")
 	}
 	ctx, cancel := context.WithCancel(ctx)
@@ -106,7 +107,40 @@ func pushNativeCommit(ctx context.Context, workspace string, message protocol.Me
 	if err := HardenedGitCommand(ctx, private, nil, "update-ref", "HEAD", message.CommitSHA).Run(); err != nil {
 		return "", errors.New("private native Git commit could not be selected")
 	}
-	// Reuse the ordinary exact-HEAD/remote observation and push owner, now operating
-	// only on the private repository. No Project-controlled config reaches root.
-	return PushCommit(WithNativeCommitGit(ctx, false), private, message)
+	environment, cleanupCreds, err := commitGitEnvironment(message)
+	if err != nil {
+		return "", err
+	}
+	defer cleanupCreds()
+	ref := "refs/heads/" + message.Branch
+	destination := message.RepositoryURL
+	remote, err := hardenedGitOutputWithEnv(ctx, private, environment, "ls-remote", "--", destination, ref)
+	if err != nil {
+		return "", errors.New("remote branch could not be observed")
+	}
+	remoteFields := strings.Fields(remote)
+	remoteSHA := ""
+	if len(remoteFields) > 0 {
+		remoteSHA = remoteFields[0]
+	}
+	if remoteSHA == message.CommitSHA {
+		return remoteSHA, nil
+	}
+	if remoteSHA != message.ExpectedSHA {
+		return "", errors.New("remote branch no longer matches the push intent")
+	}
+	command := HardenedGitCommand(ctx, private, nil, "push", "--porcelain", "--", destination, message.CommitSHA+":"+ref)
+	command.Env = environment
+	if output, err := command.CombinedOutput(); err != nil {
+		return "", fmt.Errorf("git push failed: %w: %s", err, strings.TrimSpace(string(output)))
+	}
+	remote, err = hardenedGitOutputWithEnv(ctx, private, environment, "ls-remote", "--", destination, ref)
+	if err != nil {
+		return "", err
+	}
+	remoteFields = strings.Fields(remote)
+	if len(remoteFields) == 0 || remoteFields[0] != message.CommitSHA {
+		return "", errors.New("pushed commit was not observed on the remote branch")
+	}
+	return remoteFields[0], nil
 }

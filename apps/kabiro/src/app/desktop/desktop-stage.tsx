@@ -602,10 +602,6 @@ export function DesktopStage() {
           slotFor={slotFor}
           paneVisible={paneVisible}
           isSplit={() => canSwapSplit()}
-          ticketRef={ticketRef}
-          projectName={projectName}
-          hasTicketPreview={hasTicketPreview}
-          hasTicketIDE={hasTicketIDE}
           onClosePane={closePane}
           onHeaderContextMenu={openHeaderContextMenu}
         />

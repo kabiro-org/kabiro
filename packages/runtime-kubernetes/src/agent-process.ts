@@ -2,20 +2,20 @@ import type { CodingReasoning, ModelProvider } from "#domain/models";
 
 // Fixed Kabiro tools from the native read-only image volume. This selects a
 // shipped ABI, never a Project executable, copied payload or runtime provider.
-function nativeToolShell(tool: "bun" = "bun") {
+function nativeToolShell() {
   return `unset BUN_OPTIONS BUN_INSPECT NODE_OPTIONS NODE_PATH LD_PRELOAD LD_AUDIT LD_LIBRARY_PATH
 for kabiro_var in $(env | awk -F= '/^(BUN_INSPECT|BUN_CONFIG|LD_)[A-Za-z0-9_]*=/ {print $1}' 2>/dev/null); do unset "$kabiro_var"; done
 unset kabiro_var
 kabiro_runtime=
 for kabiro_libc in glibc musl; do
-  kabiro_candidate="/opt/kabiro-tools/opt/kabiro/opencode/$kabiro_libc/${tool}"
+  kabiro_candidate="/opt/kabiro-tools/opt/kabiro/opencode/$kabiro_libc/bun"
   if "$kabiro_candidate" --version >/dev/null 2>&1; then
     kabiro_runtime="$kabiro_candidate"
     break
   fi
 done
 if [ -z "$kabiro_runtime" ]; then
-  printf '%s\\n' 'Kabiro ${tool} requires the read-only tools image and a supported glibc or musl Project runtime.' >&2
+  printf '%s\\n' 'Kabiro bun requires the read-only tools image and a supported glibc or musl Project runtime.' >&2
   exit 1
 fi`;
 }
@@ -71,7 +71,7 @@ export function openCodeModelConfiguration(input: {
   };
 }
 
-export interface RuntimeAgentConfiguration {
+interface RuntimeAgentConfiguration {
   readonly modelBaseURL: string;
   readonly modelToken: string;
   readonly modelID: string;
@@ -90,7 +90,7 @@ export function runtimeAgentProcess(agent: RuntimeAgentConfiguration) {
       "sh",
       "-c",
       `umask 077; git_dir=$(git rev-parse --absolute-git-dir) || exit; export OPENCODE_DB="$git_dir/kabiro-opencode.db"
-${nativeToolShell("bun")}
+${nativeToolShell()}
 export KABIRO_NATIVE_LIBC="$kabiro_libc"
 exec "$kabiro_runtime" --config=/dev/null --no-env-file --no-install /opt/kabiro-tools/opt/kabiro/opencode/server/server.mjs`,
     ],
@@ -176,7 +176,7 @@ server.once("error", fail);
 server.listen(4500, "127.0.0.1");
 `;
 
-export interface RuntimeVerification {
+interface RuntimeVerification {
   readonly forgeURL: string;
   readonly runnerUUID: string;
   readonly runnerToken: string;
@@ -213,7 +213,7 @@ export function runtimeVerificationProcess(input: RuntimeVerification) {
       "sh",
       "-c",
       `umask 077; mkdir -p "$HOME/.kabiro-runner" || exit
-${nativeToolShell("bun")}
+${nativeToolShell()}
 exec "$kabiro_runtime" --config=/dev/null --no-env-file --no-install -e '${verificationSupervisor}'`,
     ],
     env: {

@@ -14,11 +14,6 @@ import (
 	"kabiro.dev/services/runtime-connector/internal/terminal"
 )
 
-func (runtime *childRuntime) isDevelopment() bool {
-	processes := runtime.currentProcesses()
-	return processes != nil && processes.Development()
-}
-
 func (runtime *childRuntime) handleOperation(message protocol.Message) {
 	response := protocol.Message{
 		Type:        "operation-response",
@@ -27,6 +22,8 @@ func (runtime *childRuntime) handleOperation(message protocol.Message) {
 		Process:     message.Process,
 		TerminalID:  message.TerminalID,
 	}
+	_, _, mgrs := runtime.snapshot()
+	dev := mgrs.processes != nil && mgrs.processes.Development()
 	switch {
 	case message.OperationID == "":
 		response.Error = "operation identity is required"
@@ -34,26 +31,24 @@ func (runtime *childRuntime) handleOperation(message protocol.Message) {
 		result, err := runtime.handleRuntimeReload(runtime.ctx, message)
 		encodeOperationResult(&response, result, err)
 	case strings.HasPrefix(message.Action, "process-"):
-		processes := runtime.currentProcesses()
-		if processes == nil {
+		if mgrs.processes == nil {
 			response.Error = "process manager is unavailable"
 		} else {
-			response.Error = protocol.ErrorText(processes.Action(message.Process, message.Action))
+			response.Error = protocol.ErrorText(mgrs.processes.Action(message.Process, message.Action))
 		}
 	case message.Action == "terminal-close":
-		terminals := runtime.currentTerminals()
-		if terminals == nil {
+		if mgrs.terminals == nil {
 			response.Error = "terminal is unavailable"
 		} else {
-			response.Error = protocol.ErrorText(terminals.Close(message.TerminalID))
+			response.Error = protocol.ErrorText(mgrs.terminals.Close(message.TerminalID))
 		}
-	case strings.HasPrefix(message.Action, "file-") && runtime.currentFiles() != nil && runtime.isDevelopment():
+	case strings.HasPrefix(message.Action, "file-") && mgrs.files != nil && dev:
 		value, err := runtime.handleFileOperation(message)
 		encodeOperationResult(&response, value, err)
-	case strings.HasPrefix(message.Action, "pty-") && runtime.isDevelopment() && runtime.currentTerminals() != nil:
+	case strings.HasPrefix(message.Action, "pty-") && dev && mgrs.terminals != nil:
 		view, err := runtime.handlePTYOperation(message)
 		encodeOperationResult(&response, view, err)
-	case strings.HasPrefix(message.Action, "command-") && runtime.isDevelopment() && runtime.currentCommands() != nil:
+	case strings.HasPrefix(message.Action, "command-") && dev && mgrs.commands != nil:
 		view, err := runtime.handleCommandOperation(message)
 		encodeOperationResult(&response, view, err)
 	default:
@@ -86,7 +81,7 @@ func (runtime *childRuntime) handleRuntimeReload(ctx context.Context, message pr
 	runtime.reloadMu.Lock()
 	defer runtime.reloadMu.Unlock()
 
-	updated := runtime.currentAssignment()
+	updated, _, mgrs := runtime.snapshot()
 	if len(payload.Processes) > 0 {
 		updated.Processes = payload.Processes
 	}
@@ -97,13 +92,12 @@ func (runtime *childRuntime) handleRuntimeReload(ctx context.Context, message pr
 		return nil, err
 	}
 
-	processes := runtime.currentProcesses()
-	if processes == nil {
+	if mgrs.processes == nil {
 		return nil, errors.New("process manager is unavailable")
 	}
 
 	// Stop running processes and wait for them to release ports/resources.
-	processes.StopAll()
+	mgrs.processes.StopAll()
 
 	// Run preparation ONLY when the lockfile hash differs from $HOME/.kabiro-prep-hash.
 	skipped, err := runPreparationIfNeeded(reloadCtx, updated, runtime.preparation, payload.LockfileHash)
@@ -114,19 +108,21 @@ func (runtime *childRuntime) handleRuntimeReload(ctx context.Context, message pr
 		return nil, err
 	}
 
-	runtime.setAssignment(updated)
-	processes.Reconfigure(updated)
+	runtime.mu.Lock()
+	runtime.assignment = updated
+	runtime.mu.Unlock()
+	mgrs.processes.Reconfigure(updated)
 
-	if err := processes.StartAll(); err != nil {
+	if err := mgrs.processes.StartAll(); err != nil {
 		return nil, err
 	}
-	if err := waitForChannels(reloadCtx, updated, processes); err != nil {
+	if err := waitForChannels(reloadCtx, updated, mgrs.processes); err != nil {
 		return nil, err
 	}
-	processes.Supervise()
-	if control := runtime.currentControl(); control != nil {
-		if err := control.Write(runtime.helloMessage()); err == nil {
-			processes.Connect(control)
+	mgrs.processes.Supervise()
+	if _, ctrl, _ := runtime.snapshot(); ctrl != nil {
+		if err := ctrl.Write(runtime.helloMessage()); err == nil {
+			mgrs.processes.Connect(ctrl)
 		}
 	}
 	return map[string]any{
@@ -136,8 +132,8 @@ func (runtime *childRuntime) handleRuntimeReload(ctx context.Context, message pr
 }
 
 func (runtime *childRuntime) handleFileOperation(message protocol.Message) (any, error) {
-	files := runtime.currentFiles()
-	if files == nil {
+	assignment, _, mgrs := runtime.snapshot()
+	if mgrs.files == nil {
 		return nil, errors.New("container file access is unavailable")
 	}
 	input, err := decodeOperationJSON[containerfiles.Request](message.Data)
@@ -146,43 +142,40 @@ func (runtime *childRuntime) handleFileOperation(message protocol.Message) (any,
 	}
 	switch message.Action {
 	case "file-context":
-		assignment := runtime.currentAssignment()
 		fileContext := map[string]any{"workspaceFolder": assignment.WorkspaceFolder, "userID": os.Geteuid()}
 		if assignment.CheckoutFolder != "" {
 			fileContext["checkoutFolder"] = assignment.CheckoutFolder
 		}
 		return fileContext, nil
-	case "file-stat":
-		return files.Stat(input)
 	case "file-read":
-		return files.Read(input)
+		return mgrs.files.Read(input)
 	case "file-list":
-		return files.List(input)
+		return mgrs.files.List(input)
 	case "file-mkdir", "file-delete", "file-rename":
-		return files.Mutate(message.Action, input)
+		return mgrs.files.Mutate(message.Action, input)
 	case "file-upload-begin":
-		return files.BeginUpload(input)
+		return mgrs.files.BeginUpload(input)
 	case "file-upload-chunk":
-		return files.Upload(input)
+		return mgrs.files.Upload(input)
 	case "file-upload-commit":
-		return files.CommitUpload(input)
+		return mgrs.files.CommitUpload(input)
 	case "file-download-begin":
-		return files.BeginDownload(input)
+		return mgrs.files.BeginDownload(input)
 	case "file-download-chunk":
-		return files.Download(input)
+		return mgrs.files.Download(input)
 	case "file-release":
-		err := files.Release(input)
+		err := mgrs.files.Release(input)
 		return map[string]bool{"released": err == nil}, err
 	case "file-transfer-status":
-		return files.Status(input)
+		return mgrs.files.Status(input)
 	default:
 		return nil, errors.New("unsupported container file operation")
 	}
 }
 
 func (runtime *childRuntime) handlePTYOperation(message protocol.Message) (protocol.CommandView, error) {
-	terminals := runtime.currentTerminals()
-	if terminals == nil {
+	_, _, mgrs := runtime.snapshot()
+	if mgrs.terminals == nil {
 		return protocol.CommandView{}, errors.New("terminal is unavailable")
 	}
 	switch message.Action {
@@ -191,30 +184,30 @@ func (runtime *childRuntime) handlePTYOperation(message protocol.Message) (proto
 		if err != nil {
 			return protocol.CommandView{}, err
 		}
-		return terminals.OpenCommand(input)
+		return mgrs.terminals.OpenCommand(input)
 	case "pty-read", "pty-close":
 		input, err := decodeOperationJSON[protocol.CommandRead](message.Data)
 		if err != nil {
 			return protocol.CommandView{}, err
 		}
 		if message.Action == "pty-read" {
-			return terminals.ReadCommand(input)
+			return mgrs.terminals.ReadCommand(input)
 		}
-		return terminals.CloseCommand(input)
+		return mgrs.terminals.CloseCommand(input)
 	case "pty-input", "pty-resize":
 		input, err := decodeOperationJSON[terminal.CommandInput](message.Data)
 		if err != nil {
 			return protocol.CommandView{}, err
 		}
-		return terminals.InputCommand(input, message.Action == "pty-resize")
+		return mgrs.terminals.InputCommand(input, message.Action == "pty-resize")
 	default:
 		return protocol.CommandView{}, errors.New("unsupported PTY operation")
 	}
 }
 
 func (runtime *childRuntime) handleCommandOperation(message protocol.Message) (protocol.CommandView, error) {
-	commands := runtime.currentCommands()
-	if commands == nil {
+	_, _, mgrs := runtime.snapshot()
+	if mgrs.commands == nil {
 		return protocol.CommandView{}, errors.New("command execution is unavailable")
 	}
 	if message.Action == "command-start" {
@@ -222,7 +215,7 @@ func (runtime *childRuntime) handleCommandOperation(message protocol.Message) (p
 		if err != nil {
 			return protocol.CommandView{}, err
 		}
-		return commands.Start(input)
+		return mgrs.commands.Start(input)
 	}
 	input, err := decodeOperationJSON[protocol.CommandRead](message.Data)
 	if err != nil {
@@ -230,9 +223,9 @@ func (runtime *childRuntime) handleCommandOperation(message protocol.Message) (p
 	}
 	switch message.Action {
 	case "command-read":
-		return commands.Read(input)
+		return mgrs.commands.Read(input)
 	case "command-cancel":
-		return commands.Cancel(input.ID)
+		return mgrs.commands.Cancel(input.ID)
 	default:
 		return protocol.CommandView{}, errors.New("unsupported command operation")
 	}

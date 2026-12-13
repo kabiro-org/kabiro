@@ -17,7 +17,6 @@ import type {
   setProjectBackground,
   updatePlanningEpic,
 } from "../../platform/server-functions/planning";
-import { createPlanningService, moveKnowledgePage, setKnowledgePageIcon } from "./api";
 import {
   assignTicketEpicInput,
   createEpicInput,
@@ -25,7 +24,6 @@ import {
   knowledgePageIconInput,
   moveKnowledgePageInput,
   moveTicketInput,
-  type PlanningFindTicketsSnapshot,
   type PlanningKnowledgeOutlineSnapshot,
   type PlanningKnowledgePage,
   type PlanningProjectBoardSnapshot,
@@ -41,7 +39,9 @@ import {
   ticketDependencyInput,
   updateEpicInput,
 } from "./contracts";
+import { moveKnowledgePage, setKnowledgePageIcon } from "./knowledge-mutations";
 import { mapKnowledgeRevision } from "./projections";
+import { createPlanningService } from "./service";
 
 const PROJECT_ID = "11111111-1111-4111-8111-111111111111";
 const TICKET_ID = "22222222-2222-4222-8222-222222222222";
@@ -387,7 +387,6 @@ test("query inputs validate planning query payloads and snapshots match contract
     ],
   };
   const trashSnapshot: PlanningTrashSnapshot = { tickets: [] };
-  const findSnapshot: PlanningFindTicketsSnapshot = { tickets: [sampleTicket] };
   const outlineSnapshot: PlanningKnowledgeOutlineSnapshot = { pages: [sampleOutline] };
   const page: PlanningKnowledgePage = {
     ...sampleOutline,
@@ -404,7 +403,6 @@ test("query inputs validate planning query payloads and snapshots match contract
   expect(projectsSnapshot.projects).toHaveLength(1);
   expect(boardSnapshot.activeTickets).toHaveLength(1);
   expect(trashSnapshot.tickets).toEqual([]);
-  expect(findSnapshot.tickets).toHaveLength(1);
   expect(outlineSnapshot.pages[0]).not.toHaveProperty("body");
   expect(page.currentRevision?.body).toBe("Wiki content");
 });

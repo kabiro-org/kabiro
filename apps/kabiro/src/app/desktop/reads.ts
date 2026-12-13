@@ -21,7 +21,7 @@ import { plainErrorMessage } from "../../shared/command-error";
 import { t } from "../i18n/client";
 import { unavailableLink } from "../navigation/desktop";
 import { createInvalidatedRead } from "../realtime/invalidated-read";
-import { createChangeEffect, observeKabiroRead } from "../realtime/reads";
+import { observeKabiroRead } from "../realtime/reads";
 import type { createAssistantPresentation } from "./assistant-presentation";
 import type { createKabiroAgentState } from "./kabiro-agent-state";
 import { getCachedTicketContext, updateCachedTicketContext } from "./kabiro-workspace-actions";
@@ -320,7 +320,7 @@ export function createDesktopReads(dependencies: DesktopReadsDependencies) {
       reportSyncError(fallback),
     );
 
-  const hasLifecycleObserver = observeKabiroRead(
+  observeKabiroRead(
     () => {
       const projectId = signals.selectedProjectID();
       return projectId ? { projectId, scope: "lifecycle", resourceId: projectId } : null;
@@ -328,7 +328,7 @@ export function createDesktopReads(dependencies: DesktopReadsDependencies) {
     () => refreshLifecycleState(),
   );
 
-  const hasTicketObserver = observeSyncRead(
+  observeSyncRead(
     () => {
       const projectId = signals.selectedProjectID();
       const resourceId = signals.selectedTicketID();
@@ -338,7 +338,7 @@ export function createDesktopReads(dependencies: DesktopReadsDependencies) {
     () => t("desktop.errTicketUpdatesUnavailable"),
   );
 
-  const hasConversationObserver = observeSyncRead(
+  observeSyncRead(
     () => {
       const projectId = signals.selectedProjectID();
       const ticketId = signals.assistantTicketID();
@@ -546,18 +546,11 @@ export function createDesktopReads(dependencies: DesktopReadsDependencies) {
     if (failed) throw failed.reason;
   }
 
-  // Keep the per-ticket context LRU cache synchronized with fresh edits/updates.
+  // Keep the per-ticket context stale cache synchronized with fresh edits/updates.
   createEffect(signals.detail, (current) => {
     if (current)
       updateCachedTicketContext(current.ticket.projectId, current.ticket.id, { detail: current });
   });
-  createEffect(
-    () => conversationState.current(),
-    (current) => {
-      if (current?.ticketId)
-        updateCachedTicketContext(current.projectId, current.ticketId, { conversation: current });
-    },
-  );
 
   // Decoupled read triggers: avoid re-running all 5 lifecycle RPCs when Stage 1 updates
   // selectedChange, when closing chat, or when switching conversation threads.
@@ -578,6 +571,7 @@ export function createDesktopReads(dependencies: DesktopReadsDependencies) {
     void agentDeliveryRead.refresh();
   });
 
+  // Refresh conversation when space/contextId changes within the same (project, ticket) SSE scope.
   let lastConversationContext: string | undefined;
   createEffect(
     () =>
@@ -592,35 +586,13 @@ export function createDesktopReads(dependencies: DesktopReadsDependencies) {
       const previous = lastConversationContext;
       lastConversationContext = key;
       const prefix = (value: string) => value.split("\0", 2).join("\0");
-      if (
-        !hasConversationObserver ||
-        (previous !== undefined && prefix(previous) === prefix(key))
-      ) {
+      if (previous !== undefined && prefix(previous) === prefix(key)) {
         void untrack(refreshConversation).catch(
           reportSyncError(() => t("desktop.errConversationUpdatesUnavailable")),
         );
       }
     },
   );
-
-  if (!hasLifecycleObserver) {
-    createEffect(signals.selectedProjectID, () => {
-      void untrack(refreshLifecycleState).catch(
-        reportSyncError(() => t("desktop.errSharedUpdatesCouldNotLoad")),
-      );
-    });
-  }
-
-  if (!hasTicketObserver) {
-    createChangeEffect(
-      () => [signals.selectedProjectID(), signals.selectedTicketID()] as const,
-      () => {
-        void untrack(refreshTicketDetail).catch(
-          reportSyncError(() => t("desktop.errTicketUpdatesUnavailable")),
-        );
-      },
-    );
-  }
 
   return { refreshConversation, refreshTicketDetail, refreshServerState, refreshLifecycleState };
 }

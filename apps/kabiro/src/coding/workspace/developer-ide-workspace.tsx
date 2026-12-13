@@ -1,6 +1,6 @@
 import { createEffect, createSignal, onCleanup, Show, untrack } from "solid-js";
 import { t } from "../../app/i18n/client";
-import { createChangeEffect } from "../../app/realtime/reads";
+import { createChangeEffect, createLiveQuery } from "../../app/realtime/reads";
 import { resolvedTheme } from "../../app/ui/theme";
 import { createWaitElapsed, waitLabel } from "../../app/ui/wait-elapsed";
 import {
@@ -12,18 +12,12 @@ import { serverCall } from "../../platform/server-functions/result";
 import { plainErrorMessage } from "../../shared/command-error";
 import type { WorkspaceSourceView } from "./contracts";
 import { developerIDEOrigin } from "./developer-ide-origin";
-import {
-  createWaitTimers,
-  scheduleWorkspaceSelectionHandshake,
-  type WaitTimers,
-} from "./ide-handshake";
+import { scheduleWorkspaceSelectionHandshake } from "./ide-handshake";
 import {
   type ActivityNavigationRequest,
-  applySourceChecked,
-  applySourceObserved,
   bindEditorWindowMessages,
+  classifyWorkspaceSource,
   createDeveloperIDESession,
-  type DeveloperIDESession,
   type DevelopmentPreviewMessage,
   developmentPreviewMessage,
   type EditorPhase,
@@ -34,203 +28,11 @@ import {
   postThemePreference,
   postWorkspaceSelection,
   SHARED_EDITOR_URL,
-  type SourcePhase,
   scheduleFrameReload,
   selectedSourcePreparation,
   sourceAccessMessage,
   sourceWaitDetailMessage,
-  tolerant,
 } from "./ide-messages";
-
-const unavailableSource = (
-  prev: SourcePhase,
-  workspaceID: string | undefined,
-  error: string,
-  options?: { checks?: number; checkMessage?: string; preserveState?: boolean },
-): SourcePhase => ({
-  kind: "unavailable",
-  ...(workspaceID !== undefined ? { workspaceID } : {}),
-  ...(options?.preserveState ? { state: "state" in prev ? prev.state : undefined } : {}),
-  error,
-  checks: options?.checks ?? prev.checks,
-  checkMessage: options?.checkMessage ?? prev.checkMessage,
-});
-
-function createDeveloperIDEActions(options: {
-  session: DeveloperIDESession;
-  props: {
-    readonly projectID: string | undefined;
-    readonly workspaceID: string | undefined;
-    readonly allowed: boolean;
-    readonly onRetrySelection?: (() => void) | undefined;
-    readonly onStartSelection?: (() => Promise<void>) | undefined;
-  };
-  getSourcePhase: () => SourcePhase;
-  setSourcePhase: (updater: (prev: SourcePhase) => SourcePhase) => void;
-  ensureSource: (signal: AbortSignal, workspaceID: string) => Promise<WorkspaceSourceView>;
-  onRetrySourceObservation: () => void;
-}) {
-  async function retrySource() {
-    const workspaceID = options.props.workspaceID;
-    if (!workspaceID) return options.props.onRetrySelection?.();
-    if (!options.props.allowed || options.getSourcePhase().kind === "checking") return;
-    const cancel = options.session.start("sourceRecovery");
-    options.session.abort("sourceObservation");
-    const signal = AbortSignal.any([cancel.signal, AbortSignal.timeout(150_000)]);
-    const check = options.getSourcePhase().checks + 1;
-    options.setSourcePhase((prev) => ({
-      kind: "checking",
-      workspaceID,
-      state: "state" in prev ? prev.state : undefined,
-      checks: check,
-      checkMessage: t("workspace.ideSourceCheckRunning", { check }),
-    }));
-    try {
-      const source = await options.ensureSource(signal, workspaceID);
-      signal.throwIfAborted();
-      if (options.props.workspaceID !== workspaceID || !options.props.allowed) return;
-      if (source.workspaceID !== workspaceID)
-        throw new Error(
-          "The file access check returned a different Workspace. Nothing was selected.",
-        );
-      const next = applySourceChecked(workspaceID, source, check);
-      options.setSourcePhase(() => next.phase);
-      if (next.retryObservation) options.onRetrySourceObservation();
-    } catch (cause) {
-      if (!cancel.signal.aborted) {
-        options.setSourcePhase((prev) =>
-          unavailableSource(
-            prev,
-            workspaceID,
-            signal.aborted
-              ? "The file access check timed out. Keep your editor buffer; retry only checks the current Source."
-              : cause instanceof Error
-                ? plainErrorMessage(cause.message)
-                : "File access could not recover.",
-            {
-              checks: check,
-              checkMessage: `File access check ${check}: not confirmed. Keep your unsaved edits.`,
-            },
-          ),
-        );
-      }
-    } finally {
-      if (options.session.clearIfCurrent("sourceRecovery", cancel))
-        options.setSourcePhase((prev) =>
-          prev.kind === "checking"
-            ? { kind: "idle", checks: prev.checks, checkMessage: prev.checkMessage }
-            : prev,
-        );
-    }
-  }
-
-  async function startSelection() {
-    const { onStartSelection: start, projectID, allowed, workspaceID } = options.props;
-    if (!allowed || workspaceID || !start || options.getSourcePhase().kind === "starting-selection")
-      return;
-    options.setSourcePhase((prev) => ({
-      kind: "starting-selection",
-      checks: prev.checks,
-      checkMessage: prev.checkMessage,
-    }));
-    try {
-      await start();
-    } catch (cause) {
-      if (
-        options.props.projectID === projectID &&
-        options.props.onStartSelection === start &&
-        !options.props.workspaceID
-      )
-        options.setSourcePhase((prev) =>
-          unavailableSource(
-            prev,
-            undefined,
-            cause instanceof Error
-              ? plainErrorMessage(cause.message)
-              : "Workspace Start is unconfirmed. Check its recorded state before retrying.",
-          ),
-        );
-    } finally {
-      options.setSourcePhase((prev) =>
-        prev.kind === "starting-selection"
-          ? { kind: "idle", checks: prev.checks, checkMessage: prev.checkMessage }
-          : prev,
-      );
-    }
-  }
-
-  return { retrySource, startSelection };
-}
-
-function syncSourceObservation(options: {
-  workspaceID: string | undefined;
-  allowed: boolean;
-  session: DeveloperIDESession;
-  timers: WaitTimers;
-  read: (signal: AbortSignal, workspaceID: string) => Promise<WorkspaceSourceView>;
-  setSourcePhase: (updater: (prev: SourcePhase) => SourcePhase) => void;
-}) {
-  const { workspaceID, allowed, session, timers, read, setSourcePhase } = options;
-  const scopeChanged = session.syncSourceScope(workspaceID, allowed);
-  if (scopeChanged) session.abort("sourceRecovery");
-  if (!workspaceID || !allowed) {
-    setSourcePhase((prev) =>
-      scopeChanged
-        ? { kind: "idle", checks: 0, checkMessage: "" }
-        : { kind: "idle", checks: prev.checks, checkMessage: prev.checkMessage },
-    );
-    return;
-  }
-  setSourcePhase((prev) => ({
-    kind: "observing",
-    workspaceID,
-    reconnecting: false,
-    checks: scopeChanged ? 0 : prev.checks,
-    checkMessage: scopeChanged ? "" : prev.checkMessage,
-  }));
-  const cancel = session.start("sourceObservation");
-  const signal = cancel.signal;
-  const onReconnecting = (reconnecting: boolean) =>
-    setSourcePhase((prev) =>
-      prev.kind === "observing" && prev.workspaceID === workspaceID
-        ? { ...prev, reconnecting }
-        : prev,
-    );
-  void (async () => {
-    while (!signal.aborted) {
-      const source: WorkspaceSourceView = await tolerant(
-        signal,
-        () => read(signal, workspaceID),
-        onReconnecting,
-        timers.outagePause,
-      );
-      if (signal.aborted) return;
-      if (source.workspaceID !== workspaceID)
-        throw new Error("File access returned a different Workspace. Nothing was selected.");
-      let done = false;
-      setSourcePhase((prev) => {
-        const next = applySourceObserved(prev, workspaceID, source);
-        done = next.done;
-        return next.phase;
-      });
-      if (done) return;
-      await timers.pause(signal);
-    }
-  })().catch((cause: unknown) => {
-    if (!signal.aborted)
-      setSourcePhase((prev) =>
-        unavailableSource(
-          prev,
-          workspaceID,
-          cause instanceof Error
-            ? plainErrorMessage(cause.message)
-            : "Workspace files are unavailable.",
-          { preserveState: true },
-        ),
-      );
-  });
-  return () => session.abortIfCurrent("sourceObservation", cancel);
-}
 
 export function DeveloperIDEWorkspace(props: {
   userID: string;
@@ -251,24 +53,54 @@ export function DeveloperIDEWorkspace(props: {
   onSubmitTicket?: ((workspaceID: string) => void) | undefined;
 }) {
   const [editorPhase, setEditorPhase] = createSignal<EditorPhase>({ kind: "idle" });
-  const [sourcePhase, setSourcePhase] = createSignal<SourcePhase>({
-    kind: "idle",
-    checks: 0,
-    checkMessage: "",
-  });
+  const [sourceActionError, setSourceActionError] = createSignal("");
+  const [sourceRecovering, setSourceRecovering] = createSignal(false);
+  const [startingSelection, setStartingSelection] = createSignal(false);
   const [frameReloadCount, setFrameReloadCount] = createSignal(0);
-  const [sourceRetry, setSourceRetry] = createSignal(0);
-  const [sourceAutoExhausted, setSourceAutoExhausted] = createSignal(false);
   const [surfaceVersion, setSurfaceVersion] = createSignal(0);
   const session = createDeveloperIDESession();
   const browserTimers = {
     setTimeout: (callback: () => void, milliseconds: number) => setTimeout(callback, milliseconds),
     clearTimeout: (id: ReturnType<typeof setTimeout>) => clearTimeout(id),
   };
-  const sourceTimers = createWaitTimers(browserTimers);
   let frame: HTMLIFrameElement | undefined;
   let container: HTMLDivElement | undefined;
   let frameReloadNonce = 0;
+
+  const sourceQuery = createLiveQuery<
+    WorkspaceSourceView,
+    { projectID: string; workspaceID: string }
+  >({
+    scope: () =>
+      props.allowed && props.projectID && props.workspaceID
+        ? { projectID: props.projectID, workspaceID: props.workspaceID }
+        : undefined,
+    readSource: ({ projectID }) => ({
+      projectId: projectID,
+      scope: "lifecycle",
+      resourceId: projectID,
+    }),
+    staleCacheKey: ({ workspaceID }) => `workspace-source:${workspaceID}`,
+    fetch: async ({ workspaceID }, signal) => {
+      const source = await serverCall(
+        getWorkspaceSource({ ...(signal ? { signal } : {}), data: [workspaceID] }),
+      );
+      if (source.workspaceID !== workspaceID)
+        throw new Error("File access returned a different Workspace. Nothing was selected.");
+      return source;
+    },
+    fallbackError: "Workspace files are unavailable.",
+    onSuccess: () => setSourceActionError(""),
+  });
+
+  createChangeEffect(
+    () => [props.workspaceID, props.allowed] as const,
+    () => {
+      session.abort("sourceRecovery");
+      setSourceRecovering(false);
+      setSourceActionError("");
+    },
+  );
 
   const readSurfacePalette = (): IDEThemePalette => {
     if (typeof document === "undefined" || typeof getComputedStyle !== "function") return {};
@@ -314,22 +146,23 @@ export function DeveloperIDEWorkspace(props: {
     const phase = editorPhase();
     return phase.kind === "ready" ? phase.selectedWorkspaceID : undefined;
   };
-  const availableSource = () => {
-    const phase = sourcePhase();
-    return phase.kind === "available" ? phase.workspaceID : undefined;
+  const currentSource = () => {
+    const data = sourceQuery.data();
+    return data && data.workspaceID === props.workspaceID ? data : undefined;
   };
-  const sourceState = () => {
-    const phase = sourcePhase();
-    return "state" in phase ? phase.state : undefined;
-  };
-  const fileError = () => {
-    const phase = sourcePhase();
-    return availableSource() === props.workspaceID && props.workspaceID
+  const sourceStatus = () => classifyWorkspaceSource(currentSource());
+  const availableSource = () => (sourceStatus().available ? props.workspaceID : undefined);
+  const sourceState = () => sourceStatus().state;
+  const fileError = () =>
+    availableSource() === props.workspaceID && props.workspaceID
       ? ""
       : sourceAccessMessage(
-          (phase.kind === "unavailable" ? phase.error : "") || props.preparationFailure || "",
+          sourceActionError() ||
+            sourceStatus().error ||
+            sourceQuery.error() ||
+            props.preparationFailure ||
+            "",
         );
-  };
   const preparingFiles = () =>
     !fileError() && ready() && (!props.workspaceID || selected() !== props.workspaceID);
   const filesWaited = createWaitElapsed(() =>
@@ -337,16 +170,12 @@ export function DeveloperIDEWorkspace(props: {
   );
   const editorOrigin = () =>
     attached() ? developerIDEOrigin(window.location.origin, props.userID) : undefined;
-  const sourceRecovering = () => sourcePhase().kind === "checking";
-  const startingSelection = () => sourcePhase().kind === "starting-selection";
 
   const preparation = selectedSourcePreparation(async (projectID) => {
     await serverCall(
       ensurePersonalSource({ ...{ signal: AbortSignal.timeout(15_000) }, data: [projectID] }),
     );
   });
-  const readSource = (signal: AbortSignal, id: string) =>
-    serverCall(getWorkspaceSource({ ...{ signal }, data: [id] }));
 
   createChangeEffect(
     () => [props.projectID, props.allowed, props.preparingSelection] as const,
@@ -355,14 +184,60 @@ export function DeveloperIDEWorkspace(props: {
     },
   );
 
-  const { retrySource, startSelection } = createDeveloperIDEActions({
-    session,
-    props,
-    getSourcePhase: sourcePhase,
-    setSourcePhase,
-    ensureSource: (signal, id) => serverCall(ensureWorkspaceSource({ ...{ signal }, data: [id] })),
-    onRetrySourceObservation: () => setSourceRetry((value) => value + 1),
-  });
+  async function startSelection() {
+    const { onStartSelection: start, projectID, allowed, workspaceID } = props;
+    if (!allowed || workspaceID || !start || startingSelection()) return;
+    setStartingSelection(true);
+    setSourceActionError("");
+    try {
+      await start();
+    } catch (cause) {
+      if (props.projectID === projectID && props.onStartSelection === start && !props.workspaceID)
+        setSourceActionError(
+          cause instanceof Error
+            ? plainErrorMessage(cause.message)
+            : "Workspace Start is unconfirmed. Check its recorded state before retrying.",
+        );
+    } finally {
+      setStartingSelection(false);
+    }
+  }
+
+  async function retryWorkspaceSource(workspaceID: string) {
+    if (!props.allowed || sourceRecovering()) return;
+    const cancel = session.start("sourceRecovery");
+    const signal = AbortSignal.any([cancel.signal, AbortSignal.timeout(150_000)]);
+    setSourceRecovering(true);
+    setSourceActionError("");
+    try {
+      const source = await serverCall(
+        ensureWorkspaceSource({ ...{ signal }, data: [workspaceID] }),
+      );
+      signal.throwIfAborted();
+      if (props.workspaceID !== workspaceID || !props.allowed) return;
+      if (source.workspaceID !== workspaceID)
+        throw new Error(
+          "The file access check returned a different Workspace. Nothing was selected.",
+        );
+      sourceQuery.mutate(source);
+    } catch (cause) {
+      if (cancel.signal.aborted) return;
+      const message = signal.aborted
+        ? "The file access check timed out. Keep your editor buffer; retry only checks the current Source."
+        : cause instanceof Error
+          ? plainErrorMessage(cause.message)
+          : "File access could not recover.";
+      setSourceActionError(message);
+    } finally {
+      if (session.clearIfCurrent("sourceRecovery", cancel)) setSourceRecovering(false);
+    }
+  }
+
+  function retrySource() {
+    if (props.workspaceID) return retryWorkspaceSource(props.workspaceID);
+    if (props.onRetrySelection) return props.onRetrySelection();
+    if (props.onStartSelection) return startSelection();
+  }
 
   createEffect(
     () => (editorPhase().kind === "loading-frame" ? frameReloadCount() : undefined),
@@ -378,10 +253,6 @@ export function DeveloperIDEWorkspace(props: {
     },
   );
 
-  createEffect(sourceState, () => {
-    sourceTimers.resetBackoff?.();
-  });
-
   createChangeEffect(
     () => [props.projectID, props.allowed] as const,
     ([projectID, allowed]) => {
@@ -394,19 +265,6 @@ export function DeveloperIDEWorkspace(props: {
         prev.kind === "idle" ? { kind: "loading-frame", slow: false, reconnecting: false } : prev,
       );
     },
-  );
-
-  createChangeEffect(
-    () => [props.workspaceID, props.allowed, sourceRetry()] as const,
-    ([workspaceID, allowed]) =>
-      syncSourceObservation({
-        workspaceID,
-        allowed,
-        session,
-        timers: sourceTimers,
-        read: readSource,
-        setSourcePhase,
-      }),
   );
 
   createChangeEffect(
@@ -427,12 +285,8 @@ export function DeveloperIDEWorkspace(props: {
             : prev,
         );
       setStalled(false);
-      if (workspaceID && selectedID === workspaceID) {
-        return;
-      }
-      if (!allowed || !editorReady || !workspaceID || sourceID !== workspaceID || !origin) {
-        return;
-      }
+      if (workspaceID && selectedID === workspaceID) return;
+      if (!allowed || !editorReady || !workspaceID || sourceID !== workspaceID || !origin) return;
       const sendSelection = () =>
         postWorkspaceSelection(
           frame,
@@ -584,61 +438,6 @@ export function DeveloperIDEWorkspace(props: {
     reloadFrame();
   };
 
-  const retrySourceManually = () => {
-    sourceBackoffMS = 1_000;
-    sourceAutoAttempts = 0;
-    setSourceAutoExhausted(false);
-    if (!props.workspaceID && props.onRetrySelection) props.onRetrySelection();
-    else if (!props.workspaceID && props.onStartSelection) void startSelection();
-    else void retrySource();
-  };
-
-  // Automatically recover transient file access failures with bounded backoff while visible.
-  let sourceBackoffMS = 1_000;
-  let sourceAutoAttempts = 0;
-  createChangeEffect(
-    () => [props.workspaceID, props.allowed] as const,
-    () => {
-      sourceBackoffMS = 1_000;
-      sourceAutoAttempts = 0;
-      setSourceAutoExhausted(false);
-    },
-  );
-  createChangeEffect(
-    () =>
-      [
-        availableSource(),
-        fileError(),
-        props.workspaceID,
-        props.allowed,
-        props.active,
-        sourceRecovering(),
-        startingSelection(),
-      ] as const,
-    ([available, err, workspaceID, allowed, active, recovering, starting]) => {
-      if (workspaceID && available === workspaceID) {
-        sourceBackoffMS = 1_000;
-        sourceAutoAttempts = 0;
-        setSourceAutoExhausted(false);
-        return;
-      }
-      if (!active || !allowed || !err || recovering || starting) return;
-      if (sourceAutoAttempts >= 4) {
-        setSourceAutoExhausted(true);
-        return;
-      }
-      const delay = sourceBackoffMS;
-      sourceBackoffMS = Math.min(sourceBackoffMS * 2, 15_000);
-      sourceAutoAttempts++;
-      const timer = setTimeout(() => {
-        if (!workspaceID && props.onRetrySelection) props.onRetrySelection();
-        else if (!workspaceID && props.onStartSelection) void startSelection();
-        else void retrySource();
-      }, delay);
-      return () => clearTimeout(timer);
-    },
-  );
-
   return (
     <div
       ref={container}
@@ -727,14 +526,14 @@ export function DeveloperIDEWorkspace(props: {
             {t("workspace.idePausedNotice")}
           </div>
         </Show>
-        <Show when={sourceAutoExhausted() && fileError()}>
+        <Show when={fileError()}>
           <div
             class="editor-recovery absolute start-3 bottom-3 max-w-[calc(100%-var(--space-6))] p-3 rounded-xs bg-document-popover text-ink-muted text-sm [&_p]:m-0 [&_p]:mb-2 [&_p]:[overflow-wrap:anywhere]"
             role="status"
           >
             <p>{fileError()}</p>
             <Show when={!startingSelection() && !sourceRecovering()}>
-              <button type="button" class="quiet-button" onClick={retrySourceManually}>
+              <button type="button" class="quiet-button" onClick={() => void retrySource()}>
                 {t("common.retry")}
               </button>
             </Show>

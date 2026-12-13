@@ -4,6 +4,18 @@ import type { ProjectResponseObserver } from "./controller";
 
 const DEFAULT_HEARTBEAT_MS = 15_000;
 
+function buildAnswerEvent(
+  turnId: string,
+  text: string,
+  previous: string | undefined,
+): ConversationStreamEvent | null {
+  if (previous !== undefined && text === previous) return null;
+  if (previous && text.startsWith(previous)) {
+    return { type: "answer-delta", turnId, delta: text.slice(previous.length) };
+  }
+  return { type: "answer", turnId, text };
+}
+
 // Disconnecting the browser detaches this observer, not the admitted paid work.
 export function projectResponseStream(
   run: (observer: ProjectResponseObserver) => Promise<unknown>,
@@ -15,8 +27,9 @@ export function projectResponseStream(
   let heartbeatTimer: ReturnType<typeof setTimeout> | undefined;
   let pendingAnswer: { turnId: string; text: string } | undefined;
   let pendingProgress: Extract<ConversationStreamEvent, { type: "progress" }> | undefined;
-  const lastEmittedAnswer = new Map<string, string>();
+  let lastEmitted: { turnId: string; text: string } | undefined;
   let sink: ReadableStreamDefaultController<ConversationStreamEvent>;
+
   const clearHeartbeat = () => {
     if (heartbeatTimer !== undefined) {
       clearTimeout(heartbeatTimer);
@@ -29,11 +42,8 @@ export function projectResponseStream(
     heartbeatTimer = setTimeout(() => {
       heartbeatTimer = undefined;
       if (detached) return;
-      if ((sink.desiredSize ?? 0) > 0) {
-        enqueue({ type: "heartbeat" });
-      } else {
-        armHeartbeat();
-      }
+      if ((sink.desiredSize ?? 0) > 0) enqueue({ type: "heartbeat" });
+      else armHeartbeat();
     }, heartbeatMs);
   };
   const enqueue = (event: ConversationStreamEvent) => {
@@ -47,11 +57,12 @@ export function projectResponseStream(
     clearHeartbeat();
     pendingAnswer = undefined;
     pendingProgress = undefined;
-    lastEmittedAnswer.clear();
+    lastEmitted = undefined;
     signal.removeEventListener("abort", abort);
     if (close) sink.close();
   };
   const abort = () => detach(true);
+
   const flush = (force = false) => {
     if (detached || (!force && (sink.desiredSize ?? 0) <= 0)) return;
     if (pendingProgress) {
@@ -61,31 +72,18 @@ export function projectResponseStream(
       if (!force && (sink.desiredSize ?? 0) <= 0) return;
     }
     if (!pendingAnswer) return;
-    const answer = pendingAnswer;
+    const { turnId, text } = pendingAnswer;
     pendingAnswer = undefined;
-    const lastEmitted = lastEmittedAnswer.get(answer.turnId);
-    if (lastEmitted !== undefined && answer.text === lastEmitted) return;
-    const event: ConversationStreamEvent =
-      lastEmitted && answer.text.startsWith(lastEmitted)
-        ? {
-            type: "answer-delta",
-            turnId: answer.turnId,
-            delta: answer.text.slice(lastEmitted.length),
-          }
-        : {
-            type: "answer",
-            turnId: answer.turnId,
-            text: answer.text,
-          };
-    lastEmittedAnswer.set(answer.turnId, answer.text);
+    const previous = lastEmitted?.turnId === turnId ? lastEmitted.text : undefined;
+    const event = buildAnswerEvent(turnId, text, previous);
+    if (!event) return;
+    lastEmitted = { turnId, text };
     enqueue(event);
   };
+
   return new ReadableStream<ConversationStreamEvent>({
     start(controller) {
       sink = controller;
-      // Cancellation releases the observer and its wire, never the admitted
-      // controller promise. Native nested-stream cancellation alone is not
-      // a reliable substitute for the authenticated request's AbortSignal.
       if (signal.aborted) {
         detach(true);
       } else {
@@ -94,7 +92,6 @@ export function projectResponseStream(
       }
       const send = (event: ConversationStreamEvent) => {
         if (detached) return;
-        // Retain one latest progress/answer while earlier snapshots fill the queue.
         if (event.type === "progress") {
           pendingProgress = event;
           flush();
@@ -108,8 +105,7 @@ export function projectResponseStream(
         if (event.type === "complete") {
           pendingProgress = undefined;
           flush(true);
-        }
-        if (event.type === "error") {
+        } else if (event.type === "error") {
           pendingAnswer = undefined;
           pendingProgress = undefined;
         }

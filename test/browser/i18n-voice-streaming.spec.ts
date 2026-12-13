@@ -1,7 +1,7 @@
 import { mkdir } from "node:fs/promises";
 import { expect } from "@playwright/test";
 import { test } from "../fixtures/browser-test";
-import { createBrowserSession } from "./support/browser-seed";
+import { createBrowserSession, expectNoHorizontalOverflow } from "./support/browser-seed";
 
 const evidence = ".kabiro/test-results/i18n-voice";
 
@@ -10,22 +10,17 @@ test.setTimeout(120_000);
 
 let session: Awaited<ReturnType<typeof createBrowserSession>>;
 
-async function addProject(name: string, slugPrefix: string) {
-  const { projectId } = await session.addProject({
-    name,
-    slugPrefix,
-    repositoryUrl: "https://example.invalid/i18n.git",
-    desktopBackgroundKey: "the-harvesters",
-  });
-  return projectId;
-}
-
 test.beforeAll(async () => {
   await mkdir(evidence, { recursive: true });
 });
 
 test.beforeEach(async ({ page }) => {
-  session = await createBrowserSession(page);
+  session = await createBrowserSession(page, {
+    projectDefaults: {
+      repositoryUrl: "https://example.invalid/i18n.git",
+      desktopBackgroundKey: "the-harvesters",
+    },
+  });
 });
 
 test.afterEach(async () => {
@@ -35,7 +30,10 @@ test.afterEach(async () => {
 test("switches UI live between English and German, persists across reload, and preserves clean desktop & narrow layouts", async ({
   page,
 }) => {
-  const id = await addProject("I18n Test Project", "i18n-live");
+  const { projectId: id } = await session.addProject({
+    name: "I18n Test Project",
+    slugPrefix: "i18n-live",
+  });
   await session.addTicket(id, { title: "Internationalized Ticket", state: "ready" });
 
   await page.goto(`/projects/${id}`);
@@ -81,10 +79,7 @@ test("switches UI live between English and German, persists across reload, and p
   await page.setViewportSize({ width: 390, height: 844 });
   await accountButton.click();
   await expect(page.getByRole("combobox", { name: "Sprache", exact: true })).toBeVisible();
-  const overflow = await page.evaluate(
-    () => document.documentElement.scrollWidth > document.documentElement.clientWidth + 1,
-  );
-  expect(overflow).toBe(false);
+  await expectNoHorizontalOverflow(page);
   await page.screenshot({ path: `${evidence}/de-account-menu-narrow.png` });
 
   // Switch back to English cleanly
@@ -96,7 +91,10 @@ test("switches UI live between English and German, persists across reload, and p
 test("streams live voice transcription over /api/voice/stream with interim delta, live final insertion, and automatic language detection", async ({
   page,
 }) => {
-  const id = await addProject("Voice Stream Project", "voice-stream");
+  const { projectId: id } = await session.addProject({
+    name: "Voice Stream Project",
+    slugPrefix: "voice-stream",
+  });
 
   // Mock browser audio capture APIs so headless Chromium can run AudioWorklet PCM streaming deterministically
   await page.addInitScript(() => {

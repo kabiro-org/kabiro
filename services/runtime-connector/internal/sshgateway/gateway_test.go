@@ -22,14 +22,10 @@ import (
 
 	"kabiro.dev/services/runtime-connector/internal/protocol"
 	"kabiro.dev/services/runtime-connector/internal/sshserver"
+	"kabiro.dev/services/runtime-connector/internal/testutil"
 )
 
-func must(t testing.TB, err error) {
-	t.Helper()
-	if err != nil {
-		t.Fatal(err)
-	}
-}
+var must = testutil.Must
 
 type lockedBuffer struct {
 	mu  sync.Mutex
@@ -249,7 +245,7 @@ func readSSHBanner(conn net.Conn, timeout time.Duration) (string, error) {
 	return line, err
 }
 
-func TestGatewayConcurrencyAndPerIPLimits(t *testing.T) {
+func TestGatewayConcurrencyLimits(t *testing.T) {
 	if authRequestTimeout != 120*time.Second {
 		t.Fatalf("expected authRequestTimeout=120s, got %v", authRequestTimeout)
 	}
@@ -267,44 +263,18 @@ func TestGatewayConcurrencyAndPerIPLimits(t *testing.T) {
 		HostKeySeed:  []byte("limit-test-seed"),
 	})
 	must(t, err)
-	if defaultGW.maxPerIP != 0 || defaultGW.maxActive != 256 || cap(defaultGW.handshakeSem) != 64 {
-		t.Fatalf("unexpected default gateway config: maxPerIP=%d maxActive=%d handshakes=%d",
-			defaultGW.maxPerIP, defaultGW.maxActive, cap(defaultGW.handshakeSem))
+	if defaultGW.maxActive != 256 || cap(defaultGW.handshakeSem) != 64 {
+		t.Fatalf("unexpected default gateway config: maxActive=%d handshakes=%d",
+			defaultGW.maxActive, cap(defaultGW.handshakeSem))
 	}
 
-	t.Run("default disables per-IP cap beyond 16 connections", func(t *testing.T) {
-		ctx, cancel := context.WithCancel(context.Background())
-		defer cancel()
-		addr, err := defaultGW.Start(ctx)
-		must(t, err)
-		defer defaultGW.Close()
-		held := make([]net.Conn, 0, 18)
-		defer func() {
-			for _, c := range held {
-				_ = c.Close()
-			}
-		}()
-		for i := range 18 {
-			c, err := net.DialTimeout("tcp", addr.String(), 2*time.Second)
-			must(t, err)
-			held = append(held, c)
-			banner, err := readSSHBanner(c, 2*time.Second)
-			must(t, err)
-			if !strings.HasPrefix(banner, "SSH-2.0-KabiroGateway") {
-				t.Fatalf("connection %d expected gateway banner, got %q", i, banner)
-			}
-		}
-	})
-
 	cases := []struct {
-		name           string
-		maxHandshakes  int
-		maxActive      int
-		maxPerIP       int
+		name          string
+		maxHandshakes int
+		maxActive     int
 	}{
-		{name: "per-IP cap", maxHandshakes: 10, maxActive: 10, maxPerIP: 2},
-		{name: "handshake semaphore cap", maxHandshakes: 2, maxActive: 10, maxPerIP: 10},
-		{name: "total active connections cap", maxHandshakes: 10, maxActive: 2, maxPerIP: 10},
+		{name: "handshake semaphore cap", maxHandshakes: 2, maxActive: 10},
+		{name: "total active connections cap", maxHandshakes: 10, maxActive: 2},
 	}
 
 	for _, tc := range cases {
@@ -319,7 +289,6 @@ func TestGatewayConcurrencyAndPerIPLimits(t *testing.T) {
 				HostKeySeed:             []byte("limit-test-seed"),
 				MaxConcurrentHandshakes: tc.maxHandshakes,
 				MaxActiveConnections:    tc.maxActive,
-				MaxConnectionsPerIP:     tc.maxPerIP,
 			})
 			must(t, err)
 			addr, err := gw.Start(ctx)

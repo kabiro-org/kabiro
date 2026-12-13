@@ -216,7 +216,7 @@ export function createPersonalGit(
     };
   }
 
-  function invoke(
+  async function invoke(
     saved: Source,
     id: string,
     input: Readonly<Record<string, unknown>>,
@@ -224,38 +224,31 @@ export function createPersonalGit(
     userID: string,
     write: boolean,
   ) {
-    return hub.parentOperation(
-      saved.attemptID,
-      {
-        operationId: id,
-        action: "workspace-git",
-        data: JSON.stringify({
-          ...input,
-          branch: saved.branch,
-          ...(saved.baseSha ? { baseSha: saved.baseSha } : {}),
-        }),
-      },
-      async (send) => {
-        await database.client.begin(async (sql) => {
-          if (write) await workspaceWriteAuthorityIn(sql, workspaceID, userID);
-          else await workspaceAuthorityIn(sql, workspaceID, userID, false);
-          const [current] = await drizzleTransaction(sql)
-            .select({ id: runtimeAttempt.id })
-            .from(runtimeAttempt)
-            .where(
-              and(
-                eq(runtimeAttempt.id, saved.attemptID),
-                eq(runtimeAttempt.workspaceId, workspaceID),
-                eq(runtimeAttempt.state, "ready"),
-                isNull(runtimeAttempt.deletedAt),
-              ),
-            )
-            .for("share");
-          if (!current) throw new CommandError("conflict", "Workspace execution changed");
-          send();
-        });
-      },
-    );
+    await database.client.begin(async (sql) => {
+      if (write) await workspaceWriteAuthorityIn(sql, workspaceID, userID);
+      else await workspaceAuthorityIn(sql, workspaceID, userID, false);
+      const [current] = await drizzleTransaction(sql)
+        .select({ id: runtimeAttempt.id })
+        .from(runtimeAttempt)
+        .where(
+          and(
+            eq(runtimeAttempt.id, saved.attemptID),
+            eq(runtimeAttempt.workspaceId, workspaceID),
+            eq(runtimeAttempt.state, "ready"),
+            isNull(runtimeAttempt.deletedAt),
+          ),
+        );
+      if (!current) throw new CommandError("conflict", "Workspace execution changed");
+    });
+    return hub.parentOperation(saved.attemptID, {
+      operationId: id,
+      action: "workspace-git",
+      data: JSON.stringify({
+        ...input,
+        branch: saved.branch,
+        ...(saved.baseSha ? { baseSha: saved.baseSha } : {}),
+      }),
+    });
   }
 
   const enrich = (raw: unknown, saved: Source) =>
@@ -413,20 +406,16 @@ export async function readPersonalWorkspaceOverlay(
       const batch = await Promise.all(
         paths.slice(i, i + 8).map(async (relPath) => {
           try {
-            const raw = await hub.childRequest(
-              ws.attemptID,
-              {
-                operationId: crypto.randomUUID(),
-                action: "file-read",
-                data: JSON.stringify({
-                  workspaceID: ws.workspaceID,
-                  path: `project/${relPath}`,
-                  offset: 0,
-                  limit: 128_000,
-                }),
-              },
-              async (send) => send(),
-            );
+            const raw = await hub.childRequest(ws.attemptID, {
+              operationId: crypto.randomUUID(),
+              action: "file-read",
+              data: JSON.stringify({
+                workspaceID: ws.workspaceID,
+                path: `project/${relPath}`,
+                offset: 0,
+                limit: 128_000,
+              }),
+            });
             const parsed = JSON.parse(raw ?? "null") as { content?: string } | null;
             if (typeof parsed?.content === "string") {
               const decoded = Buffer.from(parsed.content, "base64").toString("utf8");

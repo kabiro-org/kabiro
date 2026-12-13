@@ -22,8 +22,7 @@ import {
   findRepoAgentMatch,
   hydrateAgentRow,
   requireProjectAgent,
-  storeAgentKnowledgeDocs,
-  storeAgentSkills,
+  storeJsonColumn,
   stripModelProvider,
   uniqueAgentSlug,
 } from "./controller-views";
@@ -216,8 +215,8 @@ export function createProjectAgentRepoSync(dependencies: {
     const instructions = target.instructions || target.instructionsPreview;
     const assets = mapRepoAssets(target, now);
     const [storedSkills, storedKnowledgeDocs] = await Promise.all([
-      storeAgentSkills(assets.skills),
-      storeAgentKnowledgeDocs(assets.knowledgeDocs),
+      storeJsonColumn("agent-skills", assets.skills),
+      storeJsonColumn("agent-knowledge", assets.knowledgeDocs),
     ]);
 
     const created = await database.client.begin(async (sql) => {
@@ -291,8 +290,8 @@ export function createProjectAgentRepoSync(dependencies: {
     const nextInstructions = match.instructions || match.instructionsPreview;
     const assets = mapRepoAssets(match, now);
     const [storedSkills, storedKnowledgeDocs] = await Promise.all([
-      storeAgentSkills(assets.skills),
-      storeAgentKnowledgeDocs(assets.knowledgeDocs),
+      storeJsonColumn("agent-skills", assets.skills),
+      storeJsonColumn("agent-knowledge", assets.knowledgeDocs),
     ]);
     const [updated] = await database.db
       .update(projectAgent)

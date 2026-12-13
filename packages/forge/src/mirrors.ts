@@ -1,7 +1,7 @@
 import { z } from "zod";
 import type { RepositoryMirror } from "#domain/project";
 import type { ForgeRepository } from "./contracts";
-import { boundedJson, collectPages, repositoryPath } from "./forge-http";
+import { boundedJson, collectPages, repositoryPath, segment } from "./forge-http";
 
 const mirrorSchema = z.object({
   remote_name: z.string().regex(/^[a-zA-Z0-9_-]{1,200}$/),
@@ -104,11 +104,7 @@ export function createForgejoPushMirrors(
     },
     async remove(repo: ForgeRepository, name: string) {
       if (!/^[a-zA-Z0-9_-]{1,200}$/.test(name)) throw new Error("Invalid mirror identity");
-      const response = await write(
-        `${path(repo)}/${encodeURIComponent(name)}`,
-        { method: "DELETE" },
-        true,
-      );
+      const response = await write(`${path(repo)}/${segment(name)}`, { method: "DELETE" }, true);
       await response.body?.cancel();
     },
     async sync(repo: ForgeRepository) {

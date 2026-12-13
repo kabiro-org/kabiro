@@ -1,11 +1,8 @@
-import { Agent } from "@mastra/core/agent";
 import { createTool } from "@mastra/core/tools";
-import { createStep } from "@mastra/core/workflows";
 import { z } from "zod";
 import { isStructuredOutputFailure } from "#domain/conversation";
 import type { WikiPageSnapshot } from "#domain/knowledge";
-import { getKabiroMastraRuntime } from "../../agents/mastra/api";
-import { nativeAgentPolicy, nativeStepGuard } from "../../agents/models/execution-policy";
+import { createNativeAgent, nativeStepGuard } from "../../agents/models/execution-policy";
 import type { ResolvedModelConnection } from "../../agents/models/inference-contracts";
 import { type modelProviderOptions, nativeModel } from "../../agents/models/native";
 import { createMastraUsage } from "../../platform/usage/api";
@@ -292,23 +289,19 @@ export function createAsk(context: AskContext): AskFn {
     activeSignal.throwIfAborted();
     const toolRounds = toolRoundLimits[id] ?? 2;
     const baseTokens = id === "writer" ? outputTokens.writer : outputTokens.default;
-    const run = metrics.begin(id);
-    const agent = new Agent({
+    const agent = createNativeAgent({
       id,
       name: `Kabiro Wiki ${id}`,
-      durable: false,
-      ...nativeAgentPolicy,
       model: retryRateLimited(await nativeModel(connection, input.modelId), {
         signal: activeSignal,
         state: rateLimit,
         requests: providerRequests,
         authorize: input.authorize,
-        onWait: run.wait,
+        onWait: metrics.wait,
       }),
       tools: sources.tools,
       instructions: `${wikiInstructions}\n${task}\nYou have at most ${toolRounds} rounds of tool calls. Once the supplied and already read sources support your claims, stop reading and return the structured result.`,
     });
-    const mastra = getKabiroMastraRuntime().createHost({ agents: { wiki: agent } });
     let rejectedResult: unknown;
 
     const generate = async (
@@ -329,27 +322,25 @@ export function createAsk(context: AskContext): AskFn {
         authorize: input.authorize,
       });
       try {
-        const result = await mastra
-          .getAgent("wiki")
-          .generate(
-            JSON.stringify(correction ? { input: prompt, rejectedResult, correction } : prompt),
-            {
-              maxSteps: Infinity,
-              abortSignal: activeSignal,
-              onStepFinish: async (step) => {
-                run.step((step as { toolCalls?: unknown[] }).toolCalls?.length ?? 0);
-                await usage.onStepFinish(step);
-              },
-              prepareStep: async (step) => {
-                await guard(step);
-                if (retry.tools === false || step.stepNumber >= toolRounds)
-                  return { toolChoice: "none" as const };
-              },
-              modelSettings: { maxRetries: 0, maxOutputTokens: retry.tokens ?? baseTokens },
-              ...(providerOptions ? { providerOptions } : {}),
-              structuredOutput: { schema, jsonPromptInjection: "auto" },
+        const result = await agent.generate(
+          JSON.stringify(correction ? { input: prompt, rejectedResult, correction } : prompt),
+          {
+            maxSteps: Infinity,
+            abortSignal: activeSignal,
+            onStepFinish: async (step) => {
+              metrics.step((step as { toolCalls?: unknown[] }).toolCalls?.length ?? 0);
+              await usage.onStepFinish(step);
             },
-          );
+            prepareStep: async (step) => {
+              await guard(step);
+              if (retry.tools === false || step.stepNumber >= toolRounds)
+                return { toolChoice: "none" as const };
+            },
+            modelSettings: { maxRetries: 0, maxOutputTokens: retry.tokens ?? baseTokens },
+            ...(providerOptions ? { providerOptions } : {}),
+            structuredOutput: { schema, jsonPromptInjection: "auto" },
+          },
+        );
         if (result.error) throw result.error;
         activeSignal.throwIfAborted();
         failed = false;
@@ -375,8 +366,6 @@ export function createAsk(context: AskContext): AskFn {
       activeSignal.throwIfAborted();
       rejectedResult ??= rejectedWikiStructuredResult(cause);
       return repairAsk(id, schema, cause, baseTokens, activeSignal, generate, validate);
-    } finally {
-      run.end();
     }
   };
 }
@@ -448,72 +437,40 @@ function underOverview(list: Topic[], emptyWiki: boolean) {
   );
 }
 
-export type PlanningStepContext = {
+type PlanningStepContext = {
   input: WikiGenerationInput;
   repository: ReturnType<typeof repositoryMap>;
   getPages: () => readonly WikiPageSnapshot[];
   known: ReadonlySet<string>;
   completedPageIDs: ReadonlySet<string>;
   emptyWiki: boolean;
-  metrics: WikiMetrics;
-  onFailure: (cause: unknown) => void;
   openSourceScope: (seed?: SourceFile[]) => SourceScope;
   ask: AskFn;
 };
 
-export function createPlanningStep(context: PlanningStepContext) {
-  const {
-    input,
-    repository,
-    getPages,
-    known,
-    completedPageIDs,
-    emptyWiki,
-    metrics,
-    onFailure,
-    openSourceScope,
-    ask,
-  } = context;
+export async function planWikiTopics(context: PlanningStepContext): Promise<WikiPlan> {
+  const { input, repository, getPages, known, completedPageIDs, emptyWiki, openSourceScope, ask } =
+    context;
   const planSources = openSourceScope(input.sources);
   const documentedAreas = documentedReaderAreas(input.inventory, input.sources);
-
-  return createStep({
-    id: "plan-wiki-topics",
-    inputSchema: z.object({}),
-    outputSchema: planSchema,
-    execute: async () => {
-      try {
-        const started = performance.now();
-        const plan = await ask(
-          "topic-planner",
-          planSchema,
-          {
-            project: input.name,
-            repository,
-            changedPaths: input.changedPaths,
-            currentPages: getPages(),
-            completedPageIDs: [...completedPageIDs],
-            documentedAreas: documentedAreas.slice(0, 24),
-            initialSources: input.sources.map(sourcePreview),
-          },
-          planSources,
-          wikiPlannerTask,
-          (candidate) =>
-            validatePlan(
-              remainingPlan(candidate, completedPageIDs),
-              getPages(),
-              known,
-              completedPageIDs,
-            ),
-        );
-        metrics.stage("plan", "planner", performance.now() - started);
-        const remaining = remainingPlan(plan, completedPageIDs);
-        remaining.topics = underOverview(remaining.topics, emptyWiki);
-        return remaining;
-      } catch (cause) {
-        onFailure(cause);
-        throw cause;
-      }
+  const plan = await ask(
+    "topic-planner",
+    planSchema,
+    {
+      project: input.name,
+      repository,
+      changedPaths: input.changedPaths,
+      currentPages: getPages(),
+      completedPageIDs: [...completedPageIDs],
+      documentedAreas: documentedAreas.slice(0, 24),
+      initialSources: input.sources.map(sourcePreview),
     },
-  });
+    planSources,
+    wikiPlannerTask,
+    (candidate) =>
+      validatePlan(remainingPlan(candidate, completedPageIDs), getPages(), known, completedPageIDs),
+  );
+  const remaining = remainingPlan(plan, completedPageIDs);
+  remaining.topics = underOverview(remaining.topics, emptyWiki);
+  return remaining;
 }

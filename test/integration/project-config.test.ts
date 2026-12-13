@@ -7,7 +7,7 @@ import type {
   StoredEnvironment,
 } from "../../apps/kabiro/src/coding/environments/openbao";
 import { mcpSourceAlias } from "../../apps/kabiro/src/integrations/mcp/sources";
-import { createPlanningService } from "../../apps/kabiro/src/planning/board/api";
+import { createPlanningService } from "../../apps/kabiro/src/planning/board/service";
 import { createProjectService } from "../../apps/kabiro/src/planning/projects/service";
 import {
   seedProjectGraph,

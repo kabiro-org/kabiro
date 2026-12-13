@@ -131,32 +131,6 @@ checkBool(h.hasControlledInputOnInput, [
   ["allows <Input> with onValueChange", `<Input value={x()} onValueChange={setX} />`, false],
 ]);
 
-check(h.findUnpooledCoordinationViolations, "apps/kabiro/src/demo/a.ts", [
-  [
-    "flags direct database.coordination() call",
-    `const sql = database.coordination();\nawait sql\`SELECT 1\`;`,
-    1,
-  ],
-  [
-    "allows pooled database.client.begin transaction",
-    `await database.client.begin(async (sql) => sql\`SELECT 1\`);`,
-    0,
-  ],
-]);
-
-check(h.findNonApiAuthorizeViolations, "apps/kabiro/src/platform/server/transport.ts", [
-  [
-    "flags authorizeAPI used for /runtime/ route",
-    `async function upgradePreview(url: URL, request: Request) {\n  if (url.pathname.match(/^\\/runtime\\/([0-9a-f-]+)\\/desktop\\/vnc$/)) {\n    await accessController.authorizeAPI(request, userID);\n  }\n}`,
-    1,
-  ],
-  [
-    "allows requireRuntime used for /runtime/ route",
-    `async function upgradePreview(url: URL, request: Request) {\n  if (url.pathname.match(/^\\/runtime\\/([0-9a-f-]+)\\/desktop\\/vnc$/)) {\n    await accessController.requireRuntime(userID, attemptID, "app");\n  }\n}`,
-    0,
-  ],
-]);
-
 check(h.findFreshWriteAuthViolations, "apps/kabiro/src/platform/server-functions/models.ts", [
   [
     "flags sensitive server function using kabiroWrite instead of kabiroFreshWrite",
@@ -168,11 +142,6 @@ check(h.findFreshWriteAuthViolations, "apps/kabiro/src/platform/server-functions
     `export const saveModelConnection = createServerFn({ method: "POST" }).handler(async (input) => kabiroFreshWrite(async () => input));`,
     0,
   ],
-]);
-
-check(h.findLegacyTooltipViolations, "apps/kabiro/src/demo/view.tsx", [
-  ["flags legacy data-tooltip attribute", `<button data-tooltip="Save">Save</button>`, 1],
-  ["allows accessible data-tip attribute", `<button data-tip="Save">Save</button>`, 0],
 ]);
 
 check(
@@ -292,20 +261,6 @@ check(h.findUnsafeTokenCompareViolations, "apps/kabiro/src/agents/models/relay.t
   ],
 ]);
 
-check(h.findDeprecatedZodV3Violations, "packages/forge/src/x.ts", [
-  ["flags deprecated Zod v3 z.string().url()", `const s = z.object({ url: z.string().url() });`, 1],
-  [
-    "flags deprecated Zod v3 .passthrough()",
-    `const s = z.object({ id: z.string() }).passthrough();`,
-    1,
-  ],
-  [
-    "allows Zod v4 z.url() and .loose()",
-    `const s = z.object({ url: z.url(), id: z.uuid() }).loose();`,
-    0,
-  ],
-]);
-
 check(h.findAdvisoryLock32BitViolations, "apps/kabiro/src/demo/controller.ts", [
   [
     "flags 32-bit hashtext() advisory lock",
@@ -352,9 +307,9 @@ check(h.findBlobStoreInTransactionViolations, "apps/kabiro/src/demo/store.ts", [
     1,
   ],
   [
-    "flags storeJsonBlob and storeBinaryBlob inside database.client.begin",
-    `await database.client.begin(async (tx) => { await storeJsonBlob("a", x); await storeBinaryBlob("b", y); });`,
-    2,
+    "flags storeJsonBlob inside database.client.begin",
+    `await database.client.begin(async (tx) => { await storeJsonBlob("a", x); });`,
+    1,
   ],
   [
     "allows blob upload before opening database.client.begin",
@@ -573,30 +528,157 @@ check(h.findRawServerCallReadInEffectViolations, "apps/kabiro/src/demo/panel.tsx
   ],
 ]);
 
-check(h.findCssLayerDisplayOverrideViolations, "apps/kabiro/src/app/styles/surfaces.css", [
+check(h.findZeroAssertionTestViolations, "apps/kabiro/src/demo/demo.test.ts", [
   [
-    "flags .workspace-navigation-trigger display override inside @layer components",
-    `@layer components {\n  @media (max-width: 760px) {\n    .settings-content .workspace-navigation-trigger {\n      display: inline-flex;\n    }\n  }\n}\n`,
+    "flags zero-assertion test callback",
+    `test("empty zombie", async () => { await doSetup(); });`,
+    { single: "zero-assertion test callback" },
+  ],
+  [
+    "flags zero-assertion test.each callback",
+    `test.each([1, 2])("no assert %d", (n) => { const doubled = n * 2; void doubled; });`,
+    { single: "zero-assertion test callback" },
+  ],
+  [
+    "flags test calling only a non-asserting local helper",
+    `function setupOnly() { return 42; }\ntest("no assert helper", () => { setupOnly(); });`,
     1,
   ],
   [
-    "flags media-query display override on .settings-content inside @layer components",
-    `@layer components {\n  @media (max-width: 760px) {\n    .settings-content .workspace-action-leading {\n      display: flex;\n    }\n  }\n}\n`,
-    1,
-  ],
-  [
-    "flags unlayered .workspace-navigation-trigger display override",
-    `@media (max-width: 760px) {\n  .workspace-navigation-trigger {\n    display: inline-flex;\n  }\n}\n`,
-    1,
-  ],
-  [
-    "allows .workspace-navigation-trigger and .settings-content display overrides inside @layer utilities",
-    `@layer ui-sdk, theme, base, components, utilities;\n@layer utilities {\n  @media (max-width: 760px) {\n    .settings-content .workspace-navigation-trigger {\n      display: inline-flex;\n    }\n    .settings-content .workspace-action-leading {\n      display: flex;\n    }\n  }\n}\n`,
+    "allows test with expect/assert/check/verify or rejects/resolves",
+    [
+      `test("expect", () => { expect(1).toBe(1); });`,
+      `test("assert", () => { assert.equal(1, 1); });`,
+      `test("helper prefix", () => { verifyState("ok"); });`,
+      `test("rejects", async () => { await expect(Promise.reject(new Error("x"))).rejects.toThrow("x"); });`,
+    ].join("\n"),
     0,
   ],
   [
-    "allows non-display media rules on .settings-content inside @layer components",
-    `@layer components {\n  @media (max-width: 760px) {\n    .settings-content .skill-library-heading {\n      padding-inline: 1rem;\n    }\n  }\n}\n`,
+    "allows test delegating to a local asserting helper or test.each row runner",
+    [
+      `function runScenario() { expect(true).toBe(true); }`,
+      `test("delegates", () => withOwned(runScenario));`,
+      `test.each([{ name: "a", run: () => expect(1).toBe(1) }])("$name", ({ run }) => run());`,
+    ].join("\n"),
+    0,
+  ],
+  [
+    "allows test-factory wrapper forwarding callback parameter",
+    `function domainTest(name: string, fn: (f: Fixture) => Promise<void>) { test(name, () => withFixture(fn)); }`,
+    0,
+  ],
+]);
+
+const ACTIVE_GO_ENV = new Set(["KABIRO_REAL_CI_E2E"]);
+check(
+  (file, source) => h.findOrphanedGoEnvSkipViolations(file, source, ACTIVE_GO_ENV),
+  "services/runtime-connector/connector/demo_test.go",
+  [
+    [
+      "flags orphaned Go os.Getenv KABIRO_* t.Skip",
+      `func TestOld(t *testing.T) {\n\tif os.Getenv("KABIRO_DEAD_FLAG") != "1" {\n\t\tt.Skip("legacy")\n\t}\n}\n`,
+      { single: "KABIRO_DEAD_FLAG" },
+    ],
+    [
+      "flags orphaned Go two-line os.Getenv KABIRO_* early return",
+      `func TestOldReturn(t *testing.T) {\n\tflag := os.Getenv("KABIRO_LEGACY_MODE")\n\tif flag == "" {\n\t\treturn\n\t}\n}\n`,
+      { single: "KABIRO_LEGACY_MODE" },
+    ],
+    [
+      "allows Go env skip referenced in active workflows/scripts",
+      `func TestCI(t *testing.T) {\n\tif os.Getenv("KABIRO_REAL_CI_E2E") != "1" {\n\t\tt.Skip("ci only")\n\t}\n}\n`,
+      0,
+    ],
+    [
+      "allows self-driven Go subprocess helper setting its own KABIRO_* env var",
+      `func TestParent(t *testing.T) {\n\tcmd.Env = append(os.Environ(), "KABIRO_SUBPROC_TEST=1")\n}\nfunc TestSubproc(t *testing.T) {\n\tif os.Getenv("KABIRO_SUBPROC_TEST") != "1" {\n\t\treturn\n\t}\n}\n`,
+      0,
+    ],
+  ],
+);
+
+check(h.findClientPollingLoopViolations, "apps/kabiro/src/demo/panel.tsx", [
+  [
+    "flags while loop awaiting serverCall in browser code",
+    `async function poll(id: string) { while (running()) { const v = await serverCall(getStatus({ data: [id] })); setV(v); } }`,
+    { single: "serverCall()" },
+  ],
+  [
+    "flags while loop awaiting fetch in browser code",
+    `async function poll() { while (Date.now() < deadline) { const r = await fetch("/api/health"); if (r.ok) break; } }`,
+    { single: "fetch()" },
+  ],
+  [
+    "flags do-while loop awaiting serverCall in browser code",
+    `async function poll() { do { await serverCall(getTicket({ data: ["1"] })); } while (dirty); }`,
+    { single: "serverCall()" },
+  ],
+  [
+    "allows SSE/chunk reader loop when fetch is outside the while loop",
+    `async function stream(url: string) {\n  const res = await fetch(url);\n  const reader = res.body!.getReader();\n  while (true) { const { done, value } = await reader.read(); if (done) break; handle(value); }\n}`,
+    0,
+  ],
+  [
+    "allows while loop without serverCall or fetch",
+    `async function drain() { while (queue.length > 0) { await processNext(queue.shift()); } }`,
+    0,
+  ],
+]);
+
+check(h.findBeforeSendDbTransactionViolations, "apps/kabiro/src/demo/controller.ts", [
+  [
+    "flags database.client.begin inside const beforeSend callback",
+    `const beforeSend = async (send: () => void) => { await database.client.begin(async () => { send(); }); };`,
+    { single: "database.client.begin()" },
+  ],
+  [
+    "flags drizzleTransaction inside inline beforeSend property callback",
+    `await dispatch({ beforeSend: async (send) => { await drizzleTransaction(sql).select().from(t); send(); } });`,
+    { single: "drizzleTransaction()" },
+  ],
+  [
+    "flags database.client.begin inside inline (send) => callback passed to hub.parentOperation",
+    `await hub.parentOperation(id, op, async (send) => { await deps.database.client.begin(async () => { send(); }); });`,
+    { single: "database.client.begin()" },
+  ],
+  [
+    "allows allowlisted transport.ts beforeSend serialization",
+    `await hub.parentOperation(id, op, async (send) => { await database.client.begin(async (sql) => { await drizzleTransaction(sql).select(); send(); }); });`,
+    0,
+    "apps/kabiro/src/agents/agent/transport.ts",
+  ],
+  [
+    "allows beforeSend callback without DB transactions",
+    `const beforeSend = async (send: () => void) => { signal.throwIfAborted(); send(); };`,
+    0,
+  ],
+]);
+
+check(h.findUnusedProcStartViolations, "test/integration/demo.test.ts", [
+  [
+    "flags kabiroProcess .start() when .base is never read",
+    `const proc = await kabiroProcess();\nawait proc.start();\nconst db = proc.connect();\nexpect(db).toBeDefined();`,
+    { single: "unused kabiroProcess proc.start()" },
+  ],
+  [
+    "flags withOwnedResource(kabiroProcess) .start() when .base is never read",
+    `await withOwnedResource(kabiroProcess, async (owned) => { await owned.start(); const db = owned.connect(); expect(db).toBeDefined(); });`,
+    { single: "unused kabiroProcess owned.start()" },
+  ],
+  [
+    "allows kabiroProcess .start() when .base is read",
+    `const proc = await kabiroProcess();\nawait proc.start();\nconst res = await fetch(\`\${proc.base}/health\`);\nexpect(res.ok).toBe(true);`,
+    0,
+  ],
+  [
+    "allows kabiroProcess without calling .start()",
+    `const proc = await kabiroProcess();\nconst db = proc.connect();\nexpect(db).toBeDefined();`,
+    0,
+  ],
+  [
+    "ignores non-kabiroProcess controller .start() calls",
+    `const proc = await kabiroProcess();\nconst ctrl = createController(proc.connect());\nawait ctrl.start("id");\nexpect(ctrl).toBeDefined();`,
     0,
   ],
 ]);

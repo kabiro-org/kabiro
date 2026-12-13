@@ -4,7 +4,6 @@ import {
   createOrchestratorTriggerRouter,
   ORCHESTRATOR_FORGE_EVENTS,
 } from "../../agents/agent/triggers";
-import { createBroadcastPhraser } from "../../agents/conversations/api";
 import { installationPlanningConnection } from "../../agents/models/resolver";
 import { createProjectAgentController } from "../../agents/orchestrator/controller";
 import { createAgentVoiceLiveHandler } from "../../agents/studio/agent-voice-live";
@@ -19,13 +18,12 @@ import type { PlatformSubsystem, RuntimeSubsystem } from "./wiring-runtime";
 type Database = ReturnType<typeof createDatabase>;
 
 /**
- * Builds planning model resolution helpers and the shared broadcast phraser.
+ * Builds planning model resolution helpers.
  */
 export function createPlanningBroadcast({
-  database,
   platform,
 }: {
-  database: Database;
+  database?: Database;
   platform: PlatformSubsystem;
 }) {
   const { modelSettingsController, modelConnections } = platform;
@@ -52,22 +50,9 @@ export function createPlanningBroadcast({
       ? modelConnections.resolve(reference.connectionID, reference.connectionVersion)
       : installationPlanningConnection();
 
-  const broadcastPhraser = createBroadcastPhraser({
-    database,
-    resolveModel: async (projectID, userID) => {
-      const model = await database.client.begin((tx) =>
-        resolvePlanningModelRefIn(projectID, userID, tx),
-      );
-      const connection = await resolvePlanningConnection(model);
-      if (!connection || !model.modelID) return undefined;
-      return { modelID: model.modelID, connection };
-    },
-  });
-
   return {
     resolvePlanningModelRefIn,
     resolvePlanningConnection,
-    broadcastPhraser,
   };
 }
 
@@ -80,14 +65,12 @@ export async function wireCodingAgent({
   platform,
   runtime,
   hooks,
-  broadcastPhraser,
 }: {
   config: ServerConfig;
   database: Database;
   platform: PlatformSubsystem;
   runtime: RuntimeSubsystem;
   hooks: WiringHooks;
-  broadcastPhraser: ReturnType<typeof createBroadcastPhraser>;
 }) {
   const agentController = createAgentController(
     database,
@@ -98,7 +81,6 @@ export async function wireCodingAgent({
       settings: platform.modelSettingsController,
       connections: platform.modelConnections,
       allowedOrigins: config.modelAllowedOrigins,
-      broadcastPhraser,
     },
   );
 
@@ -127,7 +109,6 @@ export async function wireProjectAgent({
   hooks,
   knowledgeController,
   agentController,
-  broadcastPhraser,
 }: {
   config: ServerConfig;
   database: Database;
@@ -135,7 +116,6 @@ export async function wireProjectAgent({
   hooks: WiringHooks;
   knowledgeController: ReturnType<typeof createKnowledgeController>;
   agentController: ReturnType<typeof createAgentController>;
-  broadcastPhraser: ReturnType<typeof createBroadcastPhraser>;
 }) {
   const projectAgentController = createProjectAgentController(
     database,
@@ -147,7 +127,6 @@ export async function wireProjectAgent({
       modelSettings: platform.modelSettingsController,
       modelConnections: platform.modelConnections,
       modelAllowedOrigins: config.modelAllowedOrigins,
-      broadcastPhraser,
       coordinator: {
         promptWorker: (changeID, text, userID, commandID) =>
           agentController.prompt(changeID, text, userID, commandID),
@@ -169,19 +148,16 @@ export function wireOrchestratorTriggers({
   config,
   database,
   agentController,
-  broadcastPhraser,
 }: {
   config: ServerConfig;
   database: Database;
   agentController: ReturnType<typeof createAgentController>;
-  broadcastPhraser: ReturnType<typeof createBroadcastPhraser>;
 }) {
   const orchestratorTriggers = createOrchestratorTriggerRouter({
     database,
     forgeOwner: config.forge.owner,
     promptWorker: (changeID, text, userID, commandID) =>
       agentController.prompt(changeID, text, userID, commandID),
-    broadcastPhraser,
   });
 
   return {

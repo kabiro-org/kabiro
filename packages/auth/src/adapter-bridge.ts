@@ -60,23 +60,8 @@ export function createExternalIdentityStore(db: AuthDatabase["db"]): ExternalIde
   async function findExternalIdentity(
     query: ExternalIdentityQuery,
   ): Promise<ExternalIdentityRecord | null> {
-    if ("subject" in query) {
-      const [row] = await db
-        .select({
-          userId: accountAccess.userId,
-          externalIdentities: accountAccess.externalIdentities,
-        })
-        .from(accountAccess)
-        .where(
-          expression`${accountAccess.externalIdentities} @> jsonb_build_array(jsonb_build_object('issuer', ${query.issuer}::text, 'subject', ${query.subject}::text)) AND ${accountAccess.externalIdentities} <> '[]'::jsonb`,
-        )
-        .limit(1);
-      const match = row?.externalIdentities.find(
-        (entry) => entry.issuer === query.issuer && entry.subject === query.subject,
-      );
-      return row && match ? toExternalIdentity(row.userId, match) : null;
-    }
-
+    const field = "subject" in query ? "subject" : "directorySubject";
+    const value = "subject" in query ? query.subject : query.directorySubject;
     const [row] = await db
       .select({
         userId: accountAccess.userId,
@@ -84,11 +69,11 @@ export function createExternalIdentityStore(db: AuthDatabase["db"]): ExternalIde
       })
       .from(accountAccess)
       .where(
-        expression`${accountAccess.externalIdentities} @> jsonb_build_array(jsonb_build_object('issuer', ${query.issuer}::text, 'directorySubject', ${query.directorySubject}::text)) AND ${accountAccess.externalIdentities} <> '[]'::jsonb`,
+        expression`${accountAccess.externalIdentities} @> jsonb_build_array(jsonb_build_object('issuer', ${query.issuer}::text, ${field}::text, ${value}::text)) AND ${accountAccess.externalIdentities} <> '[]'::jsonb`,
       )
       .limit(1);
     const match = row?.externalIdentities.find(
-      (entry) => entry.issuer === query.issuer && entry.directorySubject === query.directorySubject,
+      (entry) => entry.issuer === query.issuer && entry[field] === value,
     );
     return row && match ? toExternalIdentity(row.userId, match) : null;
   }
@@ -164,6 +149,28 @@ export async function recordIdentitySetupTest(
   });
 }
 
+async function applyDirectoryReconciliation<
+  T extends { disabledAt: Date | null; directoryDisabledAt: Date | null },
+>(
+  active: boolean,
+  ops: {
+    read: () => Promise<T | undefined>;
+    updateAccess: (current: T) => Promise<void>;
+    deleteSessions: () => Promise<unknown>;
+    notify: () => Promise<void>;
+  },
+): Promise<void> {
+  const current = await ops.read();
+  if (!current) return;
+  if (active ? current.directoryDisabledAt !== null : true) {
+    await ops.updateAccess(current);
+    if (!active || current.disabledAt !== null) await ops.deleteSessions();
+    await ops.notify();
+  } else if (current.disabledAt !== null) {
+    await ops.deleteSessions();
+  }
+}
+
 export async function reconcileDirectoryAccess(
   db: AuthDatabase["db"],
   userId: string,
@@ -171,87 +178,76 @@ export async function reconcileDirectoryAccess(
   txAdapter?: DBTransactionAdapter,
 ): Promise<void> {
   if (txAdapter) {
-    const current = await txAdapter.findOne<{
-      userId: string;
-      disabledAt: Date | null;
-      directoryDisabledAt: Date | null;
-      revocation?: AccountAccessRevocationRecord | null;
-    }>({
-      model: "accountAccess",
-      where: [{ field: "userId", value: userId }],
-    });
-    if (!current) return;
-    const changed = active ? current.directoryDisabledAt !== null : true;
-    if (changed) {
-      const now = new Date();
-      const prev = current.revocation;
-      await txAdapter.update({
-        model: "accountAccess",
-        where: [{ field: "userId", value: userId }],
-        update: {
-          directoryDisabledAt: active ? null : now,
-          updatedAt: now,
-          revocation: {
-            state: "pending",
-            version: (prev?.version ?? 0) + 1,
-            processedVersion: prev?.processedVersion ?? 0,
-            updatedAt: now.toISOString(),
-          },
-        },
-      });
-      if (!active || current.disabledAt !== null) {
-        await txAdapter.deleteMany({
-          model: "session",
+    await applyDirectoryReconciliation(active, {
+      read: async () =>
+        (await txAdapter.findOne<{
+          userId: string;
+          disabledAt: Date | null;
+          directoryDisabledAt: Date | null;
+          revocation?: AccountAccessRevocationRecord | null;
+        }>({
+          model: "accountAccess",
           where: [{ field: "userId", value: userId }],
+        })) ?? undefined,
+      updateAccess: async (current) => {
+        const now = new Date();
+        const prev = current.revocation;
+        await txAdapter.update({
+          model: "accountAccess",
+          where: [{ field: "userId", value: userId }],
+          update: {
+            directoryDisabledAt: active ? null : now,
+            updatedAt: now,
+            revocation: {
+              state: "pending",
+              version: (prev?.version ?? 0) + 1,
+              processedVersion: prev?.processedVersion ?? 0,
+              updatedAt: now.toISOString(),
+            },
+          },
         });
-      }
-      await notifyUserInboxInvalidation(db, userId, {
-        includeAuth: true,
-        includeShared: true,
-      });
-    } else if (current.disabledAt !== null) {
-      await txAdapter.deleteMany({
-        model: "session",
-        where: [{ field: "userId", value: userId }],
-      });
-    }
+      },
+      deleteSessions: () =>
+        txAdapter.deleteMany({ model: "session", where: [{ field: "userId", value: userId }] }),
+      notify: () =>
+        notifyUserInboxInvalidation(db, userId, { includeAuth: true, includeShared: true }),
+    });
     return;
   }
 
-  await db.transaction(async (tx) => {
-    const [current] = await tx
-      .select({
-        disabledAt: accountAccess.disabledAt,
-        directoryDisabledAt: accountAccess.directoryDisabledAt,
-      })
-      .from(accountAccess)
-      .where(eq(accountAccess.userId, userId))
-      .for("no key update");
-    if (!current) return;
-    const changed = active ? current.directoryDisabledAt !== null : true;
-    if (changed) {
-      await tx
-        .update(accountAccess)
-        .set({
-          directoryDisabledAt: active ? null : expression`now()`,
-          updatedAt: expression`now()`,
-          revocation: expression`jsonb_build_object(
-            'state', 'pending',
-            'version', COALESCE((${accountAccess.revocation}->>'version')::bigint, 0) + 1,
-            'processedVersion', COALESCE((${accountAccess.revocation}->>'processedVersion')::bigint, 0),
-            'updatedAt', now()::text
-          )`,
-        })
-        .where(eq(accountAccess.userId, userId));
-      if (!active || current.disabledAt !== null) {
+  await db.transaction((tx) =>
+    applyDirectoryReconciliation(active, {
+      read: async () =>
+        (
+          await tx
+            .select({
+              disabledAt: accountAccess.disabledAt,
+              directoryDisabledAt: accountAccess.directoryDisabledAt,
+            })
+            .from(accountAccess)
+            .where(eq(accountAccess.userId, userId))
+            .for("no key update")
+        )[0],
+      updateAccess: async () => {
+        await tx
+          .update(accountAccess)
+          .set({
+            directoryDisabledAt: active ? null : expression`now()`,
+            updatedAt: expression`now()`,
+            revocation: expression`jsonb_build_object(
+              'state', 'pending',
+              'version', COALESCE((${accountAccess.revocation}->>'version')::bigint, 0) + 1,
+              'processedVersion', COALESCE((${accountAccess.revocation}->>'processedVersion')::bigint, 0),
+              'updatedAt', now()::text
+            )`,
+          })
+          .where(eq(accountAccess.userId, userId));
+      },
+      deleteSessions: async () => {
         await tx.delete(authSession).where(eq(authSession.userId, userId));
-      }
-      await notifyUserInboxInvalidation(tx, userId, {
-        includeAuth: true,
-        includeShared: true,
-      });
-    } else if (current.disabledAt !== null) {
-      await tx.delete(authSession).where(eq(authSession.userId, userId));
-    }
-  });
+      },
+      notify: () =>
+        notifyUserInboxInvalidation(tx, userId, { includeAuth: true, includeShared: true }),
+    }),
+  );
 }

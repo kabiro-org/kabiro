@@ -1,11 +1,10 @@
 /**
  * Browser-independent, W3C Web Audio full-duplex audio engine:
  * - Single AudioContext created & unlocked synchronously in the user gesture
- * - MediaStreamAudioDestinationNode -> <audio autoplay playsinline> output routing
- *   (automatically follows OS/Bluetooth A2DP<->HFP route switches + native hardware AEC)
- * - Off-main-thread AudioWorklet capture with ScriptProcessor fallback if CSP blocks blob:
+ * - Off-main-thread shared AudioWorklet capture with ScriptProcessor fallback if CSP blocks blob:
  * - Per-turn isolated GainNode playback with 80ms initial pre-buffer + contiguous scheduling
  */
+import { attachPcmWorkletCapture, type PcmStreamCaptureHandle } from "./voice-audio-worklet";
 
 export type DuplexAudioCallbacks = {
   onMicPcmBase64: (base64Pcm16k: string, rmsLevel: number) => void;
@@ -76,50 +75,13 @@ export function pcm24kBase64ToFloat32(base64: string): Float32Array {
   return samples;
 }
 
-const CAPTURE_WORKLET_SOURCE = `
-class KabiroPcm16kCaptureProcessor extends AudioWorkletProcessor {
-  constructor() {
-    super();
-    this._acc = [];
-    this._accLen = 0;
-    this._targetInput = Math.max(256, Math.round(sampleRate * 0.032));
-  }
-  process(inputs) {
-    const chan = inputs[0] && inputs[0][0];
-    if (!chan || !chan.length) return true;
-    this._acc.push(new Float32Array(chan));
-    this._accLen += chan.length;
-    if (this._accLen >= this._targetInput) {
-      const merged = new Float32Array(this._accLen);
-      let off = 0;
-      for (const part of this._acc) {
-        merged.set(part, off);
-        off += part.length;
-      }
-      this._acc = [];
-      this._accLen = 0;
-
-      const ratio = Math.max(1, sampleRate / 16000);
-      const outLen = Math.max(1, Math.floor(merged.length / ratio));
-      const pcm = new Int16Array(outLen);
-      let sumSq = 0;
-      for (let i = 0; i < outLen; i++) {
-        const s = Math.floor(i * ratio);
-        const e = Math.min(merged.length, Math.max(s + 1, Math.floor((i + 1) * ratio)));
-        let sum = 0;
-        for (let j = s; j < e; j++) sum += merged[j];
-        const v = Math.max(-1, Math.min(1, sum / (e - s)));
-        sumSq += v * v;
-        pcm[i] = v < 0 ? v * 0x8000 : v * 0x7fff;
-      }
-      const rms = Math.min(1, Math.sqrt(sumSq / outLen) * 5.2);
-      this.port.postMessage({ pcm: pcm.buffer, rms }, [pcm.buffer]);
-    }
-    return true;
+function tryIgnore(fn: () => void): void {
+  try {
+    fn();
+  } catch {
+    // Web Audio teardown/interruption calls may throw if already stopped or disconnected.
   }
 }
-registerProcessor("kabiro-pcm16k-capture", KabiroPcm16kCaptureProcessor);
-`;
 
 type TurnPlayback = {
   gain: GainNode;
@@ -135,7 +97,7 @@ export function createDuplexAudioEngine(callbacks: DuplexAudioCallbacks): Duplex
   let destroyed = false;
   let micStream: MediaStream | undefined;
   let micSource: MediaStreamAudioSourceNode | undefined;
-  let workletNode: AudioWorkletNode | undefined;
+  let workletHandle: PcmStreamCaptureHandle | undefined;
   let fallbackProc: ScriptProcessorNode | undefined;
   let fallbackMute: GainNode | undefined;
 
@@ -158,14 +120,7 @@ export function createDuplexAudioEngine(callbacks: DuplexAudioCallbacks): Duplex
       if (ctx.state === "running") {
         callbacks.onAudioBlocked?.(false);
       } else if (ctx.state === "suspended" || (ctx.state as string) === "interrupted") {
-        void ctx
-          .resume()
-          .then(() => {
-            if (!destroyed) callbacks.onAudioBlocked?.(ctx.state !== "running");
-          })
-          .catch(() => {
-            if (!destroyed) callbacks.onAudioBlocked?.(true);
-          });
+        void resume();
       }
     };
   }
@@ -182,10 +137,9 @@ export function createDuplexAudioEngine(callbacks: DuplexAudioCallbacks): Duplex
   }
 
   function clearIdleTimer() {
-    if (idleTimer) {
-      clearTimeout(idleTimer);
-      idleTimer = undefined;
-    }
+    if (!idleTimer) return;
+    clearTimeout(idleTimer);
+    idleTimer = undefined;
   }
 
   async function resume(): Promise<boolean> {
@@ -193,10 +147,10 @@ export function createDuplexAudioEngine(callbacks: DuplexAudioCallbacks): Duplex
     try {
       if (ctx.state !== "running") await ctx.resume();
       const running = ctx.state === "running";
-      callbacks.onAudioBlocked?.(!running);
+      if (!destroyed) callbacks.onAudioBlocked?.(!running);
       return running;
     } catch {
-      callbacks.onAudioBlocked?.(true);
+      if (!destroyed) callbacks.onAudioBlocked?.(true);
       return false;
     }
   }
@@ -216,33 +170,34 @@ export function createDuplexAudioEngine(callbacks: DuplexAudioCallbacks): Duplex
     await resume();
     if (destroyed) return;
 
-    micSource = ctx.createMediaStreamSource(stream);
-
     if (typeof AudioWorkletNode !== "undefined" && ctx.audioWorklet) {
-      const blob = new Blob([CAPTURE_WORKLET_SOURCE], { type: "application/javascript" });
-      const moduleUrl = URL.createObjectURL(blob);
       try {
-        await ctx.audioWorklet.addModule(moduleUrl);
-        URL.revokeObjectURL(moduleUrl);
-        if (destroyed) return;
-        workletNode = new AudioWorkletNode(ctx, "kabiro-pcm16k-capture", {
-          numberOfInputs: 1,
-          numberOfOutputs: 0,
-          channelCount: 1,
+        const handle = await attachPcmWorkletCapture(ctx, stream, {
+          targetRate: 16_000,
+          chunkMs: 32,
+          bands: 1,
+          rmsGain: 5.2,
+          rmsFloor: 0,
+          connectSilentOutput: false,
+          onChunk: (pcm, levels) => {
+            if (!destroyed) {
+              callbacks.onMicPcmBase64(int16ToBase64(new Int16Array(pcm)), levels[0] ?? 0);
+            }
+          },
         });
-        workletNode.port.onmessage = (ev: MessageEvent<{ pcm: ArrayBuffer; rms: number }>) => {
-          if (destroyed) return;
-          const pcm = new Int16Array(ev.data.pcm);
-          callbacks.onMicPcmBase64(int16ToBase64(pcm), ev.data.rms);
-        };
-        micSource.connect(workletNode);
+        if (destroyed) {
+          handle.stop();
+          return;
+        }
+        workletHandle = handle;
         return;
       } catch {
-        URL.revokeObjectURL(moduleUrl);
+        // Fall back to ScriptProcessorNode when CSP blocks blob: worklet modules.
         if (destroyed) return;
       }
     }
 
+    micSource = ctx.createMediaStreamSource(stream);
     const bufSize = ctx.sampleRate <= 24_000 ? 1024 : 2048;
     fallbackProc = ctx.createScriptProcessor(bufSize, 1, 1);
     fallbackMute = ctx.createGain();
@@ -269,34 +224,22 @@ export function createDuplexAudioEngine(callbacks: DuplexAudioCallbacks): Duplex
     nextPlayAt = ctx.currentTime;
     if (!oldTurn) return;
     oldTurn.interrupted = true;
-    try {
+    tryIgnore(() => {
       const now = ctx.currentTime;
       oldTurn.gain.gain.cancelScheduledValues(now);
       oldTurn.gain.gain.setValueAtTime(oldTurn.gain.gain.value, now);
       oldTurn.gain.gain.linearRampToValueAtTime(0, now + 0.012);
-    } catch {
-      /* ignore */
-    }
+    });
     const stopAt = ctx.currentTime + 0.014;
     for (const src of oldTurn.sources) {
       try {
         src.stop(stopAt);
       } catch {
-        try {
-          src.stop();
-        } catch {
-          /* ignore */
-        }
+        tryIgnore(() => src.stop());
       }
     }
     oldTurn.sources.clear();
-    setTimeout(() => {
-      try {
-        oldTurn.gain.disconnect();
-      } catch {
-        /* ignore */
-      }
-    }, 30);
+    setTimeout(() => tryIgnore(() => oldTurn.gain.disconnect()), 30);
   }
 
   function enqueuePcm24k(base64: string): void {
@@ -305,8 +248,7 @@ export function createDuplexAudioEngine(callbacks: DuplexAudioCallbacks): Duplex
     clearIdleTimer();
 
     const samples = pcm24kBase64ToFloat32(base64);
-    if (!samples.length) return;
-    const turn = ensureTurn();
+    const turn = samples.length ? ensureTurn() : undefined;
     if (!turn) return;
 
     const buffer = ctx.createBuffer(1, samples.length, 24_000);
@@ -342,7 +284,8 @@ export function createDuplexAudioEngine(callbacks: DuplexAudioCallbacks): Duplex
 
   function playReadyChime(): void {
     if (!ctx || !analyser || destroyed) return;
-    try {
+    const out = analyser;
+    tryIgnore(() => {
       const now = ctx.currentTime;
       const osc = ctx.createOscillator();
       const gain = ctx.createGain();
@@ -353,16 +296,14 @@ export function createDuplexAudioEngine(callbacks: DuplexAudioCallbacks): Duplex
       gain.gain.linearRampToValueAtTime(0.16, now + 0.02);
       gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.16);
       osc.connect(gain);
-      gain.connect(analyser);
+      gain.connect(out);
       osc.start(now);
       osc.stop(now + 0.17);
       osc.onended = () => {
         osc.disconnect();
         gain.disconnect();
       };
-    } catch {
-      /* ignore */
-    }
+    });
   }
 
   function getPlaybackLevel(): number {
@@ -381,11 +322,9 @@ export function createDuplexAudioEngine(callbacks: DuplexAudioCallbacks): Duplex
     destroyed = true;
     clearIdleTimer();
     interrupt();
-    try {
-      if (workletNode) {
-        workletNode.port.onmessage = null;
-        workletNode.disconnect();
-      }
+    workletHandle?.stop();
+    workletHandle = undefined;
+    tryIgnore(() => {
       if (fallbackProc) {
         fallbackProc.onaudioprocess = null;
         fallbackProc.disconnect();
@@ -393,9 +332,7 @@ export function createDuplexAudioEngine(callbacks: DuplexAudioCallbacks): Duplex
       fallbackMute?.disconnect();
       micSource?.disconnect();
       analyser?.disconnect();
-    } catch {
-      /* ignore */
-    }
+    });
     for (const tr of micStream?.getTracks() ?? []) tr.stop();
     if (ctx) {
       ctx.onstatechange = null;

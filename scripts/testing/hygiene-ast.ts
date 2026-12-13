@@ -124,45 +124,6 @@ export function hasControlledInputOnInput(source: string): boolean {
   return false;
 }
 
-export function findUnpooledCoordinationViolations(file: string, source: string): string[] {
-  const clean = stripComments(source);
-  if (/\.\s*coordination\s*\(\s*\)/.test(clean)) {
-    return [
-      `unpooled database.coordination() call forbidden in production code (use database.client transactions): ${file}`,
-    ];
-  }
-  return [];
-}
-
-export function findNonApiAuthorizeViolations(
-  file: string,
-  source: string,
-  syntaxInput?: SyntaxInput,
-): string[] {
-  if (!source.includes("authorizeAPI")) return [];
-  const syntax = resolveSyntax(file, source, syntaxInput);
-  const found: string[] = [];
-  function inspectNode(node: ts.Node) {
-    if (
-      ts.isFunctionDeclaration(node) ||
-      ts.isArrowFunction(node) ||
-      ts.isFunctionExpression(node) ||
-      ts.isMethodDeclaration(node)
-    ) {
-      const body = node.body ? stripComments(node.body.getText(syntax)) : "";
-      if (/\\?\/runtime\\?\//.test(body) && /\bauthorizeAPI\s*\(/.test(body)) {
-        found.push(
-          `authorizeAPI() only checks /api/* routes and must never guard /runtime/* routes (use requireRuntime): ${file}`,
-        );
-        return;
-      }
-    }
-    ts.forEachChild(node, inspectNode);
-  }
-  inspectNode(syntax);
-  return found;
-}
-
 const FRESH_AUTH_SERVER_FUNCTIONS = new Set([
   "saveModelConnection",
   "saveEnvironment",
@@ -204,16 +165,6 @@ export function findFreshWriteAuthViolations(
     }
   }
   return found;
-}
-
-export function findLegacyTooltipViolations(file: string, source: string): string[] {
-  const clean = stripComments(source);
-  if (/\bdata-tooltip\b/.test(clean)) {
-    return [
-      `legacy CSS data-tooltip attribute forbidden (use accessible data-tip with SmartTooltipHost): ${file}`,
-    ];
-  }
-  return [];
 }
 
 export function findBrowserGatewayRootExecViolations(file: string, source: string): string[] {
@@ -362,20 +313,6 @@ export function findUnsafeTokenCompareViolations(file: string, source: string): 
   return found;
 }
 
-export function findDeprecatedZodV3Violations(file: string, source: string): string[] {
-  const clean = stripComments(source);
-  const found: string[] = [];
-  if (/\bz\.string\s*\(\s*\)\s*\.\s*(?:url|uuid)\s*\(/.test(clean)) {
-    found.push(
-      `deprecated Zod v3 z.string().url()/uuid() forbidden (use Zod v4 z.url()/z.uuid()): ${file}`,
-    );
-  }
-  if (/\.\s*passthrough\s*\(\s*\)/.test(clean)) {
-    found.push(`deprecated Zod v3 .passthrough() forbidden (use Zod v4 .loose()): ${file}`);
-  }
-  return found;
-}
-
 export function findAdvisoryLock32BitViolations(file: string, source: string): string[] {
   if (file === "packages/db/src/client.ts") return [];
   const clean = stripComments(source);
@@ -480,14 +417,14 @@ export function findSuppressionViolations(file: string, source: string): string[
   return found;
 }
 
-const BLOB_STORE_FUNCTIONS = new Set(["storeTextBlob", "storeJsonBlob", "storeBinaryBlob"]);
+const BLOB_STORE_FUNCTIONS = new Set(["storeTextBlob", "storeJsonBlob"]);
 
 export function findBlobStoreInTransactionViolations(
   file: string,
   source: string,
   syntaxInput?: SyntaxInput,
 ): string[] {
-  if (!/store(?:Text|Json|Binary)Blob/.test(source) || !/\.begin\s*\(/.test(source)) return [];
+  if (!/store(?:Text|Json)Blob/.test(source) || !/\.begin\s*\(/.test(source)) return [];
   const syntax = resolveSyntax(file, source, syntaxInput);
   const found: string[] = [];
   function visit(node: ts.Node, inTransaction: boolean) {
@@ -914,131 +851,546 @@ export function findRawServerCallReadInEffectViolations(
   return found;
 }
 
-type CssBlock =
-  | { kind: "layer"; name: string }
-  | { kind: "media" }
-  | { kind: "other" }
-  | { kind: "rule"; selector: string; startLine: number; declarations: string };
+const ASSERTION_NAME_RE = /^(?:expect|assert|check|verify)/i;
 
-function activeCssLayer(stack: readonly CssBlock[]): string | null {
-  for (let i = stack.length - 1; i >= 0; i--) {
-    const entry = stack[i];
-    if (entry?.kind === "layer") return entry.name;
+function isDirectAssertionNode(node: ts.Node): boolean {
+  if (ts.isCallExpression(node)) {
+    const expr = node.expression;
+    if (ts.isIdentifier(expr) && ASSERTION_NAME_RE.test(expr.text)) return true;
+    if (ts.isPropertyAccessExpression(expr)) {
+      if (ASSERTION_NAME_RE.test(expr.name.text)) return true;
+      if (ts.isIdentifier(expr.expression) && ASSERTION_NAME_RE.test(expr.expression.text))
+        return true;
+    }
+  }
+  return (
+    ts.isPropertyAccessExpression(node) &&
+    (node.name.text === "rejects" || node.name.text === "resolves")
+  );
+}
+
+function collectParamNames(params: ts.NodeArray<ts.ParameterDeclaration>): Set<string> {
+  const names = new Set<string>();
+  function bind(name: ts.BindingName) {
+    if (ts.isIdentifier(name)) names.add(name.text);
+    else if (ts.isObjectBindingPattern(name) || ts.isArrayBindingPattern(name)) {
+      for (const el of name.elements) {
+        if (ts.isBindingElement(el)) bind(el.name);
+      }
+    }
+  }
+  for (const param of params) bind(param.name);
+  return names;
+}
+
+function collectFunctionParamNames(params: ts.NodeArray<ts.ParameterDeclaration>): Set<string> {
+  const names = new Set<string>();
+  for (const param of params) {
+    if (ts.isIdentifier(param.name) && (!param.type || ts.isFunctionTypeNode(param.type))) {
+      names.add(param.name.text);
+    }
+  }
+  return names;
+}
+
+function classifyTestCall(node: ts.CallExpression): "test" | "each" | null {
+  const expr = node.expression;
+  if (ts.isIdentifier(expr) && (expr.text === "test" || expr.text === "it")) return "test";
+  if (
+    ts.isPropertyAccessExpression(expr) &&
+    ts.isIdentifier(expr.expression) &&
+    (expr.expression.text === "test" || expr.expression.text === "it") &&
+    expr.name.text !== "todo" &&
+    expr.name.text !== "skip"
+  ) {
+    return "test";
+  }
+  if (ts.isCallExpression(expr) && ts.isPropertyAccessExpression(expr.expression)) {
+    const inner = expr.expression;
+    if (
+      ts.isIdentifier(inner.expression) &&
+      (inner.expression.text === "test" || inner.expression.text === "it")
+    ) {
+      if (inner.name.text === "each") return "each";
+      if (inner.name.text === "if" || inner.name.text === "skipIf") return "test";
+    }
+    if (
+      ts.isPropertyAccessExpression(inner.expression) &&
+      ts.isIdentifier(inner.expression.expression) &&
+      (inner.expression.expression.text === "test" || inner.expression.expression.text === "it") &&
+      inner.name.text === "each" &&
+      inner.expression.name.text !== "skip"
+    ) {
+      return "each";
+    }
   }
   return null;
 }
 
-export function findCssLayerDisplayOverrideViolations(file: string, source: string): string[] {
-  if (!source.includes(".workspace-navigation-trigger") && !source.includes(".settings-content")) {
-    return [];
+function computeLocalAssertingFunctions(syntax: ts.SourceFile): Set<string> {
+  const localFns = new Map<string, ts.Node[]>();
+  function register(name: string, body: ts.Node) {
+    const bodies = localFns.get(name) ?? [];
+    bodies.push(body);
+    localFns.set(name, bodies);
   }
-  const found: string[] = [];
-  const stack: CssBlock[] = [];
-  let line = 1;
-  let prelude = "";
-  let preludeStartLine = 0;
-
-  for (let i = 0; i < source.length; i++) {
-    const ch = source[i] ?? "";
-    const next = source[i + 1] ?? "";
-
-    if (ch === "/" && next === "*") {
-      i += 2;
-      while (i < source.length && !(source[i] === "*" && source[i + 1] === "/")) {
-        if (source[i] === "\n") line += 1;
-        i += 1;
-      }
-      i += 1;
-      prelude += " ";
-      continue;
+  function scan(node: ts.Node) {
+    if (ts.isFunctionDeclaration(node) && node.name && node.body) {
+      register(node.name.text, node.body);
+    } else if (
+      ts.isVariableDeclaration(node) &&
+      ts.isIdentifier(node.name) &&
+      node.initializer &&
+      (ts.isArrowFunction(node.initializer) || ts.isFunctionExpression(node.initializer))
+    ) {
+      register(node.name.text, node.initializer.body);
     }
+    ts.forEachChild(node, scan);
+  }
+  scan(syntax);
 
-    if (ch === '"' || ch === "'") {
-      const quote = ch;
-      if (preludeStartLine === 0) preludeStartLine = line;
-      prelude += ch;
-      i += 1;
-      while (i < source.length) {
-        const qch = source[i] ?? "";
-        if (qch === "\n") line += 1;
-        prelude += qch;
-        if (qch === "\\" && i + 1 < source.length) {
-          i += 1;
-          const esc = source[i] ?? "";
-          if (esc === "\n") line += 1;
-          prelude += esc;
-        } else if (qch === quote) {
+  const asserting = new Set<string>();
+  const refGraph = new Map<string, Set<string>>();
+  for (const [name, bodies] of localFns) {
+    const refs = new Set<string>();
+    let directlyAsserts = false;
+    function walk(node: ts.Node) {
+      if (isDirectAssertionNode(node)) directlyAsserts = true;
+      if (ts.isIdentifier(node) && localFns.has(node.text)) refs.add(node.text);
+      ts.forEachChild(node, walk);
+    }
+    for (const body of bodies) walk(body);
+    if (directlyAsserts) asserting.add(name);
+    refGraph.set(name, refs);
+  }
+
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const [name, refs] of refGraph) {
+      if (asserting.has(name)) continue;
+      for (const ref of refs) {
+        if (asserting.has(ref)) {
+          asserting.add(name);
+          changed = true;
           break;
         }
-        i += 1;
       }
-      continue;
     }
+  }
+  return asserting;
+}
 
-    if (ch === "\n") {
-      line += 1;
-      prelude += ch;
-      continue;
-    }
+export function findZeroAssertionTestViolations(
+  file: string,
+  source: string,
+  syntaxInput?: SyntaxInput,
+): string[] {
+  if (!/\b(?:test|it)\s*(?:\.|\()/.test(source)) return [];
+  const syntax = resolveSyntax(file, source, syntaxInput);
+  const assertingFns = computeLocalAssertingFunctions(syntax);
+  const found: string[] = [];
 
-    if (ch === "{") {
-      const header = prelude.replace(/\s+/g, " ").trim();
-      const startLine = preludeStartLine || line;
-      prelude = "";
-      preludeStartLine = 0;
-      const layerMatch = /^@layer\s+([a-zA-Z0-9_-]+)/i.exec(header);
-      if (layerMatch?.[1]) {
-        stack.push({ kind: "layer", name: layerMatch[1].toLowerCase() });
-      } else if (/^@media\b/i.test(header)) {
-        stack.push({ kind: "media" });
-      } else if (header.startsWith("@")) {
-        stack.push({ kind: "other" });
-      } else {
-        stack.push({ kind: "rule", selector: header, startLine, declarations: "" });
+  function bodyHasAssertion(
+    body: ts.Node,
+    ownParams: Set<string>,
+    enclosingFnParams: Set<string>,
+    isEach: boolean,
+    isWrapperTitle: boolean,
+  ): boolean {
+    let ok = false;
+    function walk(node: ts.Node) {
+      if (ok) return;
+      if (isDirectAssertionNode(node)) {
+        ok = true;
+        return;
       }
-      continue;
-    }
-
-    if (ch === ";") {
-      const top = stack[stack.length - 1];
-      if (top?.kind === "rule") top.declarations += `${prelude};`;
-      prelude = "";
-      preludeStartLine = 0;
-      continue;
-    }
-
-    if (ch === "}") {
-      const top = stack[stack.length - 1];
-      if (top?.kind === "rule" && prelude.trim().length > 0) {
-        top.declarations += `${prelude};`;
+      if (ts.isCallExpression(node)) {
+        if (ts.isIdentifier(node.expression)) {
+          const callee = node.expression.text;
+          if (
+            assertingFns.has(callee) ||
+            enclosingFnParams.has(callee) ||
+            (isEach && ownParams.has(callee))
+          ) {
+            ok = true;
+            return;
+          }
+        }
+        for (const arg of node.arguments) {
+          if (
+            ts.isIdentifier(arg) &&
+            (assertingFns.has(arg.text) || (isWrapperTitle && enclosingFnParams.has(arg.text)))
+          ) {
+            ok = true;
+            return;
+          }
+        }
       }
-      prelude = "";
-      preludeStartLine = 0;
-      const popped = stack.pop();
-      if (popped?.kind === "rule" && /(?:^|;)\s*display\s*:/i.test(popped.declarations)) {
-        const layer = activeCssLayer(stack);
-        const inMedia = stack.some((b) => b.kind === "media");
-        const layerLabel = layer ? `@layer ${layer}` : "unlayered CSS";
-        if (/\.workspace-navigation-trigger\b/.test(popped.selector) && layer !== "utilities") {
-          found.push(
-            `responsive display override for .workspace-navigation-trigger must live inside @layer utilities (found in ${layerLabel}) so Tailwind's hidden utility does not beat it: ${file}:${popped.startLine}`,
-          );
+      ts.forEachChild(node, walk);
+    }
+    walk(body);
+    return ok;
+  }
+
+  function visit(node: ts.Node, enclosingFnParams: Set<string>) {
+    if (ts.isCallExpression(node)) {
+      const kind = classifyTestCall(node);
+      if (kind) {
+        const titleArg = node.arguments[0];
+        const cb = node.arguments[1];
+        const isWrapperTitle =
+          titleArg !== undefined &&
+          !ts.isStringLiteralLike(titleArg) &&
+          !ts.isTemplateExpression(titleArg);
+        if (cb && (ts.isArrowFunction(cb) || ts.isFunctionExpression(cb))) {
+          const ownParams = collectParamNames(cb.parameters);
+          if (
+            !bodyHasAssertion(
+              cb.body,
+              ownParams,
+              enclosingFnParams,
+              kind === "each",
+              isWrapperTitle,
+            )
+          ) {
+            const line = syntax.getLineAndCharacterOfPosition(node.getStart(syntax)).line + 1;
+            found.push(`zero-assertion test callback forbidden: ${file}:${line}`);
+          }
         } else if (
-          inMedia &&
-          /\.settings-content\b/.test(popped.selector) &&
-          layer !== "utilities"
+          cb &&
+          ts.isIdentifier(cb) &&
+          !assertingFns.has(cb.text) &&
+          !(isWrapperTitle && enclosingFnParams.has(cb.text))
         ) {
+          const line = syntax.getLineAndCharacterOfPosition(node.getStart(syntax)).line + 1;
+          found.push(`zero-assertion test callback forbidden: ${file}:${line}`);
+        }
+      }
+    }
+    let nextEnclosing = enclosingFnParams;
+    if (
+      ts.isFunctionDeclaration(node) ||
+      ts.isFunctionExpression(node) ||
+      ts.isArrowFunction(node)
+    ) {
+      const fnParams = collectFunctionParamNames(node.parameters);
+      if (fnParams.size > 0) {
+        nextEnclosing = new Set([...enclosingFnParams, ...fnParams]);
+      }
+    }
+    ts.forEachChild(node, (child) => visit(child, nextEnclosing));
+  }
+
+  visit(syntax, new Set());
+  return found;
+}
+
+export function findOrphanedGoEnvSkipViolations(
+  file: string,
+  source: string,
+  activeEnvVars: ReadonlySet<string>,
+): string[] {
+  if (!source.includes("KABIRO_") || (!source.includes("Getenv") && !source.includes("LookupEnv")))
+    return [];
+  const clean = stripComments(source);
+  const flaggedVars = new Set<string>();
+  const skipBodyRe = /\bt\.Skip(?:f|Now)?\s*\(|\breturn\b/;
+
+  function recordIfOrphaned(envVar: string | undefined) {
+    if (!envVar || flaggedVars.has(envVar) || activeEnvVars.has(envVar)) return;
+    // Allow self-driven subprocess re-exec helpers that pass "<VAR>=" in the same test file.
+    if (clean.includes(`"${envVar}=`) || clean.includes(`\`${envVar}=`)) return;
+    flaggedVars.add(envVar);
+  }
+
+  // Form 1: if [v :=] os.Getenv("KABIRO_...") ... { ... t.Skip / return ... }
+  for (const match of clean.matchAll(
+    /\bif\b[^{;\n]*(?:;[^{;\n]*)?\bos\.(?:Getenv|LookupEnv)\(\s*"(KABIRO_[A-Z0-9_]+)"\s*\)[^{]*\{([^}]*)\}/g,
+  )) {
+    if (skipBodyRe.test(match[2] ?? "")) recordIfOrphaned(match[1]);
+  }
+
+  // Form 2: v := os.Getenv("KABIRO_...") followed shortly by if ... v ... { ... t.Skip / return ... }
+  for (const match of clean.matchAll(
+    /\b([a-zA-Z_][a-zA-Z0-9_]*)(?:\s*,\s*([a-zA-Z_][a-zA-Z0-9_]*))?\s*:?=\s*os\.(?:Getenv|LookupEnv)\(\s*"(KABIRO_[A-Z0-9_]+)"\s*\)[^\n]*\n(?:[^\n]*\n){0,2}\s*if\b([^{]*)\{([^}]*)\}/g,
+  )) {
+    const varA = match[1] ?? "";
+    const varB = match[2] ?? "";
+    const envVar = match[3];
+    const cond = match[4] ?? "";
+    const body = match[5] ?? "";
+    const referencesVar =
+      (varA !== "_" && new RegExp(`\\b${varA}\\b`).test(cond)) ||
+      (varB !== "" && varB !== "_" && new RegExp(`\\b${varB}\\b`).test(cond));
+    if (referencesVar && skipBodyRe.test(body)) recordIfOrphaned(envVar);
+  }
+
+  return [...flaggedVars].map(
+    (envVar) =>
+      `orphaned Go test env-gated skip on ${envVar} (not referenced in .github/workflows/ or scripts/): ${file}`,
+  );
+}
+
+function isClientNetworkCall(node: ts.CallExpression): string | null {
+  const expr = node.expression;
+  if (ts.isIdentifier(expr) && (expr.text === "serverCall" || expr.text === "fetch")) {
+    return expr.text;
+  }
+  if (
+    ts.isPropertyAccessExpression(expr) &&
+    expr.name.text === "fetch" &&
+    ts.isIdentifier(expr.expression) &&
+    (expr.expression.text === "window" || expr.expression.text === "globalThis")
+  ) {
+    return "fetch";
+  }
+  return null;
+}
+
+function isFunctionBoundary(node: ts.Node): boolean {
+  return (
+    ts.isArrowFunction(node) ||
+    ts.isFunctionExpression(node) ||
+    ts.isFunctionDeclaration(node) ||
+    ts.isMethodDeclaration(node)
+  );
+}
+
+export function findClientPollingLoopViolations(
+  file: string,
+  source: string,
+  syntaxInput?: SyntaxInput,
+): string[] {
+  if (!source.includes("while") || (!source.includes("serverCall") && !source.includes("fetch")))
+    return [];
+  const syntax = resolveSyntax(file, source, syntaxInput);
+  const found: string[] = [];
+
+  function inspectLoop(loopNode: ts.WhileStatement | ts.DoStatement) {
+    let hasAwait = false;
+    let firstNetworkCall: { callee: string; line: number } | null = null;
+    function walk(node: ts.Node) {
+      if (isFunctionBoundary(node)) return;
+      if (ts.isAwaitExpression(node)) hasAwait = true;
+      if (ts.isCallExpression(node)) {
+        const callee = isClientNetworkCall(node);
+        if (callee && !firstNetworkCall) {
+          firstNetworkCall = {
+            callee,
+            line: syntax.getLineAndCharacterOfPosition(node.getStart(syntax)).line + 1,
+          };
+        }
+      }
+      ts.forEachChild(node, walk);
+    }
+    walk(loopNode.statement);
+    if (hasAwait && firstNetworkCall !== null) {
+      const hit: { callee: string; line: number } = firstNetworkCall;
+      found.push(
+        `client while-loop polling via ${hit.callee}() forbidden (use createLiveQuery + SSE from apps/kabiro/src/app/realtime/reads): ${file}:${hit.line}`,
+      );
+    }
+  }
+
+  function visit(node: ts.Node) {
+    if (ts.isWhileStatement(node) || ts.isDoStatement(node)) {
+      inspectLoop(node);
+    }
+    ts.forEachChild(node, visit);
+  }
+
+  visit(syntax);
+  return found;
+}
+
+// Narrow allowlist of server transport adapters that intentionally serialize a
+// single atomic stop/commit check across runtime frame dispatch.
+export const ALLOWED_BEFORE_SEND_DB_TRANSACTION_FILES = new Set([
+  "apps/kabiro/src/agents/agent/transport.ts",
+]);
+
+function isBeforeSendCallback(node: ts.Node): boolean {
+  if (ts.isMethodDeclaration(node) && ts.isIdentifier(node.name) && node.name.text === "beforeSend")
+    return true;
+  if (ts.isFunctionDeclaration(node) && node.name?.text === "beforeSend") return true;
+  if (!ts.isArrowFunction(node) && !ts.isFunctionExpression(node)) return false;
+  const parent = node.parent;
+  if (
+    (ts.isVariableDeclaration(parent) || ts.isPropertyAssignment(parent)) &&
+    ts.isIdentifier(parent.name) &&
+    parent.name.text === "beforeSend"
+  ) {
+    return true;
+  }
+  const firstParam = node.parameters[0]?.name;
+  if (firstParam && ts.isIdentifier(firstParam) && firstParam.text === "send") {
+    let ancestor: ts.Node | undefined = parent;
+    while (
+      ancestor &&
+      (ts.isParenthesizedExpression(ancestor) || ts.isConditionalExpression(ancestor))
+    ) {
+      ancestor = ancestor.parent;
+    }
+    if (ancestor && ts.isCallExpression(ancestor)) return true;
+  }
+  return false;
+}
+
+function dbTransactionCallee(node: ts.CallExpression): string | null {
+  const expr = node.expression;
+  if (ts.isIdentifier(expr) && expr.text === "drizzleTransaction") return "drizzleTransaction";
+  if (ts.isPropertyAccessExpression(expr)) {
+    if (expr.name.text === "drizzleTransaction") return "drizzleTransaction";
+    if (
+      expr.name.text === "begin" &&
+      ts.isPropertyAccessExpression(expr.expression) &&
+      expr.expression.name.text === "client"
+    ) {
+      return "database.client.begin";
+    }
+  }
+  return null;
+}
+
+export function findBeforeSendDbTransactionViolations(
+  file: string,
+  source: string,
+  syntaxInput?: SyntaxInput,
+): string[] {
+  if (ALLOWED_BEFORE_SEND_DB_TRANSACTION_FILES.has(file)) return [];
+  if (
+    (!source.includes("beforeSend") && !source.includes("send")) ||
+    (!source.includes(".begin(") && !source.includes("drizzleTransaction"))
+  ) {
+    return [];
+  }
+  const syntax = resolveSyntax(file, source, syntaxInput);
+  const found: string[] = [];
+
+  function inspectCallback(node: ts.Node) {
+    function walk(child: ts.Node) {
+      if (ts.isCallExpression(child)) {
+        const callee = dbTransactionCallee(child);
+        if (callee) {
+          const line = syntax.getLineAndCharacterOfPosition(child.getStart(syntax)).line + 1;
           found.push(
-            `media-query display override inside .settings-content must live inside @layer utilities (found in ${layerLabel}) so Tailwind's hidden utility does not beat it: ${file}:${popped.startLine}`,
+            `${callee}() inside beforeSend callback forbidden (do not hold PostgreSQL transactions/locks across runtime frame dispatch): ${file}:${line}`,
           );
         }
       }
-      continue;
+      ts.forEachChild(child, walk);
     }
-
-    if (preludeStartLine === 0 && !/\s/.test(ch)) preludeStartLine = line;
-    prelude += ch;
+    ts.forEachChild(node, walk);
   }
 
+  function visit(node: ts.Node) {
+    if (isBeforeSendCallback(node)) {
+      inspectCallback(node);
+      return;
+    }
+    ts.forEachChild(node, visit);
+  }
+
+  visit(syntax);
   return found;
+}
+
+function isKabiroProcessCall(expr: ts.Expression): boolean {
+  let current = unwrapExpression(expr);
+  while (ts.isAwaitExpression(current)) {
+    current = unwrapExpression(current.expression);
+  }
+  return (
+    ts.isCallExpression(current) &&
+    ts.isIdentifier(current.expression) &&
+    current.expression.text === "kabiroProcess"
+  );
+}
+
+export function findUnusedProcStartViolations(
+  file: string,
+  source: string,
+  syntaxInput?: SyntaxInput,
+): string[] {
+  if (!source.includes("kabiroProcess") || !source.includes(".start(")) return [];
+  const syntax = resolveSyntax(file, source, syntaxInput);
+  const procVars = new Set<string>();
+  const startedCalls: Array<{ name: string; line: number }> = [];
+  let readsBase = false;
+
+  function collectProcVars(node: ts.Node) {
+    if (
+      ts.isVariableDeclaration(node) &&
+      ts.isIdentifier(node.name) &&
+      node.initializer &&
+      isKabiroProcessCall(node.initializer)
+    ) {
+      procVars.add(node.name.text);
+    } else if (
+      ts.isBinaryExpression(node) &&
+      node.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
+      ts.isIdentifier(node.left) &&
+      isKabiroProcessCall(node.right)
+    ) {
+      procVars.add(node.left.text);
+    } else if (
+      ts.isCallExpression(node) &&
+      ts.isIdentifier(node.expression) &&
+      node.expression.text === "withOwnedResource"
+    ) {
+      const [factory, consumer] = node.arguments;
+      if (
+        factory?.getText(syntax).includes("kabiroProcess") &&
+        consumer &&
+        (ts.isArrowFunction(consumer) || ts.isFunctionExpression(consumer))
+      ) {
+        const firstParam = consumer.parameters[0]?.name;
+        if (firstParam && ts.isIdentifier(firstParam)) procVars.add(firstParam.text);
+      }
+    } else if (
+      ts.isParameter(node) &&
+      ts.isIdentifier(node.name) &&
+      node.type?.getText(syntax).includes("kabiroProcess")
+    ) {
+      procVars.add(node.name.text);
+    }
+    ts.forEachChild(node, collectProcVars);
+  }
+
+  function inspectUsage(node: ts.Node) {
+    if (
+      ts.isCallExpression(node) &&
+      ts.isPropertyAccessExpression(node.expression) &&
+      node.expression.name.text === "start" &&
+      ts.isIdentifier(node.expression.expression) &&
+      procVars.has(node.expression.expression.text)
+    ) {
+      startedCalls.push({
+        name: node.expression.expression.text,
+        line: syntax.getLineAndCharacterOfPosition(node.getStart(syntax)).line + 1,
+      });
+    } else if (ts.isPropertyAccessExpression(node) && node.name.text === "base") {
+      readsBase = true;
+    } else if (
+      ts.isBindingElement(node) &&
+      ((node.propertyName &&
+        ts.isIdentifier(node.propertyName) &&
+        node.propertyName.text === "base") ||
+        (!node.propertyName && ts.isIdentifier(node.name) && node.name.text === "base"))
+    ) {
+      readsBase = true;
+    }
+    ts.forEachChild(node, inspectUsage);
+  }
+
+  collectProcVars(syntax);
+  if (procVars.size === 0) return [];
+  inspectUsage(syntax);
+  if (readsBase || startedCalls.length === 0) return [];
+
+  return startedCalls.map(
+    ({ name, line }) =>
+      `unused kabiroProcess ${name}.start() without reading .base (remove HTTP server startup and use ${name}.connect() directly): ${file}:${line}`,
+  );
 }

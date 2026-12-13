@@ -10,8 +10,11 @@ export class ForgeAmbiguousWriteError extends Error {
   override readonly name = "ForgeAmbiguousWriteError";
 }
 export class ForgeHttpError extends Error {
-  constructor(readonly status: number) {
-    super(`Forge request failed with HTTP ${status}`);
+  constructor(
+    readonly status: number,
+    message = `Forge request failed with HTTP ${status}`,
+  ) {
+    super(message);
   }
 }
 class ForgeTransportError extends Error {}
@@ -183,6 +186,7 @@ export interface ForgeClientOptions {
   readonly token: string;
   readonly fetch?: (input: string | URL | Request, init?: RequestInit) => Promise<Response>;
   readonly timeoutMs?: number;
+  readonly formatError?: (status: number) => string;
 }
 
 export interface ForgeTransport {
@@ -238,55 +242,6 @@ export async function boundedJson(
   return JSON.parse(bytes.toString("utf8")) as unknown;
 }
 
-export function createAllow404Http(
-  transport: Pick<ForgeTransport, "send">,
-  options: {
-    formatError: (status: number) => string;
-    overflowMessage: string;
-    unavailableMessage: string;
-    extractItems?: (data: unknown) => unknown;
-  },
-) {
-  async function allow404(path: string, method = "GET", body?: unknown, authorization?: string) {
-    const response = await transport.send(path, {
-      method,
-      ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
-      ...(authorization ? { headers: { authorization } } : {}),
-    });
-    if (!response.ok && response.status !== 404) {
-      await response.body?.cancel().catch(() => {});
-      throw new Error(options.formatError(response.status));
-    }
-    return response;
-  }
-
-  const reqJson = async <T>(
-    path: string,
-    schema: z.ZodType<T>,
-    method = "GET",
-    body?: unknown,
-    authorization?: string,
-  ) => schema.parse(await (await allow404(path, method, body, authorization)).json());
-
-  const pages = (path: string, authorization?: string) =>
-    collectPages({
-      overflowMessage: options.overflowMessage,
-      async fetchPage(page) {
-        const res = await allow404(
-          `${path}${path.includes("?") ? "&" : "?"}limit=50&page=${page}`,
-          "GET",
-          undefined,
-          authorization,
-        );
-        if (!res.ok) throw new Error(options.unavailableMessage);
-        const data = await res.json();
-        return z.array(z.unknown()).parse(options.extractItems ? options.extractItems(data) : data);
-      },
-    });
-
-  return { allow404, reqJson, pages };
-}
-
 export function createForgeTransport(options: ForgeClientOptions): ForgeTransport {
   const request = options.fetch ?? fetch;
   const baseURL = new URL(options.apiURL.endsWith("/") ? options.apiURL : `${options.apiURL}/`);
@@ -315,7 +270,7 @@ export function createForgeTransport(options: ForgeClientOptions): ForgeTranspor
     const result = await send(path, init);
     if (!result.ok) {
       await result.body?.cancel().catch(() => {});
-      throw new ForgeHttpError(result.status);
+      throw new ForgeHttpError(result.status, options.formatError?.(result.status));
     }
     return result;
   }

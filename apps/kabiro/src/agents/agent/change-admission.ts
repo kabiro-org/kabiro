@@ -8,7 +8,6 @@ import {
   change,
   knowledgePage,
   modelSettings,
-  runtimeAttempt,
   ticket,
   ticketConversation,
   ticketRevision,
@@ -39,13 +38,7 @@ import {
   nativeSkillManifest,
   skillAdvertisement,
 } from "../skills/api";
-import { activeBuildTurnPredicate } from "../turn-authority/api";
-import {
-  buildGoalInstructions,
-  readTerminalOutcome,
-  type TerminalInput,
-  type TerminalOutcome,
-} from "./turn-lifecycle";
+import { buildGoalInstructions } from "./turn-lifecycle";
 import type { AgentTurnRecord } from "./turn-record";
 import { createAgentTurnStore, offloadTurnMetaBlobs } from "./turn-store";
 
@@ -515,68 +508,6 @@ async function recordAdmissionSideEffectsIn(
     .where(and(eq(agentTurn.id, record.id), eq(agentTurn.changeId, changeID)));
 }
 
-async function readTerminalObservation(database: AdmissionDatabase, input: TerminalInput) {
-  const [row] = await database.db
-    .select({
-      epoch: query<string>`COALESCE((${agentTurn.meta}->>'codingModelRequestEpoch')::bigint, 0)::text`,
-      terminal: query<unknown>`NULLIF(${agentTurn.meta}->'codingTerminalOutcome', 'null'::jsonb)`,
-    })
-    .from(agentTurn)
-    .where(
-      and(
-        eq(agentTurn.id, input.turnID),
-        eq(agentTurn.changeId, input.changeID),
-        eq(agentTurn.codingSessionId, input.sessionID),
-        eq(agentTurn.codingPromptId, input.promptID),
-        query`${agentTurn.codingRuntimeAttemptId} IS NOT DISTINCT FROM ${input.attemptID}::uuid`,
-      ),
-    );
-  if (!row) throw new Error("Terminal observation no longer owns its recorded intent");
-  const terminal = readTerminalOutcome(row.terminal, input);
-  if (terminal && terminal.modelRequestEpoch !== row.epoch)
-    throw new Error("Inference advanced after the terminal checkpoint");
-  return { epoch: row.epoch, terminal };
-}
-
-async function saveTerminalCheckpoint(
-  turns: ReturnType<typeof createAgentTurnStore>,
-  input: TerminalInput,
-  ownerToken: string,
-  value: TerminalOutcome,
-): Promise<boolean> {
-  const checkpoint = readTerminalOutcome(value, input);
-  if (!checkpoint) throw new Error("A terminal checkpoint is required");
-  let saved = false;
-  const allowed = await turns.validateExecution(input.turnID, ownerToken, async (sql) => {
-    const rows = await drizzleTransaction(sql)
-      .update(agentTurn)
-      .set({
-        meta: query`${agentTurn.meta} || jsonb_build_object('codingTerminalOutcome', ${JSON.stringify(checkpoint)}::jsonb)`,
-      })
-      .from(change)
-      .innerJoin(runtimeAttempt, eq(runtimeAttempt.id, change.sessionRuntimeAttemptId))
-      .where(
-        and(
-          activeBuildTurnPredicate({
-            turnID: input.turnID,
-            changeID: input.changeID,
-            attemptID: checkpoint.attemptID,
-            sessionID: input.sessionID,
-            promptID: input.promptID,
-            sessionStates: ["working"],
-          }),
-          query`NULLIF(${agentTurn.meta}->'codingTerminalOutcome', 'null'::jsonb) IS NULL`,
-          query`COALESCE((${agentTurn.meta}->>'codingModelRequestEpoch')::bigint, 0) = ${checkpoint.modelRequestEpoch}::bigint`,
-          query`(${change.meta}->>'sessionActiveInboxId') = ${agentTurn.codingPromptId}`,
-          query`(${change.meta}->>'sessionNativeSessionConfirmedAt') IS NOT NULL`,
-        ),
-      )
-      .returning({ turnID: agentTurn.id });
-    saved = rows.length === 1;
-  });
-  return allowed && saved;
-}
-
 async function readTurnDispatchIntent(
   database: AdmissionDatabase,
   skills: ReturnType<typeof createSkillController>,
@@ -716,9 +647,6 @@ export function createChangeAdmission(
 
   return {
     admitIn,
-    terminalObservation: (input: TerminalInput) => readTerminalObservation(database, input),
-    checkpointTerminal: (input: TerminalInput, ownerToken: string, value: TerminalOutcome) =>
-      saveTerminalCheckpoint(turns, input, ownerToken, value),
     admit: async (changeID: string, userID: string, input: ChangeAgentInput) => {
       const result = await database.client.begin((sql) =>
         admitWithOptions(sql, changeID, userID, input, false),

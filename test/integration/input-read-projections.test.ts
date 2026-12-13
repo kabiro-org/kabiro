@@ -8,7 +8,7 @@ import {
 } from "#db/invalidation";
 import { recordAgentRun } from "../../apps/kabiro/src/agents/studio/controller-views";
 import { saveLibraryCoverIn } from "../../apps/kabiro/src/integrations/library-covers/store";
-import { createPlanningService } from "../../apps/kabiro/src/planning/board/api";
+import { createPlanningService } from "../../apps/kabiro/src/planning/board/service";
 import { createMembershipCommands } from "../../apps/kabiro/src/platform/access/service";
 import {
   createReadInvalidationHub,
@@ -96,11 +96,10 @@ async function withInvalidationFixture<T>(
   return withOwnedResource(monitoringFixture, async (fixture) => {
     const hub = createReadInvalidationHub(fixture.database);
     const rawPayloads: string[] = [];
-    const rawListener = fixture.database.coordination();
     const unsubs: Array<() => void> = [];
     let rawMeta: { unlisten(): Promise<void> } | undefined;
     try {
-      rawMeta = await rawListener.listen("kabiro_read_invalidation", (payload) => {
+      rawMeta = await fixture.database.client.listen("kabiro_read_invalidation", (payload) => {
         rawPayloads.push(payload);
       });
       return await run({
@@ -114,7 +113,6 @@ async function withInvalidationFixture<T>(
     } finally {
       for (const unsub of unsubs) unsub();
       await rawMeta?.unlisten().catch(() => {});
-      await rawListener.end({ timeout: 1 }).catch(() => {});
       await hub.close();
     }
   });

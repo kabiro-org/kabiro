@@ -18,28 +18,15 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
+
+	"kabiro.dev/services/runtime-connector/internal/testutil"
 )
 
-func must(t testing.TB, err error) {
-	t.Helper()
-	if err != nil {
-		t.Fatal(err)
-	}
-}
-
-func check(t testing.TB, ok bool, args ...any) {
-	t.Helper()
-	if !ok {
-		t.Fatal(args...)
-	}
-}
-
-func checkf(t testing.TB, ok bool, format string, args ...any) {
-	t.Helper()
-	if !ok {
-		t.Fatalf(format, args...)
-	}
-}
+var (
+	must   = testutil.Must
+	check  = testutil.Check
+	checkf = testutil.Checkf
+)
 
 func testSource(t *testing.T) (*Source, string) {
 	t.Helper()

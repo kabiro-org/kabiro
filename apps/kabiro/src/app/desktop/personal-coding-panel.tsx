@@ -36,18 +36,18 @@ import { Textarea } from "../ui/input";
 import { Menu, MenuContent, MenuItem, MenuTrigger } from "../ui/menu";
 import {
   bindComposerRequestSync,
-  COMPOSER_INPUT_SHELL_BASE_CLASS,
   COMPOSER_PRIMARY_BUTTON_CLASS,
   COMPOSER_TEXTAREA_CLASS,
+  ComposerFocusStrip,
+  ComposerShell,
   createKeyedPromptQueue,
   dictateIntoTextarea,
 } from "./assistant-composer-shared";
 import { composerKeyDown, resizeComposer } from "./assistant-interaction";
-import { PersonalCodingThread } from "./personal-coding-thread";
 import type { ComposerRequest } from "./kabiro-view-models";
 import { RunningTasksFooter } from "./orchestrator-chrome";
 import { ChatObjectPicker } from "./orchestrator-objects";
-import { StudioFocusChip } from "./studio-focus-chip";
+import { PersonalCodingThread } from "./personal-coding-thread";
 import {
   type CodingComposerMode,
   isCodingModeShortcut,
@@ -70,10 +70,8 @@ export interface PersonalCodingHeaderControls {
   readonly space: () => PersonalCodingSpace;
   readonly sessions: () => readonly PersonalCodingSessionSummary[];
   readonly activeSessionId: () => string | null | undefined;
-  readonly activeSessionTitle: () => string | undefined;
   readonly branch: () => string | null | undefined;
   readonly activeToolLabel: () => string | undefined;
-  readonly dirtyFiles: () => readonly PersonalCodingDirtyFile[];
   readonly sessionFailed: () => boolean;
   readonly lastError: () => string;
   readonly isWorking: () => boolean;
@@ -81,7 +79,6 @@ export interface PersonalCodingHeaderControls {
   readonly workspaceReady: () => boolean;
   readonly onSelectSession: (sessionId: string) => void;
   readonly onNewSession: () => void;
-  readonly onStop: () => void;
 }
 
 type PersonalCodingPanelProps = {
@@ -392,14 +389,6 @@ export function PersonalCodingPanel(props: PersonalCodingPanelProps) {
   const messages = () => view()?.messages ?? [];
   const dirtyFiles = () => view()?.dirtyFiles ?? [];
   const sessions = () => view()?.sessions ?? [];
-  const activeSessionTitle = createMemo(() => {
-    const current = view();
-    return (
-      current?.sessionTitle?.trim() ||
-      current?.sessions.find((s) => s.id === current.sessionId)?.title?.trim() ||
-      undefined
-    );
-  });
 
   const activeToolLabel = createMemo(() => {
     const list = messages();
@@ -563,10 +552,8 @@ export function PersonalCodingPanel(props: PersonalCodingPanelProps) {
     space,
     sessions,
     activeSessionId: () => view()?.sessionId,
-    activeSessionTitle,
     branch: () => view()?.branch,
     activeToolLabel,
-    dirtyFiles,
     sessionFailed: () => view()?.state === "failed",
     lastError: error,
     isWorking,
@@ -579,7 +566,6 @@ export function PersonalCodingPanel(props: PersonalCodingPanelProps) {
       void viewQuery.reload();
     },
     onNewSession: () => void newSession(),
-    onStop: () => void stop(),
   });
   onCleanup(() => props.onHeaderControls?.(undefined));
 
@@ -705,7 +691,7 @@ function PersonalCodingComposer(props: {
   const modeLabel = () => (props.mode === "plan" ? t("desktop.codingModePlan") : t("common.build"));
 
   return (
-    <div class={`${COMPOSER_INPUT_SHELL_BASE_CLASS} overflow-hidden mt-0 mx-2.5 mb-2.5`}>
+    <ComposerShell>
       <Show when={props.error}>
         {(msg) => (
           <p class="m-0 border-b border-line-danger bg-danger-surface px-3 py-1.5 text-xs text-danger">
@@ -741,13 +727,7 @@ function PersonalCodingComposer(props: {
         />
       </Show>
 
-      <Show when={props.focus}>
-        {(focus) => (
-          <div class="flex items-center gap-1.5 border-b border-line-subtle bg-[color-mix(in_srgb,var(--material-window)_42%,transparent)] px-3 py-1.5">
-            <StudioFocusChip focus={focus()} onClear={props.onClearFocus} />
-          </div>
-        )}
-      </Show>
+      <ComposerFocusStrip focus={props.focus} onClear={props.onClearFocus} />
 
       <form class="flex flex-col" onSubmit={(e) => props.onSubmit(e)}>
         <div class="px-3 pt-2 pb-1">
@@ -919,6 +899,6 @@ function PersonalCodingComposer(props: {
         onOpenThread={(ticketID) => props.onOpenThread?.(ticketID)}
         onOpenCodingSession={props.onOpenCodingSession}
       />
-    </div>
+    </ComposerShell>
   );
 }

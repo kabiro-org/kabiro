@@ -1,23 +1,5 @@
-import type { RepositoryMirror, RepositoryMirrorProject } from "#domain/project";
+import type { RepositoryMirror } from "#domain/project";
 import { formatDateTime, t } from "../../app/i18n/client";
-
-export type ProjectsLoadState =
-  | { kind: "loading" }
-  | { kind: "error"; message: string }
-  | { kind: "loaded"; projects: RepositoryMirrorProject[]; selectedID: string };
-
-export type MirrorActionState =
-  | { kind: "idle"; notice?: string | undefined; error?: string | undefined }
-  | { kind: "loading" }
-  | { kind: "syncing" }
-  | { kind: "adding" }
-  | {
-      kind: "confirming-remove";
-      remoteName: string;
-      notice?: string | undefined;
-      error?: string | undefined;
-    }
-  | { kind: "removing"; remoteName: string };
 
 export type MirrorDraftState = {
   open: boolean;
@@ -33,29 +15,6 @@ export function emptyMirrorDraft(open = false): MirrorDraftState {
 
 export function clearMirrorToken(draft: MirrorDraftState): MirrorDraftState {
   return draft.token ? { ...draft, token: "" } : draft;
-}
-
-export function isMirrorBusy(action: MirrorActionState): boolean {
-  return (
-    action.kind === "loading" ||
-    action.kind === "syncing" ||
-    action.kind === "adding" ||
-    action.kind === "removing"
-  );
-}
-
-export function mirrorActionError(action: MirrorActionState): string {
-  return action.kind === "idle" || action.kind === "confirming-remove" ? (action.error ?? "") : "";
-}
-
-export function mirrorActionNotice(action: MirrorActionState): string {
-  return action.kind === "idle" || action.kind === "confirming-remove" ? (action.notice ?? "") : "";
-}
-
-export function confirmingRemoteName(action: MirrorActionState): string | undefined {
-  return action.kind === "confirming-remove" || action.kind === "removing"
-    ? action.remoteName
-    : undefined;
 }
 
 export function formatMirrorTimestamp(value: string | null): string {

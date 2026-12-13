@@ -248,6 +248,19 @@ export function createConversationState(input: {
     input.selection.setReadyKey(readyKey);
     for (const entry of value?.entries ?? []) input.onEntry(entry);
   }
+  function deleteScopeIfTurn<T extends { turnId: string }>(
+    setter: (fn: (previous: Record<string, T>) => Record<string, T>) => void,
+    scope: string,
+    turnId: string | undefined,
+  ) {
+    setter((previous) => {
+      if (previous[scope]?.turnId !== turnId) return previous;
+      const next = { ...previous };
+      delete next[scope];
+      return next;
+    });
+  }
+
   onCleanup(() => {
     disposed = true;
     activeProvisionalReceivers.delete(receiver);
@@ -295,18 +308,8 @@ export function createConversationState(input: {
       if (pendingAnswers.get(scope)?.turnId === turnId) {
         pendingAnswers.delete(scope);
       }
-      setAnswers((previous) => {
-        if (previous[scope]?.turnId !== turnId) return previous;
-        const next = { ...previous };
-        delete next[scope];
-        return next;
-      });
-      setProgressByScope((previous) => {
-        if (previous[scope]?.turnId !== turnId) return previous;
-        const next = { ...previous };
-        delete next[scope];
-        return next;
-      });
+      deleteScopeIfTurn(setAnswers, scope, turnId);
+      deleteScopeIfTurn(setProgressByScope, scope, turnId);
     },
     liveProgress(): ProjectAgentProgress | undefined {
       if (disposed) return undefined;
@@ -335,13 +338,7 @@ export function createConversationState(input: {
       if (!list?.length) return [];
       const entries = current()?.entries;
       if (!entries?.length) return list;
-      const persisted = new Set<string>();
-      for (const entry of entries) {
-        const commandId = entry.payload["commandId"];
-        if (entry.kind === "user-message" && typeof commandId === "string") {
-          persisted.add(commandId);
-        }
-      }
+      const persisted = collectPersistedUserCommandIds(entries);
       return persisted.size > 0 ? list.filter((msg) => !persisted.has(msg.commandId)) : list;
     },
     publishProvisionalUserMessage: publishUserMessage,

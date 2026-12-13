@@ -32,7 +32,10 @@ import { appRuntimeOrigin } from "../../apps/kabiro/src/shared/runtime-origins";
 import { fixture } from "../fixtures/change-agent-turns";
 import {
   type SqlExecutor,
+  seedMember,
   seedProjectGraph,
+  seedUser,
+  withEnv,
   withOwnedResource,
 } from "../fixtures/integration-helpers";
 import { eventually, kabiroProcess } from "../fixtures/kabiro-process";
@@ -85,9 +88,13 @@ async function seedEmergencyAdmin(
   updatedBy: string,
   email: string,
 ) {
-  await sql`INSERT INTO auth."user"(id, name, email, email_verified) VALUES (${emergencyAdministratorID}, 'Emergency Admin', ${email}, true) ON CONFLICT (id) DO NOTHING`;
-  await sql`UPDATE kabiro.account_access SET administrator_since=COALESCE(administrator_since,now()) WHERE user_id=${emergencyAdministratorID}`;
-  await sql`INSERT INTO kabiro.project_membership(project_id, user_id, role, updated_by) VALUES (${projectID}, ${emergencyAdministratorID}, 'developer', ${updatedBy}) ON CONFLICT (project_id, user_id) DO NOTHING`;
+  await seedUser(sql, {
+    id: emergencyAdministratorID,
+    name: "Emergency Admin",
+    email,
+    admin: true,
+  });
+  await seedMember(sql, projectID, emergencyAdministratorID, { updatedBy });
 }
 
 async function seedAuthSession(
@@ -579,6 +586,62 @@ describe("Developer IDE runtime", () => {
       }),
     15_000,
   );
+
+  test("shared stateless developer IDE controller returns instant ready view, enforces authority, and writes zero K8s pod state", () =>
+    withOwnedResource(kabiroProcess, async (owned) => {
+      const database = owned.connect(4);
+      const sql = database.client;
+      try {
+        const { userId: developerID, projectId: projectID } = await seedProjectGraph(sql, {
+          userName: "Editor fixture",
+          projectName: "Editor fixture",
+          membership: { role: "developer", manageProject: false },
+        });
+        const contributorID = await seedUser(sql, { name: "Editor fixture" });
+        const adminID = await seedUser(sql, { name: "Editor fixture", admin: true });
+        await seedMember(sql, projectID, contributorID, {
+          role: "product-contributor",
+          updatedBy: developerID,
+        });
+
+        const endpoint = "http://kabiro-developer-ide.kabiro.svc:3000";
+        const controller = createDeveloperIDEController(database, `${endpoint}/ignored-path`);
+        const ensured = await controller.ensure(projectID, developerID);
+        expect(ensured).toEqual({
+          serviceID: "shared-developer-ide",
+          state: "ready",
+          endpoint,
+          failure: null,
+        });
+        expect(await controller.get(developerID)).toEqual(ensured);
+        expect(await controller.get(adminID)).toEqual(ensured);
+        expect(await controller.connection(developerID)).toBe(endpoint);
+
+        for (const op of [
+          () => controller.ensure(projectID, contributorID),
+          () => controller.get(contributorID),
+          () => controller.connection(contributorID),
+        ])
+          await expect(op()).rejects.toMatchObject({ code: "forbidden" });
+
+        await sql`UPDATE kabiro.account_access SET disabled_at=now() WHERE user_id=${developerID}`;
+        await expect(controller.get(developerID)).rejects.toMatchObject({ code: "forbidden" });
+        await expect(controller.connection(developerID)).rejects.toMatchObject({
+          code: "forbidden",
+        });
+
+        await withEnv({ KABIRO_DEVELOPER_IDE_URL: undefined }, async () => {
+          await expect(createDeveloperIDEController(database).get(adminID)).rejects.toMatchObject({
+            code: "unavailable",
+          });
+          await expect(
+            createDeveloperIDEController(database, "ftp://developer-ide.svc:3000").get(adminID),
+          ).rejects.toMatchObject({ code: "unavailable" });
+        });
+      } finally {
+        await sql.end({ timeout: 2 });
+      }
+    }));
 });
 
 describe("Developer IDE edge ingress and identity policy", () => {
@@ -1086,8 +1149,7 @@ describe("Runtime environment v2 by-actor and App grants", () => {
           expect((await fetchEnv(actorUID)).status).toBe(404);
           expect(credentialReads).toBe(readsBeforeBootstrap);
           await sql`UPDATE kabiro.runtime_attempt
-            SET state='starting', actor_uid=${actorUID}, provision_intent=${workProvisionIntent}::jsonb,
-                meta=meta || jsonb_build_object('createAttemptedAt',now()::text)
+            SET state='starting', actor_uid=${actorUID}, provision_intent=${workProvisionIntent}::jsonb
             WHERE id=${developmentAttempt}`;
           expect((await fetchEnv(actorUID)).status).toBe(409);
           connectedAttempts.add(developmentAttempt);
@@ -1246,8 +1308,7 @@ describe("Runtime environment v2 by-actor and App grants", () => {
         expect((await recordRuntimeEnvironmentIntent(sql, attemptID)).version).toBe(2);
         const actorUID = crypto.randomUUID();
         await sql`UPDATE kabiro.runtime_attempt
-          SET state='starting', actor_uid=${actorUID}, provision_intent=${workProvisionIntent}::jsonb,
-              meta=meta || jsonb_build_object('createAttemptedAt',now()::text)
+          SET state='starting', actor_uid=${actorUID}, provision_intent=${workProvisionIntent}::jsonb
           WHERE id=${attemptID}`;
         const endpoint = createRuntimeEnvironmentByActorEndpoint(database, secrets, signingKey, {
           sourceConnected: (id) => id === attemptID,
@@ -1414,10 +1475,13 @@ describe("Runtime environment v2 by-actor and App grants", () => {
               ],
             });
             const owned = { attemptID };
-            const [binding] = await database.client<{ actorUID: string; created: boolean }[]>`
-              SELECT actor_uid AS "actorUID",(meta->>'createAttemptedAt') IS NOT NULL AS created
+            const [binding] = await database.client<{ actorUID: string; actorName: string }[]>`
+              SELECT actor_uid AS "actorUID",meta->>'actorName' AS "actorName"
               FROM kabiro.runtime_attempt WHERE id=${attemptID}`;
-            expect(binding).toMatchObject({ actorUID: expect.any(String), created: true });
+            expect(binding).toMatchObject({
+              actorUID: expect.any(String),
+              actorName: expect.stringMatching(/^runtime-/),
+            });
             const creates = native.calls.filter((call) => call.method.startsWith("Create"));
             // Deliberately stale saved readiness must not substitute for transport.
             await database.client`UPDATE kabiro.runtime_attempt SET state='ready',ready_at=now() WHERE id=${attemptID}`;

@@ -1,10 +1,5 @@
 import { z } from "zod";
 import { type ProjectAgentProgress, projectAgentProgressInput } from "#domain/conversation";
-import {
-  createMastraRuntime,
-  getKabiroMastraRuntime,
-  type KabiroMastraRuntime,
-} from "../mastra/api";
 import { ProjectAgentOutputError } from "./structured-output";
 
 const streamedProjectAnswer = z.object({
@@ -15,6 +10,15 @@ const PROJECT_ANSWER_STREAM_MAX_CHARS = 12_000;
 const FLUSH_INTERVAL_MS = 40;
 const AUTHORIZE_INTERVAL_MS = 2_500;
 const DEFAULT_CLEANUP_TIMEOUT_MS = 30_000;
+
+function createThrottledAuthorize(authorize: (() => Promise<void>) | undefined) {
+  let authorizedAt = Number.NEGATIVE_INFINITY;
+  return async () => {
+    if (!authorize || performance.now() - authorizedAt < AUTHORIZE_INTERVAL_MS) return;
+    await authorize();
+    authorizedAt = performance.now();
+  };
+}
 
 export async function consumeProjectAnswerStream(
   objectStream: AsyncIterable<unknown>,
@@ -27,14 +31,11 @@ export async function consumeProjectAnswerStream(
   let previous = "";
   let latest = "";
   let publishedAt = Number.NEGATIVE_INFINITY;
-  let authorizedAt = Number.NEGATIVE_INFINITY;
+  const checkAuth = createThrottledAuthorize(options.authorize);
   const publish = async () => {
     if (latest === previous) return;
     options.signal.throwIfAborted();
-    if (performance.now() - authorizedAt >= AUTHORIZE_INTERVAL_MS) {
-      await options.authorize?.();
-      authorizedAt = performance.now();
-    }
+    await checkAuth();
     await options.onText(latest);
     previous = latest;
     publishedAt = performance.now();
@@ -46,8 +47,7 @@ export async function consumeProjectAnswerStream(
     if (text.length > PROJECT_ANSWER_STREAM_MAX_CHARS) throw new ProjectAgentOutputError();
     options.signal.throwIfAborted();
     latest = text;
-    // First text is immediate. Later snapshots need at most 25 updates per second,
-    // not one database authorization and full Markdown render for every token.
+    // First text is immediate. Later snapshots throttle to at most 25 updates/sec.
     if (performance.now() - publishedAt >= FLUSH_INTERVAL_MS) await publish();
   }
   await publish();
@@ -58,13 +58,13 @@ type RunStreamState = {
   done: boolean;
   latestText: string | undefined;
   waiters: Set<() => void>;
+  progressListeners: Set<(progress: ProjectAgentProgress) => void>;
   timer: ReturnType<typeof setTimeout> | undefined;
 };
 
 function notifyWaiters(entry: RunStreamState) {
-  const pending = [...entry.waiters];
+  for (const wake of [...entry.waiters]) wake();
   entry.waiters.clear();
-  for (const wake of pending) wake();
 }
 
 function waitForRunUpdate(entry: RunStreamState, signal: AbortSignal): Promise<void> {
@@ -83,19 +83,12 @@ function waitForRunUpdate(entry: RunStreamState, signal: AbortSignal): Promise<v
 export type ProjectStreamRuntime = ReturnType<typeof createProjectStreamRuntime>;
 
 /**
- * In-process subscriber and event buffer per `runId` for Project Agent answer
- * streaming, late-observer replay, and progress fan-out.
+ * In-process subscriber and latest-snapshot buffer per `runId` for Project Agent
+ * answer streaming, late-observer replay, and progress fan-out.
  */
-export function createProjectStreamRuntime(options?: {
-  cleanupTimeoutMs?: number;
-  runtime?: KabiroMastraRuntime;
-}) {
+export function createProjectStreamRuntime(options?: { cleanupTimeoutMs?: number }) {
   const cleanupTimeoutMs = options?.cleanupTimeoutMs ?? DEFAULT_CLEANUP_TIMEOUT_MS;
-  const ownsRuntime = Boolean(options?.cleanupTimeoutMs !== undefined && !options?.runtime);
-  const runtime =
-    options?.runtime ?? (ownsRuntime ? createMastraRuntime() : getKabiroMastraRuntime());
   const runs = new Map<string, RunStreamState>();
-  const progressListeners = new Map<string, Set<(progress: ProjectAgentProgress) => void>>();
 
   const getOrCreateRun = (runId: string): RunStreamState => {
     let entry = runs.get(runId);
@@ -105,6 +98,7 @@ export function createProjectStreamRuntime(options?: {
         done: false,
         latestText: undefined,
         waiters: new Set(),
+        progressListeners: new Set(),
         timer: undefined,
       };
       runs.set(runId, entry);
@@ -112,8 +106,19 @@ export function createProjectStreamRuntime(options?: {
     return entry;
   };
 
+  const pruneIfIdle = (runId: string, entry: RunStreamState) => {
+    if (
+      !entry.opened &&
+      !entry.done &&
+      entry.waiters.size === 0 &&
+      entry.progressListeners.size === 0 &&
+      runs.get(runId) === entry
+    ) {
+      runs.delete(runId);
+    }
+  };
+
   return {
-    runtime,
     openRun(runId: string) {
       const entry = getOrCreateRun(runId);
       if (entry.timer) {
@@ -142,20 +147,16 @@ export function createProjectStreamRuntime(options?: {
     async publishProgress(runId: string, progress: ProjectAgentProgress) {
       const parsed = projectAgentProgressInput.safeParse(progress);
       if (!parsed.success) return;
-      const listeners = progressListeners.get(runId);
-      if (!listeners) return;
-      for (const listener of [...listeners]) listener(parsed.data);
+      const entry = runs.get(runId);
+      if (!entry) return;
+      for (const listener of [...entry.progressListeners]) listener(parsed.data);
     },
     async subscribeProgress(runId: string, onProgress: (progress: ProjectAgentProgress) => void) {
-      let listeners = progressListeners.get(runId);
-      if (!listeners) {
-        listeners = new Set();
-        progressListeners.set(runId, listeners);
-      }
-      listeners.add(onProgress);
+      const entry = getOrCreateRun(runId);
+      entry.progressListeners.add(onProgress);
       return async () => {
-        listeners.delete(onProgress);
-        if (listeners.size === 0) progressListeners.delete(runId);
+        entry.progressListeners.delete(onProgress);
+        pruneIfIdle(runId, entry);
       };
     },
     async observeAnswerText(
@@ -168,16 +169,13 @@ export function createProjectStreamRuntime(options?: {
     ) {
       if (input.signal.aborted) return;
       const entry = getOrCreateRun(runId);
+      const checkAuth = createThrottledAuthorize(input.authorize);
       let delivered: string | undefined;
-      let authorizedAt = Number.NEGATIVE_INFINITY;
       try {
         while (!input.signal.aborted) {
           if (entry.latestText !== undefined && entry.latestText !== delivered) {
             const text = entry.latestText;
-            if (performance.now() - authorizedAt >= AUTHORIZE_INTERVAL_MS) {
-              await input.authorize?.();
-              authorizedAt = performance.now();
-            }
+            await checkAuth();
             if (input.signal.aborted) return;
             await input.onText(text);
             delivered = text;
@@ -187,20 +185,17 @@ export function createProjectStreamRuntime(options?: {
           await waitForRunUpdate(entry, input.signal);
         }
       } finally {
-        if (!entry.opened && !entry.done && entry.waiters.size === 0 && runs.get(runId) === entry) {
-          runs.delete(runId);
-        }
+        pruneIfIdle(runId, entry);
       }
     },
     async shutdown() {
       for (const entry of runs.values()) {
         if (entry.timer) clearTimeout(entry.timer);
         entry.done = true;
+        entry.progressListeners.clear();
         notifyWaiters(entry);
       }
       runs.clear();
-      progressListeners.clear();
-      if (ownsRuntime) await runtime.shutdown();
     },
   };
 }

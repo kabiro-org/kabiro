@@ -27,18 +27,18 @@ type nativeBrowserFrame struct {
 	ActorUID    string                    `json:"actorUID,omitempty"`
 	SessionID   string                    `json:"sessionID,omitempty"`
 	ID          string                    `json:"id,omitempty"`
-	Operation   *protocol.Message         `json:"operation,omitempty"`
-	Scope       *browserRuntimeRequest    `json:"scope,omitempty"`
-	App         string                    `json:"app,omitempty"`
-	Method      string                    `json:"method,omitempty"`
-	Path        string                    `json:"path,omitempty"`
-	Headers     http.Header               `json:"headers,omitempty"`
-	Status      int                       `json:"status,omitempty"`
-	Data        string                    `json:"data,omitempty"`
-	MessageType int                       `json:"messageType,omitempty"`
-	Protocol    string                    `json:"protocol,omitempty"`
-	Error       string                    `json:"error,omitempty"`
-	Context     *browserInspectionContext `json:"context,omitempty"`
+	Operation   *protocol.Message  `json:"operation,omitempty"`
+	Scope       *RuntimeRequest    `json:"scope,omitempty"`
+	App         string             `json:"app,omitempty"`
+	Method      string             `json:"method,omitempty"`
+	Path        string             `json:"path,omitempty"`
+	Headers     http.Header        `json:"headers,omitempty"`
+	Status      int                `json:"status,omitempty"`
+	Data        string             `json:"data,omitempty"`
+	MessageType int                `json:"messageType,omitempty"`
+	Protocol    string             `json:"protocol,omitempty"`
+	Error       string             `json:"error,omitempty"`
+	Context     *InspectionContext `json:"context,omitempty"`
 }
 
 type nativeBrowserPending struct {
@@ -70,11 +70,11 @@ type nativeBrowserPeer struct {
 	write      sync.Mutex
 	mu         sync.Mutex
 	pending    map[string]*nativeBrowserPending
-	scope      browserRuntimeRequest
+	scope      RuntimeRequest
 	routes     map[string]string
 }
 
-func newNativeBrowserPeer(ctx context.Context, connection *websocket.Conn, scope browserRuntimeRequest, channels []protocol.Channel) (*nativeBrowserPeer, error) {
+func newNativeBrowserPeer(ctx context.Context, connection *websocket.Conn, scope RuntimeRequest, channels []protocol.Channel) (*nativeBrowserPeer, error) {
 	live, cancel := context.WithCancel(ctx)
 	peer := &nativeBrowserPeer{connection: connection, ctx: live, cancel: cancel,
 		scope: scope, pending: make(map[string]*nativeBrowserPending), routes: make(map[string]string)}
@@ -226,7 +226,7 @@ func (peer *nativeBrowserPeer) receive(frame nativeBrowserFrame) error {
 	return nil
 }
 
-func (peer *nativeBrowserPeer) observation(ctx context.Context, scope browserRuntimeRequest, app string) (*browserInspectionContext, error) {
+func (peer *nativeBrowserPeer) observation(ctx context.Context, scope RuntimeRequest, app string) (*InspectionContext, error) {
 	if !sameBrowserScope(scope, peer.scope) {
 		return nil, errors.New("native Browser observation has another owner")
 	}

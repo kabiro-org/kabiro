@@ -10,7 +10,15 @@ import { plainErrorMessage } from "../../shared/command-error";
 import {
   DangerConfirmation,
   PublishConfirmation,
+  RELEASE_ACTIONS_CLASS,
+  RELEASE_BTN_DANGER,
+  RELEASE_BTN_PRIMARY,
+  RELEASE_BTN_QUIET,
+  RELEASE_ERROR_CLASS,
+  RELEASE_FACTS_CLASS,
+  RELEASE_NOTE_CLASS,
   ReleaseAccessPanel,
+  ReleaseFactRow,
   ReleaseReference,
 } from "./settings-access";
 import {
@@ -21,6 +29,12 @@ import {
   releaseDateLabel,
   releaseStatus,
 } from "./settings-state";
+
+const bumpKeys = {
+  patch: "settingsOps.releaseBumpPatch",
+  minor: "settingsOps.releaseBumpMinor",
+  major: "settingsOps.releaseBumpMajor",
+} as const;
 
 function ReleasePublishPanel(props: {
   active: boolean;
@@ -43,6 +57,18 @@ function ReleasePublishPanel(props: {
     selectedReleaseID()
       ? props.data().releases.find((item) => item.id === selectedReleaseID())
       : undefined;
+  const detailTitle = () => {
+    const item = selectedRelease();
+    return item
+      ? t("settingsOps.releaseDetailDialogTitle", { version: item.version })
+      : t("settingsOps.releaseDetailDialogFallback");
+  };
+  const detailSubtitle = () => {
+    const item = selectedRelease();
+    return item
+      ? `${releaseStatus(item)} · ${releaseDateLabel(item.publishedAt ?? item.createdAt)}`
+      : undefined;
+  };
 
   createEffect(
     () => props.state.notice(),
@@ -62,7 +88,7 @@ function ReleasePublishPanel(props: {
             <h3 id="release-current-heading" class="m-0 text-md font-semibold tracking-[-0.01em]">
               {t("settingsOps.releaseCurrentTitle")}
             </h3>
-            <p class="release-note m-0 max-w-[72ch] text-ink-muted font-normal">
+            <p class={RELEASE_NOTE_CLASS}>
               {tRich("settingsOps.releaseLastPublishedRich", {
                 version: (
                   <strong>
@@ -76,11 +102,7 @@ function ReleasePublishPanel(props: {
             <div class="settings-section-actions">
               <button
                 type="button"
-                class={
-                  publishOpen()
-                    ? "quiet-button justify-self-start min-h-10 cursor-pointer max-[760px]:min-h-11"
-                    : "primary-button justify-self-start min-h-10 cursor-pointer max-[760px]:min-h-11"
-                }
+                class={publishOpen() ? RELEASE_BTN_QUIET : RELEASE_BTN_PRIMARY}
                 disabled={props.state.busy()}
                 aria-expanded={publishOpen() ? "true" : "false"}
                 onClick={() => {
@@ -97,11 +119,8 @@ function ReleasePublishPanel(props: {
             </div>
           </Show>
         </div>
-        <dl class="release-facts grid grid-cols-[auto_minmax(0,1fr)] items-baseline gap-y-2 gap-x-4 m-0 max-[760px]:grid-cols-[minmax(0,1fr)] max-[760px]:gap-1 max-[760px]:[&>dd+dt]:mt-2">
-          <dt class="text-ink-muted! font-sans! text-sm! font-normal! normal-case! tracking-normal!">
-            {t("settingsOps.releaseFactFromStaging")}
-          </dt>
-          <dd class="m-0 min-w-0 wrap-anywhere">
+        <dl class={RELEASE_FACTS_CLASS}>
+          <ReleaseFactRow label={t("settingsOps.releaseFactFromStaging")}>
             <Show
               when={props.data().candidateSHA}
               fallback={<p class="m-0 max-w-[72ch]">{t("settingsOps.releaseNoCandidate")}</p>}
@@ -113,11 +132,8 @@ function ReleasePublishPanel(props: {
                 />
               )}
             </Show>
-          </dd>
-          <dt class="text-ink-muted! font-sans! text-sm! font-normal! normal-case! tracking-normal!">
-            {t("settingsOps.releaseFactPublishes")}
-          </dt>
-          <dd class="m-0 min-w-0 wrap-anywhere">
+          </ReleaseFactRow>
+          <ReleaseFactRow label={t("settingsOps.releaseFactPublishes")}>
             <Show
               when={props.data().contract}
               fallback={<span>{t("settingsOps.releasePublishesSourceOnly")}</span>}
@@ -148,13 +164,10 @@ function ReleasePublishPanel(props: {
                 </span>
               )}
             </Show>
-          </dd>
+          </ReleaseFactRow>
         </dl>
         <Show when={props.data().configurationError}>
-          <p
-            role="alert"
-            class="release-error m-0 max-w-[72ch] text-[color-mix(in_srgb,var(--color-danger)_70%,var(--color-ink))]"
-          >
+          <p role="alert" class={RELEASE_ERROR_CLASS}>
             {t("settingsOps.releaseConfigErrorSuffix", {
               error: props.data().configurationError ?? "",
             })}
@@ -164,9 +177,7 @@ function ReleasePublishPanel(props: {
           <p class="m-0 max-w-[72ch]">{t("settingsOps.releaseArtifactUnconfigured")}</p>
         </Show>
         <Show when={!props.data().canPublish}>
-          <p class="release-note m-0 max-w-[72ch] text-ink-muted font-normal">
-            {t("settingsOps.releaseDeveloperRequired")}
-          </p>
+          <p class={RELEASE_NOTE_CLASS}>{t("settingsOps.releaseDeveloperRequired")}</p>
         </Show>
 
         <Show when={props.active && props.data().canPublish && publishOpen()}>
@@ -219,27 +230,14 @@ function ReleasePublishPanel(props: {
                             }
                             onClick={() => props.state.setVersion(props.data().suggestions[kind])}
                           >
-                            {kind === "patch"
-                              ? t("settingsOps.releaseBumpPatch", {
-                                  version: props.data().suggestions.patch,
-                                })
-                              : kind === "minor"
-                                ? t("settingsOps.releaseBumpMinor", {
-                                    version: props.data().suggestions.minor,
-                                  })
-                                : t("settingsOps.releaseBumpMajor", {
-                                    version: props.data().suggestions.major,
-                                  })}
+                            {t(bumpKeys[kind], { version: props.data().suggestions[kind] })}
                           </button>
                         )}
                       </For>
                     </fieldset>
                   </div>
                   <Show when={props.state.versionError()}>
-                    <p
-                      id="release-version-error"
-                      class="release-error m-0 max-w-[72ch] text-[color-mix(in_srgb,var(--color-danger)_70%,var(--color-ink))]"
-                    >
+                    <p id="release-version-error" class={RELEASE_ERROR_CLASS}>
                       {props.state.versionError()}
                     </p>
                   </Show>
@@ -265,10 +263,7 @@ function ReleasePublishPanel(props: {
                   </Show>
                 </fieldset>
                 <Show when={props.state.versionHint()}>
-                  <p
-                    id="release-version-hint"
-                    class="release-note m-0 max-w-[72ch] text-ink-muted font-normal"
-                  >
+                  <p id="release-version-hint" class={RELEASE_NOTE_CLASS}>
                     {t("settingsOps.releaseVersionHint")}
                   </p>
                 </Show>
@@ -324,11 +319,7 @@ function ReleasePublishPanel(props: {
         </div>
         <Show
           when={props.data().releases.length}
-          fallback={
-            <p class="release-note m-0 max-w-[72ch] text-ink-muted font-normal">
-              {t("settingsOps.releaseHistoryEmpty")}
-            </p>
-          }
+          fallback={<p class={RELEASE_NOTE_CLASS}>{t("settingsOps.releaseHistoryEmpty")}</p>}
         >
           <ul class="release-list list-none p-0 m-0 grid">
             <For each={props.data().releases} keyed={(release) => release.id}>
@@ -349,10 +340,10 @@ function ReleasePublishPanel(props: {
                       {releaseDateLabel(release().publishedAt ?? release().createdAt)}
                     </time>
                   </div>
-                  <div class="release-actions flex flex-wrap items-center gap-y-2 gap-x-3 min-w-0">
+                  <div class={RELEASE_ACTIONS_CLASS}>
                     <button
                       type="button"
-                      class="quiet-button justify-self-start min-h-10 cursor-pointer max-[760px]:min-h-11"
+                      class={RELEASE_BTN_QUIET}
                       aria-label={t("settingsOps.releaseRowDetailsAria", {
                         version: release().version,
                       })}
@@ -370,18 +361,8 @@ function ReleasePublishPanel(props: {
 
       <SettingsDialog
         open={props.active && Boolean(selectedRelease())}
-        title={(() => {
-          const item = selectedRelease();
-          return item
-            ? t("settingsOps.releaseDetailDialogTitle", { version: item.version })
-            : t("settingsOps.releaseDetailDialogFallback");
-        })()}
-        subtitle={(() => {
-          const item = selectedRelease();
-          return item
-            ? `${releaseStatus(item)} · ${releaseDateLabel(item.publishedAt ?? item.createdAt)}`
-            : undefined;
-        })()}
+        title={detailTitle()}
+        subtitle={detailSubtitle()}
         wide
         onClose={() => {
           const item = selectedRelease();
@@ -400,9 +381,7 @@ function ReleasePublishPanel(props: {
                 {release().notes || t("settingsOps.releaseNoNotes")}
               </p>
               <Show when={release().failure}>
-                <p class="release-error m-0 max-w-[72ch] text-[color-mix(in_srgb,var(--color-danger)_70%,var(--color-ink))]">
-                  {plainErrorMessage(release().failure ?? "")}
-                </p>
+                <p class={RELEASE_ERROR_CLASS}>{plainErrorMessage(release().failure ?? "")}</p>
               </Show>
               <For each={release().artifacts}>
                 {(artifact) => (
@@ -432,7 +411,7 @@ function ReleasePublishPanel(props: {
                   </div>
                 )}
               </For>
-              <div class="release-actions flex flex-wrap items-center gap-y-2 gap-x-3 min-w-0">
+              <div class={RELEASE_ACTIONS_CLASS}>
                 <Show when={release().releaseURL}>
                   {(url) => (
                     <a
@@ -464,7 +443,7 @@ function ReleasePublishPanel(props: {
                 >
                   <button
                     type="button"
-                    class="quiet-button justify-self-start min-h-10 cursor-pointer max-[760px]:min-h-11"
+                    class={RELEASE_BTN_QUIET}
                     disabled={props.state.busy()}
                     onClick={() => props.state.reconcileRelease(release().id)}
                   >
@@ -472,13 +451,10 @@ function ReleasePublishPanel(props: {
                   </button>
                   <button
                     type="button"
-                    class="danger-button justify-self-start min-h-10 cursor-pointer max-[760px]:min-h-11"
+                    class={RELEASE_BTN_DANGER}
                     disabled={props.state.busy()}
                     onClick={(event) => {
-                      props.state.setDialog({
-                        kind: "confirm-end",
-                        releaseID: release().id,
-                      });
+                      props.state.setDialog({ kind: "confirm-end", releaseID: release().id });
                       focusDecision(event.currentTarget);
                     }}
                   >
@@ -538,14 +514,12 @@ export function ReleaseSettings(props: {
             : "settings-scope-bar"
         }
       >
-        <p class="release-note m-0 max-w-[72ch] text-xs font-normal text-ink-muted">
-          {t("settingsOps.releaseIntro")}
-        </p>
+        <p class={`${RELEASE_NOTE_CLASS} text-xs`}>{t("settingsOps.releaseIntro")}</p>
         <Show when={!props.embedded}>
           <div class="settings-section-actions">
             <button
               type="button"
-              class="quiet-button justify-self-start min-h-10 cursor-pointer max-[760px]:min-h-11"
+              class={RELEASE_BTN_QUIET}
               disabled={state.busy()}
               onClick={() => state.refresh()}
             >
@@ -555,20 +529,14 @@ export function ReleaseSettings(props: {
         </Show>
       </div>
       <Show when={state.loadError()}>
-        <p
-          role="alert"
-          class="release-error m-0 max-w-[72ch] text-[color-mix(in_srgb,var(--color-danger)_70%,var(--color-ink))]"
-        >
+        <p role="alert" class={RELEASE_ERROR_CLASS}>
           {state.view()
             ? t("settingsOps.releaseLoadErrorWithCached", { error: state.loadError() })
             : state.loadError()}
         </p>
       </Show>
       <Show when={state.error()}>
-        <p
-          role="alert"
-          class="release-error m-0 max-w-[72ch] text-[color-mix(in_srgb,var(--color-danger)_70%,var(--color-ink))]"
-        >
+        <p role="alert" class={RELEASE_ERROR_CLASS}>
           {state.error()}
         </p>
       </Show>

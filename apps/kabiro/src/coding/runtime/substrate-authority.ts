@@ -8,7 +8,6 @@ import {
   inArray,
   isNotNull,
   isNull,
-  notExists,
   or,
   type SQL,
 } from "drizzle-orm";
@@ -16,7 +15,6 @@ import { type AnyPgColumn, alias } from "drizzle-orm/pg-core";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import {
   agentTurn,
-  candidateReview,
   change,
   developmentWorkspace,
   project,
@@ -42,11 +40,7 @@ import { CommandError } from "../../shared/command-error";
 
 export { withRuntimeSingleflight, withTryRuntimeSingleflight };
 
-export const substrateBootstrapContinuationBlocked =
-  "Initial startup has an unsettled outcome with Source retained in its original Actor. Reconcile the startup outcome before continuing; no Feature or lifecycle hook was repeated.";
-
 type Database = ReturnType<typeof createDatabase>;
-type GrantSQL = Database["client"] | DatabaseTransaction;
 type ActorColumns = {
   actorUid: AnyPgColumn;
   meta: AnyPgColumn;
@@ -76,9 +70,9 @@ const attemptAlias = alias(runtimeAttempt, "a");
 export const substrateStagingOwner = (projectID: string) =>
   runtimeIdentity(`staging:${projectID}`, 1).attemptID;
 
-/** True when a runtime_attempt owns a live, non-rejected, undeleted native Actor. */
+/** True when a runtime_attempt owns a live, undeleted native Actor. */
 export function liveNativeActorWhere(table: ActorColumns = runtimeAttempt): SQL {
-  return expression`(${table.actorUid} IS NOT NULL AND (${table.meta}->>'createAttemptedAt') IS NOT NULL AND NOT COALESCE((${table.meta}->>'createRejected')::boolean, false) AND ${table.state} NOT IN ('stopping', 'stopped') AND ${table.deletedAt} IS NULL)`;
+  return expression`(${table.actorUid} IS NOT NULL AND ${table.state} NOT IN ('stopping', 'stopped') AND ${table.deletedAt} IS NULL)`;
 }
 
 /** True when no newer generation exists for the same workspace. */
@@ -146,9 +140,7 @@ const CONFIRMED_STATES = new Set([
 ]);
 
 function hasConfirmedProvisionResources(res: SubstrateProvisionResources | null | undefined) {
-  return (["atespace", "policy", "template"] as const).every(
-    (k) => res?.[k]?.value != null && res[k]?.rejected !== true,
-  );
+  return (["atespace", "policy", "template"] as const).every((k) => res?.[k]?.value != null);
 }
 
 async function assertConfirmedProvisioningIn(
@@ -158,45 +150,32 @@ async function assertConfirmedProvisioningIn(
   ownerID: string,
   attemptID: string,
   userID: string,
-  scope: {
-    revision: string;
-    jobHandle: string | null;
-    repository?: string;
-    promotionID?: string | null;
-  },
+  revision: string,
 ) {
   const isVerification = kind === "verification";
   const [attempt] = await drizzleTransaction(sql)
-    .select()
+    .select({
+      projectId: runtimeAttempt.projectId,
+      isolatedKind: runtimeAttempt.isolatedKind,
+      verificationId: runtimeAttempt.verificationId,
+      isolatedOwnerId: runtimeAttempt.isolatedOwnerId,
+      revision: runtimeAttempt.revision,
+      state: runtimeAttempt.state,
+      createdBy: runtimeAttempt.createdBy,
+      provisionResources: runtimeAttempt.provisionResources,
+    })
     .from(runtimeAttempt)
     .where(eq(runtimeAttempt.id, attemptID));
-  const intent = attempt?.provisionIntent as Record<string, unknown> | null | undefined;
-  const cfgProject = (intent?.["configuration"] as { projectID?: unknown } | undefined)?.projectID;
-  const baseOk =
-    Boolean(attempt && intent) &&
+  const ok =
+    Boolean(attempt) &&
     attempt?.projectId === projectID &&
     attempt.isolatedKind === kind &&
-    attempt.workspaceId === null &&
-    attempt.revision === scope.revision &&
+    (isVerification ? attempt.verificationId === ownerID : attempt.isolatedOwnerId === ownerID) &&
+    attempt.revision === revision &&
     CONFIRMED_STATES.has(attempt.state) &&
     hasConfirmedProvisionResources(attempt.provisionResources) &&
-    intent?.["revision"] === scope.revision &&
-    (intent?.["jobHandle"] ?? null) === scope.jobHandle &&
     (kind === "staging" || attempt.createdBy === userID);
-  const ownerOk =
-    baseOk &&
-    attempt &&
-    intent &&
-    (isVerification
-      ? attempt.verificationId === ownerID && cfgProject === projectID
-      : attempt.isolatedOwnerId === ownerID &&
-        attempt.changeId === null &&
-        attempt.verificationId === null &&
-        intent["createdBy"] === attempt.createdBy &&
-        (intent["promotionID"] ?? null) === (scope.promotionID ?? null) &&
-        typeof scope.repository === "string" &&
-        intent["repository"] === scope.repository);
-  if (!ownerOk)
+  if (!ok)
     throw new CommandError(
       "forbidden",
       `Confirmed native ${isVerification ? "Verification" : "isolated"} provisioning is required`,
@@ -227,95 +206,6 @@ export async function ensureLatestIsolatedAttemptIn(
     )
     .limit(1);
   if (hasNewer) throw new CommandError("forbidden", errorMessage);
-}
-
-export async function hasUnsettledBootstrapIn(
-  sql: GrantSQL,
-  deployment: string,
-  workspaceID: string | undefined,
-  attemptID: string,
-  pausedOnly = false,
-) {
-  if (deployment !== "fresh-workspaces" || !workspaceID) return false;
-  const db = drizzleTransaction(sql);
-  const pausedStates: RuntimeAttemptState[] = ["failed", "pausing", "paused"];
-  const [unsettled] = await db
-    .select({ id: runtimeAttempt.id })
-    .from(runtimeAttempt)
-    .innerJoin(developmentWorkspace, attemptWorkspaceJoin())
-    .where(
-      and(
-        eq(runtimeAttempt.id, attemptID),
-        eq(developmentWorkspace.id, workspaceID),
-        eq(developmentWorkspace.kind, "personal"),
-        isNull(runtimeAttempt.changeId),
-        isNull(runtimeAttempt.readyAt),
-        or(
-          and(isNotNull(runtimeAttempt.failure), inArray(runtimeAttempt.state, pausedStates)),
-          and(
-            isNotNull(runtimeAttempt.actorUid),
-            inArray(
-              runtimeAttempt.state,
-              pausedOnly ? pausedStates : ["starting", ...pausedStates],
-            ),
-            notExists(
-              db
-                .select({ id: agentTurn.codingRuntimeAttemptId })
-                .from(agentTurn)
-                .where(eq(agentTurn.codingRuntimeAttemptId, runtimeAttempt.id)),
-            ),
-          ),
-        ),
-      ),
-    );
-  return Boolean(unsettled);
-}
-
-export async function substrateTicketSourcePauseIn(sql: DatabaseTransaction, attemptID: string) {
-  const [pause] = await drizzleTransaction(sql)
-    .select({ userID: agentTurn.createdBy, projectID: runtimeAttempt.projectId })
-    .from(runtimeAttempt)
-    .innerJoin(
-      developmentWorkspace,
-      and(attemptWorkspaceJoin(), eq(developmentWorkspace.kind, "ticket")),
-    )
-    .innerJoin(
-      change,
-      and(
-        eq(change.id, developmentWorkspace.changeId),
-        eq(change.runtimeAttemptId, runtimeAttempt.id),
-        eq(change.sessionRuntimeAttemptId, runtimeAttempt.id),
-        inArray(change.state, ["starting", "active", "failed"]),
-        isNull(change.cancelRequestedAt),
-        eq(change.sessionStopPending, false),
-        inArray(change.sessionState, ["failed", "waiting", "committed", "stopped"]),
-      ),
-    )
-    .innerJoin(ticket, and(untrashedTicketJoin(), eq(ticket.id, developmentWorkspace.ticketId)))
-    .innerJoin(
-      agentTurn,
-      and(
-        eq(agentTurn.id, change.sessionActiveTurnId),
-        eq(agentTurn.changeId, change.id),
-        eq(agentTurn.createdBy, runtimeAttempt.createdBy),
-        eq(agentTurn.codingRuntimeAttemptId, runtimeAttempt.id),
-        eq(agentTurn.codingSessionId, change.opencodeSessionId),
-        isNotNull(agentTurn.codingPromptId),
-        inArray(agentTurn.state, ["failed", "completed", "stopped"]),
-        expression`${agentTurn.authority}->>'mode' = 'build'`,
-        expression`${agentTurn.authority}->>'requirementRevisionId' = ${ticket.approvedRequirementRevisionId}::text`,
-      ),
-    )
-    .where(
-      and(
-        eq(runtimeAttempt.id, attemptID),
-        liveWorkspaceAttemptWhere(["pausing"], developmentWorkspace.id),
-        expression`${runtimeAttempt.observation}->>'state' = 'ACTOR_STATE_RUNNING'`,
-        expression`NOT ${activeAgentTurnExistsSQL(expression`${change.id}`)}`,
-      ),
-    );
-  if (pause) await projectAuthorityIn(sql, pause.userID, pause.projectID);
-  return pause ?? null;
 }
 
 export async function substrateRuntimePrincipalIn(
@@ -559,7 +449,7 @@ async function lockChangeWithProjectIn(sql: DatabaseTransaction, where: SQL | un
     .innerJoin(ticket, untrashedTicketJoin(false))
     .innerJoin(project, eq(project.id, change.projectId))
     .where(where)
-    .for("update", { of: [change, ticket] });
+    .for("update");
   return row ?? null;
 }
 
@@ -569,7 +459,6 @@ async function authorizeStagingPromotionIn(
   owner: SubstrateIsolatedOwner,
   attemptID: string,
 ): Promise<SubstrateIsolatedScope> {
-  const db = drizzleTransaction(sql);
   const promotionID = owner.promotionID;
   const conflict = () =>
     new CommandError("conflict", "Current approved exact-commit native promotion is required");
@@ -583,19 +472,13 @@ async function authorizeStagingPromotionIn(
   );
   const c = row?.change;
   const promotion = c?.stagingPromotions.find((el) => el.id === promotionID);
-  const merge = (
-    c?.meta as
-      | { merge?: { state?: string; approvalId?: string; commitSha?: string; mergeSha?: string } }
-      | undefined
-  )?.merge;
+  const merge = (c?.meta as { merge?: { state?: string; commitSha?: string } } | undefined)?.merge;
   if (
     !row ||
     !c ||
     !promotion ||
-    !merge?.commitSha ||
-    merge.state !== "succeeded" ||
+    merge?.state !== "succeeded" ||
     merge.commitSha !== promotion.commitSha ||
-    merge.mergeSha !== merge.commitSha ||
     c.stagingPromotions.some((newer) => Number(newer.ordinal) > Number(promotion.ordinal))
   )
     throw conflict();
@@ -610,33 +493,7 @@ async function authorizeStagingPromotionIn(
   const ownerValid =
     (owner.isolatedID === promotionID && promotion.replacementRuntimeAttemptId === null) ||
     promotion.replacementRuntimeAttemptId === attemptID;
-  const approval = c.deliveryApprovals.find(
-    (el) => el.id === merge.approvalId && el.commitSha === merge.commitSha,
-  );
-  if (!stateValid || !ownerValid || !approval?.verificationId || !approval.candidateReviewId)
-    throw conflict();
-  const [verified] = await db
-    .select({ id: verification.id })
-    .from(verification)
-    .innerJoin(
-      candidateReview,
-      and(
-        expression`${candidateReview.id}::text = ${approval.candidateReviewId}`,
-        eq(candidateReview.verificationId, verification.id),
-        eq(candidateReview.changeId, c.id),
-        eq(candidateReview.commitSha, merge.commitSha),
-        eq(candidateReview.state, "passed"),
-      ),
-    )
-    .where(
-      and(
-        expression`${verification.id}::text = ${approval.verificationId}`,
-        eq(verification.changeId, c.id),
-        eq(verification.commitSha, merge.commitSha),
-        eq(verification.state, "succeeded"),
-      ),
-    );
-  if (!verified) throw conflict();
+  if (!stateValid || !ownerValid) throw conflict();
   return {
     revision: promotion.commitSha,
     repository: row.repository,
@@ -711,12 +568,9 @@ export async function substrateIsolatedGrantIn(
     owner.isolatedID,
     attemptID,
     userID,
-    {
-      ...scope,
-      promotionID: owner.promotionID,
-    },
+    scope.revision,
   );
-  return { projectID, changeID: null, revision: scope.revision };
+  return { ...scope, projectID, changeID: null };
 }
 
 export async function substrateVerificationAuthorityIn(
@@ -805,9 +659,9 @@ export async function substrateVerificationGrantIn(
     verificationID,
     attemptID,
     userID,
-    scope,
+    scope.revision,
   );
-  return { projectID, changeID: null, revision: scope.revision };
+  return { ...scope, projectID, changeID: null };
 }
 
 async function authorizeDeliveringPromotionSourceIn(

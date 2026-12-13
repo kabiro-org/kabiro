@@ -3,27 +3,17 @@ import { z } from "zod";
 import { serverCall } from "../../apps/kabiro/src/platform/server-functions/result";
 import { test } from "../fixtures/browser-test";
 import { browserFunction } from "../fixtures/server-functions";
-import { buildOtlpTracesPayload, createBrowserSession, signInAs } from "./support/browser-seed";
+import {
+  buildOtlpTracesPayload,
+  createBrowserSession,
+  expectNoHorizontalOverflow,
+  signInAs,
+} from "./support/browser-seed";
 
 test.use({ viewport: { width: 1440, height: 900 }, reducedMotion: "reduce" });
 test.setTimeout(120_000);
 
 let session: Awaited<ReturnType<typeof createBrowserSession>>;
-
-async function addStudioProject(
-  name: string,
-  slugPrefix: string,
-  membership?: { role: "developer" | "product-contributor"; manageProject: boolean },
-) {
-  const seeded = await session.addProject({
-    name,
-    slugPrefix,
-    repositoryUrl: "https://example.invalid/agents.git",
-    desktopBackgroundKey: "the-harvesters",
-    ...(membership ? { membership } : {}),
-  });
-  return seeded.projectId;
-}
 
 async function postOtlpTraces(page: Page, otlpBaseUrl: string) {
   const response = await page.request.post(`${otlpBaseUrl}/v1/traces`, {
@@ -34,7 +24,12 @@ async function postOtlpTraces(page: Page, otlpBaseUrl: string) {
 }
 
 test.beforeEach(async ({ page }) => {
-  session = await createBrowserSession(page);
+  session = await createBrowserSession(page, {
+    projectDefaults: {
+      repositoryUrl: "https://example.invalid/agents.git",
+      desktopBackgroundKey: "the-harvesters",
+    },
+  });
 });
 
 test.afterEach(async () => {
@@ -44,7 +39,10 @@ test.afterEach(async () => {
 test("Agents Studio provides streamlined tree nav, 2-column flat document editor, autosave, and coding-agent integration", async ({
   page,
 }) => {
-  const projectID = await addStudioProject("Agent Studio Project", "agent-studio");
+  const { projectId: projectID } = await session.addProject({
+    name: "Agent Studio Project",
+    slugPrefix: "agent-studio",
+  });
 
   await page.goto(`/projects/${projectID}/agents`, { waitUntil: "domcontentloaded" });
 
@@ -128,7 +126,10 @@ test("Agents Studio provides streamlined tree nav, 2-column flat document editor
 test("Agents Studio responds to G,A keyboard chord and stays clean on 390px mobile viewport", async ({
   page,
 }) => {
-  const projectID = await addStudioProject("Mobile Studio Project", "mobile-studio");
+  const { projectId: projectID } = await session.addProject({
+    name: "Mobile Studio Project",
+    slugPrefix: "mobile-studio",
+  });
 
   await page.goto(`/projects/${projectID}`, { waitUntil: "domcontentloaded" });
   await expect(page.getByRole("button", { name: /Mobile Studio Project/i })).toBeVisible();
@@ -147,18 +148,16 @@ test("Agents Studio responds to G,A keyboard chord and stays clean on 390px mobi
   await expect(
     page.getByRole("heading", { name: /Build your first project agent/i }),
   ).toBeVisible();
-  const overflow = await page.evaluate(
-    () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
-  );
-  expect(overflow).toBeLessThanOrEqual(2);
+  await expectNoHorizontalOverflow(page, undefined, 2);
 });
 
 test("Agents Studio Version Comparison Traces support Turn into test and Replay in chat without polluting Studio Chat", async ({
   page,
 }) => {
-  const projectID = await addStudioProject("Traces Studio Project", "traces-studio", {
-    role: "developer",
-    manageProject: true,
+  const { projectId: projectID } = await session.addProject({
+    name: "Traces Studio Project",
+    slugPrefix: "traces-studio",
+    membership: { role: "developer", manageProject: true },
   });
 
   // 1. Create an agent so incoming OTLP traces map directly to it
@@ -229,9 +228,10 @@ test("Agents Studio Version Comparison Traces support Turn into test and Replay 
 test("Signals OTel setup ingests OTLP traces into 3-tab System Studio with Releases versions and GitOps handoff", async ({
   page,
 }) => {
-  const projectID = await addStudioProject("OTel Topology Project", "otel-topo", {
-    role: "developer",
-    manageProject: true,
+  const { projectId: projectID } = await session.addProject({
+    name: "OTel Topology Project",
+    slugPrefix: "otel-topo",
+    membership: { role: "developer", manageProject: true },
   });
 
   await session.database.client`
@@ -289,9 +289,10 @@ test("Signals OTel setup ingests OTLP traces into 3-tab System Studio with Relea
 });
 
 test("Contributor role is fenced from System dock access", async ({ page, browser }) => {
-  const projectID = await addStudioProject("Role Fence Project", "role-fence", {
-    role: "developer",
-    manageProject: true,
+  const { projectId: projectID } = await session.addProject({
+    name: "Role Fence Project",
+    slugPrefix: "role-fence",
+    membership: { role: "developer", manageProject: true },
   });
 
   const contributorEmail = `contributor-${crypto.randomUUID().slice(0, 8)}@system-fence.test`;

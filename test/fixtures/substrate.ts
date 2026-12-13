@@ -38,8 +38,11 @@ import {
   substrateInstallationConfiguration,
 } from "../../apps/kabiro/src/coding/runtime/substrate-workspaces";
 import { envForgejoClient } from "./forge";
+import { withEnv } from "./integration-helpers";
 import { nativeProjectBootstrap } from "./native-project";
 import { ownedPostgresServer, ownedTestDatabase } from "./postgres-server";
+
+export { withEnv };
 
 export const fixtureRuntime: SubstrateConfiguration["runtime"] = {
   sandboxClass: "gvisor",
@@ -266,7 +269,7 @@ export async function substrateFixture(
           })}::text::jsonb)`;
       const withEgress: SubstrateCall = async (method, request) => {
         if (method === "GetAtespaceAccessPolicy") return structuredClone(policy);
-        if (method === "GetActorEgressPolicy")
+        if (method === "GetActorEgressPolicy" || method === "CreateActorEgressPolicy")
           return {
             metadata: metadata("default", crypto.randomUUID(), atespace),
             rules: [{ tlsPassthrough: { hostnames: ["kabiro.test"], ports: { numbers: [443] } } }],
@@ -539,23 +542,6 @@ export async function recordUncreatedWorkspaceAttempt(
   return attemptID;
 }
 
-export async function withEnv<T>(
-  vars: Record<string, string | undefined>,
-  fn: () => Promise<T>,
-): Promise<T> {
-  const prev = Object.fromEntries(Object.keys(vars).map((k) => [k, process.env[k]]));
-  for (const [k, v] of Object.entries(vars))
-    if (v === undefined) delete process.env[k];
-    else process.env[k] = v;
-  try {
-    return await fn();
-  } finally {
-    for (const [k, v] of Object.entries(prev))
-      if (v === undefined) delete process.env[k];
-      else process.env[k] = v;
-  }
-}
-
 export function createMockSubstrateStore(
   runtime: SubstrateConfiguration["runtime"] = fixtureRuntime,
   opts: {
@@ -564,6 +550,16 @@ export function createMockSubstrateStore(
     tagSnapshotState?: string | ((tagName: string) => string);
     deletedActors?: Array<{ atespace: string; name: string; uid: string; version: string }>;
     deletedTemplates?: Array<{ atespace: string; name: string }>;
+    now?: () => Promise<string> | string;
+    allowOverwrite?: boolean;
+    strictDelete?: "actor" | "all" | "none";
+    requireDeleteExists?: boolean;
+    onCreateActor?: (
+      incoming: Record<string, unknown>,
+      createTime: string,
+    ) => Promise<Record<string, unknown> | undefined> | Record<string, unknown> | undefined;
+    onSet?: (kind: string, name: string, value: Record<string, unknown>) => void;
+    onDelete?: (kind: string, name: string) => void;
     onResume?: (
       actor: NativeActor,
       save: (actor: NativeActor) => void,
@@ -573,6 +569,8 @@ export function createMockSubstrateStore(
   const spaces = new Map<string, Map<string, Record<string, unknown>>>();
   const creates = new Map<string, number>();
   const methods: string[] = [];
+  const now = async () => (opts.now ? await opts.now() : new Date().toISOString());
+  const strictDelete = opts.strictDelete ?? "actor";
   const bucket = (space: string) => {
     let map = spaces.get(space);
     if (!map) {
@@ -580,6 +578,16 @@ export function createMockSubstrateStore(
       spaces.set(space, map);
     }
     return map;
+  };
+  const setObject = (
+    objects: Map<string, Record<string, unknown>>,
+    kind: string,
+    name: string,
+    key: string,
+    value: Record<string, unknown>,
+  ) => {
+    objects.set(key, value);
+    if (name) opts.onSet?.(kind, name, value);
   };
   const call: SubstrateCall = async (method, input) => {
     methods.push(method);
@@ -602,7 +610,7 @@ export function createMockSubstrateStore(
       const actor = nativeActor.parse(raw);
       actor.metadata.version = String(Number(actor.metadata.version) + 1);
       actor.status = { state: "ACTOR_STATE_SUSPENDED" };
-      objects.set(`Actor:${name}`, actor);
+      setObject(objects, "Actor", name, `Actor:${name}`, actor);
       return { actor: structuredClone(actor) };
     }
     const kind = method.replace(/^(Get|Create|Delete|Resume|Suspend)/, "");
@@ -669,7 +677,7 @@ export function createMockSubstrateStore(
             ...(spec["metadata"] as object),
             uid: crypto.randomUUID(),
             version: "1",
-            createTime: new Date().toISOString(),
+            createTime: await now(),
           },
           status: {
             ...(tpl?.metadata?.uid ? { actorTemplateUid: tpl.metadata.uid } : {}),
@@ -680,7 +688,7 @@ export function createMockSubstrateStore(
             },
           },
         });
-        objects.set(key, value);
+        setObject(objects, kind, objectName, key, value);
         return structuredClone(value);
       }
       if (kind === "Actor") {
@@ -719,6 +727,8 @@ export function createMockSubstrateStore(
           }
         }
       }
+      if (!opts.allowOverwrite && objects.has(key))
+        throw new SubstrateRPCError("AlreadyExists", `${kind} already exists`);
       creates.set(kind, (creates.get(kind) ?? 0) + 1);
       const spec =
         req[
@@ -729,25 +739,34 @@ export function createMockSubstrateStore(
               : `${kind[0]?.toLowerCase()}${kind.slice(1)}`
         ];
       if (!spec) throw new Error(`Missing ${kind}`);
-      const value = {
+      const createTime = await now();
+      const customActor =
+        kind === "Actor" && opts.onCreateActor
+          ? await opts.onCreateActor(spec, createTime)
+          : undefined;
+      const value = customActor ?? {
         ...spec,
         metadata: {
           ...(spec["metadata"] as object),
           uid: crypto.randomUUID(),
           version: "1",
-          createTime: new Date().toISOString(),
+          createTime,
         },
         ...(kind === "Actor" ? { status: { state: "ACTOR_STATE_SUSPENDED" } } : {}),
       };
-      objects.set(key, value);
+      setObject(objects, kind, objectName, key, value);
       const lostMsg = opts.shouldLose?.(method, kind);
       if (lostMsg) throw new SubstrateRPCError("Unavailable", lostMsg);
       return structuredClone(value);
     }
     if (method === "ResumeActor") {
-      const actor = nativeActor.parse(objects.get(key));
+      const raw = objects.get(key);
+      if (!raw) throw new SubstrateRPCError("NotFound", `actor ${objectName} absent`);
+      const actor = nativeActor.parse(raw);
       if (opts.onResume) {
-        const handled = await opts.onResume(actor, (next) => objects.set(key, next));
+        const handled = await opts.onResume(actor, (next) =>
+          setObject(objects, "Actor", objectName, key, next),
+        );
         if (handled) return { actor: structuredClone(handled) };
       }
       actor.metadata.version = String(Number(actor.metadata.version) + 1);
@@ -756,7 +775,7 @@ export function createMockSubstrateStore(
           state: "ACTOR_STATE_CRASHED",
           crash: { message: 'wakeup probe for "kabiro-control" never returned 200 within 5m0s' },
         };
-        objects.set(key, actor);
+        setObject(objects, "Actor", objectName, key, actor);
         throw new SubstrateRPCError(
           "Internal",
           'wakeup probe for "kabiro-control" never returned 200',
@@ -767,7 +786,7 @@ export function createMockSubstrateStore(
         state: "ACTOR_STATE_RUNNING",
         workerAssignment: { sandboxRuntime: runtime },
       };
-      objects.set(key, actor);
+      setObject(objects, "Actor", objectName, key, actor);
       return { actor: structuredClone(actor) };
     }
     if (method === "SuspendActor") {
@@ -797,21 +816,33 @@ export function createMockSubstrateStore(
         lastAssignedGeneration: generation,
         snapshots: [...(actor.status.snapshots ?? []), snapshot],
       };
-      objects.set(key, actor);
+      setObject(objects, "Actor", objectName, key, actor);
       return { actor: structuredClone(actor) };
     }
-    if (method === "DeleteActor") {
-      const current = nativeActor.parse(objects.get(key));
-      const o = req["options"] as { uid?: string; version?: string } | undefined;
-      if (o?.uid !== current.metadata.uid || o?.version !== current.metadata.version)
-        throw new Error("Strict DeleteActor preconditions failed");
-      opts.deletedActors?.push({
-        atespace: space,
-        name: current.metadata.name,
-        uid: o.uid,
-        version: o.version,
-      });
+    if (method === "DeleteActor" || method === "DeleteActorTemplate") {
+      const raw = objects.get(key);
+      if (!raw && (opts.requireDeleteExists || method === "DeleteActor"))
+        throw new SubstrateRPCError("NotFound", `${objectName} absent`);
+      const checkStrict =
+        strictDelete === "all" || (strictDelete === "actor" && method === "DeleteActor");
+      if (raw && checkStrict) {
+        const meta = (raw["metadata"] ?? {}) as { uid?: string; version?: string; name?: string };
+        const o = req["options"] as { uid?: string; version?: string } | undefined;
+        if (o?.uid !== meta.uid || o?.version !== meta.version)
+          throw new Error(`Strict ${method} preconditions failed`);
+        if (method === "DeleteActor")
+          opts.deletedActors?.push({
+            atespace: space,
+            name: String(meta.name ?? objectName),
+            uid: o?.uid ?? "",
+            version: o?.version ?? "",
+          });
+      }
+      if (method === "DeleteActorTemplate") {
+        opts.deletedTemplates?.push({ atespace: space, name: objectName });
+      }
       objects.delete(key);
+      if (objectName) opts.onDelete?.(kind, objectName);
       return {};
     }
     if (method === "DeleteTag") {
@@ -821,11 +852,6 @@ export function createMockSubstrateStore(
       const o = req["options"] as { uid?: string; version?: string | number } | undefined;
       if (o?.uid !== parsed.metadata.uid || String(o?.version) !== parsed.metadata.version)
         throw new Error("Strict DeleteTag preconditions failed");
-      objects.delete(key);
-      return {};
-    }
-    if (method === "DeleteActorTemplate") {
-      opts.deletedTemplates?.push({ atespace: space, name: objectName });
       objects.delete(key);
       return {};
     }
@@ -848,7 +874,6 @@ export function createMockBrowserSubstrateRpc(
     validateCreateActor?: boolean;
   } = {},
 ) {
-  const sql = f.database.client;
   const templates = new Map<string, MockBrowserSubstrateResource>();
   const actors = new Map<string, MockBrowserSubstrateResource>();
   const calls: Array<{ method: string; input: Record<string, unknown> }> = [];
@@ -857,21 +882,48 @@ export function createMockBrowserSubstrateRpc(
     actorStateAfterResume?: ((name: string) => string | undefined) | undefined;
   } = {};
   const clock = async () => {
-    const [row] = await sql<{ at: string }[]>`SELECT clock_timestamp()::text AS at`;
+    const [row] = await f.database.client<{ at: string }[]>`SELECT clock_timestamp()::text AS at`;
     return new Date(row?.at ?? Date.now()).toISOString();
   };
+  const store = createMockSubstrateStore(f.config.runtime, {
+    now: clock,
+    allowOverwrite: true,
+    strictDelete: opts.strictDelete ? "all" : "none",
+    requireDeleteExists: true,
+    onCreateActor: async (incoming) => {
+      if (opts.validateCreateActor && ("spec" in incoming || !incoming["actorTemplate"]))
+        throw new Error('proto: unknown field "spec" or missing "actorTemplate" on CreateActor');
+      const meta = incoming["metadata"] as { name: string };
+      return !/^(?:browser|preview-browser)-/.test(meta.name) ? await f.createdActor() : undefined;
+    },
+    onResume: (actor, save) => {
+      actor.metadata.version = String(Number(actor.metadata.version) + 1);
+      actor.status = {
+        state: tweaks.actorStateAfterResume?.(actor.metadata.name) ?? "ACTOR_STATE_RUNNING",
+        workerAssignment: { sandboxRuntime: f.config.runtime },
+      };
+      save(actor);
+      return actor;
+    },
+    onSet: (kind, name, value) => {
+      if (kind === "Actor") actors.set(name, value as MockBrowserSubstrateResource);
+      else if (kind === "ActorTemplate") templates.set(name, value as MockBrowserSubstrateResource);
+    },
+    onDelete: (kind, name) => {
+      if (kind === "Actor") actors.delete(name);
+      else if (kind === "ActorTemplate") templates.delete(name);
+    },
+  });
+  store.bucket(f.atespace).set("Atespace", structuredClone(f.space));
+  store
+    .bucket(f.atespace)
+    .set(`ActorTemplate:${f.template.metadata.name}`, structuredClone(f.template));
+
   const rpc: SubstrateCall = async (method, rawInput) => {
     const input = (rawInput ?? {}) as Record<string, unknown>;
     await tweaks.before?.(method, input);
     calls.push({ method, input: structuredClone(input) });
-    const actorRef = input["actor"] as { name?: string; metadata?: { name?: string } } | undefined;
-    const tplRef = input["actorTemplate"] as
-      | { name?: string; metadata?: { name?: string } }
-      | undefined;
-    const name =
-      actorRef?.name ?? actorRef?.metadata?.name ?? tplRef?.name ?? tplRef?.metadata?.name ?? "";
-    if (method === "GetAtespace") return structuredClone(f.space);
-    if (method === "GetActorEgressPolicy") {
+    if (method === "GetActorEgressPolicy" || method === "CreateActorEgressPolicy") {
       return {
         metadata: {
           name: "default",
@@ -883,70 +935,7 @@ export function createMockBrowserSubstrateRpc(
         rules: [{ tlsPassthrough: { hostnames: ["kabiro.test"], ports: { numbers: [443] } } }],
       };
     }
-    if (method === "GetActorTemplate") {
-      const value =
-        templates.get(name) ?? (name === f.template.metadata.name ? f.template : undefined);
-      if (!value) throw new SubstrateRPCError("NotFound", `template ${name} absent`);
-      return structuredClone(value);
-    }
-    if (method === "CreateActorTemplate") {
-      const incoming = input["actorTemplate"] as Record<string, unknown>;
-      const meta = incoming["metadata"] as { name: string; atespace: string };
-      const created: MockBrowserSubstrateResource = {
-        ...incoming,
-        metadata: { ...meta, uid: crypto.randomUUID(), version: "1", createTime: await clock() },
-      };
-      templates.set(meta.name, created);
-      return structuredClone(created);
-    }
-    if (method === "DeleteActorTemplate" || method === "DeleteActor") {
-      const store = method === "DeleteActor" ? actors : templates;
-      const current = store.get(name);
-      if (!current) throw new SubstrateRPCError("NotFound", `${name} absent`);
-      if (opts.strictDelete) {
-        const delOpts = input["options"] as { uid?: string; version?: string } | undefined;
-        if (delOpts?.uid !== current.metadata.uid || delOpts?.version !== current.metadata.version)
-          throw new Error(`Strict ${method} preconditions failed for ${name}`);
-      }
-      store.delete(name);
-      return {};
-    }
-    if (method === "GetActor") {
-      const value = actors.get(name);
-      if (!value) throw new SubstrateRPCError("NotFound", `actor ${name} absent`);
-      return structuredClone(value);
-    }
-    if (method === "CreateActor") {
-      const incoming = input["actor"] as Record<string, unknown>;
-      if (opts.validateCreateActor && ("spec" in incoming || !incoming["actorTemplate"]))
-        throw new Error('proto: unknown field "spec" or missing "actorTemplate" on CreateActor');
-      const meta = incoming["metadata"] as { name: string; atespace: string };
-      const created: MockBrowserSubstrateResource = !/^(?:browser|preview-browser)-/.test(meta.name)
-        ? ((await f.createdActor()) as unknown as MockBrowserSubstrateResource)
-        : {
-            ...incoming,
-            metadata: {
-              ...meta,
-              uid: crypto.randomUUID(),
-              version: "1",
-              createTime: await clock(),
-            },
-            status: { state: "ACTOR_STATE_SUSPENDED" },
-          };
-      actors.set(meta.name, created);
-      return structuredClone(created);
-    }
-    if (method === "ResumeActor") {
-      const current = actors.get(name);
-      if (!current) throw new SubstrateRPCError("NotFound", `actor ${name} absent`);
-      current.metadata.version = String(Number(current.metadata.version) + 1);
-      current.status = {
-        state: tweaks.actorStateAfterResume?.(name) ?? "ACTOR_STATE_RUNNING",
-        workerAssignment: { sandboxRuntime: f.config.runtime },
-      };
-      return { actor: structuredClone(current) };
-    }
-    throw new Error(`Unexpected Substrate RPC: ${method}`);
+    return store.call(method, rawInput);
   };
   return { rpc, templates, actors, calls, tweaks };
 }

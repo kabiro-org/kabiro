@@ -5,18 +5,15 @@ import { CommandError } from "../../shared/command-error";
 import { deriveWorkspaceID } from "./client";
 import { developerIDEOrigin } from "./developer-ide-origin";
 import {
-  createWaitTimers,
   retryPersonalWorkspaceStart,
   scheduleWorkspaceSelectionHandshake,
   WORKSPACE_SELECTION_RETRY_DELAYS_MS,
 } from "./ide-handshake";
 import {
-  applySourceChecked,
-  applySourceObserved,
+  classifyWorkspaceSource,
   createDeveloperIDESession,
   editorFrameOverlayMessage,
   postWorkspaceSelection,
-  type SourcePhase,
   sourceWaitDetailMessage,
 } from "./ide-messages";
 import { selectWorkspaceState } from "./personal-coding";
@@ -35,50 +32,41 @@ describe("developer IDE state, session, origin, and workspace ID derivation", ()
       editorFrameOverlayMessage({ kind: "loading-frame", slow: true, reconnecting: false }),
     ).toContain("still opening");
 
-    const obs: SourcePhase = {
-      kind: "observing",
-      workspaceID: "ws-1",
-      reconnecting: false,
-      checks: 0,
-      checkMessage: "",
-    };
-    const paused = applySourceObserved(obs, "ws-1", {
+    const paused = classifyWorkspaceSource({
       workspaceID: "ws-1",
       serviceID: "src-1",
       epoch: 1,
       state: "paused",
       failure: null,
     });
-    expect({ done: paused.done, kind: paused.phase.kind }).toEqual({
-      done: true,
-      kind: "available",
-    });
+    expect(paused).toEqual({ available: true, state: "paused", error: "" });
     expect(sourceWaitDetailMessage("paused")).toContain("resume compute");
-    const checked = applySourceChecked(
-      "ws-1",
-      { workspaceID: "ws-1", serviceID: "src-1", epoch: 1, state: "preparing", failure: null },
-      1,
-    );
-    expect({ retry: checked.retryObservation, kind: checked.phase.kind }).toEqual({
-      retry: true,
-      kind: "observing",
+    const preparing = classifyWorkspaceSource({
+      workspaceID: "ws-1",
+      serviceID: "src-1",
+      epoch: 1,
+      state: "preparing",
+      failure: null,
     });
-    const stopped = applySourceObserved(obs, "ws-1", {
+    expect(preparing).toEqual({ available: false, state: "preparing", error: "" });
+    const stopped = classifyWorkspaceSource({
       workspaceID: "ws-1",
       serviceID: "src-1",
       epoch: 1,
       state: "stopped",
       failure: null,
     });
-    expect({ done: stopped.done, kind: stopped.phase.kind }).toEqual({
-      done: true,
-      kind: "unavailable",
+    expect({
+      available: stopped.available,
+      state: stopped.state,
+      hasError: Boolean(stopped.error),
+    }).toEqual({
+      available: false,
+      state: "stopped",
+      hasError: true,
     });
 
     const session = createDeveloperIDESession();
-    expect(session.syncSourceScope("ws-1", true)).toBe(true);
-    expect(session.syncSourceScope("ws-1", true)).toBe(false);
-    expect(session.syncSourceScope("ws-2", true)).toBe(true);
     expect(session.markNavigationSent("nav-1")).toBe(true);
     expect(session.markNavigationSent("nav-1")).toBe(false);
     session.resetNavigation();
@@ -87,21 +75,9 @@ describe("developer IDE state, session, origin, and workspace ID derivation", ()
     const f2 = session.start("frameReload");
     expect(session.clearIfCurrent("frameReload", f1)).toBe(false);
     expect(session.clearIfCurrent("frameReload", f2)).toBe(true);
-    const active = session.start("sourceObservation");
+    const active = session.start("sourceRecovery");
     session.abortAll();
     expect(active.signal.aborted).toBe(true);
-
-    const timers = createWaitTimers({
-      setTimeout(this: unknown, cb) {
-        if (this !== undefined && this !== globalThis) throw new TypeError("Illegal invocation");
-        queueMicrotask(cb);
-        return 1 as unknown as ReturnType<typeof setTimeout>;
-      },
-      clearTimeout(this: unknown) {
-        if (this !== undefined && this !== globalThis) throw new TypeError("Illegal invocation");
-      },
-    });
-    await expect(timers.pause(new AbortController().signal)).resolves.toBeUndefined();
 
     const posted: Array<{ message: unknown; origin: string }> = [];
     const frame = {

@@ -232,7 +232,6 @@ export const settingsCoreDe: MatchingTranslations<typeof settingsCoreEn> = {
   modelsEndpointHint:
     "Funktioniert mit OpenAI, Anthropic, DeepSeek oder jedem OpenAI-kompatiblen Endpunkt (Azure OpenAI, OpenRouter, LiteLLM, vLLM).",
   modelsReCheck: "Erneut prüfen",
-  modelsRetrySameSave: "Speichervorgang wiederholen",
 
   // Models — connection settings & roles
   modelsLoadConnectionsFailed: "Verbindungen konnten nicht geladen werden",
@@ -350,10 +349,6 @@ export const settingsCoreDe: MatchingTranslations<typeof settingsCoreEn> = {
   setupInspecting: "Wird inspiziert…",
   setupRetryInspection: "Einrichtungs-Inspektion wiederholen",
   setupInspectProject: "Projekteinrichtung inspizieren",
-  setupSubmissionUnconfirmed:
-    "Diese Übermittlung ist nicht bestätigt. Deine Antworten bleiben erhalten. Prüfe den Status oder wiederhole dieselbe Übermittlung, bevor du weiterbearbeitest.",
-  setupCheckInspectionStatus: "Inspektionsstatus prüfen",
-  setupRetrySubmitted: "Übermittelte Einrichtung wiederholen",
   setupCheckingInspection: "Inspektion wird geprüft…",
   setupRetryInspectionStatus: "Inspektionsstatus erneut prüfen",
   setupUnavailableDraftRetained: "Einrichtung ist nicht verfügbar. Dein Entwurf bleibt erhalten.",

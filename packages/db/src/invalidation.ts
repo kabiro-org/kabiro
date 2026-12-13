@@ -1,6 +1,11 @@
-import { type SQL, sql } from "drizzle-orm";
+import { and, eq, isNotNull, type SQL, sql } from "drizzle-orm";
 import type postgres from "postgres";
 import { drizzleTransaction } from "./client";
+import { accountAccess } from "./schema/access";
+import { change } from "./schema/delivery";
+import { project, projectMembership } from "./schema/projects";
+import { runtimeAttempt } from "./schema/runtime";
+import { developmentWorkspace } from "./schema/workspace";
 
 export const INVALIDATION_CHANNEL = "kabiro_read_invalidation";
 export const SYSTEM_PROJECT_ID = "00000000-0000-0000-0000-000000000000";
@@ -33,11 +38,13 @@ export type InvalidationEvent =
       readonly audience?: string;
     };
 
+type DrizzleExecutor = Pick<ReturnType<typeof drizzleTransaction>, "select" | "execute">;
+
 export type InvalidationTarget =
   | postgres.Sql
   | postgres.TransactionSql
   | postgres.ReservedSql
-  | { readonly execute: (query: SQL) => Promise<unknown> };
+  | DrizzleExecutor;
 
 function serializeEvent(event: InvalidationEvent): string | null {
   if ("kind" in event) {
@@ -55,10 +62,8 @@ function serializeEvent(event: InvalidationEvent): string | null {
   });
 }
 
-function executeTarget(target: InvalidationTarget, query: SQL) {
-  return typeof target === "function"
-    ? drizzleTransaction(target as postgres.Sql).execute(query)
-    : target.execute(query);
+function asDrizzle(target: InvalidationTarget): DrizzleExecutor {
+  return typeof target === "function" ? drizzleTransaction(target as postgres.Sql) : target;
 }
 
 /**
@@ -67,7 +72,7 @@ function executeTarget(target: InvalidationTarget, query: SQL) {
  * (discarding automatically on ROLLBACK), preserving atomic read invalidation.
  */
 export async function notifyInvalidation(
-  target: InvalidationTarget,
+  target: InvalidationTarget | { readonly execute: (query: SQL) => Promise<unknown> },
   events: InvalidationEvent | readonly (InvalidationEvent | null | undefined | false)[],
 ): Promise<void> {
   const list = Array.isArray(events) ? events : [events];
@@ -79,10 +84,10 @@ export async function notifyInvalidation(
   }
   if (unique.size === 0) return;
   const items = [...unique].map((payload) => sql`${payload}`);
-  await executeTarget(
-    target,
-    sql`SELECT pg_notify(${INVALIDATION_CHANNEL}, p) FROM unnest(ARRAY[${sql.join(items, sql`, `)}]::text[]) AS p`,
-  );
+  const query = sql`SELECT pg_notify(${INVALIDATION_CHANNEL}, p) FROM unnest(ARRAY[${sql.join(items, sql`, `)}]::text[]) AS p`;
+  await (typeof target === "function"
+    ? drizzleTransaction(target as postgres.Sql).execute(query)
+    : target.execute(query));
 }
 
 /**
@@ -95,30 +100,27 @@ export async function notifyUserInboxInvalidation(
   options?: { readonly includeAuth?: boolean; readonly includeShared?: boolean },
 ): Promise<void> {
   if (!userId) return;
-  const includeAuth = options?.includeAuth === true;
+  const db = asDrizzle(target);
+  const [access] = await db
+    .select({ admin: accountAccess.administratorSince })
+    .from(accountAccess)
+    .where(eq(accountAccess.userId, userId))
+    .limit(1);
+  const projectIds = access?.admin
+    ? (await db.select({ id: project.id }).from(project)).map((row) => row.id)
+    : (
+        await db
+          .select({ id: projectMembership.projectId })
+          .from(projectMembership)
+          .where(eq(projectMembership.userId, userId))
+      ).map((row) => row.id);
   const audiences = options?.includeShared ? [userId, "shared"] : [userId];
-  const audienceItems = audiences.map((audience) => sql`${audience}`);
-  await executeTarget(
-    target,
-    sql`
-      SELECT pg_notify(${INVALIDATION_CHANNEL}, payload)
-      FROM (
-        SELECT json_build_object('kind', 'auth', 'userId', ${userId}::uuid)::text AS payload
-        WHERE ${includeAuth}::boolean
-        UNION ALL
-        SELECT json_build_object('projectId', p.id, 'scope', 'inbox', 'resourceId', p.id, 'audience', a)::text
-        FROM kabiro.project p
-        CROSS JOIN unnest(ARRAY[${sql.join(audienceItems, sql`, `)}]::text[]) AS a
-        WHERE EXISTS (
-          SELECT 1 FROM kabiro.project_membership m
-          WHERE m.project_id = p.id AND m.user_id = ${userId}::uuid
-        ) OR EXISTS (
-          SELECT 1 FROM kabiro.account_access aa
-          WHERE aa.user_id = ${userId}::uuid AND aa.administrator_since IS NOT NULL
-        )
-      ) AS notifications
-    `,
-  );
+  await notifyInvalidation(db, [
+    options?.includeAuth ? { kind: "auth", userId } : null,
+    ...projectIds.flatMap((projectId) =>
+      audiences.map((audience) => ({ projectId, scope: "inbox" as const, audience })),
+    ),
+  ]);
 }
 
 /**
@@ -129,44 +131,46 @@ export async function notifyPersonalWorkspaceInvalidation(
   target: InvalidationTarget,
   selector: { readonly workspaceId: string } | { readonly attemptId: string },
 ): Promise<void> {
+  const db = asDrizzle(target);
+  const fields = {
+    projectId: developmentWorkspace.projectId,
+    id: developmentWorkspace.id,
+    ownerUserId: developmentWorkspace.ownerUserId,
+  };
+  const personal = and(
+    eq(developmentWorkspace.kind, "personal"),
+    isNotNull(developmentWorkspace.ownerUserId),
+  );
+  let row: { projectId: string; id: string; ownerUserId: string | null } | undefined;
   if ("workspaceId" in selector) {
     if (!selector.workspaceId) return;
-    await executeTarget(
-      target,
-      sql`
-        SELECT pg_notify(
-          ${INVALIDATION_CHANNEL},
-          json_build_object('projectId', w.project_id, 'scope', 'personal-coding', 'resourceId', w.id, 'audience', w.owner_user_id::text)::text
-        )
-        FROM kabiro.development_workspace w
-        WHERE w.id = ${selector.workspaceId}::uuid
-          AND w.kind = 'personal'
-          AND w.owner_user_id IS NOT NULL
-      `,
-    );
-    return;
+    [row] = await db
+      .select(fields)
+      .from(developmentWorkspace)
+      .where(and(eq(developmentWorkspace.id, selector.workspaceId), personal))
+      .limit(1);
+  } else {
+    if (!selector.attemptId) return;
+    [row] = await db
+      .select(fields)
+      .from(runtimeAttempt)
+      .innerJoin(developmentWorkspace, eq(developmentWorkspace.id, runtimeAttempt.workspaceId))
+      .where(and(eq(runtimeAttempt.id, selector.attemptId), personal))
+      .limit(1);
   }
-  if (!selector.attemptId) return;
-  await executeTarget(
-    target,
-    sql`
-      SELECT pg_notify(
-        ${INVALIDATION_CHANNEL},
-        json_build_object('projectId', w.project_id, 'scope', 'personal-coding', 'resourceId', w.id, 'audience', w.owner_user_id::text)::text
-      )
-      FROM kabiro.runtime_attempt a
-      JOIN kabiro.development_workspace w ON w.id = a.workspace_id
-      WHERE a.id = ${selector.attemptId}::uuid
-        AND w.kind = 'personal'
-        AND w.owner_user_id IS NOT NULL
-    `,
-  );
+  if (!row?.ownerUserId) return;
+  await notifyInvalidation(db, {
+    projectId: row.projectId,
+    scope: "personal-coding",
+    resourceId: row.id,
+    audience: row.ownerUserId,
+  });
 }
 
 /**
  * Resolve `project_id` and `ticket_id` from `kabiro.change` and emit standard
  * change lifecycle invalidations (`inbox`, `lifecycle`, `review`, `ticket`,
- * and optionally `releases`) in a single transactional query.
+ * and optionally `releases`).
  */
 export async function notifyChangeById(
   target: InvalidationTarget,
@@ -174,55 +178,75 @@ export async function notifyChangeById(
   options?: { readonly releases?: boolean; readonly audience?: string },
 ): Promise<void> {
   if (!changeId) return;
-  const audience = options?.audience ?? "shared";
-  const includeReleases = options?.releases === true;
-  await executeTarget(
-    target,
-    sql`
-      SELECT pg_notify(${INVALIDATION_CHANNEL}, payload)
-      FROM kabiro.change c
-      CROSS JOIN LATERAL (
-        VALUES
-          (json_build_object('projectId', c.project_id, 'scope', 'inbox', 'resourceId', c.project_id, 'audience', ${audience}::text)::text),
-          (json_build_object('projectId', c.project_id, 'scope', 'lifecycle', 'resourceId', c.project_id, 'audience', 'shared')::text),
-          (json_build_object('projectId', c.project_id, 'scope', 'review', 'resourceId', c.id, 'audience', ${audience}::text)::text),
-          (CASE WHEN c.ticket_id IS NOT NULL THEN json_build_object('projectId', c.project_id, 'scope', 'ticket', 'resourceId', c.ticket_id, 'audience', ${audience}::text)::text END),
-          (CASE WHEN ${includeReleases}::boolean THEN json_build_object('projectId', c.project_id, 'scope', 'releases', 'resourceId', c.project_id, 'audience', 'shared')::text END)
-      ) AS v(payload)
-      WHERE c.id = ${changeId}::uuid AND v.payload IS NOT NULL
-    `,
+  const db = asDrizzle(target);
+  const [row] = await db
+    .select({ projectId: change.projectId, ticketId: change.ticketId })
+    .from(change)
+    .where(eq(change.id, changeId))
+    .limit(1);
+  if (!row) return;
+  await notifyInvalidation(
+    db,
+    changeInvalidationEvents({
+      projectId: row.projectId,
+      changeId,
+      ticketId: row.ticketId,
+      ...options,
+    }),
   );
 }
 
 /**
  * Resolve `project_id`, `ticket_id`, `change_id`, and `workspace_id` from a
  * `runtime_attempt` row and emit `inbox`, `lifecycle`, optional `ticket`,
- * optional `review`, and optional `personal-coding` in one query.
+ * optional `review`, and optional `personal-coding`.
  */
 export async function notifyRuntimeAttemptById(
   target: InvalidationTarget,
   attemptId: string,
 ): Promise<void> {
   if (!attemptId) return;
-  await executeTarget(
-    target,
-    sql`
-      SELECT pg_notify(${INVALIDATION_CHANNEL}, payload)
-      FROM kabiro.runtime_attempt a
-      LEFT JOIN kabiro.change c ON c.id = a.change_id
-      LEFT JOIN kabiro.development_workspace w
-        ON w.id = a.workspace_id AND w.kind = 'personal' AND w.owner_user_id IS NOT NULL
-      CROSS JOIN LATERAL (
-        VALUES
-          (json_build_object('projectId', COALESCE(c.project_id, a.project_id), 'scope', 'inbox', 'resourceId', COALESCE(c.project_id, a.project_id), 'audience', 'shared')::text),
-          (json_build_object('projectId', COALESCE(c.project_id, a.project_id), 'scope', 'lifecycle', 'resourceId', COALESCE(c.project_id, a.project_id), 'audience', 'shared')::text),
-          (CASE WHEN c.ticket_id IS NOT NULL THEN json_build_object('projectId', COALESCE(c.project_id, a.project_id), 'scope', 'ticket', 'resourceId', c.ticket_id, 'audience', 'shared')::text END),
-          (CASE WHEN a.change_id IS NOT NULL THEN json_build_object('projectId', COALESCE(c.project_id, a.project_id), 'scope', 'review', 'resourceId', a.change_id, 'audience', 'shared')::text END),
-          (CASE WHEN w.id IS NOT NULL THEN json_build_object('projectId', w.project_id, 'scope', 'personal-coding', 'resourceId', w.id, 'audience', w.owner_user_id::text)::text END)
-      ) AS v(payload)
-      WHERE a.id = ${attemptId}::uuid AND v.payload IS NOT NULL
-    `,
-  );
+  const db = asDrizzle(target);
+  const [row] = await db
+    .select({
+      projectId: runtimeAttempt.projectId,
+      changeId: runtimeAttempt.changeId,
+      changeProjectId: change.projectId,
+      ticketId: change.ticketId,
+      workspaceId: developmentWorkspace.id,
+      workspaceProjectId: developmentWorkspace.projectId,
+      workspaceOwnerId: developmentWorkspace.ownerUserId,
+    })
+    .from(runtimeAttempt)
+    .leftJoin(change, eq(change.id, runtimeAttempt.changeId))
+    .leftJoin(
+      developmentWorkspace,
+      and(
+        eq(developmentWorkspace.id, runtimeAttempt.workspaceId),
+        eq(developmentWorkspace.kind, "personal"),
+        isNotNull(developmentWorkspace.ownerUserId),
+      ),
+    )
+    .where(eq(runtimeAttempt.id, attemptId))
+    .limit(1);
+  if (!row) return;
+  const projectId = row.changeProjectId ?? row.projectId;
+  await notifyInvalidation(db, [
+    ...(row.changeId
+      ? changeInvalidationEvents({ projectId, changeId: row.changeId, ticketId: row.ticketId })
+      : [
+          { projectId, scope: "inbox" as const },
+          { projectId, scope: "lifecycle" as const },
+        ]),
+    row.workspaceId && row.workspaceProjectId && row.workspaceOwnerId
+      ? {
+          projectId: row.workspaceProjectId,
+          scope: "personal-coding" as const,
+          resourceId: row.workspaceId,
+          audience: row.workspaceOwnerId,
+        }
+      : null,
+  ]);
 }
 
 export function membershipInvalidationEvents(

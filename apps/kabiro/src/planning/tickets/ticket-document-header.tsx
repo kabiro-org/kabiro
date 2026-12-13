@@ -10,15 +10,11 @@ import { sourceReviewURL } from "../../shared/source-review";
 import { DocumentEditor, DocumentTitle } from "../editor/markdown-editor";
 import { formatLocalizedBoardStatus } from "./ticket-board-cards";
 import { TicketBuildStatusCard, TicketRecoveryAlert } from "./ticket-build-status";
-import { TicketChecks } from "./ticket-checks";
 import { TicketSecondaryActions } from "./ticket-secondary-menu";
 import {
   effectiveOpenReviewThreads,
-  hasSuppressedTicketCheckAlert,
   resolveBuildStatus,
   resolveHeaderPlanningBadges,
-  resolveTicketActivityNotice,
-  resolveTicketChecksFlags,
   resolveTicketProgressBanner,
   resolveTicketRecoveryAction,
   resolveTicketSaveFeedback,
@@ -78,7 +74,6 @@ export function TicketDocumentHeader(props: {
       editorError: props.draft.editorError(),
       savedDocument: props.draft.savedDocument(),
     });
-  const activityNotice = () => resolveTicketActivityNotice(props.workspace);
   const progressBanner = () =>
     resolveTicketProgressBanner({
       workspace: props.workspace,
@@ -86,17 +81,6 @@ export function TicketDocumentHeader(props: {
       technicalDirty: props.technicalDirty,
       requirementsIncomplete: props.actions.requirementsIncomplete(),
       incompleteReason: props.actions.incompleteReason,
-      description: props.draft.description(),
-      summary: props.draft.summary(),
-      implementationBusy: props.actions.implementationBusy(),
-      implementationPreparing: props.actions.implementationPreparing(),
-      openThreads: openThreads(),
-    });
-  const checksFlags = () =>
-    resolveTicketChecksFlags({
-      workspace: props.workspace,
-      implementationBusy: props.actions.implementationBusy(),
-      implementationPreparing: props.actions.implementationPreparing(),
     });
   const planningBadges = () =>
     resolveHeaderPlanningBadges({
@@ -158,13 +142,21 @@ export function TicketDocumentHeader(props: {
       implementationBusy: props.actions.implementationBusy(),
       canDeliver: props.actions.canDeliver(),
     });
+  const visibleRecovery = () => {
+    const recovery = recoveryAction();
+    if (!recovery) return undefined;
+    if (!buildStatus()) return recovery;
+    return recovery.kind === "checks-alert" &&
+      props.workspace.delivery?.verificationPreparationFailure
+      ? recovery
+      : undefined;
+  };
   const hasActions = () => props.actions.headerActions().length > 0;
   const hasFlowStatus = () =>
     Boolean(
-      props.workspace.change ||
-        visibleTechnicalBadge() ||
-        props.draft.proposal() ||
-        visibleClarificationStatus(),
+      (props.workspace.change && (openThreads() ?? 0) > 0) ||
+        (!props.workspace.change &&
+          (visibleTechnicalBadge() || props.draft.proposal() || visibleClarificationStatus())),
     );
 
   return (
@@ -346,18 +338,6 @@ export function TicketDocumentHeader(props: {
             </Show>
             <Show when={hasFlowStatus()}>
               <div class="ticket-flow-status ticket-status-context mt-0 flex min-w-0 flex-[0_1_auto] flex-wrap items-center justify-end gap-1.5 text-xs leading-[var(--leading-label)] text-ink-muted max-[760px]:justify-start">
-                <Show
-                  when={
-                    props.workspace.change &&
-                    hasSuppressedTicketCheckAlert(props.workspace.delivery, checksFlags())
-                  }
-                >
-                  <TicketChecks
-                    details={props.workspace.delivery}
-                    fallback={formatLocalizedBoardStatus(props.actions.effectiveStatus())}
-                    {...checksFlags()}
-                  />
-                </Show>
                 <Show when={props.workspace.change && (openThreads() ?? 0) > 0}>
                   <ReviewThreadStatus count={openThreads() ?? 0} />
                 </Show>
@@ -394,7 +374,7 @@ export function TicketDocumentHeader(props: {
             />
           )}
         </Show>
-        <Show when={!buildStatus() ? recoveryAction() : undefined}>
+        <Show when={visibleRecovery()}>
           {(recovery) => (
             <TicketRecoveryAlert recovery={recovery()} pending={props.workspace.pending} />
           )}
@@ -445,7 +425,7 @@ export function TicketDocumentHeader(props: {
           </span>
         </Show>
       </div>
-      <Show when={activityNotice().kind === "compute-wait" && !buildStatus()}>
+      <Show when={props.workspace.computeWait && !buildStatus()}>
         <p class="agent-activity-notice m-0 py-1.5 px-0 text-xs text-ink-muted" role="status">
           {t("tickets.buildActivityComputeWait")}
         </p>

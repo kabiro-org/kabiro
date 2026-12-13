@@ -1,6 +1,4 @@
 import { expect, test } from "bun:test";
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
-import { resolve } from "node:path";
 import { bindAttachmentReferencesIn } from "#db/attachment-binding";
 import { drizzleTransaction } from "#db/client";
 import { attachmentMarkdown } from "#domain/conversation";
@@ -771,10 +769,6 @@ test("feedback enforces the per-message attachment limit on the server, not the 
 
 test("startup refuses an empty replacement store and verifies an explicit transfer without rewriting file identities", async () => {
   await withOwnedResource(candidateReviewFixture, async (f) => {
-    const directory = resolve(
-      ".kabiro/test-results/object-storage-controllers",
-      crypto.randomUUID(),
-    );
     const original = memoryPrivateObjects();
     const replacement = memoryPrivateObjects();
     const attachments = createAttachmentStore(f.database, original, emptyExtract);
@@ -794,7 +788,7 @@ test("startup refuses an empty replacement store and verifies an explicit transf
     const recordingID = await seedReviewMedia(f);
     await media.publish(recordingID, data, 500);
     const before = await attachments.metadata(f.userID, id);
-    await expect(requireObjectStorage(f.database, directory, replacement)).rejects.toThrow(
+    await expect(requireObjectStorage(f.database, replacement)).rejects.toThrow(
       "Retained files are missing or changed",
     );
     expect(replacement.blobs.size).toBe(0);
@@ -804,7 +798,7 @@ test("startup refuses an empty replacement store and verifies an explicit transf
       "videoKey",
     );
     replacement.blobs.set(videoKey, new Uint8Array(data.length));
-    await expect(requireObjectStorage(f.database, directory, replacement)).rejects.toThrow(
+    await expect(requireObjectStorage(f.database, replacement)).rejects.toThrow(
       "Retained files are missing or changed",
     );
     replacement.blobs.set(videoKey, data);
@@ -817,40 +811,18 @@ test("startup refuses an empty replacement store and verifies an explicit transf
     const blobRef = JSON.parse(storedBlobText.slice("s3blob:v1:".length)) as BlobRef;
     await f.database
       .client`UPDATE kabiro.attachment SET text_content = ${storedBlobText} WHERE id = ${id}`;
-    await expect(requireObjectStorage(f.database, directory, replacement)).rejects.toThrow(
+    await expect(requireObjectStorage(f.database, replacement)).rejects.toThrow(
       "Retained files are missing or changed",
     );
     const blobBytes = must(original.blobs.get(blobRef.key), "Missing original offloaded blob");
     replacement.blobs.set(blobRef.key, blobBytes);
 
-    await requireObjectStorage(f.database, directory, replacement);
+    await requireObjectStorage(f.database, replacement);
     const count = replacement.blobs.size;
-    await requireObjectStorage(f.database, directory, replacement);
+    await requireObjectStorage(f.database, replacement);
     expect(replacement.blobs.size).toBe(count);
     expect(await attachments.metadata(f.userID, id)).toEqual(before);
     expect(await createReviewMedia(f.database, replacement).bytes(recordingID)).toEqual(data);
-  });
-});
-
-test("legacy QA files block startup without changing retained bytes or writing storage", async () => {
-  await withOwnedResource(candidateReviewFixture, async (f) => {
-    const directory = resolve(
-      ".kabiro/test-results/object-storage-controllers",
-      crypto.randomUUID(),
-    );
-    const legacy = resolve(directory, "review-media", crypto.randomUUID());
-    const objects = memoryPrivateObjects();
-    try {
-      await mkdir(resolve(directory, "review-media"), { recursive: true });
-      await writeFile(legacy, "Retained local QA content");
-      await expect(requireObjectStorage(f.database, directory, objects)).rejects.toThrow(
-        "Retained QA media still uses the old state volume",
-      );
-      expect(await readFile(legacy, "utf8")).toBe("Retained local QA content");
-      expect(objects.blobs.size).toBe(0);
-    } finally {
-      await rm(directory, { recursive: true, force: true });
-    }
   });
 });
 

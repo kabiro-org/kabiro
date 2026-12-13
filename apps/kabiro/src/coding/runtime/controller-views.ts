@@ -282,32 +282,8 @@ export function createStatusObserver(
   hub: RuntimeHub,
   execution: (attemptID: string) => Promise<StatusExecution>,
 ) {
-  const reconnects = new Map<string, ReturnType<typeof setTimeout>>();
-
-  function clearReconnect(attemptID: string) {
-    const timer = reconnects.get(attemptID);
-    if (timer) clearTimeout(timer);
-    reconnects.delete(attemptID);
-  }
-
-  function observeReconnectLater(attemptID: string) {
-    if (reconnects.has(attemptID)) return;
-    const timer = setTimeout(() => {
-      reconnects.delete(attemptID);
-      void observe(attemptID, "disconnected", RECONNECT_WAITING_MESSAGE, false).catch(
-        reportFailure("Runtime reconnect observation is unavailable"),
-      );
-    }, 15_000);
-    timer.unref();
-    reconnects.set(attemptID, timer);
-  }
-
-  async function observe(
-    attemptID: string,
-    phase: string,
-    error: string | undefined,
-    allowReconnectFollowUp: boolean,
-  ) {
+  // Disconnect follow-up timing is owned by RuntimeChannelState (hub-channels.ts).
+  async function status(attemptID: string, phase: string, error?: string) {
     const native = await execution(attemptID);
     // A retained Source Parent can finish its recorded pause without a Child,
     // a new Build grant, or a fresh native Resume.
@@ -332,22 +308,13 @@ export function createStatusObserver(
     if (changed.length !== 1) return;
     await notifyRuntimeAttemptById(database.db, attemptID);
     if (ready) {
-      clearReconnect(attemptID);
       const activated = await database.db
         .update(changeModel)
         .set({ state: "active", version: query`${changeModel.version} + 1` })
         .where(and(eq(changeModel.runtimeAttemptId, attemptID), eq(changeModel.state, "starting")))
         .returning({ id: changeModel.id });
       for (const row of activated) await notifyChangeById(database.db, row.id);
-    } else if (kind === "failed") {
-      clearReconnect(attemptID);
-    } else if (reconnecting && allowReconnectFollowUp && phase === "reconnecting") {
-      observeReconnectLater(attemptID);
     }
-  }
-
-  async function status(attemptID: string, phase: string, error?: string) {
-    return observe(attemptID, phase, error, true);
   }
 
   hub.onAppRunning((attemptID, app) => {
@@ -370,7 +337,7 @@ export function createStatusObserver(
       .catch(reportFailure("App readiness timestamp is unavailable"));
   });
 
-  return { status, clearReconnect };
+  return { status, clearReconnect: (_attemptID: string) => {} };
 }
 
 // The public inventory uses the driver's existing text timestamps/bigints.

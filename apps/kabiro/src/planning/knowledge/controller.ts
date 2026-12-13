@@ -150,12 +150,7 @@ export function createKnowledgeController(
     code: repository.code,
     documents: repository.documents,
     document: repository.document,
-    edit: pages.edit,
-    archive: pages.archive,
-    restore: pages.restore,
-    sources: pages.sources,
-    history: pages.history,
-    search: pages.search,
+    ...pages,
     async settle() {
       while (executions.size) await Promise.allSettled([...executions]);
     },
@@ -227,7 +222,6 @@ export function createKnowledgeController(
           state: "pending",
           sourceCommitSha: current.commitSha,
           pageCount: null,
-          conflictCount: null,
           failure: null,
           createdBy: userID,
           modelId: settings.projectEffective.planning.modelId,
@@ -319,7 +313,6 @@ export function createKnowledgeController(
         id: latest.id,
         state: latest.state,
         pageCount: latest.pageCount,
-        conflictCount: latest.conflictCount,
         failure: latest.failure,
         createdAt: latest.createdAt,
         completedAt: latest.completedAt,
@@ -339,12 +332,11 @@ export function createKnowledgeService(options: {
     | "archive"
     | "restore"
     | "sources"
+    | "history"
     | "search"
     | "documents"
     | "document"
-  > & {
-    history(pageID: string, userID: string): Promise<Array<Record<string, unknown>>>;
-  };
+  >;
   access: Pick<ReturnType<typeof createAccessController>, "requireProject" | "requireDevelopment">;
   observeRetry(projectID: string, userID: string, generationID: string): Promise<unknown>;
 }) {
@@ -362,34 +354,21 @@ export function createKnowledgeService(options: {
       if (result) await options.observeRetry(projectID, userID, z.uuid().parse(result.id));
       return result;
     },
-    async save(userID: string, pageID: string, input: z.input<typeof knowledgeEditInput>) {
-      return knowledgeSaveSchema.parse(
+    save: async (userID: string, pageID: string, input: z.input<typeof knowledgeEditInput>) =>
+      knowledgeSaveSchema.parse(
         await controller.edit(pageID, knowledgeEditInput.parse(input), userID),
-      );
-    },
-    async archive(userID: string, pageID: string, expectedVersion: number) {
+      ),
+    archive: async (userID: string, pageID: string, expectedVersion: number) => {
       await controller.archive(pageID, expectedVersion, userID);
     },
-    async restore(userID: string, pageID: string, revisionID: string, expectedVersion: number) {
-      return knowledgeSaveSchema.parse(
+    restore: async (userID: string, pageID: string, revisionID: string, expectedVersion: number) =>
+      knowledgeSaveSchema.parse(
         await controller.restore(pageID, revisionID, expectedVersion, userID),
-      );
-    },
-    async sources(userID: string, pageID: string) {
-      return knowledgeSourcesSchema.parse(await controller.sources(pageID, userID));
-    },
-    async history(userID: string, pageID: string) {
-      const revisions = (await controller.history(pageID, userID)).map((revision) => ({
-        ...revision,
-        // The old JSON adapter represented SQL timestamps as ISO strings.
-        // Native serialization retains Date objects, so keep this DTO explicit.
-        createdAt:
-          revision["createdAt"] instanceof Date
-            ? revision["createdAt"].toISOString()
-            : revision["createdAt"],
-      }));
-      return knowledgeHistorySchema.parse({ revisions });
-    },
+      ),
+    sources: async (userID: string, pageID: string) =>
+      knowledgeSourcesSchema.parse(await controller.sources(pageID, userID)),
+    history: async (userID: string, pageID: string) =>
+      knowledgeHistorySchema.parse({ revisions: await controller.history(pageID, userID) }),
     async search(userID: string, projectID: string, query: string) {
       await access.requireProject(userID, projectID);
       return knowledgeSearchSchema.parse({

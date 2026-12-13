@@ -36,21 +36,13 @@ import { searchSnippet } from "./page-operations";
 test("metrics, page tidying, wikiLinkIssues, and documentedReaderAreas", () => {
   let now = 0;
   const metrics = createWikiMetrics(() => now);
-  const run = metrics.begin("investigator");
-  run.step(1);
-  run.step(1);
-  run.step(0);
-  run.wait(1500);
+  metrics.step(1);
+  metrics.step(1);
+  metrics.step(0);
+  metrics.wait(1500);
   now = 4000;
-  run.end();
-  metrics.begin("checker").step(0);
-  metrics.stage("overview", "write", 2500);
-  metrics.stage("overview", "write", 500);
+  metrics.step(0);
   expect(metrics.totals()).toEqual({ modelSteps: 4, toolRounds: 2, pausedMs: 1500 });
-  expect(metrics.roleLines()[0]).toBe(
-    "investigator runs=1 steps=3 toolRounds=2 busy=4.0s paused=1.5s",
-  );
-  expect(metrics.topicLine("overview", "published")).toBe("topic overview published write=3.0s");
   expect(metrics.elapsedMs()).toBe(4000);
 
   const middle = "Text.\n\n## Sources\n\nHow sources work.\n\n## Next\n\nMore.";

@@ -11,7 +11,6 @@ type Scope = "personal" | "project" | "system";
 type Category =
   | "environment"
   | "monitoring"
-  | "releases"
   | "people"
   | "setup"
   | "models"
@@ -49,10 +48,6 @@ const PANELS = {
   skills: definePanel(
     ["settingsCore", "settingsOps", "knowledge"],
     async () => (await import("../../agents/skills/library")).SkillLibrary,
-  ),
-  releases: definePanel(
-    ["settingsCore", "settingsOps"],
-    async () => (await import("../../coding/releases/settings")).ReleaseSettings,
   ),
   mcp: definePanel(
     ["settingsCore", "settingsOps", "knowledge"],
@@ -235,14 +230,6 @@ export function SettingsWorkspace(props: {
           canManageHint={canManage()}
           active={tabActive("skills")}
         />
-      ),
-    },
-    {
-      id: "releases",
-      label: () => t("common.releases"),
-      available: () => Boolean(props.project),
-      render: () => (
-        <PANELS.releases.View projectID={props.project?.id ?? ""} active={tabActive("releases")} />
       ),
     },
     {

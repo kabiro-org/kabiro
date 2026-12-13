@@ -1,7 +1,7 @@
-import { and, eq, sql as expression, inArray, isNotNull, isNull } from "drizzle-orm";
+import { and, eq, sql as expression, inArray } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
-import { agentTurn, change, developmentWorkspace, runtimeAttempt, ticket } from "#db/schema";
+import { agentTurn, change, developmentWorkspace, ticket } from "#db/schema";
 import { CommandError } from "../../shared/command-error";
 import { projectDevelopmentAuthorityIn } from "./authority";
 
@@ -94,26 +94,4 @@ export async function workspaceWriteAuthorityIn(
     );
   }
   return workspace;
-}
-
-export async function runtimeWriteAuthorityIn(
-  sql: DatabaseTransaction,
-  attemptID: string,
-  userID: string,
-): Promise<WorkspaceAuthority> {
-  const [attempt] = await drizzleTransaction(sql)
-    .select({ workspaceID: runtimeAttempt.workspaceId })
-    .from(runtimeAttempt)
-    .where(
-      and(
-        eq(runtimeAttempt.id, attemptID),
-        eq(runtimeAttempt.state, "ready"),
-        isNotNull(runtimeAttempt.workspaceId),
-        isNull(runtimeAttempt.deletedAt),
-      ),
-    )
-    .for("share");
-  if (!attempt?.workspaceID)
-    throw new CommandError("conflict", "Runtime writing authority is unavailable");
-  return workspaceWriteAuthorityIn(sql, attempt.workspaceID, userID);
 }

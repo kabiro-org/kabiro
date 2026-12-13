@@ -188,7 +188,7 @@ func (manager *Manager) dispatchSessionRequest(
 			state.reply(request, false)
 			return
 		}
-		cmd := exec.CommandContext(sessionCtx, defaultShell(), "-l")
+		cmd := exec.CommandContext(sessionCtx, procutil.DefaultShell(), "-l")
 		startCommand(cmd, state.hasPTY, request)
 	case "exec":
 		var req execRequest
@@ -196,7 +196,7 @@ func (manager *Manager) dispatchSessionRequest(
 			state.reply(request, false)
 			return
 		}
-		cmd := exec.CommandContext(sessionCtx, defaultShell(), "-c", req.Command)
+		cmd := exec.CommandContext(sessionCtx, procutil.DefaultShell(), "-c", req.Command)
 		startCommand(cmd, state.hasPTY, request)
 	case "subsystem":
 		var req subsystemRequest
@@ -374,21 +374,6 @@ func allowedClientEnv(name, value string) bool {
 		return false
 	}
 	return true
-}
-
-func defaultShell() string {
-	shell := os.Getenv("SHELL")
-	if strings.HasPrefix(shell, "/") {
-		if _, err := os.Stat(shell); err == nil {
-			return shell
-		}
-	}
-	for _, candidate := range []string{"/bin/bash", "/bin/sh"} {
-		if _, err := os.Stat(candidate); err == nil {
-			return candidate
-		}
-	}
-	return "/bin/sh"
 }
 
 func findSFTPServer() string {

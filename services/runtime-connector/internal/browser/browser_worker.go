@@ -30,10 +30,7 @@ func RunBrowserWorker(ctx context.Context) error {
 	if err := restrictNativeBrowserWorker(); err != nil {
 		return err
 	}
-	ctx, cancel, err := browserAuthorityContext(ctx, browserAuthorityPath)
-	if err != nil {
-		return err
-	}
+	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	channels, err := readBrowserApps()
 	if err != nil {
@@ -333,8 +330,6 @@ func browserWorkerArgumentsWithDesktop(channels []protocol.Channel, desktop bool
 		"--no-category-extensions", "--no-category-experimental-webmcp", "--no-category-experimental-third-party",
 		"--no-category-pwa", "--no-category-network",
 		"--experimental-structured-content",
-		"--experimental-screencast", "--experimental-ffmpeg-path=/usr/local/bin/kabiro-recording-encoder",
-		"--experimental-screencast-fps=15",
 		"--screenshot-format=jpeg", "--screenshot-quality=75",
 		"--screenshot-max-width=1280", "--screenshot-max-height=720",
 	)

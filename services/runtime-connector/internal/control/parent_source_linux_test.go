@@ -16,6 +16,7 @@ import (
 	"github.com/gorilla/websocket"
 
 	"kabiro.dev/services/runtime-connector/internal/protocol"
+	"kabiro.dev/services/runtime-connector/internal/testutil"
 	"kabiro.dev/services/runtime-connector/workspacefiles"
 )
 
@@ -25,11 +26,11 @@ func parentSourceFixture(t *testing.T, ws string) (*ParentSourceStreams, *Connec
 	t.Helper()
 	root := t.TempDir()
 	source, err := workspacefiles.Open(root)
-	must(t, err)
+	testutil.Must(t, err)
 	t.Cleanup(func() { source.Close() })
 	access := workspacefiles.Access{WorkspaceID: ws, ServiceID: "source-" + ws, Epoch: 1, Token: strings.Repeat("a", 32)}
 	svc, err := workspacefiles.NewService(source, access)
-	must(t, err)
+	testutil.Must(t, err)
 	t.Cleanup(svc.Revoke)
 	streams := NewParentSourceStreams(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		r.Header.Set("Authorization", "Bearer "+access.Token)
@@ -38,7 +39,7 @@ func parentSourceFixture(t *testing.T, ws string) (*ParentSourceStreams, *Connec
 		svc.ServeHTTP(w, r)
 	}))
 	msgs := make(chan protocol.Message, 128)
-	_, conn := dialWSFixture(t, validAssignment(), func(c *websocket.Conn) {
+	_, conn := dialWSFixture(t, testutil.ValidAssignment(), func(c *websocket.Conn) {
 		for {
 			var m protocol.Message
 			if c.ReadJSON(&m) != nil {
@@ -53,7 +54,7 @@ func parentSourceFixture(t *testing.T, ws string) (*ParentSourceStreams, *Connec
 func sourceMessage(t *testing.T, ws, op string, body any) protocol.Message {
 	t.Helper()
 	enc, err := json.Marshal(body)
-	must(t, err)
+	testutil.Must(t, err)
 	return protocol.Message{
 		Type: "http-request", StreamID: fmt.Sprintf("owned-%d", sourceRequestNumber.Add(1)), Channel: "source",
 		Method: http.MethodPost, Path: "/v1/workspaces/" + ws + "/" + op,
@@ -73,7 +74,7 @@ func sourceReply(t *testing.T, msgs <-chan protocol.Message) (int, []byte) {
 				status = m.Status
 			case "stream-data":
 				part, err := base64.StdEncoding.DecodeString(m.Data)
-				must(t, err)
+				testutil.Must(t, err)
 				body = append(body, part...)
 			case "stream-end", "stream-error":
 				return status, body
@@ -102,9 +103,9 @@ func TestParentSourceControlUsesCanonicalTreeFencesCASAndPathBoundaries(t *testi
 	}
 	call("workspace-a", "write", map[string]any{"path": "private.txt", "content": []byte("blind")}, 409)
 	outside := filepath.Join(t.TempDir(), "outside")
-	must(t, os.WriteFile(outside, []byte("outside-private"), 0600))
-	must(t, os.Symlink(outside, filepath.Join(root, "symlink")))
-	must(t, os.Link(outside, filepath.Join(root, "hardlink")))
+	testutil.Must(t, os.WriteFile(outside, []byte("outside-private"), 0600))
+	testutil.Must(t, os.Symlink(outside, filepath.Join(root, "symlink")))
+	testutil.Must(t, os.Link(outside, filepath.Join(root, "hardlink")))
 	for _, p := range []string{"../outside", ".git/config", "symlink", "hardlink", "/etc/passwd"} {
 		call("workspace-a", "read", map[string]string{"path": p}, 403)
 	}
@@ -124,37 +125,16 @@ func TestParentSourceWatchAndCancellationStayOnTheirOriginalConnection(t *testin
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	streams.Start(ctx, conn, protocol.Message{Type: "http-request", StreamID: "watch", Channel: "source", Method: "GET", Path: "/v1/workspaces/workspace-a/events"})
-	select {
-	case m := <-msgs:
-		if m.Type != "http-response" || m.Status != 200 {
-			t.Fatal("watch did not return authenticated headers")
-		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("watch did not open")
-	}
-	must(t, os.WriteFile(filepath.Join(root, "atomic.tmp"), []byte("watch"), 0600))
-	must(t, os.Rename(filepath.Join(root, "atomic.tmp"), filepath.Join(root, "atomic.txt")))
-	deadline := time.After(3 * time.Second)
-	for {
-		select {
-		case m := <-msgs:
-			if data, _ := base64.StdEncoding.DecodeString(m.Data); strings.Contains(string(data), "atomic.txt") {
-				streams.Close("watch")
-				for {
-					select {
-					case ended := <-msgs:
-						if ended.Type == "stream-end" {
-							return
-						}
-					case <-deadline:
-						t.Fatal("closed Source watch retained its stream")
-					}
-				}
-			}
-		case <-deadline:
-			t.Fatal("Source watch did not observe atomic save")
-		}
-	}
+	first := testutil.WaitForMessage(t, msgs, func(protocol.Message) bool { return true })
+	testutil.Check(t, first.Type == "http-response" && first.Status == 200, "watch did not return authenticated headers")
+	testutil.Must(t, os.WriteFile(filepath.Join(root, "atomic.tmp"), []byte("watch"), 0600))
+	testutil.Must(t, os.Rename(filepath.Join(root, "atomic.tmp"), filepath.Join(root, "atomic.txt")))
+	testutil.WaitForMessage(t, msgs, func(m protocol.Message) bool {
+		data, _ := base64.StdEncoding.DecodeString(m.Data)
+		return strings.Contains(string(data), "atomic.txt")
+	})
+	streams.Close("watch")
+	testutil.WaitForMessage(t, msgs, func(m protocol.Message) bool { return m.Type == "stream-end" })
 }
 
 func TestParentSourceRejectsProxyTargetsAndUndeclaredChannels(t *testing.T) {

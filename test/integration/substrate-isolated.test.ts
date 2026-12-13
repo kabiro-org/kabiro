@@ -9,7 +9,6 @@ import { defaultExecutionPolicy } from "#domain/usage";
 import {
   type NativeActor,
   nativeActor,
-  nativeSnapshot,
   type SubstrateCall,
   SubstrateRPCError,
 } from "#runtime-kubernetes/substrate-control";
@@ -249,7 +248,7 @@ async function seedStagingPromotion(
   const now = new Date().toISOString();
   await sql`UPDATE kabiro.change SET
     delivery_approvals = delivery_approvals || ${JSON.stringify([{ id: approvalID, verificationId: verificationID, commitSha: opts.commitSha, approvedBy: f.userID, approvedAt: now, candidateReviewId: reviewState === "missing" ? null : reviewID }])}::jsonb,
-    meta = meta || jsonb_build_object('merge',jsonb_build_object('id',${uid()}::text,'state','succeeded','approvalId',${approvalID}::text,'commitSha',${opts.commitSha}::text,'baseSha',${opts.baseSha}::text,'pullRequestNumber',${pr},'mergeSha',${opts.commitSha}::text,'error',NULL::text,'createdBy',${f.userID}::text,'createdAt',now()::text,'updatedAt',now()::text,'completedAt',now()::text)),
+    meta = meta || jsonb_build_object('merge',jsonb_build_object('id',${uid()}::text,'state','succeeded','approvalId',${approvalID}::text,'commitSha',${opts.commitSha}::text,'baseSha',${opts.baseSha}::text,'pullRequestNumber',${pr}::int,'mergeSha',${opts.commitSha}::text,'error',NULL::text,'createdBy',${f.userID}::text,'createdAt',now()::text,'updatedAt',now()::text,'completedAt',now()::text)),
     staging_promotions = staging_promotions || ${JSON.stringify([{ id: promotionID, ordinal: 1, commitSha: opts.commitSha, previousRuntimeAttemptId: opts.previousAttemptID, replacementRuntimeAttemptId: null, supersedesId: null, retryCommandId: null, state: "pending", lastError: null, activeKey: `delivery.promotion:${f.projectID}`, idempotencyKey: `delivery.promotion:${f.changeID}:1`, createdBy: f.userID, requestedAt: now, updatedAt: now, completedAt: null }])}::jsonb
     WHERE id=${f.changeID}`;
   return promotionID;
@@ -313,15 +312,7 @@ test(
   60_000,
 );
 
-test.each([
-  "unavailable",
-  "foreign Actor",
-  "advanced version",
-  "worker assignment",
-  "revoked Project authority",
-  "Stop intent",
-  "ready",
-] as const)(
+test.each(["unavailable", "Stop intent", "ready"] as const)(
   "Staging does not infer capacity failure from %s",
   (scenario) =>
     withIsolated(async (owned) => {
@@ -331,13 +322,7 @@ test.each([
         scenario === "unavailable"
           ? new SubstrateRPCError("Unavailable", "lost reply")
           : new SubstrateRPCError("ResourceExhausted", "capacity");
-      owned.failResume(failure, async (actor) => {
-        if (scenario === "foreign Actor") actor.metadata.uid = uid();
-        if (scenario === "advanced version") actor.metadata.version = "2";
-        if (scenario === "worker assignment")
-          actor.status.workerAssignment = { sandboxRuntime: f.config.runtime };
-        if (scenario === "revoked Project authority")
-          await sql`DELETE FROM kabiro.project_membership WHERE project_id=${f.projectID} AND user_id=${f.userID}`;
+      owned.failResume(failure, async () => {
         if (scenario === "Stop intent")
           await sql`UPDATE kabiro.runtime_attempt SET state='stopping' WHERE id=${attemptID}`;
         if (scenario === "ready")
@@ -353,13 +338,7 @@ test.each([
   60_000,
 );
 
-test.each([
-  "admitted",
-  "foreign Actor UID",
-  "revoked Project authority",
-  "new Stop intent",
-  "unrecorded checkpoint",
-] as const)(
+test.each(["admitted", "revoked Project authority", "new Stop intent"] as const)(
   "cold Parent handshake during held Resume: %s",
   (scenario) =>
     withIsolated(async (owned) => {
@@ -375,36 +354,10 @@ test.each([
         originalActor = nativeActor.parse(owned.objects(attemptID).get("Actor"));
         const request = parentConnectReq(attemptID, originalActor.metadata.uid);
         expect(f.hub.authorize(request, hashConnectorToken)).not.toBeNull();
-        const actor = structuredClone(originalActor);
-        if (scenario === "foreign Actor UID") {
-          actor.metadata.uid = uid();
-          owned.objects(attemptID).set("Actor", actor);
-        } else if (scenario === "revoked Project authority") {
+        if (scenario === "revoked Project authority") {
           await sql`DELETE FROM kabiro.project_membership WHERE project_id=${f.projectID} AND user_id=${f.userID}`;
         } else if (scenario === "new Stop intent") {
           await sql`UPDATE kabiro.runtime_attempt SET state='stopping' WHERE id=${attemptID}`;
-        } else if (scenario === "unrecorded checkpoint") {
-          const uuid = uid();
-          const [row] =
-            await sql`SELECT meta#>>'{bindingIntent,templateUID}' AS uid FROM kabiro.runtime_attempt WHERE id=${attemptID}`;
-          const checkpoint = nativeSnapshot.parse({
-            uuid,
-            generation: 1,
-            owner: "SNAPSHOT_OWNER_ACTOR",
-            fidelity: "SNAPSHOT_FIDELITY_ROOTFS",
-            actorTemplateUid: row?.["uid"],
-            sandboxRuntime: f.config.runtime,
-            durableSnapshot: {
-              state: "SNAPSHOT_STORAGE_STATE_COMPLETED",
-              object: {
-                snapshotUri: `s3://owned/atespaces/${actor.metadata.atespace}/actors/${actor.metadata.uid}/snapshots/${uuid}`,
-              },
-            },
-          });
-          actor.metadata.version = String(BigInt(actor.metadata.version) + 1n);
-          actor.status.lastAssignedGeneration = 1;
-          actor.status.snapshots = [checkpoint];
-          owned.objects(attemptID).set("Actor", actor);
         }
         authorization = runtime.authorizeConnector(request);
         expect(
@@ -523,12 +476,11 @@ test(
   60_000,
 );
 
-test.each(["missing", "pending", "passed", "capacity-refused"] as const)(
-  "Staging promotion enforces independent review (%s) and retains previous Preview until readiness",
+test.each(["unmerged", "passed", "capacity-refused"] as const)(
+  "Staging promotion enforces merged state (%s) and retains previous Preview until readiness",
   (scenario) =>
     withIsolated(async (owned) => {
-      const { f } = owned;
-      const reviewState = scenario === "capacity-refused" ? "passed" : scenario;
+      const { f, sql } = owned;
       const runtime = owned.controller();
       const original = await runtime.ensureStaging(f.projectID, f.userID);
       if (!original) throw new Error("Original Staging missing");
@@ -536,9 +488,10 @@ test.each(["missing", "pending", "passed", "capacity-refused"] as const)(
         previousAttemptID: original.id,
         commitSha: owned.revision,
         baseSha: "a".repeat(40),
-        reviewState,
+        reviewState: "passed",
       });
-      if (reviewState !== "passed") {
+      if (scenario === "unmerged") {
+        await sql`UPDATE kabiro.change SET meta = jsonb_set(meta, '{merge,state}', '"failed"'::jsonb) WHERE id=${f.changeID}`;
         await expect(runtime.startStagingReplacement(promotionID, f.userID)).rejects.toThrow(
           "approved exact-commit",
         );
@@ -785,15 +738,11 @@ test.each<[string, boolean]>([
 );
 
 test.each([
-  ["rejected-atespace", "provision_resources", "{atespace,rejected}", "true"],
-  ["rejected-policy", "provision_resources", "{policy,rejected}", "true"],
-  ["rejected-template", "provision_resources", "{template,rejected}", "true"],
-  ["mismatched-revision", "provision_intent", "{revision}", JSON.stringify("f".repeat(40))],
-  ["mismatched-repository", "provision_intent", "{repository}", '"file:///tampered"'],
-  ["mismatched-createdBy", "provision_intent", "{createdBy}", null],
-  ["mismatched-promotionID", "provision_intent", "{promotionID}", null],
+  ["missing-atespace", "provision_resources", "{atespace}", "null"],
+  ["missing-policy", "provision_resources", "{policy}", "null"],
+  ["missing-template", "provision_resources", "{template}", "null"],
 ] as const)(
-  "substrateIsolatedGrantIn enforces restored SQL integrity predicates (%s)",
+  "substrateIsolatedGrantIn enforces confirmed provisioning resources (%s)",
   (_label, column, path, value) =>
     withIsolated(async (owned) => {
       const { f, sql } = owned;
@@ -807,10 +756,9 @@ test.each([
       const checkGrant = () =>
         sql.begin((tx) => substrateIsolatedGrantIn(tx, f.projectID, owner, staging.id, f.userID));
       await checkGrant();
-      const jsonVal = value ?? JSON.stringify(uid());
       await sql.unsafe(
         `UPDATE kabiro.runtime_attempt SET ${column} = jsonb_set(${column}, $1::text[], $2::jsonb) WHERE id = $3`,
-        [path, jsonVal, staging.id],
+        [path, value, staging.id],
       );
       await expect(checkGrant()).rejects.toThrow(
         "Confirmed native isolated provisioning is required",

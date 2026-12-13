@@ -3,7 +3,7 @@ import { ApplicationShell } from "@theia/core/lib/browser/shell/application-shel
 import { StatusBar, StatusBarAlignment } from "@theia/core/lib/browser/status-bar/status-bar";
 import { ThemeService } from "@theia/core/lib/browser/theming";
 import { ViewContainer } from "@theia/core/lib/browser/view-container";
-import type { Disposable } from "@theia/core/lib/common/disposable";
+import { Disposable, DisposableCollection } from "@theia/core/lib/common/disposable";
 import type URI from "@theia/core/lib/common/uri";
 import { inject, injectable } from "@theia/core/shared/inversify";
 import { EditorManager } from "@theia/editor/lib/browser/editor-manager";
@@ -130,17 +130,7 @@ function bindKabiroFrameFocus(view: Window) {
 
 @injectable()
 export class KabiroChromeContribution implements FrontendApplicationContribution {
-  #resizeObserver: ResizeObserver | undefined;
-  #stopAccessibility: (() => void) | undefined;
-  #themeRegistration: Disposable | undefined;
-  #darkThemeRegistration: Disposable | undefined;
-  #unbindFrameFocus: (() => void) | undefined;
-  #unbindParentMessages: (() => void) | undefined;
-  #unbindShortcuts: (() => void) | undefined;
-  #sourceSubscription: Disposable | undefined;
-  #editorSubscription: Disposable | undefined;
-  #workspaceSubscription: Disposable | undefined;
-  #themeSubscription: Disposable | undefined;
+  readonly #toDispose = new DisposableCollection();
   #desiredThemeMode: KabiroThemeMode = "light";
   #wideExplorerWidth: number | undefined;
   readonly #autoOpenedWorkspaces = new Set<string>();
@@ -166,37 +156,15 @@ export class KabiroChromeContribution implements FrontendApplicationContribution
   }
 
   onDidInitializeLayout(): void {
-    const editorSubscription = this.editors.onCurrentEditorChanged(() => {
-      if (this.editors.currentEditor?.editor.uri.scheme === workspaceScheme)
-        this.#collapseExplorerWhenNarrow();
-    });
-    // A phone cannot show the Explorer beside a file. Opening a file gives the editor the width.
-    const narrowSubscription = this.editors.onCreated(() => this.#collapseExplorerWhenNarrow());
-    this.#editorSubscription = {
-      dispose: () => {
-        editorSubscription.dispose();
-        narrowSubscription.dispose();
-      },
-    };
-    this.#sourceSubscription = this.files.onWatchConnectionChanged((disconnected) => {
-      if (!disconnected.size) {
-        this.statusBar.removeElement("kabiro-source-connection");
-        return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.ctrlKey && !event.altKey && !event.metaKey && event.key === "`") {
+        event.preventDefault();
+        void this.consoleContribution
+          .openView({ activate: true, reveal: true })
+          .then(() => kabiroProcessHub.openTerminal());
       }
-      const unavailable = [...disconnected.values()].some((retrying) => !retrying);
-      void this.statusBar.setElement("kabiro-source-connection", {
-        text: unavailable ? "Source unavailable" : "Source reconnecting",
-        tooltip: unavailable
-          ? "Source access or its watch was rejected. Keep unsaved edits and reopen the Workspace."
-          : "Source updates are reconnecting. Existing files and unsaved edits are retained.",
-        alignment: StatusBarAlignment.LEFT,
-        priority: 90,
-      });
-    });
-    this.#unbindFrameFocus = bindKabiroFrameFocus(window);
-    this.#stopAccessibility = installAccessibility(document);
-    this.#themeRegistration = this.monacoThemes.registerParsedTheme(kabiroTheme);
-    this.#darkThemeRegistration = this.monacoThemes.registerParsedTheme(kabiroDarkTheme);
+    };
+    window.addEventListener("keydown", onKeyDown, true);
 
     const embedded = window.parent !== window;
     const initialSync = parseKabiroThemeQuery(window.location.search);
@@ -204,41 +172,10 @@ export class KabiroChromeContribution implements FrontendApplicationContribution
     applyKabiroThemeSurface(document, initialSync, embedded);
     const applyDesiredTheme = () => {
       const expectedID = kabiroThemeIDForMode(this.#desiredThemeMode);
-      try {
-        window.localStorage.setItem(ThemeService.STORAGE_KEY, expectedID);
-      } catch {
-        /* Storage may be unavailable in restricted iframe contexts. */
-      }
-      if (this.themes.getCurrentTheme()?.id !== expectedID) {
-        this.themes.setCurrentTheme(expectedID, false);
-      }
+      this.#persistTheme(expectedID, false);
     };
-    applyDesiredTheme();
-    void this.themes.initialized.then(applyDesiredTheme);
-    this.#themeSubscription = this.themes.onDidColorThemeChange((event) => {
-      const expectedID = kabiroThemeIDForMode(this.#desiredThemeMode);
-      if (event.newTheme.id !== expectedID) {
-        // Defer re-assertion out of the synchronous themeChange emitter so all
-        // listeners (including MonacoThemingService.updateBodyUiTheme) receive
-        // Kabiro's desired theme as the final state instead of the reverted theme.
-        queueMicrotask(applyDesiredTheme);
-      }
-    });
 
-    this.#bindKeyboardShortcuts();
-
-    this.shell.rightPanelHandler.container.hide();
-
-    // Ensure Explorer is expanded, bottom panel is open, and a starter file opens when entering a workspace.
-    this.#workspaceSubscription = this.workspaces.onWorkspaceChanged(() => {
-      void this.#prepareWorkspaceLayout();
-    });
-    if (this.workspaces.workspace?.resource.scheme === workspaceScheme) {
-      void this.#prepareWorkspaceLayout();
-    }
-
-    // Embedded frames can resize before Theia installs its window listener, or while hidden.
-    this.#resizeObserver = new ResizeObserver(() => {
+    const resizeObserver = new ResizeObserver(() => {
       const width = this.shell.node.clientWidth;
       const panel = this.shell.leftPanelHandler;
       if (width > 0 && width < 600 && this.editors.currentEditor)
@@ -256,7 +193,61 @@ export class KabiroChromeContribution implements FrontendApplicationContribution
       }
       this.shell.update();
     });
-    this.#resizeObserver.observe(this.shell.node);
+    resizeObserver.observe(this.shell.node);
+
+    this.#toDispose.pushAll([
+      this.editors.onCurrentEditorChanged(() => {
+        if (this.editors.currentEditor?.editor.uri.scheme === workspaceScheme)
+          this.#collapseExplorerWhenNarrow();
+      }),
+      // A phone cannot show the Explorer beside a file. Opening a file gives the editor the width.
+      this.editors.onCreated(() => this.#collapseExplorerWhenNarrow()),
+      this.files.onWatchConnectionChanged((disconnected) => {
+        if (!disconnected.size) {
+          this.statusBar.removeElement("kabiro-source-connection");
+          return;
+        }
+        const unavailable = [...disconnected.values()].some((retrying) => !retrying);
+        void this.statusBar.setElement("kabiro-source-connection", {
+          text: unavailable ? "Source unavailable" : "Source reconnecting",
+          tooltip: unavailable
+            ? "Source access or its watch was rejected. Keep unsaved edits and reopen the Workspace."
+            : "Source updates are reconnecting. Existing files and unsaved edits are retained.",
+          alignment: StatusBarAlignment.LEFT,
+          priority: 90,
+        });
+      }),
+      Disposable.create(bindKabiroFrameFocus(window)),
+      Disposable.create(installAccessibility(document)),
+      Disposable.create(() => window.removeEventListener("keydown", onKeyDown, true)),
+      Disposable.create(() => resizeObserver.disconnect()),
+      this.monacoThemes.registerParsedTheme(kabiroTheme),
+      this.monacoThemes.registerParsedTheme(kabiroDarkTheme),
+      this.themes.onDidColorThemeChange((event) => {
+        if (event.newTheme.id !== kabiroThemeIDForMode(this.#desiredThemeMode)) {
+          // Defer re-assertion out of the synchronous themeChange emitter so all
+          // listeners (including MonacoThemingService.updateBodyUiTheme) receive
+          // Kabiro's desired theme as the final state instead of the reverted theme.
+          queueMicrotask(applyDesiredTheme);
+        }
+      }),
+      // Ensure Explorer is expanded, bottom panel is open, and a starter file opens when entering a workspace.
+      this.workspaces.onWorkspaceChanged(() => void this.#prepareWorkspaceLayout()),
+    ]);
+
+    applyDesiredTheme();
+    void this.themes.initialized.then(applyDesiredTheme);
+    this.shell.rightPanelHandler.container.hide();
+    if (this.workspaces.workspace?.resource.scheme === workspaceScheme) {
+      void this.#prepareWorkspaceLayout();
+    }
+  }
+
+  #hasWorkspaceEditor(workspaceID: string): boolean {
+    return this.editors.all.some(
+      (widget) =>
+        widget.editor.uri.scheme === workspaceScheme && widget.editor.uri.authority === workspaceID,
+    );
   }
 
   async #prepareWorkspaceLayout(): Promise<void> {
@@ -279,12 +270,7 @@ export class KabiroChromeContribution implements FrontendApplicationContribution
 
     if (this.#autoOpenedWorkspaces.has(workspaceID)) return;
     this.#autoOpenedWorkspaces.add(workspaceID);
-
-    const hasWorkspaceEditor = this.editors.all.some(
-      (widget) =>
-        widget.editor.uri.scheme === workspaceScheme && widget.editor.uri.authority === workspaceID,
-    );
-    if (hasWorkspaceEditor) return;
+    if (this.#hasWorkspaceEditor(workspaceID)) return;
 
     try {
       const rootStat = await this.fileService.resolve(resource);
@@ -301,13 +287,9 @@ export class KabiroChromeContribution implements FrontendApplicationContribution
       }
       if (!starterURI) return;
       // Only open if still on the same workspace and the user has not opened another file in the meantime.
-      if (this.workspaces.workspace?.resource.authority !== workspaceID) return;
       if (
-        this.editors.all.some(
-          (widget) =>
-            widget.editor.uri.scheme === workspaceScheme &&
-            widget.editor.uri.authority === workspaceID,
-        )
+        this.workspaces.workspace?.resource.authority !== workspaceID ||
+        this.#hasWorkspaceEditor(workspaceID)
       )
         return;
       await this.editors.open(starterURI, { mode: "reveal" });
@@ -318,47 +300,43 @@ export class KabiroChromeContribution implements FrontendApplicationContribution
     }
   }
 
-  #applyThemeSync(sync: KabiroThemeSync, embedded: boolean): void {
-    this.#desiredThemeMode = sync.mode;
-    applyKabiroThemeSurface(document, sync, embedded);
-    const expectedID = kabiroThemeIDForMode(sync.mode);
+  #persistTheme(themeID: string, force: boolean): void {
     try {
-      window.localStorage.setItem(ThemeService.STORAGE_KEY, expectedID);
+      window.localStorage.setItem(ThemeService.STORAGE_KEY, themeID);
     } catch {
       /* Storage may be unavailable in restricted iframe contexts. */
     }
-    this.themes.setCurrentTheme(expectedID, false);
+    if (force || this.themes.getCurrentTheme()?.id !== themeID) {
+      this.themes.setCurrentTheme(themeID, false);
+    }
   }
 
-  #bindKeyboardShortcuts(): void {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.ctrlKey && !event.altKey && !event.metaKey && event.key === "`") {
-        event.preventDefault();
-        void this.consoleContribution.openView({ activate: true, reveal: true }).then(() => {
-          kabiroProcessHub.openTerminal();
-        });
-      }
-    };
-    window.addEventListener("keydown", onKeyDown, true);
-    this.#unbindShortcuts = () => window.removeEventListener("keydown", onKeyDown, true);
+  #applyThemeSync(sync: KabiroThemeSync, embedded: boolean): void {
+    this.#desiredThemeMode = sync.mode;
+    applyKabiroThemeSurface(document, sync, embedded);
+    this.#persistTheme(kabiroThemeIDForMode(sync.mode), true);
   }
 
   #bindParentMessages(embedded: boolean): void {
-    this.#unbindParentMessages = listenKabiroParentMessages(
-      (data) => {
-        const sync = parseKabiroThemeSyncMessage(data);
-        if (sync) {
-          this.#applyThemeSync(sync, embedded);
-          return;
-        }
-        const focus = parseFocusServiceLogsMessage(data);
-        if (focus) {
-          void this.consoleContribution.openView({ activate: true, reveal: true }).then(() => {
-            kabiroProcessHub.focusService(focus.process);
-          });
-        }
-      },
-      { bufferEarly: true },
+    this.#toDispose.push(
+      Disposable.create(
+        listenKabiroParentMessages(
+          (data) => {
+            const sync = parseKabiroThemeSyncMessage(data);
+            if (sync) {
+              this.#applyThemeSync(sync, embedded);
+              return;
+            }
+            const focus = parseFocusServiceLogsMessage(data);
+            if (focus) {
+              void this.consoleContribution
+                .openView({ activate: true, reveal: true })
+                .then(() => kabiroProcessHub.focusService(focus.process));
+            }
+          },
+          { bufferEarly: true },
+        ),
+      ),
     );
   }
 
@@ -369,17 +347,7 @@ export class KabiroChromeContribution implements FrontendApplicationContribution
   }
 
   onStop(): void {
-    this.#themeSubscription?.dispose();
-    this.#workspaceSubscription?.dispose();
-    this.#sourceSubscription?.dispose();
-    this.#editorSubscription?.dispose();
+    this.#toDispose.dispose();
     void this.statusBar.removeElement("kabiro-source-connection");
-    this.#unbindFrameFocus?.();
-    this.#unbindParentMessages?.();
-    this.#unbindShortcuts?.();
-    this.#stopAccessibility?.();
-    this.#resizeObserver?.disconnect();
-    this.#themeRegistration?.dispose();
-    this.#darkThemeRegistration?.dispose();
   }
 }

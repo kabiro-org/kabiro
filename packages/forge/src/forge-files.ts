@@ -131,34 +131,31 @@ export function createForgeFiles(transport: ForgeTransport) {
     return entries;
   }
 
+  async function readCachedFile(
+    repository: ForgeRepository,
+    path: string,
+    ref: string,
+    allowNotFound: boolean,
+  ): Promise<string | null> {
+    const cacheable = IMMUTABLE_SHA_RE.test(ref);
+    const cacheKey = cacheable ? fileCacheKey(repository, path, ref) : "";
+    if (cacheable) {
+      const cached = lruGet(fileContentCache, cacheKey);
+      if (cached.hit && (allowNotFound || cached.value !== null)) return cached.value;
+    }
+    const read = async () => (await getFileInfo(repository, path, ref)).content;
+    const value = allowNotFound ? await nullOnNotFound(read) : await read();
+    if (cacheable && value !== null)
+      lruSet(fileContentCache, cacheKey, value, OPTIONAL_FILE_CACHE_MAX);
+    return value;
+  }
+
   return {
     getFileInfo,
-    getFile: async (repository: ForgeRepository, path: string, ref: string) => {
-      const cacheable = IMMUTABLE_SHA_RE.test(ref);
-      const cacheKey = cacheable ? fileCacheKey(repository, path, ref) : "";
-      if (cacheable) {
-        const cached = lruGet(fileContentCache, cacheKey);
-        if (cached.hit && cached.value !== null) return cached.value;
-      }
-      const content = (await getFileInfo(repository, path, ref)).content;
-      if (cacheable) lruSet(fileContentCache, cacheKey, content, OPTIONAL_FILE_CACHE_MAX);
-      return content;
-    },
-    getOptionalFile: async (repository: ForgeRepository, path: string, ref: string) => {
-      const cacheable = IMMUTABLE_SHA_RE.test(ref);
-      const cacheKey = cacheable ? fileCacheKey(repository, path, ref) : "";
-      if (cacheable) {
-        const cached = lruGet(fileContentCache, cacheKey);
-        if (cached.hit) return cached.value;
-      }
-      const value = await nullOnNotFound(
-        async () => (await getFileInfo(repository, path, ref)).content,
-      );
-      if (cacheable && value !== null) {
-        lruSet(fileContentCache, cacheKey, value, OPTIONAL_FILE_CACHE_MAX);
-      }
-      return value;
-    },
+    getFile: async (repository: ForgeRepository, path: string, ref: string) =>
+      (await readCachedFile(repository, path, ref, false)) as string,
+    getOptionalFile: (repository: ForgeRepository, path: string, ref: string) =>
+      readCachedFile(repository, path, ref, true),
     async listFiles(repository: ForgeRepository, commitSha: string) {
       const cacheable = IMMUTABLE_SHA_RE.test(commitSha);
       const cacheKey = cacheable ? `${repository.owner}/${repository.name}@${commitSha}` : "";

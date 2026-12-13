@@ -2,13 +2,17 @@ import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import * as N from "../../../apps/kabiro/src/agents/skills/controller";
 import { previewSkillImport } from "../../../apps/kabiro/src/agents/skills/library-controller";
-import { requirementsInterviewSkill } from "../../../apps/kabiro/src/agents/skills/reviewed";
 import { starterSkills } from "../../../apps/kabiro/src/agents/skills/starters";
 import { fixtureValue } from "../../../test/fixtures/value";
 import * as LC from "./skills-and-mcp";
 import * as M from "./skills-and-mcp";
 import * as SK from "./skills-and-mcp";
 import * as SL from "./skills-and-mcp";
+
+const requirementsInterviewSkill = fixtureValue(
+  starterSkills.find((skill) => skill.content.key === "requirements-interview"),
+  "requirements-interview starter skill",
+).content;
 
 const uid = () => crypto.randomUUID();
 

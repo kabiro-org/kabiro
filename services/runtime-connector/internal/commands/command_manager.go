@@ -71,14 +71,6 @@ func NewManager(ctx context.Context, assignment protocol.Assignment, send func(p
 	return &Manager{ctx: ctx, assignment: assignment, commands: make(map[string]*workspaceCommand), send: send}
 }
 
-func (manager *Manager) Context() context.Context {
-	return manager.ctx
-}
-
-func (manager *Manager) Assignment() protocol.Assignment {
-	return manager.assignment
-}
-
 func (manager *Manager) Start(input protocol.CommandRequest) (protocol.CommandView, error) {
 	if !procutil.CommandIDPattern.MatchString(input.ID) || input.Command == "" || len(input.Command) > 64<<10 {
 		return protocol.CommandView{}, errors.New("invalid command identity or input")
@@ -123,11 +115,7 @@ func (manager *Manager) Start(input protocol.CommandRequest) (protocol.CommandVi
 		manager.mutex.Unlock()
 		return protocol.CommandView{}, errors.New("command execution is unavailable")
 	}
-	shell := os.Getenv("SHELL")
-	if !filepath.IsAbs(shell) {
-		shell = "/bin/sh"
-	}
-	process := procutil.OwnedCommand(manager.ctx, shell, "-lc", input.Command)
+	process := procutil.OwnedCommand(manager.ctx, procutil.DefaultShell(), "-lc", input.Command)
 	process.Dir = input.Cwd
 	environment := procutil.AssignedEnvironment(os.Environ(), manager.assignment.RuntimeEnvironment)
 	process.Env = procutil.AssignedEnvironment(environment, input.Env)

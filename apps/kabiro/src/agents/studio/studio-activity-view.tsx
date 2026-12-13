@@ -17,9 +17,9 @@ import {
 } from "../../platform/server-functions/agents";
 import { serverCall } from "../../platform/server-functions/result";
 import { MARKDOWN_BODY_CLASS } from "../conversations/conversation-components";
-import { formatDuration } from "./agent-detail-helpers";
+import { formatDuration, formatScorePct, visibleRunSteps } from "./agent-detail-helpers";
 import { AgentOrb } from "./agent-orb";
-import { evalStatusIndicator } from "./agent-studio-evals-pane";
+import { EvalStatusTitle } from "./agent-studio-evals-pane";
 
 export function ActivityCatalogView(props: {
   projectID: string;
@@ -35,34 +35,25 @@ export function ActivityCatalogView(props: {
   onOpenSettings?: (() => void) | undefined;
 }) {
   const [tab, setTab] = createSignal<"evals" | "traces">("evals");
-  const [runningEvalId, setRunningEvalId] = createSignal<string | null>(null);
-  const [runningAll, setRunningAll] = createSignal(false);
-  const agentNameById = () => new Map(props.agents.map((a) => [a.id, a.name]));
+  const [runningTarget, setRunningTarget] = createSignal<string | null>(null);
+  const agentNameById = createMemo(() => new Map(props.agents.map((a) => [a.id, a.name])));
 
-  async function runSingleEval(item: ProjectAgentEvalView) {
-    if (runningEvalId() || runningAll()) return;
-    setRunningEvalId(item.id);
+  async function runEvals(item?: ProjectAgentEvalView) {
+    if (runningTarget() || (!item && props.evals.length === 0)) return;
+    setRunningTarget(item ? item.id : "__all__");
     try {
-      await serverCall(runProjectAgentEvals({ data: [props.projectID, item.agentId, item.id] }));
-      await props.onRefresh();
-    } finally {
-      setRunningEvalId(null);
-    }
-  }
-
-  async function runAllEvals() {
-    if (runningAll() || runningEvalId() || props.evals.length === 0) return;
-    setRunningAll(true);
-    try {
-      const agentIds = [...new Set(props.evals.map((e) => e.agentId))];
-      for (const agentId of agentIds) {
-        await serverCall(runProjectAgentEvals({ data: [props.projectID, agentId] })).catch(
-          () => {},
-        );
+      if (item) {
+        await serverCall(runProjectAgentEvals({ data: [props.projectID, item.agentId, item.id] }));
+      } else {
+        for (const agentId of new Set(props.evals.map((e) => e.agentId))) {
+          await serverCall(runProjectAgentEvals({ data: [props.projectID, agentId] })).catch(
+            () => {},
+          );
+        }
       }
       await props.onRefresh();
     } finally {
-      setRunningAll(false);
+      setRunningTarget(null);
     }
   }
 
@@ -73,27 +64,26 @@ export function ActivityCatalogView(props: {
           label={t("desktop.agentsNavActivity")}
           value={tab()}
           options={[
-            {
-              id: "evals",
-              label: `${t("common.tests")} (${props.evals.length})`,
-            },
+            { id: "evals", label: `${t("common.tests")} (${props.evals.length})` },
             {
               id: "traces",
               label: `${t("desktop.agentsTracesCatalogTitle")} (${props.runs.length})`,
             },
           ]}
-          onChange={(next) => setTab(next)}
+          onChange={setTab}
         />
         <Show when={tab() === "evals" && props.evals.length > 0}>
           <button
             type="button"
-            disabled={runningAll() || runningEvalId() !== null}
+            disabled={runningTarget() !== null}
             class="primary-button inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-sm px-2.5 text-xs font-medium disabled:opacity-50 [&_svg]:size-3"
-            onClick={() => void runAllEvals()}
+            onClick={() => void runEvals()}
           >
             <Icon name="play" />
             <span>
-              {runningAll() ? t("desktop.agentsEvalsRunning") : `Run all (${props.evals.length})`}
+              {runningTarget() === "__all__"
+                ? t("desktop.agentsEvalsRunning")
+                : `Run all (${props.evals.length})`}
             </span>
           </button>
         </Show>
@@ -134,56 +124,48 @@ export function ActivityCatalogView(props: {
             </div>
             <div class="divide-y divide-line-subtle border-b border-line-subtle">
               <For each={props.evals}>
-                {(item) => (
-                  <article class="grid grid-cols-1 items-center gap-2 px-5 py-3.5 transition-colors hover:bg-[color-mix(in_srgb,var(--color-ink)_3%,transparent)] md:grid-cols-[minmax(0,2fr)_160px_80px_110px] md:gap-4">
-                    <div class="grid min-w-0 gap-0.5">
-                      <div class="flex items-center gap-2">
-                        <span
-                          class={`size-2 flex-none rounded-full ${evalStatusIndicator(item.lastStatus).dot}`}
-                          title={evalStatusIndicator(item.lastStatus).label}
-                        />
-                        <strong class="truncate text-xs font-semibold text-ink">{item.name}</strong>
+                {(item) => {
+                  const agentName = () => agentNameById().get(item.agentId) ?? "Agent";
+                  return (
+                    <article class="grid grid-cols-1 items-center gap-2 px-5 py-3.5 transition-colors hover:bg-[color-mix(in_srgb,var(--color-ink)_3%,transparent)] md:grid-cols-[minmax(0,2fr)_160px_80px_110px] md:gap-4">
+                      <div class="grid min-w-0 gap-0.5">
+                        <EvalStatusTitle item={item} />
+                        <p class="m-0 line-clamp-1 pl-4 text-xs text-ink-muted">{item.prompt}</p>
+                        <Show when={item.lastReason}>
+                          {(reason) => (
+                            <p class="m-0 line-clamp-1 pl-4 text-xs text-ink-soft">{reason()}</p>
+                          )}
+                        </Show>
                       </div>
-                      <p class="m-0 line-clamp-1 pl-4 text-xs text-ink-muted">{item.prompt}</p>
-                      <Show when={item.lastReason}>
-                        {(reason) => (
-                          <p class="m-0 line-clamp-1 pl-4 text-xs text-ink-soft">{reason()}</p>
-                        )}
-                      </Show>
-                    </div>
-                    <button
-                      type="button"
-                      class="inline-flex w-fit cursor-pointer items-center gap-1.5 border-0 bg-transparent p-0 text-xs text-ink-muted hover:text-ink"
-                      onClick={() => props.onSelectAgent(item.agentId)}
-                    >
-                      <AgentOrb
-                        seed={(agentNameById().get(item.agentId) ?? "agent").toLowerCase()}
-                        size={16}
-                      />
-                      <span class="truncate">{agentNameById().get(item.agentId) ?? "Agent"}</span>
-                    </button>
-                    <div class="font-mono text-xs tabular-nums text-ink-muted">
-                      {item.lastScore !== null
-                        ? `${Math.round((item.lastScore ?? 0) * 100)}%`
-                        : "—"}
-                    </div>
-                    <div class="flex justify-end">
                       <button
                         type="button"
-                        class="inline-flex cursor-pointer items-center gap-1 rounded-xs border-0 bg-transparent px-2 py-1 text-xs font-medium text-ink-soft transition-colors hover:bg-code hover:text-ink disabled:opacity-50"
-                        disabled={runningEvalId() !== null}
-                        onClick={() => void runSingleEval(item)}
+                        class="inline-flex w-fit cursor-pointer items-center gap-1.5 border-0 bg-transparent p-0 text-xs text-ink-muted hover:text-ink"
+                        onClick={() => props.onSelectAgent(item.agentId)}
                       >
-                        <Icon name="play" />
-                        <span>
-                          {runningEvalId() === item.id
-                            ? t("desktop.agentsEvalsRunning")
-                            : t("desktop.agentsEvalsRunOne")}
-                        </span>
+                        <AgentOrb seed={agentName().toLowerCase()} size={16} />
+                        <span class="truncate">{agentName()}</span>
                       </button>
-                    </div>
-                  </article>
-                )}
+                      <div class="font-mono text-xs tabular-nums text-ink-muted">
+                        {formatScorePct(item.lastScore)}
+                      </div>
+                      <div class="flex justify-end">
+                        <button
+                          type="button"
+                          class="inline-flex cursor-pointer items-center gap-1 rounded-xs border-0 bg-transparent px-2 py-1 text-xs font-medium text-ink-soft transition-colors hover:bg-code hover:text-ink disabled:opacity-50"
+                          disabled={runningTarget() !== null}
+                          onClick={() => void runEvals(item)}
+                        >
+                          <Icon name="play" />
+                          <span>
+                            {runningTarget() === item.id
+                              ? t("desktop.agentsEvalsRunning")
+                              : t("desktop.agentsEvalsRunOne")}
+                          </span>
+                        </button>
+                      </div>
+                    </article>
+                  );
+                }}
               </For>
             </div>
           </Show>
@@ -213,40 +195,49 @@ function summarizePromptVersions(
   runs: readonly ProjectAgentRunView[],
   sourceFilter: "all" | "production" | "studio",
 ): PromptVersionSummary[] {
-  const newGroup = (version: string) => ({
-    version,
-    count: 0,
-    errors: 0,
-    durationSum: 0,
-    tokenSum: 0,
-    tokenCount: 0,
-    scoreSum: 0,
-    scoreCount: 0,
-  });
-  const groups = new Map<string, ReturnType<typeof newGroup>>();
+  const groups = new Map<
+    string,
+    {
+      count: number;
+      errors: number;
+      dur: number;
+      tok: number;
+      tokN: number;
+      sc: number;
+      scN: number;
+    }
+  >();
   for (const run of runs) {
     if (!matchesSourceFilter(run, sourceFilter) || !run.promptVersion) continue;
-    const item = groups.get(run.promptVersion) ?? newGroup(run.promptVersion);
-    item.count += 1;
-    if (run.status === "error") item.errors += 1;
-    item.durationSum += run.durationMs;
+    const g = groups.get(run.promptVersion) ?? {
+      count: 0,
+      errors: 0,
+      dur: 0,
+      tok: 0,
+      tokN: 0,
+      sc: 0,
+      scN: 0,
+    };
+    g.count += 1;
+    if (run.status === "error") g.errors += 1;
+    g.dur += run.durationMs;
     if (run.inputTokens !== null || run.outputTokens !== null) {
-      item.tokenSum += (run.inputTokens ?? 0) + (run.outputTokens ?? 0);
-      item.tokenCount += 1;
+      g.tok += (run.inputTokens ?? 0) + (run.outputTokens ?? 0);
+      g.tokN += 1;
     }
     if (run.feedbackScore !== null) {
-      item.scoreSum += run.feedbackScore;
-      item.scoreCount += 1;
+      g.sc += run.feedbackScore;
+      g.scN += 1;
     }
-    groups.set(run.promptVersion, item);
+    groups.set(run.promptVersion, g);
   }
-  return [...groups.values()].map((g) => ({
-    version: g.version,
+  return [...groups.entries()].map(([version, g]) => ({
+    version,
     count: g.count,
     errorRatePct: Math.round((g.errors / g.count) * 100),
-    avgDurationMs: Math.round(g.durationSum / g.count),
-    avgTokens: g.tokenCount > 0 ? Math.round(g.tokenSum / g.tokenCount) : null,
-    avgScorePct: g.scoreCount > 0 ? Math.round((g.scoreSum / g.scoreCount) * 100) : null,
+    avgDurationMs: Math.round(g.dur / g.count),
+    avgTokens: g.tokN > 0 ? Math.round(g.tok / g.tokN) : null,
+    avgScorePct: g.scN > 0 ? Math.round((g.sc / g.scN) * 100) : null,
   }));
 }
 
@@ -414,8 +405,8 @@ function TraceStepWaterfall(props: {
   );
 }
 
-function buildInvestigatePrompt(run: ProjectAgentRunView): string {
-  return [
+const buildInvestigatePrompt = (run: ProjectAgentRunView) =>
+  [
     `Investigate this ${run.source} trace for **${run.entityName}**${run.promptVersion ? ` (${run.promptVersion})` : ""}.`,
     run.errorMessage ? `Error: ${run.errorMessage}` : "",
     `Input: ${run.inputText}`,
@@ -424,7 +415,6 @@ function buildInvestigatePrompt(run: ProjectAgentRunView): string {
   ]
     .filter(Boolean)
     .join("\n\n");
-}
 
 const TRACE_ACTION_BTN =
   "cursor-pointer rounded-xs border-0 bg-transparent px-2 py-1 text-xs font-medium text-ink-soft transition-colors hover:bg-code hover:text-ink";
@@ -443,17 +433,14 @@ function TraceRunCard(props: {
 }) {
   const scorePct = () =>
     props.run.feedbackScore !== null ? Math.round(props.run.feedbackScore * 100) : null;
-  const visibleSteps = () =>
-    props.run.steps.filter((s) => s.kind !== "model" || props.run.steps.length > 1);
+  const steps = () => visibleRunSteps(props.run.steps);
 
   return (
     <article class="grid gap-1.5 px-2 py-3.5 transition-colors hover:bg-[color-mix(in_srgb,var(--color-ink)_3%,transparent)]">
       <div class="flex flex-wrap items-center justify-between gap-2">
         <div class="flex min-w-0 flex-wrap items-center gap-2 text-xs">
           <span
-            class={`size-2 flex-none rounded-full ${
-              props.run.status === "ok" ? "bg-[var(--color-success)]" : "bg-[var(--color-danger)]"
-            }`}
+            class={`size-2 flex-none rounded-full ${props.run.status === "ok" ? "bg-[var(--color-success)]" : "bg-[var(--color-danger)]"}`}
           />
           <AgentOrb seed={props.run.entityName.toLowerCase()} size={16} />
           <span class="truncate font-semibold text-ink">{props.run.entityName}</span>
@@ -515,10 +502,10 @@ function TraceRunCard(props: {
           <Show when={props.run.errorMessage}>
             {(err) => <p class="m-0 text-xs font-medium text-danger">{err()}</p>}
           </Show>
-          <Show when={visibleSteps().length > 0}>
+          <Show when={steps().length > 0}>
             <TraceStepWaterfall
               runDurationMs={props.run.durationMs}
-              steps={visibleSteps()}
+              steps={steps()}
               expanded={props.expanded}
               onToggle={props.onToggleExpanded}
             />
@@ -618,8 +605,6 @@ function TracesList(props: {
   const [expandedRunId, setExpandedRunId] = createSignal<string | null>(null);
 
   const prodCount = createMemo(() => props.runs.filter((r) => r.source === "production").length);
-  const studioCount = createMemo(() => props.runs.filter((r) => r.source !== "production").length);
-
   const availableVersions = createMemo(() =>
     [...new Set(props.runs.flatMap((r) => (r.promptVersion ? [r.promptVersion] : [])))].sort(),
   );
@@ -630,11 +615,7 @@ function TracesList(props: {
         (versionFilter() === "all" || run.promptVersion === versionFilter()),
     ),
   );
-
   const versionSummaries = createMemo(() => summarizePromptVersions(props.runs, sourceFilter()));
-  const hasVersionScoreData = createMemo(() =>
-    versionSummaries().some((row) => row.avgScorePct !== null),
-  );
 
   async function promoteToEval(run: ProjectAgentRunView) {
     const targetAgentId = run.agentId ?? props.agents[0]?.id;
@@ -697,12 +678,11 @@ function TracesList(props: {
               },
               {
                 id: "studio",
-                label: `${t("desktop.agentsTracesSourceStudio")} (${studioCount()})`,
+                label: `${t("desktop.agentsTracesSourceStudio")} (${props.runs.length - prodCount()})`,
               },
             ]}
-            onChange={(next) => setSourceFilter(next)}
+            onChange={setSourceFilter}
           />
-
           <Show when={availableVersions().length > 0}>
             <ChoiceSelect
               aria-label={t("desktop.agentsTracesVersionFilter")}
@@ -712,7 +692,7 @@ function TracesList(props: {
                 { value: "all", label: t("desktop.agentsTracesAllVersions") },
                 ...availableVersions().map((v) => ({ value: v, label: v })),
               ]}
-              onChange={(next) => setVersionFilter(next)}
+              onChange={setVersionFilter}
             />
           </Show>
         </div>
@@ -721,7 +701,7 @@ function TracesList(props: {
       <Show when={versionSummaries().length > 0}>
         <VersionCompareTable
           summaries={versionSummaries()}
-          hasScoreData={hasVersionScoreData()}
+          hasScoreData={versionSummaries().some((row) => row.avgScorePct !== null)}
           activeVersion={versionFilter()}
           onSelectVersion={setVersionFilter}
         />

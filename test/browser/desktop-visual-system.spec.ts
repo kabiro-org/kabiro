@@ -2,15 +2,23 @@ import { mkdir } from "node:fs/promises";
 import { expect, type Page } from "@playwright/test";
 import { createDatabase } from "#db/client";
 import { openProjectMenu, test } from "../fixtures/browser-test";
-import { deleteKabiroProject } from "../support/kabiro-fixture";
-import { luminance } from "../support/visual-contrast";
-import { mockUnavailableWorkspaceRuntime, seedBrowserProject } from "./support/browser-seed";
+import { deleteKabiroProject, signIn } from "../support/kabiro-fixture";
+import {
+  expectDesktopBackgroundContrast,
+  expectNoHorizontalOverflow,
+  mockUnavailableWorkspaceRuntime,
+  openSettingsFromDock,
+  seedBrowserProject,
+  selectProjectFromMenu,
+} from "./support/browser-seed";
 
-const email = process.env["KABIRO_ADMIN_EMAIL"] ?? "admin@kabiro.local";
-const password = process.env["KABIRO_ADMIN_PASSWORD"] ?? "kabiro-local-password";
 const userID = "01994a7d-0000-7000-8000-000000000001";
 const evidenceDirectory = ".kabiro/test-results/desktop-system";
-const coreFlowEvidenceDirectory = evidenceDirectory;
+const BACKGROUND_ACCENTS: Record<string, string> = {
+  "seaport-at-sunrise": "#3f5e63",
+  "the-harvesters": "#70552e",
+  "vesuvius-from-portici": "#59596e",
+};
 
 let database: ReturnType<typeof createDatabase> | undefined;
 let projectID = "";
@@ -37,44 +45,11 @@ async function selectBackground(page: Page, key: string, label: string) {
   await expect(page.locator("main.kabiro-desktop")).toHaveAttribute("data-background", key);
   await expect.poll(async () => (await readProjectBackground())?.key).toBe(key);
   await expect(page.locator(".background-picker")).toHaveAttribute("aria-busy", "false");
-  const colors = await page.locator("main.kabiro-desktop").evaluate((element) => {
-    const style = getComputedStyle(element);
-    return {
-      accent: style.getPropertyValue("--color-river-deep").trim(),
-      inverse: style.getPropertyValue("--color-ink-inverse").trim(),
-      surface: style.getPropertyValue("--surface-rgb").trim(),
-      muted: style.getPropertyValue("--color-ink-muted").trim(),
-      alpha: Number(style.getPropertyValue("--material-window").match(/\/\s*([\d.]+)%/)?.[1]) / 100,
-    };
-  });
-  const hex = (value: string) =>
-    [1, 3, 5].map((offset) => Number.parseInt(value.slice(offset, offset + 2), 16));
-  expect(colors.accent).toBe(
-    {
-      "seaport-at-sunrise": "#3f5e63",
-      "the-harvesters": "#70552e",
-      "vesuvius-from-portici": "#59596e",
-    }[key],
-  );
-  expect(
-    (luminance(hex(colors.inverse)) + 0.05) / (luminance(hex(colors.accent)) + 0.05),
-  ).toBeGreaterThanOrEqual(4.5);
-  const darkestSurface = colors.surface.split(" ").map((value) => Number(value) * colors.alpha);
-  expect(
-    (luminance(darkestSurface) + 0.05) / (luminance(hex(colors.muted)) + 0.05),
-  ).toBeGreaterThanOrEqual(4.5);
-}
-
-async function signIn(page: Page) {
-  await page.getByLabel("Email").fill(email);
-  await page.getByLabel("Password").fill(password);
-  await page.getByRole("button", { name: "Sign in" }).click();
-  await expect(page.getByRole("region", { name: "Ticket board" })).toBeVisible();
+  await expectDesktopBackgroundContrast(page, { expectedAccent: BACKGROUND_ACCENTS[key] });
 }
 
 test.beforeEach(async ({ page }) => {
   await mkdir(evidenceDirectory, { recursive: true });
-  await mkdir(coreFlowEvidenceDirectory, { recursive: true });
   database = createDatabase(1);
   await mockUnavailableWorkspaceRuntime(page, "Planning-only visual fixture");
   ({ projectId: projectID, projectSlug } = await seedBrowserProject(database.client, userID, {
@@ -109,6 +84,7 @@ test("floating Top Dock, curated backgrounds, pure Orchestrator chat and tiled T
   await page.screenshot({ path: `${evidenceDirectory}/sign-in.png`, fullPage: true });
 
   await signIn(page);
+  await expect(page.getByRole("region", { name: "Ticket board" })).toBeVisible();
 
   // Zero competing Left Rail and zero inner window multi-tab bar
   await expect(page.locator(".desktop-rail")).toHaveCount(0);
@@ -163,7 +139,7 @@ test("floating Top Dock, curated backgrounds, pure Orchestrator chat and tiled T
     page.getByRole("region", { name: "implementation" }).getByText("Refine the project atlas"),
   ).toBeVisible();
   await page.screenshot({
-    path: `${coreFlowEvidenceDirectory}/four-stage-board.png`,
+    path: `${evidenceDirectory}/four-stage-board.png`,
     fullPage: true,
   });
 
@@ -217,21 +193,16 @@ test("floating Top Dock, curated backgrounds, pure Orchestrator chat and tiled T
   await expect(page.getByRole("region", { name: "Ticket board" })).toBeVisible();
 
   // Settings floating glass OS window via Avatar menu
-  await page.locator(".dock-avatar-trigger").click();
-  await page
-    .locator("#profile-popover")
-    .getByRole("button", { name: /Settings/ })
-    .click();
+  await openSettingsFromDock(page);
   await expect(page.locator(".workspace-window-settings")).toBeVisible();
 });
 
 test("keeps the Top Dock and Ticket window usable at a narrow viewport", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 820 });
-  await page.goto("/");
   await signIn(page);
+  await expect(page.getByRole("region", { name: "Ticket board" })).toBeVisible();
 
-  await openProjectMenu(page);
-  await page.getByRole("button").filter({ hasText: projectSlug }).click();
+  await selectProjectFromMenu(page, projectSlug);
 
   const mobileBoard = await page.locator(".board").evaluate((element) => {
     const lane = element.querySelector(".lane")?.getBoundingClientRect();
@@ -244,7 +215,7 @@ test("keeps the Top Dock and Ticket window usable at a narrow viewport", async (
   expect(mobileBoard.snap).toContain("mandatory");
   expect(mobileBoard.revealsNextLane).toBe(true);
   await page.screenshot({
-    path: `${coreFlowEvidenceDirectory}/narrow-four-stage-board.png`,
+    path: `${evidenceDirectory}/narrow-four-stage-board.png`,
     fullPage: true,
   });
 
@@ -254,9 +225,7 @@ test("keeps the Top Dock and Ticket window usable at a narrow viewport", async (
     .click();
   await page.locator(".dock-orchestrator-button").click();
   await expect(page.locator(".stage-pane-chat")).toBeVisible();
-  expect(
-    await page.evaluate(() => document.documentElement.scrollWidth - innerWidth),
-  ).toBeLessThanOrEqual(1);
+  await expectNoHorizontalOverflow(page);
   await page.screenshot({ path: `${evidenceDirectory}/narrow-agent.png`, fullPage: true });
 });
 
@@ -264,11 +233,10 @@ test("switches Liquid Glass appearance between System, Light, and Dark across To
   page,
 }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
-  await page.goto("/");
   await signIn(page);
+  await expect(page.getByRole("region", { name: "Ticket board" })).toBeVisible();
 
-  await openProjectMenu(page);
-  await page.getByRole("button").filter({ hasText: projectSlug }).click();
+  await selectProjectFromMenu(page, projectSlug);
   await expect(page.locator("main.kabiro-desktop")).toHaveAttribute(
     "data-background",
     "seaport-at-sunrise",

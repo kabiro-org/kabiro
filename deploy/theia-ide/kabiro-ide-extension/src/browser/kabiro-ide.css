@@ -15,12 +15,9 @@
   flex: 0 0 auto;
 }
 
-#status-bar-kabiro-writing {
-  max-width: min(360px, 38vw);
-}
-
 #theia-statusBar #status-bar-kabiro-writing {
   flex: 0 1 auto;
+  max-width: min(360px, 38vw);
   min-width: 0;
 }
 
@@ -69,12 +66,6 @@
   min-width: 200px;
 }
 
-@media (max-width: 600px) {
-  #theia-left-side-panel {
-    min-width: 140px;
-  }
-}
-
 /* Keep the active file's Workspace and the language-tools action visible.
    Passive editor details remain available through editor settings. */
 @media (max-width: 1300px) {
@@ -100,6 +91,10 @@
 /* On a phone the writer status and the language tools action are the entries that matter.
    Everything hidden here stays reachable through the panel tabs and editor settings. */
 @media (max-width: 600px) {
+  #theia-left-side-panel {
+    min-width: 140px;
+  }
+
   #theia-statusBar #status-bar-problem-marker-status,
   #theia-statusBar #status-bar-editor-language-status-items,
   #theia-statusBar #status-bar-editor-status-language {
@@ -139,10 +134,6 @@
   min-width: 0;
 }
 
-.kabiro-console-header:empty {
-  display: none;
-}
-
 .kabiro-console-header-left {
   display: flex;
   align-items: center;
@@ -151,20 +142,25 @@
   overflow: hidden;
 }
 
-.kabiro-console-active-title {
-  font-size: 12px;
-  font-weight: 550;
+.kabiro-console-active-title,
+.kabiro-console-active-meta,
+.kabiro-console-terminal-btn strong,
+.kabiro-runtime-process strong,
+.kabiro-runtime-process small {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
+.kabiro-console-active-title,
+.kabiro-runtime-process strong {
+  font-size: 12px;
+  font-weight: 550;
+}
+
 .kabiro-console-active-meta {
   font-size: 11px;
   color: var(--theia-descriptionForeground);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 
 .kabiro-console-header-actions {
@@ -174,28 +170,34 @@
   flex: none;
 }
 
-.kabiro-console-icon-btn {
+.kabiro-console-icon-btn,
+.kabiro-terminal-search-btn {
   display: inline-grid;
   place-items: center;
-  width: 24px;
-  height: 24px;
   padding: 0;
   border: 0;
-  border-radius: 5px;
   background: transparent;
   color: var(--theia-descriptionForeground);
   cursor: pointer;
+}
+
+.kabiro-console-icon-btn {
+  width: 24px;
+  height: 24px;
+  border-radius: 5px;
   transition:
     background-color 120ms ease,
     color 120ms ease;
 }
 
-.kabiro-console-icon-btn:hover:not(:disabled) {
+.kabiro-console-icon-btn:hover:not(:disabled),
+.kabiro-terminal-search-btn:hover {
   background: var(--theia-list-hoverBackground);
   color: var(--theia-editor-foreground);
 }
 
-.kabiro-console-icon-btn:focus-visible {
+.kabiro-console-icon-btn:focus-visible,
+.kabiro-terminal-search-btn:focus-visible {
   outline: 1.5px solid var(--kabiro-accent, var(--theia-focusBorder));
   outline-offset: -1px;
 }
@@ -208,22 +210,6 @@
 .kabiro-console-icon-btn .codicon {
   font-size: 14px;
   line-height: 1;
-}
-
-.kabiro-console-svg {
-  width: 14px;
-  height: 14px;
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 1.5;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-  flex: none;
-}
-
-.kabiro-console-row-actions .kabiro-console-svg {
-  width: 13px;
-  height: 13px;
 }
 
 .kabiro-console-body {
@@ -253,8 +239,21 @@
   background: color-mix(in srgb, var(--theia-sideBar-background) 65%, transparent);
 }
 
-.kabiro-console-sidebar[hidden] {
+.kabiro-console-header:empty,
+.kabiro-console-sidebar[hidden],
+.kabiro-compute-status[hidden],
+.kabiro-terminal-search[hidden],
+.kabiro-terminal-host[hidden] {
   display: none;
+}
+
+.kabiro-console-section-title,
+.kabiro-console-menu-heading {
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--theia-descriptionForeground);
 }
 
 .kabiro-console-section-title {
@@ -262,11 +261,6 @@
   align-items: center;
   justify-content: space-between;
   padding: 2px 6px;
-  font-size: 10px;
-  font-weight: 600;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-  color: var(--theia-descriptionForeground);
 }
 
 .kabiro-console-section-add {
@@ -321,28 +315,37 @@
   flex: none;
 }
 
+.kabiro-runtime-processes,
 .kabiro-console-terminals {
   display: flex;
   flex-direction: column;
   gap: 2px;
+}
+
+.kabiro-console-terminals {
   padding-top: 4px;
   border-top: 1px solid var(--theia-panel-border);
 }
 
-.kabiro-console-spawn {
+.kabiro-console-spawn,
+.kabiro-console-menu button[role="menuitem"],
+.kabiro-runtime-process {
   display: flex;
   align-items: center;
-  gap: 7px;
-  width: 100%;
-  padding: 5px 8px;
   border: 0;
   border-radius: 6px;
   background: transparent;
-  color: var(--theia-descriptionForeground);
   font: inherit;
-  font-size: 12px;
   text-align: left;
   cursor: pointer;
+}
+
+.kabiro-console-spawn {
+  gap: 7px;
+  width: 100%;
+  padding: 5px 8px;
+  color: var(--theia-descriptionForeground);
+  font-size: 12px;
 }
 
 .kabiro-console-spawn:hover:not(:disabled) {
@@ -350,20 +353,10 @@
   color: var(--theia-editor-foreground);
 }
 
-.kabiro-console-spawn:disabled {
+.kabiro-console-spawn:disabled,
+.kabiro-console-menu button[role="menuitem"]:disabled {
   opacity: 0.45;
   cursor: default;
-}
-
-.kabiro-console-terminal-btn {
-  flex: 1 1 auto;
-  min-width: 0;
-}
-
-.kabiro-console-terminal-btn strong {
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 
 .kabiro-console-rename {
@@ -400,38 +393,20 @@
 
 .kabiro-console-menu-heading {
   padding: 5px 8px 3px;
-  font-size: 10px;
-  font-weight: 600;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-  color: var(--theia-descriptionForeground);
 }
 
 .kabiro-console-menu button[role="menuitem"] {
-  display: flex;
-  align-items: center;
   gap: 8px;
   width: 100%;
   padding: 6px 8px;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
   color: inherit;
-  font: inherit;
   font-size: 12px;
-  text-align: left;
-  cursor: pointer;
 }
 
 .kabiro-console-menu button[role="menuitem"]:hover:not(:disabled),
 .kabiro-console-menu button[role="menuitem"]:focus-visible {
   background: var(--theia-menu-selectionBackground, var(--theia-list-activeSelectionBackground));
   outline: 0;
-}
-
-.kabiro-console-menu button[role="menuitem"]:disabled {
-  opacity: 0.45;
-  cursor: default;
 }
 
 .kabiro-console-menu-copy {
@@ -441,7 +416,8 @@
   min-width: 0;
 }
 
-.kabiro-console-menu-copy small {
+.kabiro-console-menu-copy small,
+.kabiro-runtime-process small {
   font-size: 10.5px;
   color: var(--theia-descriptionForeground);
 }
@@ -457,10 +433,6 @@
 .kabiro-compute-status {
   padding: 10px 14px;
   color: var(--theia-descriptionForeground);
-}
-
-.kabiro-compute-status[hidden] {
-  display: none;
 }
 .kabiro-compute-status p {
   margin: 0 0 8px;
@@ -481,34 +453,12 @@
   outline-offset: -2px;
 }
 
-.kabiro-runtime-processes {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
 .kabiro-runtime-process {
-  align-items: center;
-  background: transparent;
-  border: 0;
-  border-radius: 6px;
   color: inherit;
-  display: flex;
   flex: 1 1 auto;
   min-width: 0;
   gap: 7px;
   padding: 5px 6px;
-  text-align: left;
-  cursor: pointer;
-}
-
-.kabiro-runtime-process:hover {
-  background: transparent;
-}
-
-.kabiro-runtime-process.active {
-  background: transparent;
-  color: inherit;
 }
 
 .kabiro-runtime-process > span:nth-child(2) {
@@ -516,22 +466,6 @@
   gap: 1px;
   min-width: 0;
   overflow-wrap: anywhere;
-}
-
-.kabiro-runtime-process strong {
-  font-size: 12px;
-  font-weight: 550;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.kabiro-runtime-process small {
-  font-size: 10.5px;
-  color: var(--theia-descriptionForeground);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 
 .kabiro-runtime-state {
@@ -550,10 +484,6 @@
 .kabiro-runtime-state.failed,
 .kabiro-runtime-state.stopped {
   background: #d96b60;
-}
-
-.kabiro-runtime-state.stopping {
-  background: #d8a657;
 }
 
 .kabiro-runtime-output {
@@ -613,16 +543,6 @@
   }
 }
 
-.kabiro-terminal-widget {
-  background: var(--theia-editor-background);
-  color: var(--theia-editor-foreground);
-  display: grid;
-  grid-template-rows: auto auto minmax(0, 1fr);
-  height: 100%;
-  min-height: 0;
-  width: 100%;
-}
-
 .kabiro-terminal-panels,
 .kabiro-terminal-host {
   position: relative;
@@ -654,10 +574,6 @@
   box-shadow: 0 6px 18px rgba(0, 0, 0, 0.24);
 }
 
-.kabiro-terminal-search[hidden] {
-  display: none;
-}
-
 .kabiro-terminal-search-input {
   width: 180px;
   height: 24px;
@@ -676,52 +592,17 @@
 }
 
 .kabiro-terminal-search-btn {
-  display: inline-grid;
-  place-items: center;
   width: 22px;
   height: 22px;
-  padding: 0;
-  border: 0;
   border-radius: 4px;
-  background: transparent;
-  color: var(--theia-descriptionForeground);
-  cursor: pointer;
   font-size: 13px;
   line-height: 1;
-}
-
-.kabiro-terminal-search-btn:hover {
-  background: var(--theia-list-hoverBackground);
-  color: var(--theia-editor-foreground);
-}
-
-.kabiro-terminal-search-btn:focus-visible {
-  outline: 1.5px solid var(--kabiro-accent, var(--theia-focusBorder));
-  outline-offset: -1px;
-}
-
-@media (pointer: coarse) {
-  .kabiro-terminal-search-btn {
-    min-width: 44px;
-    min-height: 44px;
-  }
-}
-
-.kabiro-terminal-widget > .kabiro-compute-status {
-  grid-row: 2;
-}
-.kabiro-terminal-panels {
-  grid-row: 3;
 }
 
 .kabiro-console-stage > .kabiro-runtime-output,
 .kabiro-console-stage > .kabiro-terminal-panels {
   flex: 1 1 auto;
   min-height: 0;
-}
-
-.kabiro-terminal-host[hidden] {
-  display: none;
 }
 
 .kabiro-terminal-host .xterm {
@@ -738,14 +619,14 @@
   html:root {
     --theia-private-horizontal-tab-height: 44px;
   }
+  .kabiro-terminal-search-btn {
+    min-width: 44px;
+    min-height: 44px;
+  }
   .kabiro-runtime-process,
   .kabiro-compute-status button {
     min-height: 44px;
   }
-}
-:root {
-  --kabiro-ide-space: 4px;
-  --kabiro-ide-control-radius: 4px;
 }
 
 .kabiro-agent-line {
@@ -803,6 +684,13 @@
 /* Layered Liquid Glass when embedded inside Kabiro's glass window.
    Standalone browser tabs (data-kabiro-embedded="false") and prefers-reduced-transparency
    stay 100% solid automatically. */
+:root[data-kabiro-theme="dark"] {
+  --kabiro-surface-rgb: 20 27 25;
+  --kabiro-surface-alpha: 84%;
+  --kabiro-editor-rgb: 21 26 23;
+  --kabiro-header-tint: rgb(255 255 255 / 4%);
+}
+
 @media (prefers-reduced-transparency: no-preference) {
   :root[data-kabiro-embedded="true"],
   :root[data-kabiro-embedded="true"] body,
@@ -819,19 +707,10 @@
   :root[data-kabiro-embedded="true"] #theia-statusBar,
   :root[data-kabiro-embedded="true"] .kabiro-console-sidebar,
   :root[data-kabiro-embedded="true"] .kabiro-console-header {
-    background-color: rgb(var(--kabiro-surface-rgb, 250 250 247) / 82%);
-  }
-
-  :root[data-kabiro-embedded="true"][data-kabiro-theme="dark"] #theia-left-side-panel,
-  :root[data-kabiro-embedded="true"][data-kabiro-theme="dark"] .theia-side-panel,
-  :root[data-kabiro-embedded="true"][data-kabiro-theme="dark"] .theia-app-sidebar-container,
-  :root[data-kabiro-embedded="true"][data-kabiro-theme="dark"] .theia-app-sides,
-  :root[data-kabiro-embedded="true"][data-kabiro-theme="dark"] .lm-TabBar.theia-app-centers,
-  :root[data-kabiro-embedded="true"][data-kabiro-theme="dark"] .lm-TabBar.theia-app-bottom,
-  :root[data-kabiro-embedded="true"][data-kabiro-theme="dark"] #theia-statusBar,
-  :root[data-kabiro-embedded="true"][data-kabiro-theme="dark"] .kabiro-console-sidebar,
-  :root[data-kabiro-embedded="true"][data-kabiro-theme="dark"] .kabiro-console-header {
-    background-color: rgb(var(--kabiro-surface-rgb, 20 27 25) / 84%);
+    background-color: rgb(
+      var(--kabiro-surface-rgb, 250 250 247) /
+      var(--kabiro-surface-alpha, 82%)
+    );
   }
 
   :root[data-kabiro-embedded="true"] .theia-ViewContainer,
@@ -842,14 +721,7 @@
   }
 
   :root[data-kabiro-embedded="true"] .theia-ViewContainer .part > .theia-header {
-    background-color: rgb(29 33 29 / 4%);
-  }
-
-  :root[data-kabiro-embedded="true"][data-kabiro-theme="dark"]
-    .theia-ViewContainer
-    .part
-    > .theia-header {
-    background-color: rgb(255 255 255 / 4%);
+    background-color: var(--kabiro-header-tint, rgb(29 33 29 / 4%));
   }
 
   :root[data-kabiro-embedded="true"] #theia-main-content-panel,
@@ -861,19 +733,6 @@
   :root[data-kabiro-embedded="true"] .kabiro-terminal-host .xterm,
   :root[data-kabiro-embedded="true"] .kabiro-terminal-host .xterm-viewport {
     background-color: rgb(var(--kabiro-editor-rgb, 247 245 239) / 92%);
-  }
-
-  :root[data-kabiro-embedded="true"][data-kabiro-theme="dark"] #theia-main-content-panel,
-  :root[data-kabiro-embedded="true"][data-kabiro-theme="dark"] .monaco-editor,
-  :root[data-kabiro-embedded="true"][data-kabiro-theme="dark"] .monaco-editor-background,
-  :root[data-kabiro-embedded="true"][data-kabiro-theme="dark"] .monaco-editor .margin,
-  :root[data-kabiro-embedded="true"][data-kabiro-theme="dark"] .kabiro-runtime-widget,
-  :root[data-kabiro-embedded="true"][data-kabiro-theme="dark"] .kabiro-console-stage,
-  :root[data-kabiro-embedded="true"][data-kabiro-theme="dark"] .kabiro-terminal-host .xterm,
-  :root[data-kabiro-embedded="true"][data-kabiro-theme="dark"]
-    .kabiro-terminal-host
-    .xterm-viewport {
-    background-color: rgb(var(--kabiro-editor-rgb, 21 26 23) / 92%);
   }
 }
 
@@ -892,61 +751,11 @@
   }
 }
 
-/* Guarantee homogeneous Liquid Glass dark-mode styling across Theia SCM, explorer,
-   inputs, tabs, notifications, terminal chrome and status bar so Theia feels like
-   one native Kabiro surface (never flashing light-theme strips). */
-html:root[data-kabiro-theme="dark"] {
-  --theia-foreground: #e7ece7;
-  --theia-descriptionForeground: #929d93;
-  --theia-editor-background: #131917;
-  --theia-editor-foreground: #e7ece7;
-  --theia-sideBar-background: rgb(16 22 20 / 76%);
-  --theia-sideBar-foreground: #d5ddd6;
-  --theia-sideBar-border: rgb(255 255 255 / 7%);
-  --theia-sideBarTitle-foreground: #a9b5ab;
-  --theia-sideBarSectionHeader-background: rgb(255 255 255 / 4%);
-  --theia-sideBarSectionHeader-foreground: #dce4dd;
-  --theia-sideBarSectionHeader-border: rgb(255 255 255 / 6%);
-  --theia-activityBar-background: rgb(13 18 16 / 84%);
-  --theia-activityBar-foreground: #7ec4cc;
-  --theia-activityBar-inactiveForeground: #7c887e;
-  --theia-activityBar-border: rgb(255 255 255 / 7%);
-  --theia-input-background: rgb(255 255 255 / 5%);
-  --theia-input-foreground: #f3f5f1;
-  --theia-input-border: rgb(255 255 255 / 11%);
-  --theia-input-placeholderForeground: #7d8a80;
-  --theia-button-background: #3b6b70;
-  --theia-button-foreground: #f3f5f1;
-  --theia-button-hoverBackground: #4a8288;
-  --theia-button-secondaryBackground: rgb(255 255 255 / 7%);
-  --theia-button-secondaryForeground: #e2e7e1;
-  --theia-list-activeSelectionBackground: rgb(126 196 204 / 16%);
-  --theia-list-activeSelectionForeground: #f3f5f1;
-  --theia-list-inactiveSelectionBackground: rgb(255 255 255 / 7%);
-  --theia-list-hoverBackground: rgb(255 255 255 / 5%);
-  --theia-panel-background: rgb(16 22 20 / 82%);
-  --theia-panel-border: rgb(255 255 255 / 7%);
-  --theia-panelTitle-activeForeground: #f3f5f1;
-  --theia-panelTitle-inactiveForeground: #889489;
-  --theia-statusBar-background: rgb(13 18 16 / 88%);
-  --theia-statusBar-foreground: #a9b5ab;
-  --theia-statusBar-border: rgb(255 255 255 / 7%);
-  --theia-notifications-background: #171f1c;
-  --theia-notifications-foreground: #e7ece7;
-  --theia-notifications-border: rgb(255 255 255 / 10%);
-  --theia-badge-background: #3b6b70;
-  --theia-badge-foreground: #f3f5f1;
-  --theia-gitDecoration-modifiedResourceForeground: #d8ba7c;
-  --theia-gitDecoration-addedResourceForeground: #79c99e;
-  --theia-gitDecoration-deletedResourceForeground: #f28b7e;
-  --theia-gitDecoration-untrackedResourceForeground: #79c99e;
-  --theia-gitDecoration-renamedResourceForeground: #7ec4cc;
-}
-
-/* Homogeneous Kabiro chrome for SCM, sidebar headers, bottom tabs and notifications */
+/* Homogeneous Kabiro chrome for SCM, sidebar headers, bottom tabs and notifications.
+   Dark-mode --theia-* tokens come from kabiroDarkTheme in kabiro-theme.ts. */
 .theia-sidepanel-title,
 .theia-ViewContainer .theia-header {
-  font-family: Inter, -apple-system, BlinkMacSystemFont, sans-serif;
+  font-family: var(--theia-ui-font-family);
   letter-spacing: 0.04em;
   border-color: var(--theia-sideBar-border);
 }
@@ -959,7 +768,7 @@ html:root[data-kabiro-theme="dark"] {
 .theia-scm-input-message-container textarea {
   border-radius: 8px;
   padding: 7px 10px;
-  font-family: Inter, -apple-system, BlinkMacSystemFont, sans-serif;
+  font-family: var(--theia-ui-font-family);
   font-size: 12.5px;
   line-height: 1.4;
 }
@@ -967,7 +776,7 @@ html:root[data-kabiro-theme="dark"] {
 .theia-scm-action-button-container button,
 .theia-scm-view-container .theia-button {
   border-radius: 7px;
-  font-family: Inter, -apple-system, BlinkMacSystemFont, sans-serif;
+  font-family: var(--theia-ui-font-family);
   font-weight: 500;
 }
 
@@ -985,44 +794,14 @@ html:root[data-kabiro-theme="dark"] .theia-scm-view-container .part {
   background: transparent;
 }
 
-html:root[data-kabiro-theme="dark"] .theia-scm-view-container .theia-scm-input-message,
-html:root[data-kabiro-theme="dark"] .theia-scm-input-message-container textarea {
-  background: var(--theia-input-background);
-  color: var(--theia-input-foreground);
-  border: 1px solid var(--theia-input-border);
-}
-
-html:root[data-kabiro-theme="dark"] .theia-TreeNode {
-  color: var(--theia-sideBar-foreground);
-}
-
-html:root[data-kabiro-theme="dark"] .theia-TreeNode.theia-mod-selected {
-  background: var(--theia-list-activeSelectionBackground);
-  color: var(--theia-list-activeSelectionForeground);
-}
-
 html:root[data-kabiro-theme="dark"] .lm-TabBar.theia-app-bottom,
 html:root[data-kabiro-theme="dark"] .lm-TabBar.theia-app-centers {
   background: rgb(14 20 18 / 88%);
   border-bottom: 1px solid rgb(255 255 255 / 7%);
 }
 
-html:root[data-kabiro-theme="dark"] .lm-TabBar.theia-app-bottom .lm-TabBar-tab,
-html:root[data-kabiro-theme="dark"] .lm-TabBar.theia-app-centers .lm-TabBar-tab {
-  background: transparent;
-  color: var(--theia-panelTitle-inactiveForeground);
-}
-
-html:root[data-kabiro-theme="dark"] .lm-TabBar.theia-app-bottom .lm-TabBar-tab.lm-mod-current,
-html:root[data-kabiro-theme="dark"] .lm-TabBar.theia-app-centers .lm-TabBar-tab.lm-mod-current {
-  color: var(--theia-panelTitle-activeForeground);
-}
-
 html:root[data-kabiro-theme="dark"] .theia-notification-list-item,
 html:root[data-kabiro-theme="dark"] .theia-notification-toasts .theia-notification-list-item {
-  background: var(--theia-notifications-background);
-  color: var(--theia-notifications-foreground);
-  border: 1px solid var(--theia-notifications-border);
   border-radius: 10px;
   box-shadow: 0 12px 32px rgb(0 0 0 / 42%);
 }
@@ -1034,7 +813,5 @@ html:root[data-kabiro-theme="dark"] .kabiro-console-sidebar button {
 }
 
 html:root[data-kabiro-theme="dark"] #theia-statusBar {
-  background: var(--theia-statusBar-background);
-  color: var(--theia-statusBar-foreground);
   border-top: 1px solid rgb(255 255 255 / 7%);
 }

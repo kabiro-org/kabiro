@@ -1,4 +1,4 @@
-import { and, eq, inArray, isNotNull, isNull } from "drizzle-orm";
+import { and, eq, sql as expression, inArray, isNotNull, isNull } from "drizzle-orm";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { mcpSourceInvalidationEvents, notifyInvalidation } from "#db/invalidation";
 import { libraryItem } from "#db/schema";
@@ -78,8 +78,7 @@ export async function initializeLibraryCoverIn(
   await notifyMCPCoverInvalidation(sql, kind, updated);
 }
 
-// Callers authorize the owning library and hold its existing write lock.
-// Cover changes deliberately never touch content revisions, choices or connections.
+// Callers authorize the owning library. Cover updates never touch content revisions, choices or connections.
 export async function saveLibraryCoverIn(
   sql: DatabaseTransaction,
   kind: LibraryKind,
@@ -87,6 +86,25 @@ export async function saveLibraryCoverIn(
   userId: string,
 ) {
   const db = drizzleTransaction(sql);
+  const [updated] = await db
+    .update(libraryItem)
+    .set({
+      coverKey: input.key,
+      coverVersion: expression<number>`CASE WHEN ${libraryItem.coverKey} IS NOT DISTINCT FROM ${input.key} THEN ${libraryItem.coverVersion} ELSE ${input.expectedVersion + 1} END`,
+      coverUpdatedBy: userId,
+    })
+    .where(
+      and(
+        eq(libraryItem.kind, kind),
+        eq(libraryItem.id, input.libraryId),
+        expression`COALESCE(${libraryItem.coverVersion}, 0) = ${input.expectedVersion}`,
+      ),
+    )
+    .returning(coverInvalidationReturning);
+  if (updated) {
+    await notifyMCPCoverInvalidation(sql, kind, updated);
+    return { saved: true };
+  }
   const [current] = await db
     .select({
       key: libraryItem.coverKey,
@@ -94,27 +112,12 @@ export async function saveLibraryCoverIn(
       updatedBy: libraryItem.coverUpdatedBy,
     })
     .from(libraryItem)
-    .where(and(eq(libraryItem.kind, kind), eq(libraryItem.id, input.libraryId)))
-    .for("update");
-  if ((current?.version ?? 0) !== input.expectedVersion) {
-    if (
-      current?.version === input.expectedVersion + 1 &&
-      current.key === input.key &&
-      current.updatedBy === userId
-    )
-      return { saved: true };
-    throw new CommandError("conflict", "This cover changed elsewhere. Reload before saving.");
-  }
-  if (current?.key === input.key) return { saved: true };
-  const [updated] = await db
-    .update(libraryItem)
-    .set({
-      coverKey: input.key,
-      coverVersion: input.expectedVersion + 1,
-      coverUpdatedBy: userId,
-    })
-    .where(and(eq(libraryItem.kind, kind), eq(libraryItem.id, input.libraryId)))
-    .returning(coverInvalidationReturning);
-  await notifyMCPCoverInvalidation(sql, kind, updated);
-  return { saved: true };
+    .where(and(eq(libraryItem.kind, kind), eq(libraryItem.id, input.libraryId)));
+  if (
+    current?.version === input.expectedVersion + 1 &&
+    current.key === input.key &&
+    current.updatedBy === userId
+  )
+    return { saved: true };
+  throw new CommandError("conflict", "This cover changed elsewhere. Reload before saving.");
 }

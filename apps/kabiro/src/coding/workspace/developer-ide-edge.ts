@@ -5,7 +5,12 @@ import { z } from "zod";
 import { hasActivePolicySession } from "#auth/session-access";
 import { type createDatabase, drizzleTransaction } from "#db/client";
 import { authVerification } from "#db/schema";
-import type { RuntimeIdentityPolicyReader } from "../../platform/access/runtime";
+import {
+  buildGrantRedeemResponse,
+  createGrantValidationCache,
+  type RuntimeIdentityPolicyReader,
+  readGrantCookie,
+} from "../../platform/access/runtime";
 import { logFailure } from "../../platform/server/failure-log";
 import { json, kabiroRequestURL } from "../../platform/server/http";
 import { CommandError } from "../../shared/command-error";
@@ -28,10 +33,7 @@ export interface DeveloperIDEGrant {
 }
 export const developerIDEPath = (userID: string, epoch = 1) => `/editor/${userID}/${epoch}/`;
 
-const DEFAULT_VALIDATION_CACHE_TTL_MS = 10_000;
 const EXPIRED_GRANT_CLEANUP_INTERVAL_MS = 10 * 60_000;
-const STATIC_ASSET_PATH =
-  /\.(?:m?js|cjs|css|map|wasm|woff2?|ttf|otf|eot|svg|png|jpe?g|gif|ico|webp|avif)$/i;
 const storedGrantSchema = z.object({
   userID: z.string(),
   sessionID: z.string(),
@@ -40,13 +42,6 @@ const storedGrantSchema = z.object({
   kind: z.enum(["exchange", "access"]),
 });
 type StoredGrant = z.infer<typeof storedGrantSchema>;
-
-const isCacheableAssetRequest = (request: Request, url: URL) =>
-  (request.method === "GET" || request.method === "HEAD") &&
-  !request.headers.has("upgrade") &&
-  request.headers.get("sec-fetch-mode") !== "navigate" &&
-  !url.pathname.includes("/__kabiro/") &&
-  STATIC_ASSET_PATH.test(url.pathname);
 
 function createDeveloperIDEAccess(
   database: ReturnType<typeof createDatabase>,
@@ -59,35 +54,13 @@ function createDeveloperIDEAccess(
     policy?: RuntimeIdentityPolicyReader;
   },
 ) {
-  const now = options?.now ?? Date.now;
-  const validationCacheTTLMS = options?.validationCacheTTLMS ?? DEFAULT_VALIDATION_CACHE_TTL_MS;
+  const cache = createGrantValidationCache<DeveloperIDEGrant, string>(onRevoke, options);
+  const { entries, now } = cache;
   const prefix = (userID: string) => `kabiro-editor:${userID}:`;
   const identifier = (token: string, userID: string) =>
     prefix(userID) + createHash("sha256").update(token).digest("hex");
-  const grants = new Map<string, DeveloperIDEGrant>();
-  const validatedUntil = new Map<string, number>();
-  const validatedEndpoints = new Map<string, string>();
-  let validationEpoch = 0;
   let lastExpiredCleanupAt = now();
 
-  function markValidated(token: string, grant: DeveloperIDEGrant, endpoint: string) {
-    const currentTime = now();
-    const until = Math.min(currentTime + validationCacheTTLMS, grant.expires);
-    if (validationCacheTTLMS > 0 && until > currentTime) {
-      validatedUntil.set(token, until);
-      validatedEndpoints.set(token, endpoint);
-    } else {
-      validatedUntil.delete(token);
-      validatedEndpoints.delete(token);
-    }
-  }
-  function forget(token: string) {
-    validationEpoch++;
-    grants.delete(token);
-    validatedUntil.delete(token);
-    validatedEndpoints.delete(token);
-    onRevoke(token);
-  }
   function decode(value: string): StoredGrant | undefined {
     try {
       const parsed = storedGrantSchema.safeParse(JSON.parse(value));
@@ -111,7 +84,7 @@ function createDeveloperIDEAccess(
     return grant?.userID === userID && grant.kind === kind ? grant : undefined;
   }
   async function revoke(token: string, userID: string) {
-    forget(token);
+    cache.forget(token);
     await database.db
       .delete(authVerification)
       .where(eq(authVerification.identifier, identifier(token, userID)));
@@ -137,11 +110,10 @@ function createDeveloperIDEAccess(
   }
   async function hasValidSession(grant: DeveloperIDEGrant): Promise<boolean> {
     if (grant.expires <= now()) return false;
-    const currentPolicy = await options?.policy?.();
     return hasActivePolicySession(database.db, {
       userId: grant.userID,
       sessionId: grant.sessionID,
-      policy: currentPolicy,
+      policy: await options?.policy?.(),
     });
   }
   async function validEndpoint(grant: DeveloperIDEGrant): Promise<string | null> {
@@ -157,52 +129,23 @@ function createDeveloperIDEAccess(
   const grantMatches = (grant: DeveloperIDEGrant, url: URL, userID: string) =>
     grant.userID === userID && url.origin === developerIDEOrigin(kabiroOrigin, grant.userID);
 
-  function readCachedAuthorization(token: string, request: Request, url: URL, userID: string) {
-    if (!isCacheableAssetRequest(request, url)) return undefined;
-    const cached = grants.get(token);
-    const validUntil = validatedUntil.get(token);
-    const currentTime = now();
-    if (
-      !cached ||
-      validUntil === undefined ||
-      validUntil <= currentTime ||
-      cached.expires <= currentTime
-    ) {
-      return undefined;
-    }
-    if (!grantMatches(cached, url, userID)) {
-      forget(token);
-      return null;
-    }
-    const endpoint = validatedEndpoints.get(token);
-    return { token, grant: cached, ...(endpoint ? { endpoint } : {}) };
-  }
-
   async function sweepActiveGrants(userID?: string): Promise<boolean> {
-    if (grants.size === 0) return false;
-    validationEpoch++;
+    if (entries.size === 0) return false;
+    cache.invalidate(userID ? (grant) => grant.userID === userID : undefined);
     let worked = false;
-    for (const [token, grant] of grants) {
-      if (!userID || grant.userID === userID) {
-        validatedUntil.delete(token);
-        validatedEndpoints.delete(token);
-      }
-    }
-    for (const [token, grant] of [...grants]) {
+    for (const [token, { grant }] of [...entries]) {
       if (userID && grant.userID !== userID) continue;
       worked = true;
-      if (!(await load(token, grant.userID, "access")) || (await validEndpoint(grant)) === null) {
+      if (!(await load(token, grant.userID, "access")) || (await validEndpoint(grant)) === null)
         await revoke(token, grant.userID);
-      }
     }
     return worked;
   }
 
   async function sweepExpiredVerifications(force: boolean): Promise<boolean> {
     const currentTime = now();
-    if (!force && currentTime - lastExpiredCleanupAt < EXPIRED_GRANT_CLEANUP_INTERVAL_MS) {
+    if (!force && currentTime - lastExpiredCleanupAt < EXPIRED_GRANT_CLEANUP_INTERVAL_MS)
       return false;
-    }
     lastExpiredCleanupAt = currentTime;
     const expired = await database.db
       .delete(authVerification)
@@ -223,9 +166,8 @@ function createDeveloperIDEAccess(
       .where(like(authVerification.identifier, `${prefix(userID)}%`));
     for (const row of rows) {
       const grant = decode(row.value);
-      if (!grant || (await validEndpoint(grant)) === null) {
+      if (!grant || (await validEndpoint(grant)) === null)
         await database.db.delete(authVerification).where(eq(authVerification.id, row.id));
-      }
     }
     return rows.length > 0;
   }
@@ -261,33 +203,33 @@ function createDeveloperIDEAccess(
       if (!consumed.length) return undefined;
       const accessToken = crypto.randomUUID();
       await save(accessToken, { ...grant, kind: "access" });
-      grants.set(accessToken, grant);
-      markValidated(accessToken, grant, endpoint);
+      cache.markValidated(accessToken, grant, endpoint);
       url.searchParams.delete("kabiro-grant");
-      return new Response(null, {
-        status: 302,
-        headers: {
-          location: url.href,
-          "referrer-policy": "no-referrer",
-          "cache-control": "no-store",
-          "set-cookie": `kabiro_editor_access=${accessToken}; Path=${developerIDEPath(userID)}; HttpOnly; ${grant.embedded ? "SameSite=None; Secure; Partitioned" : `SameSite=Lax${url.protocol === "https:" ? "; Secure" : ""}`}; Max-Age=28800`,
-        },
+      return buildGrantRedeemResponse({
+        url,
+        cookieName: "kabiro_editor_access",
+        accessToken,
+        cookiePath: developerIDEPath(userID),
+        embedded: grant.embedded,
+        noStore: true,
       });
     },
     async authorize(request: Request, userID: string) {
-      const token = request.headers
-        .get("cookie")
-        ?.split(";")
-        .map((value) => value.trim().split("="))
-        .find(([name]) => name === "kabiro_editor_access")?.[1];
+      const token = readGrantCookie(request, "kabiro_editor_access");
       if (!token) return undefined;
       const url = kabiroRequestURL(request, kabiroOrigin);
-      const cached = readCachedAuthorization(token, request, url, userID);
-      if (cached !== undefined) return cached ?? undefined;
-      const epochBefore = validationEpoch;
+      const cached = cache.readCached(token, request, url);
+      if (cached) {
+        if (!grantMatches(cached.grant, url, userID)) {
+          cache.forget(token);
+          return undefined;
+        }
+        return { token, grant: cached.grant, ...(cached.meta ? { endpoint: cached.meta } : {}) };
+      }
+      const epochBefore = cache.epoch();
       const grant = await load(token, userID, "access");
       if (!grant || !grantMatches(grant, url, userID)) {
-        forget(token);
+        cache.forget(token);
         return undefined;
       }
       const endpoint = await validEndpoint(grant);
@@ -295,17 +237,15 @@ function createDeveloperIDEAccess(
         await revoke(token, userID);
         return undefined;
       }
-      grants.set(token, grant);
-      if (validationEpoch === epochBefore) markValidated(token, grant, endpoint);
+      if (cache.epoch() === epochBefore) cache.markValidated(token, grant, endpoint);
+      else cache.set(token, grant);
       return { token, grant, endpoint };
     },
-    has(token: string) {
-      const grant = grants.get(token);
-      return Boolean(grant && grant.expires > now());
-    },
+    has: cache.has,
     async revokeUser(userID: string) {
-      validationEpoch++;
-      for (const [token, grant] of grants) if (grant.userID === userID) forget(token);
+      cache.invalidate((grant) => grant.userID === userID);
+      for (const [token, { grant }] of [...entries])
+        if (grant.userID === userID) cache.forget(token);
       await database.db
         .delete(authVerification)
         .where(like(authVerification.identifier, `${prefix(userID)}%`));

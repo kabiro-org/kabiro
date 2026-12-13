@@ -95,15 +95,13 @@ export async function preloadConnectionTools(
   return new Map(decoded);
 }
 
-async function monitoringAssignmentIn(
-  database: Database,
+async function resolveSharedConnectionIn(
+  library: ReturnType<typeof createMCPLibrary>,
   sql: DatabaseTransaction,
   connectionId: string,
   projectId: string,
   userId: string,
-  preloadedTools?: ReadonlyMap<string, PreloadedConnectionTools>,
-): Promise<MCPAssignment> {
-  const library = createMCPLibrary(database);
+) {
   const [entry] = await drizzleTransaction(sql)
     .select({ scope: libraryItem.scope })
     .from(libraryItem)
@@ -118,6 +116,35 @@ async function monitoringAssignmentIn(
   const revision = await library.revisionIn(sql, connection.revisionId);
   if (!revision.content.roles.includes("planning") || !revision.content.roles.includes("build"))
     throw new CommandError("conflict", "Enable this source for both planning and Build work");
+  return connection;
+}
+
+function filterAllowedTools(
+  candidates: readonly MCPTool[],
+  allowedTools: readonly { name: string; digest: string }[],
+): MCPTool[] {
+  const tools = candidates.filter((tool) =>
+    allowedTools.some((allowed) => allowed.name === tool.name && allowed.digest === tool.digest),
+  );
+  if (!tools.length) throw new CommandError("conflict", "Enable at least one source tool first");
+  return tools;
+}
+
+async function monitoringAssignmentIn(
+  database: Database,
+  sql: DatabaseTransaction,
+  connectionId: string,
+  projectId: string,
+  userId: string,
+  preloadedTools?: ReadonlyMap<string, PreloadedConnectionTools>,
+): Promise<MCPAssignment> {
+  const connection = await resolveSharedConnectionIn(
+    createMCPLibrary(database),
+    sql,
+    connectionId,
+    projectId,
+    userId,
+  );
   const preloaded = preloadedTools?.get(connectionId);
   const freshPreloaded =
     preloaded &&
@@ -135,18 +162,12 @@ async function monitoringAssignmentIn(
   } else {
     allTools = await readJsonBlob<MCPTool[]>(connection.tools);
   }
-  const tools = allTools.filter((tool) =>
-    connection.allowedTools.some(
-      (allowed) => allowed.name === tool.name && allowed.digest === tool.digest,
-    ),
-  );
-  if (!tools.length) throw new CommandError("conflict", "Enable at least one source tool first");
   return {
     connectionId,
     credentialEpoch: connection.credentialEpoch,
     revisionId: connection.revisionId,
     policyVersion: connection.version,
-    tools,
+    tools: filterAllowedTools(allTools, connection.allowedTools),
     required: true,
   };
 }
@@ -210,20 +231,13 @@ async function validateInputAssignmentsIn(
   const library = createMCPLibrary(database);
   const validated: MCPAssignment[] = [];
   for (const assignment of assignments) {
-    const [entry] = await drizzleTransaction(sql)
-      .select({ scope: libraryItem.scope })
-      .from(libraryItem)
-      .where(and(eq(libraryItem.kind, "mcp"), eq(libraryItem.id, assignment.connectionId)));
-    if (!entry || entry.scope === "personal")
-      throw new CommandError(
-        "conflict",
-        "Inputs use Project or Kabiro connections, never personal credentials",
-      );
-    const connection = await library.connectionIn(sql, assignment.connectionId);
-    await library.usableIn(sql, connection, projectId, userId);
-    const revision = await library.revisionIn(sql, connection.revisionId);
-    if (!revision.content.roles.includes("planning") || !revision.content.roles.includes("build"))
-      throw new CommandError("conflict", "Enable this source for both planning and Build work");
+    const connection = await resolveSharedConnectionIn(
+      library,
+      sql,
+      assignment.connectionId,
+      projectId,
+      userId,
+    );
     if (
       connection.credentialEpoch !== assignment.credentialEpoch ||
       connection.version !== assignment.policyVersion ||
@@ -233,18 +247,12 @@ async function validateInputAssignmentsIn(
         "conflict",
         "A connected source changed. Review and enable the Input again",
       );
-    const tools = assignment.tools.filter((tool) =>
-      connection.allowedTools.some(
-        (allowed) => allowed.name === tool.name && allowed.digest === tool.digest,
-      ),
-    );
-    if (!tools.length) throw new CommandError("conflict", "Enable at least one source tool first");
     validated.push({
       connectionId: assignment.connectionId,
       credentialEpoch: connection.credentialEpoch,
       revisionId: connection.revisionId,
       policyVersion: connection.version,
-      tools,
+      tools: filterAllowedTools(assignment.tools, connection.allowedTools),
       required: assignment.required,
     });
   }

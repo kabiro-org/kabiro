@@ -8,10 +8,16 @@ import {
   t,
 } from "../../app/i18n/client";
 import { SettingsDialog } from "../../app/ui/settings-dialog";
-import { lookupLabel, targetKindLabel } from "./learning-proposals";
+import {
+  EditPassageDiff,
+  lookupLabel,
+  targetKindLabel,
+  WORK_NOTE_CLASS,
+} from "./learning-proposals";
 
 type Application = LearningView["applications"][number];
 type Review = LearningView["reviews"][number];
+type EvidenceItem = Review["cases"][number]["evidence"][number];
 
 const REVIEW_STATE_LABELS: Record<string, TranslationKey> = {
   running: "common.chatActivityRunning",
@@ -19,7 +25,6 @@ const REVIEW_STATE_LABELS: Record<string, TranslationKey> = {
   failed: "common.chatActivityFailed",
   uncertain: "knowledge.learningReviewStateUncertain",
 };
-
 const ACTIVITY_LABELS: Record<string, TranslationKey> = {
   research: "common.research",
   requirements: "common.requirements",
@@ -34,20 +39,17 @@ const ACTIVITY_LABELS: Record<string, TranslationKey> = {
   "change-repair": "knowledge.learningActivityChangeRepair",
   "change-review": "knowledge.learningActivityChangeReview",
 };
-
 const OUTCOME_LABELS: Record<string, TranslationKey> = {
   completed: "common.chatActivityGroupCompleted",
   failed: "common.chatActivityFailed",
   interrupted: "common.chatActivityInterrupted",
   unknown: "common.unknown",
 };
-
 const FULFILLMENT_LABELS: Record<string, TranslationKey> = {
   supported: "knowledge.learningSupported",
   problem: "knowledge.learningProblem",
   unknown: "knowledge.learningInsufficientEvidence",
 };
-
 const EVIDENCE_KIND_LABELS: Record<string, TranslationKey> = {
   task: "common.task",
   outcome: "common.outcome",
@@ -55,24 +57,41 @@ const EVIDENCE_KIND_LABELS: Record<string, TranslationKey> = {
   feedback: "common.feedback",
   configuration: "knowledge.learningEvidenceKindConfiguration",
 };
-
 const APPLICATION_SCOPE_LABELS: Record<string, TranslationKey> = {
   system: "common.brandName",
   personal: "common.personal",
   project: "common.project",
 };
-
 const VERIFICATION_LABELS: Record<string, TranslationKey> = {
   supported: "knowledge.learningVerificationSupported",
   problem: "knowledge.learningVerificationProblem",
 };
 
-const WORK_NOTE_CLASS =
-  "work-note m-0 max-w-[72ch] text-xs leading-[var(--leading-body)] text-ink-muted";
-const WORK_EDIT_PASSAGES_CLASS =
-  "work-edit-passages my-2 grid grid-cols-2 gap-3 max-[760px]:grid-cols-1 [&>section]:min-w-0 [&_h5]:m-0 [&_h5]:mb-2 [&_h5]:text-sm [&_h5]:font-medium [&_pre]:m-0 [&_pre]:max-h-[22rem] [&_pre]:overflow-auto [&_pre]:whitespace-pre-wrap [&_pre]:[overflow-wrap:anywhere] [&_pre]:bg-code [&_pre]:p-3 [&_pre]:font-mono [&_pre]:text-xs [&_pre]:leading-[var(--leading-body)] [&_pre]:text-ink";
 const WORK_EVIDENCE_CASE_CLASS =
   "work-evidence-case my-4 focus:outline-2 focus:outline-offset-4 focus:outline-focus [&_details]:focus:outline-2 [&_details]:focus:outline-offset-4 [&_details]:focus:outline-focus [&_:is(h4,h5)]:m-0 [&_:is(h4,h5)]:mb-2 [&_:is(h4,h5)]:text-sm [&_:is(h4,h5)]:font-medium [&_pre]:max-h-[24rem] [&_pre]:overflow-auto [&_pre]:whitespace-pre-wrap [&_pre]:[overflow-wrap:anywhere] [&_pre]:bg-code [&_pre]:p-3 [&_pre]:font-mono [&_pre]:text-xs [&_pre]:leading-[var(--leading-body)]";
+
+function EvidenceBlockList(props: {
+  items: readonly EvidenceItem[];
+  truncatedKey: "knowledge.learningExcerpt" | "knowledge.learningShortened";
+  idPrefix?: string;
+}) {
+  return (
+    <For each={props.items}>
+      {(item, idx) => (
+        <section
+          tabindex={props.idPrefix ? -1 : undefined}
+          id={props.idPrefix ? `${props.idPrefix}-${idx()}` : undefined}
+        >
+          <p class={WORK_NOTE_CLASS}>
+            {lookupLabel(EVIDENCE_KIND_LABELS, item.kind)} · {item.id}
+            {item.truncated ? ` · ${t(props.truncatedKey)}` : ""}
+          </p>
+          <pre>{item.body}</pre>
+        </section>
+      )}
+    </For>
+  );
+}
 
 function AppliedImprovements(props: {
   view: LearningView;
@@ -80,7 +99,6 @@ function AppliedImprovements(props: {
   onRollback?: ((id: string, revisionId: string) => void) | undefined;
 }) {
   const [inspecting, setInspecting] = createSignal<Application | undefined>();
-
   return (
     <Show when={props.view.applications.length}>
       <section
@@ -104,9 +122,11 @@ function AppliedImprovements(props: {
                 <div class="work-proposal-heading flex items-baseline justify-between gap-3 [&>span]:text-xs [&>span]:text-ink-muted">
                   <h4 class="m-0 mb-2 text-sm font-medium">{application.title}</h4>
                   <span>
-                    {application.state === "reverted"
-                      ? t("knowledge.learningStateReverted")
-                      : t("knowledge.learningStateApplied")}
+                    {t(
+                      application.state === "reverted"
+                        ? "knowledge.learningStateReverted"
+                        : "knowledge.learningStateApplied",
+                    )}
                   </span>
                 </div>
                 <p class={WORK_NOTE_CLASS}>
@@ -185,16 +205,12 @@ function AppliedImprovements(props: {
                   {t("knowledge.learningRevisionLabel")}{" "}
                   <code>{application().appliedRevisionId}</code>
                 </p>
-                <div class={WORK_EDIT_PASSAGES_CLASS}>
-                  <section aria-label={t("knowledge.learningPreviousPassage")}>
-                    <h5>{t("knowledge.learningBefore")}</h5>
-                    <pre>{application().edit.before}</pre>
-                  </section>
-                  <section aria-label={t("knowledge.learningAcceptedPassage")}>
-                    <h5>{t("knowledge.learningAfter")}</h5>
-                    <pre>{application().edit.after}</pre>
-                  </section>
-                </div>
+                <EditPassageDiff
+                  before={application().edit.before}
+                  after={application().edit.after}
+                  beforeAriaLabel={t("knowledge.learningPreviousPassage")}
+                  afterAriaLabel={t("knowledge.learningAcceptedPassage")}
+                />
                 <Show when={application().subsequent.cases.length}>
                   <section
                     class="work-later-uses"
@@ -228,17 +244,10 @@ function AppliedImprovements(props: {
                               {t("knowledge.learningReviewLabel")} <code>{use.reviewId}</code>
                             </p>
                           </Show>
-                          <For each={use.source.evidence}>
-                            {(source) => (
-                              <section>
-                                <p class={WORK_NOTE_CLASS}>
-                                  {lookupLabel(EVIDENCE_KIND_LABELS, source.kind)} · {source.id}
-                                  {source.truncated ? ` · ${t("knowledge.learningExcerpt")}` : ""}
-                                </p>
-                                <pre>{source.body}</pre>
-                              </section>
-                            )}
-                          </For>
+                          <EvidenceBlockList
+                            items={use.source.evidence}
+                            truncatedKey="knowledge.learningExcerpt"
+                          />
                         </article>
                       )}
                     </For>
@@ -269,9 +278,8 @@ function CreatedTickets(props: {
                   type="button"
                   class="text-button"
                   onClick={() => {
-                    const projectID = props.view.projectId;
-                    if (proposal.ticketId && projectID)
-                      props.onOpenTicket?.(proposal.ticketId, projectID);
+                    if (proposal.ticketId && props.view.projectId)
+                      props.onOpenTicket?.(proposal.ticketId, props.view.projectId);
                   }}
                 >
                   {proposal.content.title}
@@ -291,7 +299,6 @@ export function LearningEvidenceDetails(props: {
   selectedReviewId?: string | undefined;
 }) {
   const [activeReview, setActiveReview] = createSignal<Review | undefined>();
-
   const focusedReview = () =>
     activeReview() ??
     (props.selectedReviewId
@@ -341,9 +348,11 @@ export function LearningEvidenceDetails(props: {
                         setActiveReview(focusedReview()?.id === review.id ? undefined : review)
                       }
                     >
-                      {focusedReview()?.id === review.id
-                        ? t("knowledge.learningHideEvidence")
-                        : t("knowledge.learningInspect")}
+                      {t(
+                        focusedReview()?.id === review.id
+                          ? "knowledge.learningHideEvidence"
+                          : "knowledge.learningInspect",
+                      )}
                     </button>
                   </div>
                 </div>
@@ -395,20 +404,11 @@ export function LearningEvidenceDetails(props: {
                         {lookupLabel(OUTCOME_LABELS, item.outcome)}
                       </h5>
                       <code>{item.id}</code>
-                      <For each={item.evidence}>
-                        {(evidence, evidenceIndex) => (
-                          <section
-                            tabindex="-1"
-                            id={`work-evidence-${review().id}-${caseIndex()}-${evidenceIndex()}`}
-                          >
-                            <p class={WORK_NOTE_CLASS}>
-                              {lookupLabel(EVIDENCE_KIND_LABELS, evidence.kind)} · {evidence.id}
-                              {evidence.truncated ? ` · ${t("knowledge.learningShortened")}` : ""}
-                            </p>
-                            <pre>{evidence.body}</pre>
-                          </section>
-                        )}
-                      </For>
+                      <EvidenceBlockList
+                        items={item.evidence}
+                        truncatedKey="knowledge.learningShortened"
+                        idPrefix={`work-evidence-${review().id}-${caseIndex()}`}
+                      />
                     </section>
                   )}
                 </For>

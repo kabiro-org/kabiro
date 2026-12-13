@@ -9,7 +9,7 @@ export const substrateConnection = z.strictObject({
   caFile: z.string().startsWith("/"),
   tokenFile: z.string().startsWith("/"),
 });
-export type SubstrateConnection = z.infer<typeof substrateConnection>;
+type SubstrateConnection = z.infer<typeof substrateConnection>;
 export class SubstrateRPCError extends Error {
   constructor(
     readonly code: string,

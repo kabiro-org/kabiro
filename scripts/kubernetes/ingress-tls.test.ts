@@ -293,12 +293,15 @@ async function fixture() {
 type Fixture = Awaited<ReturnType<typeof fixture>>;
 const renew = (f: Fixture, extra: Record<string, unknown> = {}) =>
   renewIngressTLS({ ...f.options, ...extra });
+async function withFixture(fn: (f: Fixture) => Promise<void>, verifyCleaned = true) {
+  const f = await fixture();
+  await fn(f);
+  if (verifyCleaned) await f.cleaned();
+}
 async function expectRejectsOnce(f: Fixture, msg: string, extra: Record<string, unknown> = {}) {
   await expect(renew(f, extra)).rejects.toThrow(msg);
   expect(f.calls).toHaveLength(1);
-  await f.cleaned();
 }
-
 function verifyLeaf(certPem: string, keyPem: string, caPem: string) {
   const leaf = new X509Certificate(certPem);
   const rootCert = new X509Certificate(caPem);
@@ -307,7 +310,6 @@ function verifyLeaf(certPem: string, keyPem: string, caPem: string) {
   expect(leaf.checkPrivateKey(createPrivateKey(keyPem))).toBe(true);
   return { leaf, rootCert };
 }
-
 async function seedBackup(f: Fixture, days = 90) {
   const stateDir = join(f.directory, "state");
   const path = join(stateDir, "identity.json");
@@ -315,7 +317,6 @@ async function seedBackup(f: Fixture, days = 90) {
   await renew(f, { stateDirectory: stateDir });
   return { stateDir, path };
 }
-
 function onPatch(
   f: Fixture,
   kind: "secret" | "deployment",
@@ -336,7 +337,6 @@ function onPatch(
     return handler(args, patchArg, patchPath, input);
   };
 }
-
 function delayedSigning(f: Fixture, started = Date.now()) {
   return async (args: readonly string[], input?: string) => {
     if (args[0] !== "openssl" || args[1] !== "x509") return f.execute(args, input);
@@ -378,8 +378,7 @@ async function handshakes(cert: string, key: string, ca: string, wrongCA: string
         const done = (err?: Error) => {
           clearTimeout(timer);
           client.destroy();
-          if (err) rej(err);
-          else res();
+          err ? rej(err) : res();
         };
         const timer = setTimeout(() => done(new Error("TLS test handshake timed out")), 2_000);
         client.once("secureConnect", () =>
@@ -397,146 +396,145 @@ async function handshakes(cert: string, key: string, ca: string, wrongCA: string
   }
 }
 
-test("real kubectl local patch reads the module-produced private patch through runCommand", async () => {
-  const f = await fixture();
-  const source = join(f.directory, "observed-secret.json");
-  await writeFile(source, JSON.stringify(f.secret), { mode: 0o600, flag: "wx" });
-  const orig = structuredClone(f.secret);
-  let patched: typeof f.secret | undefined;
-  let patchCalls = 0;
-  const result = await renew(f, {
-    execute: onPatch(f, "secret", async (args, patchArg, patchPath, input) => {
-      patchCalls++;
-      expect(patchPath).toBe(join(dirname(args[2] as string), "patch.json"));
-      expect(input).toBeUndefined();
-      const observed = await runCommand(
-        [
-          ...args.slice(0, 8),
-          "patch",
-          "--local",
-          "-f",
-          source,
-          "--type=json",
-          patchArg,
-          "-o",
-          "json",
-        ],
-        input,
-        cmdOpts,
-      );
-      expect(observed.exitCode).toBe(0);
-      patched = JSON.parse(observed.stdout) as typeof f.secret;
-      return { ...observed, stdout: `secret/${f.secret.metadata.name}` };
-    }),
-  });
-  expect(result.status).toBe("renewed");
-  expect(patchCalls).toBe(1);
-  if (!patched) throw new Error("The real local patch did not return a Secret");
-  expect(patched.data["ca.crt"]).toBe(orig.data["ca.crt"]);
-  expect(patched.data["tls.crt"]).not.toBe(orig.data["tls.crt"]);
-  expect(patched.data["tls.key"]).not.toBe(orig.data["tls.key"]);
-  expect(patched.data.unrelated).toBe(orig.data.unrelated);
-  expect(patched.metadata).toEqual(orig.metadata);
-  const { leaf } = verifyLeaf(
-    unb64(patched.data["tls.crt"]),
-    unb64(patched.data["tls.key"]),
-    f.ca.cert,
-  );
-  expect(leaf.fingerprint256).toBe(result.fingerprint256);
-  expect(await modeOf(source)).toBe(0o600);
-  await f.cleaned();
-});
+test("real kubectl local patch reads the module-produced private patch through runCommand", () =>
+  withFixture(async (f) => {
+    const source = join(f.directory, "observed-secret.json");
+    await writeFile(source, JSON.stringify(f.secret), { mode: 0o600, flag: "wx" });
+    const orig = structuredClone(f.secret);
+    let patched: typeof f.secret | undefined;
+    let patchCalls = 0;
+    const result = await renew(f, {
+      execute: onPatch(f, "secret", async (args, patchArg, patchPath, input) => {
+        patchCalls++;
+        expect(patchPath).toBe(join(dirname(args[2] as string), "patch.json"));
+        expect(input).toBeUndefined();
+        const observed = await runCommand(
+          [
+            ...args.slice(0, 8),
+            "patch",
+            "--local",
+            "-f",
+            source,
+            "--type=json",
+            patchArg,
+            "-o",
+            "json",
+          ],
+          input,
+          cmdOpts,
+        );
+        expect(observed.exitCode).toBe(0);
+        patched = JSON.parse(observed.stdout) as typeof f.secret;
+        return { ...observed, stdout: `secret/${f.secret.metadata.name}` };
+      }),
+    });
+    expect(result.status).toBe("renewed");
+    expect(patchCalls).toBe(1);
+    if (!patched) throw new Error("The real local patch did not return a Secret");
+    expect(patched.data["ca.crt"]).toBe(orig.data["ca.crt"]);
+    expect(patched.data["tls.crt"]).not.toBe(orig.data["tls.crt"]);
+    expect(patched.data["tls.key"]).not.toBe(orig.data["tls.key"]);
+    expect(patched.data.unrelated).toBe(orig.data.unrelated);
+    expect(patched.metadata).toEqual(orig.metadata);
+    const { leaf } = verifyLeaf(
+      unb64(patched.data["tls.crt"]),
+      unb64(patched.data["tls.key"]),
+      f.ca.cert,
+    );
+    expect(leaf.fingerprint256).toBe(result.fingerprint256);
+    expect(await modeOf(source)).toBe(0o600);
+  }));
 
-test("renews a real 90-day EC leaf under the fixed CA and rejects wrong trust/hosts over TLS", async () => {
-  const f = await fixture();
-  const retained = structuredClone(f.secret);
-  const other = await f.root();
-  const result = await renew(f, {
-    hosts: ["git.example", "kabiro.example", hosts[0], "kabiro.example"],
-  });
-  expect(result.status).toBe("renewed");
-  expect(f.calls.map(({ args }) => args[0])).toEqual(["kubectl", "openssl", "openssl", "kubectl"]);
-  const [cert, key] = [unb64(f.secret.data["tls.crt"]), unb64(f.secret.data["tls.key"])];
-  const { leaf } = verifyLeaf(cert, key, f.ca.cert);
-  expect(leaf.fingerprint256).toBe(result.fingerprint256);
-  expect(new Date(leaf.validTo).toISOString()).toBe(result.expiresAt);
-  expect(Date.parse(leaf.validTo) - Date.parse(leaf.validFrom)).toBe(90 * day);
-  expect(leaf.publicKey.asymmetricKeyType).toBe("ec");
-  expect(leaf.publicKey.asymmetricKeyDetails?.namedCurve).toBe("prime256v1");
-  expect(leaf.serialNumber).toMatch(/^[89A-F][0-9A-F]{31}$/);
-  expect(leaf.subjectAltName).toBe(dnsHosts.join(", "));
-  expect(leaf.keyUsage).toEqual(["1.3.6.1.5.5.7.3.1"]);
-  const text = (await openssl(["x509", "-text", "-noout"], cert)).stdout;
-  for (const s of [
-    "X509v3 Basic Constraints: critical",
-    "CA:FALSE",
-    "X509v3 Key Usage: critical",
-    "Digital Signature",
-  ])
-    expect(text).toContain(s);
-  expect(text).not.toContain("Key Encipherment");
-  expect(text).toMatch(/Signature Algorithm: ecdsa-with-SHA256/);
-  expect(f.secret.data["tls.crt"]).not.toBe(retained.data["tls.crt"]);
-  expect(f.secret.data["tls.key"]).not.toBe(retained.data["tls.key"]);
-  expect(f.secret.data["ca.crt"]).toBe(retained.data["ca.crt"]);
-  expect(f.secret.data.unrelated).toBe(retained.data.unrelated);
-  expect(f.secret.metadata.labels).toEqual(retained.metadata.labels);
-  expect(f.secret.metadata.annotations).toEqual(retained.metadata.annotations);
-  expect(await readFile(f.ca.certFile, "utf8")).toBe(f.ca.cert);
-  expect(await readFile(f.ca.keyFile, "utf8")).toBe(f.ca.key);
-  expect(Object.keys(result).sort()).toEqual(["expiresAt", "fingerprint256", "status"]);
-  await f.cleaned();
-  await handshakes(cert, key, f.ca.cert, other.cert);
-});
+test("renews a real 90-day EC leaf under the fixed CA and rejects wrong trust/hosts over TLS", () =>
+  withFixture(async (f) => {
+    const retained = structuredClone(f.secret);
+    const other = await f.root();
+    const result = await renew(f, {
+      hosts: ["git.example", "kabiro.example", hosts[0], "kabiro.example"],
+    });
+    expect(result.status).toBe("renewed");
+    expect(f.calls.map(({ args }) => args[0])).toEqual([
+      "kubectl",
+      "openssl",
+      "openssl",
+      "kubectl",
+    ]);
+    const [cert, key] = [unb64(f.secret.data["tls.crt"]), unb64(f.secret.data["tls.key"])];
+    const { leaf } = verifyLeaf(cert, key, f.ca.cert);
+    expect(leaf.fingerprint256).toBe(result.fingerprint256);
+    expect(new Date(leaf.validTo).toISOString()).toBe(result.expiresAt);
+    expect(Date.parse(leaf.validTo) - Date.parse(leaf.validFrom)).toBe(90 * day);
+    expect(leaf.publicKey.asymmetricKeyType).toBe("ec");
+    expect(leaf.publicKey.asymmetricKeyDetails?.namedCurve).toBe("prime256v1");
+    expect(leaf.serialNumber).toMatch(/^[89A-F][0-9A-F]{31}$/);
+    expect(leaf.subjectAltName).toBe(dnsHosts.join(", "));
+    expect(leaf.keyUsage).toEqual(["1.3.6.1.5.5.7.3.1"]);
+    const text = (await openssl(["x509", "-text", "-noout"], cert)).stdout;
+    for (const s of [
+      "X509v3 Basic Constraints: critical",
+      "CA:FALSE",
+      "X509v3 Key Usage: critical",
+      "Digital Signature",
+    ])
+      expect(text).toContain(s);
+    expect(text).not.toContain("Key Encipherment");
+    expect(text).toMatch(/Signature Algorithm: ecdsa-with-SHA256/);
+    expect(f.secret.data["tls.crt"]).not.toBe(retained.data["tls.crt"]);
+    expect(f.secret.data["tls.key"]).not.toBe(retained.data["tls.key"]);
+    expect(f.secret.data["ca.crt"]).toBe(retained.data["ca.crt"]);
+    expect(f.secret.data.unrelated).toBe(retained.data.unrelated);
+    expect(f.secret.metadata.labels).toEqual(retained.metadata.labels);
+    expect(f.secret.metadata.annotations).toEqual(retained.metadata.annotations);
+    expect(await readFile(f.ca.certFile, "utf8")).toBe(f.ca.cert);
+    expect(await readFile(f.ca.keyFile, "utf8")).toBe(f.ca.key);
+    expect(Object.keys(result).sort()).toEqual(["expiresAt", "fingerprint256", "status"]);
+    await handshakes(cert, key, f.ca.cert, other.cert);
+  }));
 
 test("renewal timing: signing completion, future leaf, current no-op, annotation order, 30-day boundary, and expired leaf", async () => {
-  const f1 = await fixture();
-  const ca1 = f1.secret.data["ca.crt"];
-  expect((await renew(f1, { execute: delayedSigning(f1) })).status).toBe("renewed");
-  expect(f1.secret.data["ca.crt"]).toBe(ca1);
-  expect([f1.verbCalls("get").length, f1.verbCalls("patch").length]).toEqual([1, 1]);
-  await f1.cleaned();
-
-  const f2 = await fixture();
-  const now2 = new Date(x509(f2.secret.data["tls.crt"]).validFrom);
-  const ret2 = { ...f2.secret.data };
-  await expect(
-    renew(f2, { now: now2, execute: delayedSigning(f2, now2.getTime()) }),
-  ).rejects.toThrow("without a future start date");
-  expect(f2.secret.data).toEqual(ret2);
-  expect([f2.verbCalls("get").length, f2.verbCalls("patch").length]).toEqual([1, 0]);
-  await f2.cleaned();
-
-  const f3 = await fixture();
-  f3.useLeaf(await f3.leaf(90));
-  const snap3 = JSON.stringify(f3.secret);
-  expect((await renew(f3)).status).toBe("current");
-  expect(f3.calls).toHaveLength(1);
-  expect(JSON.stringify(f3.secret)).toBe(snap3);
-  expect(process.env["KUBECONFIG"]).toBe("/operator/config-must-not-be-used");
-  expect(process.env["KABIRO_KUBERNETES_CONTEXT"]).toBe("operator-must-not-be-used");
-  f3.secret.metadata.annotations["kabiro.dev/tls-hosts"] = JSON.stringify(
-    ["kabiro.example", "git.example", "*.runtime.kabiro.example"],
-    null,
-    2,
-  );
-  expect((await renew(f3)).status).toBe("current");
-  await f3.cleaned();
-
-  const f4 = await fixture();
-  f4.useLeaf(await f4.leaf(31));
-  const boundary = Date.parse(x509(f4.secret.data["tls.crt"]).validTo) - 30 * day;
-  expect((await renew(f4, { now: new Date(boundary - 1) })).status).toBe("current");
-  expect((await renew(f4, { now: new Date(boundary) })).status).toBe("renewed");
-  expect([f4.verbCalls("get").length, f4.verbCalls("patch").length]).toEqual([2, 1]);
-  await f4.cleaned();
-
-  const f5 = await fixture();
-  f5.useLeaf(await f5.leaf(1));
-  const afterExp = new Date(Date.parse(x509(f5.secret.data["tls.crt"]).validTo) + day);
-  expect((await renew(f5, { now: afterExp })).status).toBe("renewed");
-  expect(f5.verbCalls("patch")).toHaveLength(1);
-  await f5.cleaned();
+  await withFixture(async (f) => {
+    const ca1 = f.secret.data["ca.crt"];
+    expect((await renew(f, { execute: delayedSigning(f) })).status).toBe("renewed");
+    expect(f.secret.data["ca.crt"]).toBe(ca1);
+    expect([f.verbCalls("get").length, f.verbCalls("patch").length]).toEqual([1, 1]);
+  });
+  await withFixture(async (f) => {
+    const now = new Date(x509(f.secret.data["tls.crt"]).validFrom);
+    const ret = { ...f.secret.data };
+    await expect(renew(f, { now, execute: delayedSigning(f, now.getTime()) })).rejects.toThrow(
+      "without a future start date",
+    );
+    expect(f.secret.data).toEqual(ret);
+    expect([f.verbCalls("get").length, f.verbCalls("patch").length]).toEqual([1, 0]);
+  });
+  await withFixture(async (f) => {
+    f.useLeaf(await f.leaf(90));
+    const snap = JSON.stringify(f.secret);
+    expect((await renew(f)).status).toBe("current");
+    expect(f.calls).toHaveLength(1);
+    expect(JSON.stringify(f.secret)).toBe(snap);
+    expect(process.env["KUBECONFIG"]).toBe("/operator/config-must-not-be-used");
+    expect(process.env["KABIRO_KUBERNETES_CONTEXT"]).toBe("operator-must-not-be-used");
+    f.secret.metadata.annotations["kabiro.dev/tls-hosts"] = JSON.stringify(
+      ["kabiro.example", "git.example", "*.runtime.kabiro.example"],
+      null,
+      2,
+    );
+    expect((await renew(f)).status).toBe("current");
+  });
+  await withFixture(async (f) => {
+    f.useLeaf(await f.leaf(31));
+    const boundary = Date.parse(x509(f.secret.data["tls.crt"]).validTo) - 30 * day;
+    expect((await renew(f, { now: new Date(boundary - 1) })).status).toBe("current");
+    expect((await renew(f, { now: new Date(boundary) })).status).toBe("renewed");
+    expect([f.verbCalls("get").length, f.verbCalls("patch").length]).toEqual([2, 1]);
+  });
+  await withFixture(async (f) => {
+    f.useLeaf(await f.leaf(1));
+    const afterExp = new Date(Date.parse(x509(f.secret.data["tls.crt"]).validTo) + day);
+    expect((await renew(f, { now: afterExp })).status).toBe("renewed");
+    expect(f.verbCalls("patch")).toHaveLength(1);
+  });
 });
 
 const badLabel = (k: string) => (f: Fixture) =>
@@ -556,11 +554,12 @@ test.each<[string, (f: Fixture) => unknown]>([
   ["hosts missing", (f) => delete f.secret.metadata.annotations["kabiro.dev/tls-hosts"]],
   ["hosts malformed", setHostsAnn("{invalid")],
   ["hosts duplicate", setHostsAnn(JSON.stringify([...hosts, hosts[0]]))],
-])("refuses a Secret with wrong ownership: %s", async (_name, mutate) => {
-  const f = await fixture();
-  mutate(f);
-  await expectRejectsOnce(f, "ownership");
-});
+])("refuses a Secret with wrong ownership: %s", (_name, mutate) =>
+  withFixture(async (f) => {
+    mutate(f);
+    await expectRejectsOnce(f, "ownership");
+  }),
+);
 
 test("rejects unsafe input hosts and installation identities before Kubernetes or OpenSSL", async () => {
   const calls: string[][] = [];
@@ -624,122 +623,116 @@ test.each<[string, (f: Fixture, o: Authority) => unknown, string]>([
   ["bad-root", (f) => writeFile(f.ca.certFile, "not a certificate"), ""],
   ["bad-leaf", (f) => (f.secret.data["tls.crt"] = b64("invalid")), ""],
   ["bad-b64", (f) => (f.secret.data["tls.key"] = "not base64"), ""],
-])("refuses invalid retained TLS material: %s", async (_name, setup, msg) => {
-  const f = await fixture();
-  const res = await setup(f, await f.root());
-  await expectRejectsOnce(f, msg, res instanceof Date ? { now: res } : {});
-});
+])("refuses invalid retained TLS material: %s", (_name, setup, msg) =>
+  withFixture(async (f) => {
+    const res = await setup(f, await f.root());
+    await expectRejectsOnce(f, msg, res instanceof Date ? { now: res } : {});
+  }),
+);
 
-test.each<[{ sans?: string[]; noSAN?: boolean }]>([
-  [{ sans: ["DNS:kabiro.example", "DNS:git.example"] }],
-  [{ sans: [...dnsHosts, "DNS:other.example"] }],
-  [{ sans: [...dnsHosts, "DNS:kabiro.example"] }],
-  [{ sans: [...dnsHosts, "IP:127.0.0.1"] }],
-  [{ sans: [...dnsHosts, "URI:https://kabiro.example"] }],
-  [{ sans: ["DNS:*.*.kabiro.example", "DNS:kabiro.example", "DNS:git.example"] }],
-  [
-    {
-      sans: [
-        "DNS:*.runtime.kabiro.example",
-        "DNS:kabiro.example",
-        "DNS:git.example, DNS:injected.example",
-      ],
-    },
-  ],
-  [{ noSAN: true }],
-])("rejects bad SANs or CN-only fallback: %j", async (opts) => {
-  const f = await fixture();
-  f.useLeaf(await f.leaf(20, opts));
-  await expectRejectsOnce(f, "exact DNS hosts");
-});
+test.each<[string[] | null]>([
+  [["DNS:kabiro.example", "DNS:git.example"]],
+  [[...dnsHosts, "DNS:other.example"]],
+  [[...dnsHosts, "DNS:kabiro.example"]],
+  [[...dnsHosts, "IP:127.0.0.1"]],
+  [[...dnsHosts, "URI:https://kabiro.example"]],
+  [["DNS:*.*.kabiro.example", "DNS:kabiro.example", "DNS:git.example"]],
+  [["DNS:*.runtime.kabiro.example", "DNS:kabiro.example", "DNS:git.example, DNS:injected.example"]],
+  [null],
+])("rejects bad SANs or CN-only fallback: %j", (sans) =>
+  withFixture(async (f) => {
+    f.useLeaf(await f.leaf(20, sans ? { sans } : { noSAN: true }));
+    await expectRejectsOnce(f, "exact DNS hosts");
+  }),
+);
 
 test("backup identity persists private identity before renewal, preserves initial leaf, and restores expired leaf under fixed CA", async () => {
-  const f = await fixture();
-  const stateDir = join(f.directory, "state");
-  const path = join(stateDir, "identity.json");
-  const initial = { ...f.secret.data };
-  let witnessed = false;
-  f.behavior.beforePatch = async () => {
-    const saved = JSON.parse(await readFile(path, "utf8"));
-    expect(saved["tls.crt"]).toBe(initial["tls.crt"]);
-    expect(saved["tls.key"]).toBe(initial["tls.key"]);
-    witnessed = true;
-  };
-  expect((await renew(f, { stateDirectory: stateDir })).status).toBe("renewed");
-  expect(witnessed).toBe(true);
-  expect((await lstat(stateDir)).mode & 0o7777).toBe(0o700);
-  expect((await lstat(path)).mode & 0o7777).toBe(0o600);
-  expect((await lstat(path)).uid === process.getuid?.()).toBe(true);
-  expect(await readdir(stateDir)).toEqual(["identity.json"]);
-  const orig = await readFile(path, "utf8");
-  const saved = JSON.parse(orig);
-  expect(Object.keys(saved).sort()).toEqual(
-    split("ca.crt ca.key hosts namespace release schema secretName tls.crt tls.key"),
-  );
-  expect(saved).toMatchObject({
-    schema: 1,
-    namespace: "kabiro",
-    release: "kabiro",
-    secretName: "kabiro-ingress-tls",
-    hosts,
+  await withFixture(async (f) => {
+    const stateDir = join(f.directory, "state");
+    const path = join(stateDir, "identity.json");
+    const initial = { ...f.secret.data };
+    let witnessed = false;
+    f.behavior.beforePatch = async () => {
+      const saved = JSON.parse(await readFile(path, "utf8"));
+      expect([saved["tls.crt"], saved["tls.key"]]).toEqual([
+        initial["tls.crt"],
+        initial["tls.key"],
+      ]);
+      witnessed = true;
+    };
+    expect((await renew(f, { stateDirectory: stateDir })).status).toBe("renewed");
+    expect(witnessed).toBe(true);
+    expect((await lstat(stateDir)).mode & 0o7777).toBe(0o700);
+    expect((await lstat(path)).mode & 0o7777).toBe(0o600);
+    expect((await lstat(path)).uid === process.getuid?.()).toBe(true);
+    expect(await readdir(stateDir)).toEqual(["identity.json"]);
+    const orig = await readFile(path, "utf8");
+    const saved = JSON.parse(orig);
+    expect(Object.keys(saved).sort()).toEqual(
+      split("ca.crt ca.key hosts namespace release schema secretName tls.crt tls.key"),
+    );
+    expect(saved).toMatchObject({
+      schema: 1,
+      namespace: "kabiro",
+      release: "kabiro",
+      secretName: "kabiro-ingress-tls",
+      hosts,
+    });
+    expect([unb64(saved["ca.crt"]), unb64(saved["ca.key"])]).toEqual([f.ca.cert, f.ca.key]);
+    expect((await renew(f, { stateDirectory: stateDir })).status).toBe("current");
+    expect(await readFile(path, "utf8")).toBe(orig);
   });
-  expect(unb64(saved["ca.crt"])).toBe(f.ca.cert);
-  expect(unb64(saved["ca.key"])).toBe(f.ca.key);
-  expect((await renew(f, { stateDirectory: stateDir })).status).toBe("current");
-  expect(await readFile(path, "utf8")).toBe(orig);
-  await f.cleaned();
-
-  const f2 = await fixture();
-  const { stateDir: state2, path: path2 } = await seedBackup(f2, 31);
-  const cert2 = x509(f2.secret.data["tls.crt"]);
-  const orig2 = await readFile(path2, "utf8");
-  const saved2 = JSON.parse(orig2);
-  await writeFile(f2.ca.certFile, Buffer.from(saved2["ca.crt"], "base64"));
-  await writeFile(f2.ca.keyFile, Buffer.from(saved2["ca.key"], "base64"));
-  Object.assign(f2.secret.data, {
-    "ca.crt": saved2["ca.crt"],
-    "tls.crt": saved2["tls.crt"],
-    "tls.key": saved2["tls.key"],
+  await withFixture(async (f) => {
+    const { stateDir, path } = await seedBackup(f, 31);
+    const cert = x509(f.secret.data["tls.crt"]);
+    const orig = await readFile(path, "utf8");
+    const saved = JSON.parse(orig);
+    await writeFile(f.ca.certFile, Buffer.from(saved["ca.crt"], "base64"));
+    await writeFile(f.ca.keyFile, Buffer.from(saved["ca.key"], "base64"));
+    Object.assign(f.secret.data, {
+      "ca.crt": saved["ca.crt"],
+      "tls.crt": saved["tls.crt"],
+      "tls.key": saved["tls.key"],
+    });
+    expect(
+      (await renew(f, { stateDirectory: stateDir, now: new Date(Date.parse(cert.validTo) + day) }))
+        .status,
+    ).toBe("renewed");
+    expect(await readFile(path, "utf8")).toBe(orig);
+    expect(x509(f.secret.data["tls.crt"]).verify(new X509Certificate(f.ca.cert).publicKey)).toBe(
+      true,
+    );
   });
-  expect(
-    (await renew(f2, { stateDirectory: state2, now: new Date(Date.parse(cert2.validTo) + day) }))
-      .status,
-  ).toBe("renewed");
-  expect(await readFile(path2, "utf8")).toBe(orig2);
-  expect(x509(f2.secret.data["tls.crt"]).verify(new X509Certificate(f2.ca.cert).publicKey)).toBe(
-    true,
-  );
-  await f2.cleaned();
 });
 
 test.each(
   split("different-CA changed-hosts namespace release secretName schema ca.key invalid-JSON"),
-)("retained backup identity refuses %s", async (mode) => {
-  const f = await fixture();
-  const { stateDir: stateDirectory, path } = await seedBackup(f);
-  let expectedFile = await readFile(path, "utf8");
-  let extra: Record<string, unknown> = {};
-  if (mode === "different-CA") {
-    const other = await f.root();
-    f.secret.data["ca.crt"] = b64(other.cert);
-    f.useLeaf(await f.leaf(90, { signer: other }));
-    extra = { caFile: other.certFile, caKeyFile: other.keyFile };
-  } else if (mode === "changed-hosts") {
-    const changed = ["kabiro.example", "other.example"];
-    f.secret.metadata.annotations["kabiro.dev/tls-hosts"] = JSON.stringify(changed);
-    f.useLeaf(await f.leaf(90, { sans: changed.map((h) => `DNS:${h}`) }));
-    extra = { hosts: changed };
-  } else {
-    const saved = JSON.parse(expectedFile);
-    saved[mode] = mode === "schema" ? 2 : "other";
-    expectedFile = mode === "invalid-JSON" ? "{private backup contents" : JSON.stringify(saved);
-    await writeFile(path, expectedFile);
-  }
-  await expect(renew(f, { ...extra, stateDirectory })).rejects.toThrow("backup identity");
-  expect(await readFile(path, "utf8")).toBe(expectedFile);
-  expect(f.verbCalls("patch")).toHaveLength(0);
-  await f.cleaned();
-});
+)("retained backup identity refuses %s", (mode) =>
+  withFixture(async (f) => {
+    const { stateDir: stateDirectory, path } = await seedBackup(f);
+    let expectedFile = await readFile(path, "utf8");
+    let extra: Record<string, unknown> = {};
+    if (mode === "different-CA") {
+      const other = await f.root();
+      f.secret.data["ca.crt"] = b64(other.cert);
+      f.useLeaf(await f.leaf(90, { signer: other }));
+      extra = { caFile: other.certFile, caKeyFile: other.keyFile };
+    } else if (mode === "changed-hosts") {
+      const changed = ["kabiro.example", "other.example"];
+      f.secret.metadata.annotations["kabiro.dev/tls-hosts"] = JSON.stringify(changed);
+      f.useLeaf(await f.leaf(90, { sans: changed.map((h) => `DNS:${h}`) }));
+      extra = { hosts: changed };
+    } else {
+      const saved = JSON.parse(expectedFile);
+      saved[mode] = mode === "schema" ? 2 : "other";
+      expectedFile = mode === "invalid-JSON" ? "{private backup contents" : JSON.stringify(saved);
+      await writeFile(path, expectedFile);
+    }
+    await expect(renew(f, { ...extra, stateDirectory })).rejects.toThrow("backup identity");
+    expect(await readFile(path, "utf8")).toBe(expectedFile);
+    expect(f.verbCalls("patch")).toHaveLength(0);
+  }),
+);
 
 const linkState = async (target: string, dest: string, suffix = "") => {
   await symlink(target, dest);
@@ -762,48 +755,46 @@ test.each<[string, (f: Fixture, stateDir: string, path: string) => Promise<unkno
   ],
   ["dir-symlink", (f, d) => linkState(d, join(f.directory, "linked-state"))],
   ["parent-symlink", (f) => linkState(f.directory, join(f.directory, "linked-state"), "state")],
-])("backup identity rejects unsafe storage: %s", async (_name, mutate) => {
-  const f = await fixture();
-  const { stateDir, path } = await seedBackup(f);
-  const res = await mutate(f, stateDir, path);
-  await expect(
-    renew(f, { stateDirectory: typeof res === "string" ? res : stateDir }),
-  ).rejects.toThrow("backup identity");
-  expect(f.verbCalls("patch")).toHaveLength(0);
-  await f.cleaned();
-});
+])("backup identity rejects unsafe storage: %s", (_name, mutate) =>
+  withFixture(async (f) => {
+    const { stateDir, path } = await seedBackup(f);
+    const res = await mutate(f, stateDir, path);
+    await expect(
+      renew(f, { stateDirectory: typeof res === "string" ? res : stateDir }),
+    ).rejects.toThrow("backup identity");
+    expect(f.verbCalls("patch")).toHaveLength(0);
+  }),
+);
 
 test.each(["uid", "resourceVersion"] as const)(
   "concurrent %s change fences JSON Patch without retry",
-  async (field) => {
-    const f = await fixture();
-    const retained = { ...f.secret.data };
-    f.behavior.beforePatch = () => {
-      f.secret.metadata[field] = "replaced";
-    };
-    await expect(renew(f, { execute: delayedSigning(f) })).rejects.toThrow("not confirmed");
-    for (const k of ["tls.crt", "tls.key", "ca.crt"] as const)
-      expect(f.secret.data[k]).toBe(retained[k]);
-    expect([f.verbCalls("get").length, f.verbCalls("patch").length]).toEqual([1, 1]);
-    await f.cleaned();
-  },
+  (field) =>
+    withFixture(async (f) => {
+      const retained = { ...f.secret.data };
+      f.behavior.beforePatch = () => {
+        f.secret.metadata[field] = "replaced";
+      };
+      await expect(renew(f, { execute: delayedSigning(f) })).rejects.toThrow("not confirmed");
+      for (const k of ["tls.crt", "tls.key", "ca.crt"] as const)
+        expect(f.secret.data[k]).toBe(retained[k]);
+      expect([f.verbCalls("get").length, f.verbCalls("patch").length]).toEqual([1, 1]);
+    }),
 );
 
-test("lost patch response is not retried; next invocation observes the renewed leaf", async () => {
-  const f = await fixture();
-  const retainedCA = f.secret.data["ca.crt"];
-  f.behavior.losePatchResponse = true;
-  await expect(renew(f)).rejects.toThrow("not confirmed");
-  expect(f.verbCalls("patch")).toHaveLength(1);
-  await f.cleaned();
-  const count = f.calls.length;
-  const renewed = f.secret.data["tls.crt"];
-  expect((await renew(f)).status).toBe("current");
-  expect(f.calls.slice(count).map(({ args }) => args[8])).toEqual(["get"]);
-  expect(f.secret.data["tls.crt"]).toBe(renewed);
-  expect(f.secret.data["ca.crt"]).toBe(retainedCA);
-  await f.cleaned();
-});
+test("lost patch response is not retried; next invocation observes the renewed leaf", () =>
+  withFixture(async (f) => {
+    const retainedCA = f.secret.data["ca.crt"];
+    f.behavior.losePatchResponse = true;
+    await expect(renew(f)).rejects.toThrow("not confirmed");
+    expect(f.verbCalls("patch")).toHaveLength(1);
+    await f.cleaned();
+    const count = f.calls.length;
+    const renewed = f.secret.data["tls.crt"];
+    expect((await renew(f)).status).toBe("current");
+    expect(f.calls.slice(count).map(({ args }) => args[8])).toEqual(["get"]);
+    expect(f.secret.data["tls.crt"]).toBe(renewed);
+    expect(f.secret.data["ca.crt"]).toBe(retainedCA);
+  }));
 
 test.each<[string, (b: Fixture["behavior"]) => unknown]>([
   ["observation", (b) => (b.getFails = true)],
@@ -811,20 +802,20 @@ test.each<[string, (b: Fixture["behavior"]) => unknown]>([
   ["request", (b) => (b.opensslFails = "req")],
   ["signing", (b) => (b.opensslFails = "x509")],
   ["patch", (b) => (b.patchFails = true)],
-])("temp files removed and diagnostics redacted after %s failure", async (_name, fail) => {
-  const f = await fixture();
-  fail(f.behavior);
-  let message = "";
-  try {
-    await renew(f);
-  } catch (e) {
-    message = String(e);
-  }
-  expect(message).toContain("Ingress TLS");
-  for (const leaked of ["private", "BEGIN", f.secret.data["tls.key"]])
-    expect(message).not.toContain(leaked);
-  await f.cleaned();
-});
+])("temp files removed and diagnostics redacted after %s failure", (_name, fail) =>
+  withFixture(async (f) => {
+    fail(f.behavior);
+    let message = "";
+    try {
+      await renew(f);
+    } catch (e) {
+      message = String(e);
+    }
+    expect(message).toContain("Ingress TLS");
+    for (const leaked of ["private", "BEGIN", f.secret.data["tls.key"]])
+      expect(message).not.toContain(leaked);
+  }),
+);
 
 test("missing API address does not fall back, and CLI diagnostics stay bounded and redacted", async () => {
   const f = await fixture();
@@ -837,64 +828,65 @@ test("missing API address does not fall back, and CLI diagnostics stay bounded a
   expect(await temps()).toEqual(before);
 
   const cmd = [process.execPath, "--no-env-file", resolve(import.meta.dir, "ingress-tls.ts")];
-  const r1 = await runCommand(cmd, undefined, cmdOpts);
-  expect(r1).toMatchObject({
+  expect(await runCommand(cmd, undefined, cmdOpts)).toMatchObject({
     exitCode: 1,
     stdout: "",
     stderr:
       "Ingress TLS renewal failed; verify the retained CA, Secret ownership and access: Ingress TLS requires an exact Namespace, Helm release and Secret name\n",
   });
-  const env = {
-    ...process.env,
-    KABIRO_NAMESPACE: "kabiro",
-    KABIRO_HELM_RELEASE: "kabiro",
-    KABIRO_INGRESS_TLS_SECRET: "kabiro-ingress-tls",
-    KABIRO_INGRESS_TLS_HOSTS: "private-configuration-must-not-appear-in-diagnostics",
-  };
-  const r2 = await runEnvironmentCommand(cmd, env, cmdOpts);
-  expect(r2).toMatchObject({
+  expect(
+    await runEnvironmentCommand(
+      cmd,
+      {
+        ...process.env,
+        KABIRO_NAMESPACE: "kabiro",
+        KABIRO_HELM_RELEASE: "kabiro",
+        KABIRO_INGRESS_TLS_SECRET: "kabiro-ingress-tls",
+        KABIRO_INGRESS_TLS_HOSTS: "private-configuration-must-not-appear-in-diagnostics",
+      },
+      cmdOpts,
+    ),
+  ).toMatchObject({
     exitCode: 1,
     stdout: "",
     stderr: "Ingress TLS renewal failed; verify the retained CA, Secret ownership and access\n",
   });
 });
 
-test("renews leaf and patches edge Deployment annotation kabiro.dev/tls-rotated-at when edgeDeployment is set", async () => {
-  const f = await fixture();
-  let edgePatchPayload: Record<string, unknown> | undefined;
-  let edgeDeploymentPatched = "";
-  const now = new Date();
-  const result = await renew(f, {
-    edgeDeployment: "kabiro-edge",
-    now,
-    execute: onPatch(f, "deployment", async (args, _patchArg, patchPath) => {
-      edgeDeploymentPatched = args[10] ?? "";
-      edgePatchPayload = JSON.parse(await readFile(patchPath, "utf8")) as Record<string, unknown>;
-      return { stdout: `deployment.apps/${edgeDeploymentPatched}`, stderr: "", exitCode: 0 };
+test.each([
+  [20, "renewed", 1],
+  [90, "current", 0],
+] as const)(
+  "edgeDeployment patch runs only on renewal (days=%i -> %s)",
+  (days, status, expectedPatches) =>
+    withFixture(async (f) => {
+      if (days !== 20) f.useLeaf(await f.leaf(days));
+      let patchedName = "";
+      let payload: Record<string, unknown> | undefined;
+      let calls = 0;
+      const now = new Date();
+      const res = await renew(f, {
+        edgeDeployment: "kabiro-edge",
+        now,
+        execute: onPatch(f, "deployment", async (args, _patchArg, patchPath) => {
+          calls++;
+          patchedName = args[10] ?? "";
+          payload = JSON.parse(await readFile(patchPath, "utf8")) as Record<string, unknown>;
+          return { stdout: `deployment.apps/${patchedName}`, stderr: "", exitCode: 0 };
+        }),
+      });
+      expect([res.status, calls]).toEqual([status, expectedPatches]);
+      if (expectedPatches) {
+        expect(patchedName).toBe("kabiro-edge");
+        expect(payload).toEqual({
+          spec: {
+            template: {
+              metadata: { annotations: { "kabiro.dev/tls-rotated-at": now.toISOString() } },
+            },
+          },
+        });
+      } else {
+        await expect(renew(f, { edgeDeployment: "bad/edge" })).rejects.toThrow("exact Namespace");
+      }
     }),
-  });
-  expect(result.status).toBe("renewed");
-  expect(edgeDeploymentPatched).toBe("kabiro-edge");
-  expect(edgePatchPayload).toEqual({
-    spec: {
-      template: { metadata: { annotations: { "kabiro.dev/tls-rotated-at": now.toISOString() } } },
-    },
-  });
-  await f.cleaned();
-
-  const fCurrent = await fixture();
-  fCurrent.useLeaf(await fCurrent.leaf(90));
-  let deploymentCalls = 0;
-  const currentRes = await renew(fCurrent, {
-    edgeDeployment: "kabiro-edge",
-    execute: onPatch(fCurrent, "deployment", async () => {
-      deploymentCalls++;
-      return { stdout: "", stderr: "", exitCode: 0 };
-    }),
-  });
-  expect(currentRes.status).toBe("current");
-  expect(deploymentCalls).toBe(0);
-  await fCurrent.cleaned();
-
-  await expect(renew(fCurrent, { edgeDeployment: "bad/edge" })).rejects.toThrow("exact Namespace");
-});
+);

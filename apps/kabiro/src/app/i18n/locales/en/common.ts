@@ -142,8 +142,6 @@ export const commonEn = {
   attachmentTransferWaiting: "Waiting for retry",
   attachmentUploadsAria: "File uploads",
   attachmentUploadProgressAria: "Upload progress for {{ name }}",
-  attachmentScrollLeft: "Scroll attachments left",
-  attachmentScrollRight: "Scroll attachments right",
   attachmentPreparedListAria: "Prepared attachments",
 
   // Conversations & Activity

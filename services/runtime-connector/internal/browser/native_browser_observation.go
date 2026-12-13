@@ -12,13 +12,9 @@ import (
 // Private Parent operation, not a public MCP tool. Only the declared App crosses
 // this boundary; Source location and Git commands always come from Kabiro.
 func DecodeInspectionRequest(message protocol.Message, assignment protocol.Assignment) (RuntimeRequest, string, error) {
-	return decodeBrowserInspectionRequest(message, assignment)
-}
-
-func decodeBrowserInspectionRequest(message protocol.Message, assignment protocol.Assignment) (browserRuntimeRequest, string, error) {
 	if message.Type != "operation-request" || message.Action != "browser-inspection" ||
 		assignment.RuntimeAttemptID == "" || assignment.Generation == 0 {
-		return browserRuntimeRequest{}, "", errors.New("browser inspection requires its exact Parent operation")
+		return RuntimeRequest{}, "", errors.New("browser inspection requires its exact Parent operation")
 	}
 	scope, err := decodeBrowserRuntimeRequest(message, assignment)
 	if err != nil {

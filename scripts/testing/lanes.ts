@@ -6,7 +6,6 @@ import { runProcess } from "../owned-client-process";
 // Native lane tests run against real external services/binaries. Suffix `*.native.test.ts`
 // and `opencode-*.test.ts` match structurally; these legacy names predate the `.native` suffix.
 const nativeIntegrationExceptions = new Set([
-  "attachment-s3",
   "build-browser",
   "native-enterprise-identity",
   "native-project-releases",
@@ -24,14 +23,13 @@ const selfContainedIntegrationExceptions = new Set([
   "conversation-persistence.test.ts",
   "native-project-entry.test.ts",
   "openbao.test.ts",
-  "review-media.test.ts",
   "substrate-adapter.native.test.ts",
   "substrate-workspaces.test.ts",
   "workspace-commands.test.ts",
 ]);
 
 // `server-function-*.test.ts` proofs are self-contained with respect to PostgreSQL except these.
-const serverFunctionDatabaseExceptions = new Set(["server-function-mcp-authority.test.ts"]);
+const serverFunctionDatabaseExceptions = new Set(["server-function-authority.test.ts"]);
 
 // Tests that still need an application build but manage or omit PostgreSQL themselves.
 // `substrate-adapter*.test.ts`, `substrate-workspace*.test.ts`, and `server-function-*.test.ts`
@@ -42,18 +40,14 @@ const noSharedDatabaseExceptions = new Set([
   "substrate-coding-stop.test.ts",
   "substrate-isolated.test.ts",
   "substrate-verification.test.ts",
-  "usage-cleanup.test.ts",
 ]);
 
 // Database/controller proofs that share the lane's PostgreSQL server without an application build.
 const noApplicationBuildExceptions = new Set([
   "agent-turn-store.test.ts",
-  "developer-ide.test.ts",
   "inbox.test.ts",
   "mcp-library.test.ts",
   "project-registration-authority.test.ts",
-  "project-release-store.test.ts",
-  "retained-stop-maintenance.test.ts",
   "substrate-browser.test.ts",
   "substrate-factory-e2e.test.ts",
   "usage-policy.test.ts",
@@ -112,8 +106,6 @@ export function integrationLane(path: string) {
     return "native";
   return "controllers";
 }
-
-export const browserFiles = {} as const;
 
 export function laneSelections(requested: string[]) {
   const flags = requested.filter((argument) => argument.startsWith("--shard="));

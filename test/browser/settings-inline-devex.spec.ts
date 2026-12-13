@@ -7,32 +7,28 @@ import type {
 import { defaultExecutionPolicy, type ExecutionPolicy } from "#domain/usage";
 import type { KabiroFunctionContext } from "../../apps/kabiro/src/platform/server-functions/context";
 import { CommandError } from "../../apps/kabiro/src/shared/command-error";
-import { chooseSettingsPage, openProjectMenu, test } from "../fixtures/browser-test";
+import { chooseSettingsPage, test } from "../fixtures/browser-test";
 import { mockKabiroFunctions } from "../fixtures/server-functions";
-import { createBrowserSession } from "./support/browser-seed";
+import {
+  createBrowserSession,
+  openSettingsFromDock,
+  selectProjectFromMenu,
+  unavailableWorkspaceMocks,
+} from "./support/browser-seed";
 
 test.use({ viewport: { width: 1440, height: 900 }, reducedMotion: "reduce" });
 test.setTimeout(120_000);
 
-let session: Awaited<ReturnType<typeof createBrowserSession>> | undefined;
-
-async function addProject(name: string, slugPrefix: string) {
-  if (!session) throw new Error("Session not initialized");
-  const { projectId } = await session.addProject({
-    name,
-    slugPrefix,
-    repositoryUrl: "https://example.invalid/inline-devex.git",
-  });
-  return projectId;
-}
+let session: Awaited<ReturnType<typeof createBrowserSession>>;
 
 test.beforeEach(async ({ page }) => {
-  session = await createBrowserSession(page);
+  session = await createBrowserSession(page, {
+    projectDefaults: { repositoryUrl: "https://example.invalid/inline-devex.git" },
+  });
 });
 
 test.afterEach(async ({ page }) => {
   await session?.dispose(page);
-  session = undefined;
 });
 
 test("Environments, Usage compute tiers, and Releases settings use inline controls without blocking modal popups", async ({
@@ -42,8 +38,10 @@ test("Environments, Usage compute tiers, and Releases settings use inline contro
   page.on("pageerror", (error) => errors.push(error.message));
 
   const projectName = "Inline DevEx Proof";
-  const projectID = await addProject(projectName, "inline-devex");
-  const slugPrefix = `inline-devex-${projectID.slice(0, 8)}`;
+  const { projectId: projectID, projectSlug } = await session.addProject({
+    name: projectName,
+    slugPrefix: "inline-devex",
+  });
 
   // Mutable state for mocked Environments, Usage, and Releases server functions.
   let envVersion = 0;
@@ -114,35 +112,27 @@ test("Environments, Usage compute tiers, and Releases settings use inline contro
     },
   };
 
+  const envView = (scope: EnvironmentSettingsView["environment"]) => ({
+    environment: scope,
+    version: envVersion,
+    canManage: true,
+    storeConfigured: true,
+    variables: savedEnvVars,
+  });
+
   await mockKabiroFunctions(page, {
-    workspaces: {
-      ensurePersonalSource: async () => {
-        throw new CommandError("unavailable", "Compute is outside this UI fixture.");
-      },
-    },
+    workspaces: unavailableWorkspaceMocks("Compute is outside this UI fixture."),
     environments: {
       get: async (targetProjectID, _actor, scope) => {
         expect(targetProjectID).toBe(projectID);
-        return {
-          environment: scope,
-          version: envVersion,
-          canManage: true,
-          storeConfigured: true,
-          variables: savedEnvVars,
-        };
+        return envView(scope);
       },
       save: async (targetProjectID, _actor, scope, input) => {
         expect(targetProjectID).toBe(projectID);
         envWrites.push(input);
         savedEnvVars = input.variables.map(({ value: _value, ...meta }) => meta);
         envVersion += 1;
-        return {
-          environment: scope,
-          version: envVersion,
-          canManage: true,
-          storeConfigured: true,
-          variables: savedEnvVars,
-        };
+        return envView(scope);
       },
     },
     usage: usageFixture,
@@ -184,20 +174,11 @@ test("Environments, Usage compute tiers, and Releases settings use inline contro
     },
   });
 
-  await openProjectMenu(page);
-  await page
-    .getByRole("region", { name: "Projects", exact: true })
-    .getByRole("button")
-    .filter({ hasText: slugPrefix })
-    .click();
+  await selectProjectFromMenu(page, projectSlug);
   await expect(page.getByRole("region", { name: "Ticket board" })).toBeVisible();
 
   // Open Settings workspace.
-  await page.locator(".dock-avatar-trigger").click();
-  await page
-    .locator("#profile-popover")
-    .getByRole("button", { name: /Settings/ })
-    .click();
+  await openSettingsFromDock(page);
 
   // 1. Environments settings: inline quick-add, inline row editing, and inline .env import panel.
   await chooseSettingsPage(page, "Environments", `Project · ${projectName}`);

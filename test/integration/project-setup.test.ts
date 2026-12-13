@@ -144,7 +144,6 @@ async function addWikiGen(
     state,
     sourceCommitSha: "a".repeat(40),
     pageCount: null,
-    conflictCount: null,
     failure: null,
     createdBy: u,
     modelId: null,

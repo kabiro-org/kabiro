@@ -1,5 +1,4 @@
 import { createSignal, For, onCleanup, Show, untrack } from "solid-js";
-import { z } from "zod";
 import {
   type SetupInspectionView,
   type SetupTask,
@@ -7,7 +6,7 @@ import {
   setupFeedbackKey,
 } from "#domain/project";
 import { type TranslationKey, t } from "../../app/i18n/client";
-import { createChangeEffect, createLiveQuery } from "../../app/realtime/reads";
+import { createLiveQuery } from "../../app/realtime/reads";
 import { Textarea } from "../../app/ui/input";
 import { SettingsDialog } from "../../app/ui/settings-dialog";
 import { APIRequestError } from "../../shared/api-client";
@@ -22,106 +21,57 @@ import {
 } from "../server-functions/platform";
 import { serverCall } from "../server-functions/result";
 
-const retainedCommandSchema = z
-  .object({
-    operation: z.enum(["inspect", "confirm", "stop"]),
-    body: z
-      .object({
-        id: z.uuid(),
-        parentID: z.uuid().optional(),
-        answers: z.record(z.string().max(40), z.string().max(2000)).optional(),
-      })
-      .strict(),
-  })
-  .strict();
-
-type RetainedCommand = z.infer<typeof retainedCommandSchema>;
+type InspectionOperation = "inspect" | "confirm" | "stop";
 
 const NOTE_CLASS = "setup-note text-ink-muted text-sm leading-[var(--leading-body)]";
 const FIELD_LABEL_CLASS = "grid gap-3 [font:inherit] tracking-normal normal-case";
 const TEXTAREA_CLASS = "w-full p-3 border border-line-default rounded-sm text-ink bg-input";
 
-function readSession<T>(key: string, schema: z.ZodType<T>): T | undefined {
-  try {
-    const parsed = schema.safeParse(JSON.parse(sessionStorage.getItem(key) ?? "null"));
-    return parsed.success ? parsed.data : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-function writeSession(key: string, value: unknown) {
-  try {
-    if (value === undefined) sessionStorage.removeItem(key);
-    else sessionStorage.setItem(key, JSON.stringify(value));
-  } catch {
-    /* Optional browser recovery storage. */
-  }
-}
-
-function buildCommand(
-  operation: RetainedCommand["operation"],
+function dispatchInspectionOperation(
+  projectID: string,
+  operation: InspectionOperation,
   current: SetupInspectionView | null | undefined,
   currentAnswers: Record<string, string>,
-): RetainedCommand {
-  if (operation !== "inspect" && current) return { operation, body: { id: current.id } };
+) {
+  if (operation === "confirm" && current) {
+    return serverCall(confirmSetupInspection({ data: [projectID, current.id] }));
+  }
+  if (operation === "stop" && current) {
+    return serverCall(stopSetupInspection({ data: [projectID, current.id] }));
+  }
   const hasAnswers =
     current?.state === "proposal" &&
     Boolean(current.output?.questions.length || currentAnswers[setupFeedbackKey]);
-  const parent = hasAnswers
-    ? { parentID: current.id, answers: { ...currentAnswers } }
-    : current?.state === "failed"
-      ? { parentID: current.id }
-      : {};
-  return { operation, body: { id: crypto.randomUUID(), ...parent } };
+  const body = {
+    id: crypto.randomUUID(),
+    ...(hasAnswers
+      ? { parentID: current.id, answers: { ...currentAnswers } }
+      : current?.state === "failed"
+        ? { parentID: current.id }
+        : {}),
+  };
+  return serverCall(startSetupInspection({ data: [projectID, body] }));
 }
 
-function dispatchCommand(projectID: string, command: RetainedCommand) {
-  if (command.operation === "inspect")
-    return serverCall(startSetupInspection({ data: [projectID, command.body] }));
-  if (command.operation === "confirm")
-    return serverCall(confirmSetupInspection({ data: [projectID, command.body.id] }));
-  return serverCall(stopSetupInspection({ data: [projectID, command.body.id] }));
-}
-
-export function SetupInspection(props: {
-  active?: boolean | undefined;
-  projectID: string;
-  storageKey: string;
-}) {
-  const [busy, setBusy] = createSignal(false);
+export function SetupInspection(props: { active?: boolean | undefined; projectID: string }) {
+  const [activeOperation, setActiveOperation] = createSignal<InspectionOperation>();
   const [actionError, setActionError] = createSignal("");
   const [answers, setAnswers] = createSignal<Record<string, string>>({});
-  const [pending, setPending] = createSignal<RetainedCommand>();
-  const [statusChecked, setStatusChecked] = createSignal(false);
   const [correcting, setCorrecting] = createSignal(false);
   const [filesOpen, setFilesOpen] = createSignal(false);
   let disposed = false;
   let questionID: string | undefined;
-  const commandKey = () => `${props.storageKey}:command`;
-
-  function clearPending() {
-    setPending(undefined);
-    setStatusChecked(false);
-    writeSession(commandKey(), undefined);
-  }
 
   function syncDraft(next: SetupInspectionView | null) {
     if (questionID === next?.id) return;
     questionID = next?.id;
     setCorrecting(false);
-    const saved = readSession(
-      props.storageKey,
-      z.object({ id: z.uuid(), answers: z.record(z.string().max(40), z.string().max(2000)) }),
-    );
-    setAnswers(saved && saved.id === next?.id ? saved.answers : {});
+    setAnswers({});
   }
 
   function answer(id: string, text: string) {
-    if (busy() || pending()) return;
-    const next = { ...answers(), [id]: text };
-    setAnswers(next);
-    writeSession(props.storageKey, { id: questionID, answers: next });
+    if (activeOperation()) return;
+    setAnswers((current) => ({ ...current, [id]: text }));
   }
 
   const inspection = createLiveQuery<SetupInspectionView | null>({
@@ -134,18 +84,7 @@ export function SetupInspection(props: {
     formatError: () => t("settingsCore.setupInspectionUnavailable"),
     onSuccess: (next) => {
       syncDraft(next);
-      const cmd = pending();
-      if (
-        cmd &&
-        next?.id === cmd.body.id &&
-        (cmd.operation === "inspect" ||
-          (cmd.operation === "confirm" &&
-            (next.state === "confirming" || next.state === "confirmed")) ||
-          (cmd.operation === "stop" && next.state === "superseded"))
-      )
-        clearPending();
-      else if (cmd) setStatusChecked(true);
-      if (!pending()) setActionError("");
+      setActionError("");
     },
     onError: () => setActionError(""),
   });
@@ -154,39 +93,28 @@ export function SetupInspection(props: {
 
   const value = inspection.data;
   const reading = inspection.loading;
+  const busy = () => activeOperation() !== undefined;
   const readFailed = () => Boolean(inspection.error());
   const error = () => actionError() || inspection.error();
-  const blocked = () => busy() || Boolean(pending()) || readFailed();
+  const blocked = () => busy() || readFailed();
 
-  createChangeEffect(commandKey, (key) => {
-    setPending(readSession(key, retainedCommandSchema));
-    setStatusChecked(false);
-    setActionError("");
-  });
   onCleanup(() => {
     disposed = true;
   });
 
-  async function act(operation: RetainedCommand["operation"] = "inspect") {
-    if (busy() || (pending() && pending()?.operation !== operation)) return;
+  async function act(operation: InspectionOperation = "inspect") {
+    if (busy()) return;
     const projectID = props.projectID;
-    setBusy(true);
+    setActiveOperation(operation);
     setActionError("");
-    inspection.reset();
-    const command = pending() ?? buildCommand(operation, value(), answers());
-    setPending(command);
-    setStatusChecked(false);
-    writeSession(commandKey(), command);
     try {
-      const next = await dispatchCommand(projectID, command);
+      const next = await dispatchInspectionOperation(projectID, operation, value(), answers());
       if (disposed || props.projectID !== projectID) return;
       inspection.mutate(next);
       syncDraft(next);
-      clearPending();
     } catch (cause) {
       if (disposed) return;
       if (cause instanceof APIRequestError && cause.status >= 400 && cause.status < 500) {
-        clearPending();
         await inspection.reload();
       }
       setActionError(
@@ -195,7 +123,7 @@ export function SetupInspection(props: {
           : t("settingsCore.setupUnavailable"),
       );
     } finally {
-      if (!disposed) setBusy(false);
+      if (!disposed) setActiveOperation(undefined);
     }
   }
 
@@ -327,7 +255,7 @@ export function SetupInspection(props: {
                       </label>
                       <p class={NOTE_CLASS}>{t("settingsCore.setupRequestedChangesHint")}</p>
                       <button type="submit" class="quiet-button" disabled={blocked()}>
-                        {busy() && pending()?.operation === "inspect"
+                        {activeOperation() === "inspect"
                           ? t("settingsCore.setupRevisingProposal")
                           : t("settingsCore.setupRequestChangesButton")}
                       </button>
@@ -340,7 +268,7 @@ export function SetupInspection(props: {
                   disabled={blocked()}
                   onClick={() => void act("confirm")}
                 >
-                  {busy() && pending()?.operation === "confirm"
+                  {activeOperation() === "confirm"
                     ? t("settingsCore.setupApplyingConfig")
                     : value()?.state === "confirming"
                       ? t("settingsCore.setupCheckConfirmed")
@@ -376,51 +304,16 @@ export function SetupInspection(props: {
                 : t("settingsCore.setupInspectProject")}
           </button>
         </Show>
-        <Show when={value()?.failure && pending()?.operation !== "inspect"}>
+        <Show when={value()?.failure && activeOperation() !== "inspect"}>
           <p class={NOTE_CLASS}>{plainErrorMessage(value()?.failure ?? "")}</p>
         </Show>
-      </Show>
-      <Show when={pending() && !busy()}>
-        <div class="setup-submission-recovery flex flex-wrap gap-2 mt-3" role="status">
-          <p class="basis-full m-0">{t("settingsCore.setupSubmissionUnconfirmed")}</p>
-          <button
-            type="button"
-            class="quiet-button"
-            disabled={reading()}
-            onClick={() => void inspection.reload()}
-          >
-            {t("settingsCore.setupCheckInspectionStatus")}
-          </button>
-          <button
-            type="button"
-            class="primary-button"
-            onClick={() => {
-              const command = pending();
-              if (command) void act(command.operation);
-            }}
-          >
-            {t("settingsCore.setupRetrySubmitted")}
-          </button>
-          <Show when={statusChecked()}>
-            <button
-              type="button"
-              class="quiet-button"
-              onClick={() => {
-                clearPending();
-                setActionError("");
-              }}
-            >
-              {t("common.dismiss")}
-            </button>
-          </Show>
-        </div>
       </Show>
       <Show when={error()}>
         <p class="form-error" role="alert">
           {error()}
         </p>
       </Show>
-      <Show when={readFailed() && !pending()}>
+      <Show when={readFailed()}>
         <button
           type="button"
           class="quiet-button"

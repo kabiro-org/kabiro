@@ -11,8 +11,14 @@ import { createModelConnections } from "../models/connections";
 import { createModelSettingsController } from "../models/controller";
 import { installationPlanningConnection } from "../models/resolver";
 import { createOpenBaoModelSecrets } from "../models/secrets";
-import { requirementsInterviewSkill } from "../skills/reviewed";
+import { starterSkills } from "../skills/starters";
 import { generateProjectResponse } from "./adapter";
+
+const requirementsInterviewSkill = (() => {
+  const skill = starterSkills[0]?.content;
+  if (!skill) throw new Error("Missing requirements-interview starter skill");
+  return skill;
+})();
 
 // Opt-in live semantic check: KABIRO_AGENT_QUALITY_LIVE=1 bun test .../quality.test.ts
 const live = process.env["KABIRO_AGENT_QUALITY_LIVE"] === "1";

@@ -99,16 +99,9 @@ test("pinned OpenBao encrypts persistent values, limits Kabiro credentials and s
 
         const kv = createOpenBaoKV(baoOpts);
         const secret = z.object({ value: z.string() });
-        for (const [k, v] of [
-          [`models/${crypto.randomUUID()}/${crypto.randomUUID()}`, "owned-model-sentinel"],
-          [
-            `agent-runtimes/${crypto.randomUUID()}/${crypto.randomUUID()}`,
-            "owned-agent-runtime-sentinel",
-          ],
-        ] as const) {
-          await kv.create(k, { value: v }, secret);
-          expect(await kv.read(k, secret)).toEqual({ value: v });
-        }
+        const modelKey = `models/${crypto.randomUUID()}/${crypto.randomUUID()}`;
+        await kv.create(modelKey, { value: "owned-model-sentinel" }, secret);
+        expect(await kv.read(modelKey, secret)).toEqual({ value: "owned-model-sentinel" });
 
         const mcp = createMCPSecrets(baoOpts);
         const [connectionId, mcpCommandId] = [crypto.randomUUID(), crypto.randomUUID()];

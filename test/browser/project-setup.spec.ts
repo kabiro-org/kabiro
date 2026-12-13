@@ -1,15 +1,14 @@
 import { mkdir } from "node:fs/promises";
-import { expect } from "@playwright/test";
-import {
-  type ProjectSetupView,
-  projectSetupView,
-  setupInspectionView,
-  setupReadiness,
-} from "#domain/project";
+import { expect, type Locator } from "@playwright/test";
+import { type ProjectSetupView, setupInspectionView, setupReadiness } from "#domain/project";
 import { CommandError } from "../../apps/kabiro/src/shared/command-error";
 import { mockKabiroFunctions } from "../fixtures/server-functions";
-import { mockUnavailableWorkspaceRuntime } from "./support/browser-seed";
 import {
+  expectNoHorizontalOverflow,
+  mockUnavailableWorkspaceRuntime,
+} from "./support/browser-seed";
+import {
+  makeSetupDraft,
   nativePreparationReadiness,
   openImportedSetup,
   openSetupDialog,
@@ -20,25 +19,45 @@ import {
 
 test.setTimeout(30_000);
 
+async function activateControl(control: Locator, hasTouch: boolean, assertFocus = false) {
+  if (hasTouch) {
+    await control.tap();
+    return;
+  }
+  if (assertFocus) {
+    await control.focus();
+    await expect(control).toBeFocused();
+  }
+  await control.press("Enter");
+}
+
+async function submitPortAnswer(panel: Locator, port: string) {
+  const answer = panel.getByRole("textbox", {
+    name: "Which port should the app use?",
+    exact: true,
+  });
+  await answer.fill(port);
+  await panel.getByRole("button", { name: "Continue setup", exact: true }).click();
+  return answer;
+}
+
 for (const device of SETUP_VIEWPORT_DEVICES) {
-  test.describe(`retained import recovery on ${device.name}`, () => {
+  test.describe(`project setup on ${device.name}`, () => {
     test.use({
       viewport: { width: device.width, height: device.height },
       hasTouch: device.hasTouch,
     });
+
     test("starts another draft explicitly without replaying the previous import", async ({
       page,
       signIn,
     }) => {
-      let draft: ProjectSetupView | null = projectSetupView.parse({
-        id: crypto.randomUUID(),
+      let draft: ProjectSetupView | null = makeSetupDraft({
         name: "Private app",
         slug: "first-import",
-        kind: "import",
         sourceURL: "https://github.com/team/private.git",
         state: "checking",
         projectID: null,
-        commandID: crypto.randomUUID(),
         failure:
           "Repository setup is unconfirmed. Kabiro is checking without repeating creation or import.",
       });
@@ -79,19 +98,9 @@ for (const device of SETUP_VIEWPORT_DEVICES) {
       await expect(setup.getByRole("button", { name: "Web app", exact: false })).toBeVisible();
       expect(starts).toBe(1);
       expect(imports).toBe(0);
-      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(
-        device.width,
-      );
+      await expectNoHorizontalOverflow(page, device.width);
     });
-  });
-}
 
-for (const device of SETUP_VIEWPORT_DEVICES) {
-  test.describe(`project preparation on ${device.name}`, () => {
-    test.use({
-      viewport: { width: device.width, height: device.height },
-      hasTouch: device.hasTouch,
-    });
     test("native setup shows retained tasks without an image producer and retries Preview only explicitly", async ({
       page,
       signIn,
@@ -136,18 +145,11 @@ for (const device of SETUP_VIEWPORT_DEVICES) {
       await expect(retry).toHaveCount(1);
       expect(retries).toEqual([]);
       expect(inspections).toBe(0);
-      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(
-        device.width,
-      );
+      await expectNoHorizontalOverflow(page, device.width);
       await page.screenshot({
         path: `.kabiro/test-results/setup-actionable-status-${device.name}.png`,
       });
-      if (device.hasTouch) await retry.tap();
-      else {
-        await retry.focus();
-        await expect(retry).toBeFocused();
-        await retry.press("Enter");
-      }
+      await activateControl(retry, device.hasTouch, true);
       await expect.poll(() => retries).toEqual(["main-preview"]);
       await expect(retry).toBeEnabled();
       expect(inspections).toBe(0);
@@ -213,8 +215,7 @@ for (const device of SETUP_VIEWPORT_DEVICES) {
         await page.screenshot({
           path: `.kabiro/test-results/setup-status-read-retry-${device.name}.png`,
         });
-        if (device.hasTouch) await retry.tap();
-        else await retry.press("Enter");
+        await activateControl(retry, device.hasTouch);
         await received.promise;
         await expect(
           preparation.getByRole("button", { name: "Checking preparation status…", exact: true }),
@@ -225,9 +226,7 @@ for (const device of SETUP_VIEWPORT_DEVICES) {
         await expect(preparation.getByRole("img", { name: "ready", exact: true })).toBeVisible();
         expect(reads).toBe(3);
         expect(writes).toBe(0);
-        expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(
-          device.width,
-        );
+        await expectNoHorizontalOverflow(page, device.width);
       } finally {
         release.resolve();
       }
@@ -296,12 +295,7 @@ test("an unconfirmed setup submission keeps its answers immutable and retries th
     },
   });
   const panel = await fixture.open();
-  const answer = panel.getByRole("textbox", {
-    name: "Which port should the app use?",
-    exact: true,
-  });
-  await answer.fill("3000");
-  await panel.getByRole("button", { name: "Continue setup", exact: true }).click();
+  const answer = await submitPortAnswer(panel, "3000");
   await expect(panel.getByRole("alert")).toContainText("Response could not be confirmed");
   await expect(answer).toBeDisabled();
   await expect(answer).toHaveValue("3000");
@@ -310,7 +304,7 @@ test("an unconfirmed setup submission keeps its answers immutable and retries th
   ).toBeVisible();
   await page.screenshot({ path: ".kabiro/test-results/setup-submission-recovery.png" });
   await page.setViewportSize({ width: 390, height: 844 });
-  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+  await expectNoHorizontalOverflow(page, 390);
   await page.screenshot({ path: ".kabiro/test-results/setup-submission-recovery-narrow.png" });
   await page.reload();
   await expect(answer).toBeDisabled();
@@ -344,16 +338,10 @@ test("a definite setup rejection refreshes state and allows an explicitly correc
     },
   });
   const panel = await fixture.open();
-  const answer = panel.getByRole("textbox", {
-    name: "Which port should the app use?",
-    exact: true,
-  });
-  await answer.fill("3000");
-  await panel.getByRole("button", { name: "Continue setup", exact: true }).click();
+  const answer = await submitPortAnswer(panel, "3000");
   await expect(panel.getByRole("alert")).toContainText("Review the current setup answers");
   await expect(answer).toBeEnabled();
-  await answer.fill("4000");
-  await panel.getByRole("button", { name: "Continue setup", exact: true }).click();
+  await submitPortAnswer(panel, "4000");
   await expect.poll(() => submissions.length).toBe(2);
   expect(submissions[0]?.answers.port).toBe("3000");
   expect(submissions[1]?.answers.port).toBe("4000");
@@ -366,20 +354,18 @@ test("opening a created Project leaves setup without reading its disposed condit
 }) => {
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.stack || error.message));
-  const draft = {
+  const draft = makeSetupDraft({
     id: "6daa4e4a-9f20-4327-b76a-f1e7f403ba34",
     name: "Navigation regression",
     slug: "navigation-regression",
     kind: "starter",
     sourceURL: "",
-    state: "created",
     projectID: "6daa4e4a-9f20-4327-b76a-f1e7f403ba35",
     commandID: "6daa4e4a-9f20-4327-b76a-f1e7f403ba36",
-    failure: null,
-  };
+  });
   await mockKabiroFunctions(page, {
     setup: {
-      draft: async () => projectSetupView.parse(draft),
+      draft: async () => draft,
       reset: async () => null,
       readiness: async () => [],
     },
@@ -404,7 +390,7 @@ test("an unconfirmed project creation becomes ready without a second button clic
     submitted = false;
   let fields = { name: "", slug: "", kind: "starter", sourceURL: "" };
   const activeView = (): ProjectSetupView =>
-    projectSetupView.parse({
+    makeSetupDraft({
       id: setupID,
       ...fields,
       state: created ? "created" : "checking",

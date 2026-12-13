@@ -20,7 +20,6 @@ import type { KabiroDesktopProps } from "./contracts";
 import { createConversationState } from "./conversation-state";
 import { createKabiroAgentState } from "./kabiro-agent-state";
 import {
-  appendCompletedReceipt,
   bindKabiroDesktopPersistence,
   createKabiroStudioState,
 } from "./kabiro-desktop-persistence";
@@ -45,7 +44,6 @@ export function AuthenticatedKabiro(props: Bootstrap & { session: Session }) {
       <PlanningProvider userId={props.session.user.id}>
         <KabiroWorkspace
           session={props.session}
-          uiPreference={props.uiPreference}
           modelRelayConfigured={props.modelRelayConfigured}
           forgeOrigins={props.forgeOrigins}
         />
@@ -114,7 +112,6 @@ function KabiroWorkspace(props: KabiroDesktopProps) {
     history: planning.history,
     historyLimit: planning.historyLimit,
     prerequisiteTickets: planning.prerequisiteTickets,
-    foundTickets: planning.foundTickets,
     trashTickets,
     detail: signals.detail,
     epics: planning.epics,
@@ -130,7 +127,6 @@ function KabiroWorkspace(props: KabiroDesktopProps) {
     selectedProject: board.selectedProject,
     setProjectMenuOpen: planning.setProjectMenuOpen,
     canManageProject: permissions.canManageProject,
-    defaultBackgroundKey: () => props.uiPreference.desktopBackgroundKey,
     planningStore,
     setError,
   });
@@ -202,27 +198,7 @@ function KabiroWorkspace(props: KabiroDesktopProps) {
     selectedChange: () => presentation.threadChange() ?? presentation.selectedChange(),
   });
 
-  const presentation = createAssistantPresentation({
-    selectedTicketID: signals.selectedTicketID,
-    changeFor: board.changeFor,
-    observedAgentChangeID: agentState.observedAgentChangeID,
-    implementationPreparation: signals.implementationPreparation,
-    selectedProjectID: signals.selectedProjectID,
-    assistantTicketID: signals.assistantTicketID,
-    detail: signals.detail,
-    canDevelopProject: permissions.canDevelopProject,
-    conversation: conversationState.current,
-    correctionTarget: signals.correctionTarget,
-    pendingInterviewAnswer: signals.pendingInterviewAnswer,
-    assistantKey: conversationSelection.key,
-    assistantPending,
-    agentOpen: windowState.agentOpen,
-    agent: agentState.agent,
-    agentCommandScope: agentState.agentCommandScope,
-    messageDrafts: agentState.messageDrafts,
-    userID,
-    agentCommandIds: agentState.agentCommandIds,
-  });
+  const presentation = createAssistantPresentation({ core, agentState });
 
   const controllers = createKabiroWorkspaceControllers(core, agentState, presentation);
 
@@ -238,8 +214,6 @@ function KabiroWorkspace(props: KabiroDesktopProps) {
     bootstrap: props,
     userProfile,
     onProfileSaved: setUserProfile,
-    recordCompletedReceipt: (receipt) =>
-      signals.setCompletedReceipts((existing) => appendCompletedReceipt(existing, receipt)),
     trashTickets,
     modelRelayConfigured,
     refreshModelAvailability,

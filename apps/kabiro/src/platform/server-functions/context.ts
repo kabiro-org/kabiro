@@ -1,4 +1,5 @@
 import { getRequestEvent } from "@solidjs/web";
+import { z } from "zod";
 import type { createAgentService } from "../../agents/agent/service";
 import type { createLearningService } from "../../agents/learning/service";
 import type { createModelService } from "../../agents/models/api";
@@ -71,6 +72,12 @@ export type KabiroFunctionContext = KabiroServices & {
   beforeWrite(fresh: boolean): Promise<void>;
   run<T>(execute: () => Promise<T>): Promise<ServerResult<T>>;
 };
+
+export const noArgs = (args: never[]) => args;
+export const idArg = (args: [id: string]) => args;
+export const twoIdArgs = (args: [first: string, second: string]) => args;
+export const uuid = (value: string) => z.uuid().parse(value);
+export const optUuid = (value: string | undefined) => z.uuid().optional().parse(value);
 
 function kabiroFunctionContext(): KabiroFunctionContext {
   const context = getRequestEvent()?.locals["kabiro"] as KabiroFunctionContext | undefined;

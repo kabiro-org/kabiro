@@ -18,25 +18,13 @@ import (
 
 	"kabiro.dev/services/runtime-connector/internal/procutil"
 	"kabiro.dev/services/runtime-connector/internal/protocol"
+	"kabiro.dev/services/runtime-connector/internal/testutil"
 )
 
-func must(t testing.TB, err error) {
-	t.Helper()
-	if err != nil {
-		t.Fatal(err)
-	}
-}
-
-func validAssignment() protocol.Assignment {
-	return protocol.Assignment{
-		Version: protocol.AssignmentVersion, RuntimeAttemptID: "runtime-test", Generation: 1,
-		WorkspaceFolder: "/workspace/outer",
-		RepositoryURL:   "file:///kabiro/source/project.bundle", RepositoryIdentity: "20e65e28-8bad-4c05-a063-3b629808d549",
-		Revision: "main", ActorTemplatePath: ".devcontainer/devcontainer.json",
-		ControlURL: "wss://kabiro.example.test/runtime/connect",
-		Channels:   []protocol.Channel{{Name: "app", Kind: "app", Target: "http://127.0.0.1:4300", HealthPath: "/health"}},
-	}
-}
+var (
+	must            = testutil.Must
+	validAssignment = testutil.ValidAssignment
+)
 
 func TestLanguageFramingIsBoundedAndPreservesUnicode(t *testing.T) {
 	var out bytes.Buffer

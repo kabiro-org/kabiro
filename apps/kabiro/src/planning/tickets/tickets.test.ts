@@ -5,29 +5,17 @@ import type { TechnicalDesignContent } from "#domain/requirement";
 import type { TicketDocumentRevision } from "../../coding/change/contracts";
 import { filterDocumentBlocks, localizedDocumentBlocks } from "../editor/document-model";
 import {
-  activeTechnicalDesignState,
-  appendEmptyDiagram,
   formatTechnicalDesignHTML,
-  initialTechnicalDesignEditorState,
-  isTechnicalDesignEditing,
-  isTechnicalDesignSaving,
-  removeDiagramAt,
   type TechnicalDesignEditorState,
-  technicalDesignError,
-  updateDiagramAt,
-  updateValidationCheck,
   validateTechnicalDesignForSave,
 } from "./ticket-planning-state";
 import {
   approvedDocument,
   documentChangedSinceImplementation,
   effectiveOpenReviewThreads,
-  hasSuppressedTicketCheckAlert,
   isActiveTurnState,
-  localizePromotionState,
   resolveBuildStatus,
   resolveHeaderPlanningBadges,
-  resolveTicketActivityNotice,
   resolveTicketProgressBanner,
   resolveTicketRecoveryAction,
   resolveTicketSaveError,
@@ -128,7 +116,6 @@ function makeWorkspaceProps(overrides: Partial<TicketWorkspaceProps> = {}): Tick
     onTrash: noop,
     onRestore: noop,
     onImplement: noop,
-    onCodingOptions: noop,
     codingOptionsOpen: false,
     implementationAvailable: true,
     onStopImplementation: noop,
@@ -394,6 +381,7 @@ describe("ticket workspace actions", () => {
     | "coding-failed"
     | "checks-failed"
     | "changes-requested"
+    | "checks-alert"
     | undefined;
 
   test.each<[string, Partial<TicketWorkspaceProps>, boolean, boolean, RecoveryKind]>([
@@ -504,6 +492,61 @@ describe("ticket workspace actions", () => {
       false,
       undefined,
     ],
+    [
+      "paused checks surface checks-alert for non-developers",
+      {
+        canDevelop: false,
+        change: committedChange,
+        delivery: { checksStopId: "stop-1" },
+      },
+      false,
+      false,
+      "checks-alert",
+    ],
+    [
+      "waiting for check capacity surfaces checks-alert",
+      {
+        change: committedChange,
+        delivery: { verificationState: "pending", verificationComputeWait: true },
+      },
+      false,
+      false,
+      "checks-alert",
+    ],
+    [
+      "preparation failure during pending verification surfaces checks-alert",
+      {
+        change: committedChange,
+        delivery: {
+          verificationState: "runner-starting",
+          verificationPreparationFailure: "runner image error",
+        },
+      },
+      false,
+      false,
+      "checks-alert",
+    ],
+    [
+      "cleanup error after delivery surfaces checks-alert",
+      {
+        change: makeChange({ state: "delivered", implementationState: "committed" }),
+        delivery: { promotionState: "succeeded", cleanupError: "volume retained" },
+      },
+      false,
+      false,
+      "checks-alert",
+    ],
+    [
+      "promotion failure without retry handler surfaces checks-alert",
+      {
+        canDevelop: false,
+        change: makeChange({ state: "delivering", implementationState: "committed" }),
+        delivery: { promotionState: "failed", promotionFailure: "healthcheck failed" },
+      },
+      false,
+      false,
+      "checks-alert",
+    ],
   ])(
     "resolveTicketRecoveryAction: %s",
     (_label, overrides, implementationBusy, canDeliver, expectedKind) => {
@@ -517,13 +560,8 @@ describe("ticket workspace actions", () => {
   );
 });
 
-describe("ticket section state, header planning badges, and check alerts", () => {
-  test("resolves activity notices, save feedback, save error banners, progress banners, and technical badge", () => {
-    expect(resolveTicketActivityNotice({ computeWait: undefined })).toEqual({ kind: "none" });
-    expect(resolveTicketActivityNotice({ computeWait: "waiting-for-capacity" })).toEqual({
-      kind: "compute-wait",
-    });
-
+describe("ticket section state and header planning badges", () => {
+  test("resolves save feedback, save error banners, progress banners, and technical badge", () => {
     const fbBase = {
       hasProposal: true,
       editing: true,
@@ -575,11 +613,6 @@ describe("ticket section state, header planning badges, and check alerts", () =>
       technicalDirty: false,
       requirementsIncomplete: false,
       incompleteReason: "Incomplete",
-      description: "Details",
-      summary: "Summary",
-      implementationBusy: false,
-      implementationPreparing: false,
-      openThreads: undefined,
     };
     expect(resolveTicketProgressBanner({ ...bannerBase, technicalDirty: true })).toMatchObject({
       kind: "technical-dirty",
@@ -607,9 +640,14 @@ describe("ticket section state, header planning badges, and check alerts", () =>
         requirementsIncomplete: true,
         incompleteReason:
           "Add a summary and at least one acceptance criterion to enable Implement.",
-        summary: "",
       }),
     ).toMatchObject({ kind: "incomplete", hasActionReasonId: true });
+    expect(
+      resolveTicketProgressBanner({
+        ...bannerBase,
+        workspace: { ...ws, change: makeChange() },
+      }),
+    ).toEqual({ kind: "hidden" });
   });
 
   const liveTechBadge = {
@@ -672,36 +710,10 @@ describe("ticket section state, header planning badges, and check alerts", () =>
     };
     expect(resolveHeaderPlanningBadges({ ...base, ...overrides })).toEqual(expected);
   });
-
-  test("hasSuppressedTicketCheckAlert and localizePromotionState", () => {
-    type AlertDetails = Parameters<typeof hasSuppressedTicketCheckAlert>[0];
-    const alertCases: Array<[AlertDetails, boolean]> = [
-      [{ checksStopId: "stop-1" }, true],
-      [{ verificationState: "pending", verificationComputeWait: true }, true],
-      [
-        {
-          verificationState: "runner-starting",
-          verificationPreparationFailure: "runner image error",
-        },
-        true,
-      ],
-      [{ promotionState: "failed", promotionFailure: "healthcheck failed" } as AlertDetails, true],
-      [{ promotionState: "succeeded", cleanupError: "volume retained" } as AlertDetails, true],
-      [{ verificationState: "succeeded", reviewState: "passed" }, false],
-      [{ verificationState: "running" }, false],
-    ];
-    for (const [details, expected] of alertCases) {
-      expect(hasSuppressedTicketCheckAlert(details, { building: false })).toBe(expected);
-    }
-
-    expect(localizePromotionState("starting")).toBe("starting");
-    expect(localizePromotionState("succeeded")).toBe("live");
-    expect(localizePromotionState("unexpected-backend-state")).toBe("in progress");
-  });
 });
 
 describe("planning state, document notice, markdown, HTML citations, and state helpers", () => {
-  test("technical design editor state machine, validation, immutable edits, and chapters", () => {
+  test("technical design editor validation rejects stale revision and accepts valid content", () => {
     const draft: TechnicalDesignContent = {
       context: "Existing service handles tickets.",
       proposedChanges: "Split UI state into explicit discriminated unions.",
@@ -714,39 +726,18 @@ describe("planning state, document notice, markdown, HTML citations, and state h
       ],
     };
 
-    const viewing = initialTechnicalDesignEditorState();
-    expect(isTechnicalDesignEditing(viewing)).toBe(false);
-    expect(isTechnicalDesignSaving(viewing)).toBe(false);
-    expect(activeTechnicalDesignState(viewing)).toBeUndefined();
-
     const editing: Extract<TechnicalDesignEditorState, { kind: "editing" }> = {
       kind: "editing",
       baseID: "rev-1",
       draft,
       error: "Fix field",
     };
-    expect(isTechnicalDesignEditing(editing)).toBe(true);
-    expect(isTechnicalDesignSaving(editing)).toBe(false);
-    expect(technicalDesignError(editing)).toBe("Fix field");
-
-    const saving: TechnicalDesignEditorState = { kind: "saving", baseID: "rev-1", draft };
-    expect(isTechnicalDesignEditing(saving)).toBe(true);
-    expect(isTechnicalDesignSaving(saving)).toBe(true);
-    expect(technicalDesignError(saving)).toBeUndefined();
 
     expect(validateTechnicalDesignForSave(editing, "rev-1").ok).toBe(true);
     expect(validateTechnicalDesignForSave(editing, "rev-2")).toEqual({
       ok: false,
       error: "The technical design changed elsewhere. Your draft is retained.",
     });
-    expect(updateValidationCheck(draft, 0, "Run biome and tsc").validation[0]?.check).toBe(
-      "Run biome and tsc",
-    );
-    const appended = appendEmptyDiagram(draft);
-    expect(appended.diagrams).toHaveLength(2);
-    const patched = updateDiagramAt(appended, 1, { title: "Second" });
-    expect(patched.diagrams[1]?.title).toBe("Second");
-    expect(removeDiagramAt(patched, 0).diagrams).toHaveLength(1);
   });
 
   test("documentChangedSinceImplementation and approvedDocument baseline selection", () => {

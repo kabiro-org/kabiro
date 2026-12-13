@@ -8,6 +8,7 @@ import { chooseSettingsPage, test } from "../fixtures/browser-test";
 import { mockKabiroFunctions } from "../fixtures/server-functions";
 import { signIn } from "../support/kabiro-fixture";
 import { luminance, rgb } from "../support/visual-contrast";
+import { expectNoHorizontalOverflow, unavailableWorkspaceMocks } from "./support/browser-seed";
 
 // --- Editor cookie isolation ---
 
@@ -158,11 +159,7 @@ async function openPasswordSettings(
   page.on("console", (message) => logs.push(message.text()));
   await signIn(page);
   await mockKabiroFunctions(page, {
-    workspaces: {
-      ensurePersonalSource: async () => {
-        throw new CommandError("unavailable", "Password fixture owns no runtime");
-      },
-    },
+    workspaces: unavailableWorkspaceMocks("Password fixture owns no runtime"),
     access: {
       authentication: async () => ({
         fresh: options.fresh ?? true,
@@ -263,9 +260,7 @@ for (const width of [1440, 390]) {
     });
     await expect(dialog).toHaveCount(0);
     await page.screenshot({ path: `${evidence}/changed-${width}.png`, fullPage: true });
-    expect(
-      await page.evaluate(() => document.documentElement.scrollWidth - innerWidth),
-    ).toBeLessThanOrEqual(1);
+    await expectNoHorizontalOverflow(page);
 
     // No password reaches the document text, attributes or console.
     const html = await page.content();

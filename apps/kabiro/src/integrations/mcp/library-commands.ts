@@ -9,7 +9,6 @@ import {
 import {
   connectMCP,
   disconnectMCP,
-  getMCPLibrary,
   grantMCPProject,
   reviewMCPAccess,
   saveMCPChoice,
@@ -17,17 +16,13 @@ import {
   saveMCPDefinition,
 } from "../../platform/server-functions/integrations";
 import { serverCall } from "../../platform/server-functions/result";
-import { readableSettingsError, type SettingsAction } from "../../shared/settings-action";
+import type { SettingsAction } from "../../shared/settings-action";
 import {
-  applyMCPConnectResult,
-  clearMCPAuthorization,
-  initialMCPDraftState,
-  type MCPDetailInteractionState,
+  type MCPDetailState,
   type MCPDraftState,
   type MCPEntry,
   type MCPScope,
   resolvePendingMCPSave,
-  syncMCPDetailAfterLoad,
 } from "./library-state";
 
 export function createMCPLibraryCommands(options: {
@@ -36,68 +31,26 @@ export function createMCPLibraryCommands(options: {
   setupBlocked: Accessor<boolean>;
   draftForMonitoring: Accessor<boolean>;
   view: Accessor<MCPLibraryView | undefined>;
-  setView: (view: MCPLibraryView) => void;
+  reload: () => Promise<void>;
   scope: Accessor<MCPScope>;
-  selected: Accessor<string | undefined>;
   entry: Accessor<MCPEntry | undefined>;
   action: SettingsAction;
-  setRefreshing: (value: boolean) => void;
-  setReadError: (value: string) => void;
   draftState: Accessor<MCPDraftState>;
-  detailState: Accessor<MCPDetailInteractionState>;
+  detailState: Accessor<MCPDetailState>;
   setDraftState: (next: MCPDraftState) => void;
-  updateDetailState: (
-    updater: (current: MCPDetailInteractionState) => MCPDetailInteractionState,
-  ) => void;
+  updateDetailState: (updater: (current: MCPDetailState) => MCPDetailState) => void;
   setEditor: (open: boolean) => void;
   setSelected: (id: string | undefined) => void;
   setScope: (scope: MCPScope) => void;
   onFocusDetail: () => void;
 }) {
-  let sequence = 0;
-
-  function invalidateLoads() {
-    sequence++;
-  }
-
-  function setError(error: string) {
-    options.action.setError(error);
-  }
-
-  async function load(projectId: string | undefined, quiet = false) {
-    const current = ++sequence;
-    if (!quiet) options.setRefreshing(true);
-    try {
-      const result = await serverCall(
-        projectId ? getMCPLibrary({ data: [projectId] }) : getMCPLibrary({ data: [] }),
-      );
-      if (current !== sequence) return;
-      options.setReadError("");
-      const selectedId = options.selected();
-      const previousEntry = options.view()?.entries.find((item) => item.id === selectedId);
-      const nextEntry = result.entries.find((item) => item.id === selectedId);
-      options.updateDetailState((prev) => syncMCPDetailAfterLoad(prev, previousEntry, nextEntry));
-      if (JSON.stringify(options.view()) !== JSON.stringify(result)) options.setView(result);
-      const currentScope = options.scope();
-      if (
-        (currentScope === "system" && !result.canManageSystem) ||
-        (currentScope === "project" && !result.canManageProject)
-      )
-        options.setScope("personal");
-      return result;
-    } catch (cause) {
-      if (current === sequence)
-        options.setReadError(readableSettingsError(cause, "Could not load connections."));
-    } finally {
-      if (current === sequence && !quiet) options.setRefreshing(false);
-    }
-  }
+  const setError = (error: string) => options.action.setError(error);
 
   async function mutate(run: () => Promise<unknown>, text: string) {
     const outcome = await options.action.run(
       async () => {
         await run();
-        await load(options.projectId());
+        await options.reload();
       },
       { notice: text },
     );
@@ -108,7 +61,7 @@ export function createMCPLibraryCommands(options: {
     event.preventDefault();
     const currentState = options.draftState();
     if (
-      currentState.kind !== "draft" ||
+      !currentState ||
       options.setupBlocked() ||
       (options.monitoringSetup() && !options.draftForMonitoring())
     )
@@ -124,7 +77,7 @@ export function createMCPLibraryCommands(options: {
     const saved = await mutate(
       async () => {
         await serverCall(saveMCPDefinition({ data: [submitted.input] }));
-        options.setDraftState(initialMCPDraftState());
+        options.setDraftState(null);
         options.setEditor(false);
         options.setSelected(libraryId);
         options.setScope(currentState.draft.scope);
@@ -180,7 +133,7 @@ export function createMCPLibraryCommands(options: {
       return;
     }
     const token = options.detailState().token;
-    options.updateDetailState(clearMCPAuthorization);
+    options.updateDetailState((current) => ({ ...current, authorizationUrl: undefined }));
     await mutate(async () => {
       const result = await serverCall(
         connectMCP({
@@ -195,9 +148,11 @@ export function createMCPLibraryCommands(options: {
           ],
         }),
       );
-      options.updateDetailState((current) =>
-        applyMCPConnectResult(current, result.authorizationUrl),
-      );
+      options.updateDetailState(() => ({
+        token: "",
+        allowed: [],
+        ...(result.authorizationUrl ? { authorizationUrl: result.authorizationUrl } : {}),
+      }));
     }, "Connected. Finish sign-in if prompted.");
   }
 
@@ -263,12 +218,10 @@ export function createMCPLibraryCommands(options: {
   }
 
   function refreshStatus() {
-    void mutate(() => load(options.projectId()), "Connection status refreshed.");
+    void mutate(() => Promise.resolve(), "Connection status refreshed.");
   }
 
   return {
-    load,
-    invalidateLoads,
     saveDraft,
     choose,
     connect,

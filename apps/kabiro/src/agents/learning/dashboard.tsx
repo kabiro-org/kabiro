@@ -5,15 +5,19 @@ import { SettingsCard } from "../../app/ui/settings-controls";
 import { SettingsDialog } from "../../app/ui/settings-dialog";
 import { LearningEvidenceDetails, LearningHistory } from "./learning-history";
 import {
+  focusElementById,
   type LearningDecision,
   type LearningReviewNow,
   PendingProposalsCard,
   ProposalEvidenceDialog,
+  WORK_NOTE_CLASS,
 } from "./learning-proposals";
 
 export type { LearningReviewNow };
 
 const FEW_CASES = 10;
+const WORK_SUMMARY_GRID_CLASS =
+  "work-summary m-0 grid grid-cols-4 gap-3 tabular-nums max-[760px]:grid-cols-2 [&>div]:rounded-sm [&>div]:border [&>div]:border-line-subtle [&>div]:bg-[color-mix(in_srgb,var(--material-panel)_48%,transparent)] [&>div]:p-3 [&_dt]:mb-1 [&_dt]:font-sans! [&_dt]:text-xs! [&_dt]:font-medium! [&_dt]:tracking-normal! [&_dt]:normal-case! [&_dt]:text-ink-muted! [&_dd]:m-0 [&_dd]:font-semibold [&_dd_small]:text-xs [&_dd_small]:font-normal";
 
 const money = (nano: string | number) =>
   formatCurrency(Number(nano) / 1e9, "USD", {
@@ -33,12 +37,12 @@ const sum = (
     | "observed",
 ) => days.reduce((total, day) => total + day[key], 0);
 
-function reworkNote(reworkKnown: number): string {
-  if (!reworkKnown) return t("knowledge.learningUntilReviewed");
-  return reworkKnown < FEW_CASES
-    ? t("knowledge.learningTooFewForRate")
-    : t("knowledge.learningKnownCases");
-}
+const reworkNote = (reworkKnown: number) =>
+  !reworkKnown
+    ? t("knowledge.learningUntilReviewed")
+    : reworkKnown < FEW_CASES
+      ? t("knowledge.learningTooFewForRate")
+      : t("knowledge.learningKnownCases");
 
 function LearningSummaryStrip(props: {
   view: LearningView;
@@ -48,20 +52,20 @@ function LearningSummaryStrip(props: {
 }) {
   const activeCount = () =>
     props.view.applications.filter((item) => item.state === "applied").length;
-
-  const queueStatus = () => {
-    if (!props.view.enabled) return t("knowledge.learningFlowPaused");
-    if (props.view.reviewRunning) return t("knowledge.learningFlowReviewRunning");
-    return t("knowledge.learningFlowQueuedOf", {
-      count: formatNumber(props.view.waiting),
-      total: formatNumber(learningBatchSize),
-    });
-  };
+  const queueStatus = () =>
+    !props.view.enabled
+      ? t("knowledge.learningFlowPaused")
+      : props.view.reviewRunning
+        ? t("knowledge.learningFlowReviewRunning")
+        : t("knowledge.learningFlowQueuedOf", {
+            count: formatNumber(props.view.waiting),
+            total: formatNumber(learningBatchSize),
+          });
 
   return (
     <SettingsCard class="work-hero-card">
       <section class="learning-summary grid gap-3" aria-label={t("knowledge.learningFlowAria")}>
-        <dl class="work-summary m-0 grid grid-cols-4 gap-3 tabular-nums max-[760px]:grid-cols-2 [&>div]:rounded-sm [&>div]:border [&>div]:border-line-subtle [&>div]:bg-[color-mix(in_srgb,var(--material-panel)_48%,transparent)] [&>div]:p-3 [&_dt]:mb-1 [&_dt]:font-sans! [&_dt]:text-xs! [&_dt]:font-medium! [&_dt]:tracking-normal! [&_dt]:normal-case! [&_dt]:text-ink-muted! [&_dd]:m-0 [&_dd]:text-base [&_dd]:font-semibold [&_dd_small]:text-xs [&_dd_small]:font-normal">
+        <dl class={`${WORK_SUMMARY_GRID_CLASS} [&_dd]:text-base`}>
           <div class="learning-flow-anchor">
             <dt>{t("knowledge.learningFlowObservedWork")}</dt>
             <dd>
@@ -150,15 +154,19 @@ function AutomationPolicyCard(props: {
                 data-enabled={props.view.enabled ? "true" : "false"}
               />
               <strong>
-                {props.view.enabled
-                  ? t("knowledge.learningAutoReviewOn")
-                  : t("knowledge.learningPaused")}
+                {t(
+                  props.view.enabled
+                    ? "knowledge.learningAutoReviewOn"
+                    : "knowledge.learningPaused",
+                )}
               </strong>
             </span>
             <small>
-              {!props.view.parentEnabled && props.view.scope === "personal"
-                ? t("knowledge.learningParentPausedHint")
-                : t("knowledge.learningBatchCadenceHint")}
+              {t(
+                !props.view.parentEnabled && props.view.scope === "personal"
+                  ? "knowledge.learningParentPausedHint"
+                  : "knowledge.learningBatchCadenceHint",
+              )}
             </small>
           </div>
           <Show when={props.view.canManage}>
@@ -171,9 +179,11 @@ function AutomationPolicyCard(props: {
                 }
                 onClick={props.onToggle}
               >
-                {props.view.enabled
-                  ? t("knowledge.learningPauseAction")
-                  : t("knowledge.learningResumeAction")}
+                {t(
+                  props.view.enabled
+                    ? "knowledge.learningPauseAction"
+                    : "knowledge.learningResumeAction",
+                )}
               </button>
             </div>
           </Show>
@@ -196,11 +206,11 @@ function WorkQualitySummaryCard(props: {
   return (
     <SettingsCard
       title={t("knowledge.learningWorkQualityCost")}
-      description={
+      description={t(
         props.view.scope === "personal"
-          ? t("knowledge.learningWorkSummaryPersonal")
-          : t("knowledge.learningWorkSummaryShared")
-      }
+          ? "knowledge.learningWorkSummaryPersonal"
+          : "knowledge.learningWorkSummaryShared",
+      )}
       actions={
         <Show when={props.onRefresh}>
           {(refresh) => (
@@ -217,7 +227,7 @@ function WorkQualitySummaryCard(props: {
       }
     >
       <div class="grid gap-3">
-        <dl class="work-summary m-0 grid grid-cols-4 gap-3 tabular-nums max-[760px]:grid-cols-2 [&>div]:rounded-sm [&>div]:border [&>div]:border-line-subtle [&>div]:bg-[color-mix(in_srgb,var(--material-panel)_48%,transparent)] [&>div]:p-3 [&_dt]:mb-1 [&_dt]:font-sans! [&_dt]:text-xs! [&_dt]:font-medium! [&_dt]:tracking-normal! [&_dt]:normal-case! [&_dt]:text-ink-muted! [&_dd]:m-0 [&_dd]:text-lg [&_dd]:font-semibold [&_dd_small]:text-xs [&_dd_small]:font-normal">
+        <dl class={`${WORK_SUMMARY_GRID_CLASS} [&_dd]:text-lg`}>
           <div>
             <dt>{t("knowledge.learningSettledOperations")}</dt>
             <dd>{formatNumber(total("operations"))}</dd>
@@ -247,40 +257,31 @@ function WorkQualitySummaryCard(props: {
               {money(knownCost())}
               <small>
                 {" "}
-                {props.view.days.some((day) => day.incomplete)
-                  ? t("knowledge.learningPlusUnknown")
-                  : t("knowledge.learningEstimated")}
+                {t(
+                  props.view.days.some((day) => day.incomplete)
+                    ? "knowledge.learningPlusUnknown"
+                    : "knowledge.learningEstimated",
+                )}
               </small>
             </dd>
           </div>
         </dl>
         <Show when={total("reviewed") > 0 && total("reviewed") < FEW_CASES}>
-          <p
-            class="work-note m-0 max-w-[72ch] text-xs leading-[var(--leading-body)] text-ink-muted"
-            data-few-cases
-          >
+          <p class={WORK_NOTE_CLASS} data-few-cases>
             {formatPlural(
               total("reviewed"),
-              {
-                one: "knowledge.learningFewCasesOne",
-                other: "knowledge.learningFewCasesOther",
-              },
+              { one: "knowledge.learningFewCasesOne", other: "knowledge.learningFewCasesOther" },
               { count: formatNumber(total("reviewed")) },
             )}
           </p>
         </Show>
         <Show when={total("operations") === 0 && total("observed") === 0}>
-          <p
-            class="work-note m-0 max-w-[72ch] text-xs leading-[var(--leading-body)] text-ink-muted"
-            data-no-work
-          >
+          <p class={WORK_NOTE_CLASS} data-no-work>
             {t("knowledge.learningNoWork28Days")}
           </p>
         </Show>
         <Show when={props.view.detailScope === "own" && props.view.scope !== "personal"}>
-          <p class="work-note m-0 max-w-[72ch] text-xs leading-[var(--leading-body)] text-ink-muted">
-            {t("knowledge.learningDetailScopeOwnHint")}
-          </p>
+          <p class={WORK_NOTE_CLASS}>{t("knowledge.learningDetailScopeOwnHint")}</p>
         </Show>
       </div>
     </SettingsCard>
@@ -327,13 +328,10 @@ export function LearningDashboard(props: {
       if (kind === "evidence" && evidenceIndex >= 0)
         targetId = `work-evidence-${reviewId}-${caseIndex}-${evidenceIndex}`;
     }
-    if (!targetId) return;
-    const focusId = targetId;
-    requestAnimationFrame(() => {
-      const target = document.getElementById(focusId);
-      target?.scrollIntoView({ block: "center", behavior: "instant" });
-      target?.focus({ preventScroll: true });
-    });
+    if (targetId) {
+      const id = targetId;
+      requestAnimationFrame(() => focusElementById(id, "center"));
+    }
   }
 
   return (
@@ -341,7 +339,6 @@ export function LearningDashboard(props: {
       class="learning-dashboard min-w-0 text-sm text-ink [&_code]:text-xs [&_code]:[overflow-wrap:anywhere] [&_summary]:cursor-pointer [&_summary]:[overflow-wrap:anywhere] [&_summary]:hover:text-river-deep pointer-coarse:[&_summary]:box-border pointer-coarse:[&_summary]:min-h-11 pointer-coarse:[&_summary]:py-3"
       aria-label={t("knowledge.learningDashboardAria")}
     >
-      {/* 1. Summary Metrics Strip */}
       <Show when={props.view.projectId}>
         <LearningSummaryStrip
           view={props.view}
@@ -351,17 +348,15 @@ export function LearningDashboard(props: {
         />
       </Show>
 
-      {/* 2. Pending Proposals & Waiting Review Action */}
       <PendingProposalsCard
         view={props.view}
         proposed={proposed()}
         busy={props.busy}
         onReviewNow={props.onReviewNow}
         onDecide={props.onDecide}
-        onShowEvidence={(proposalId) => setEvidenceProposalId(proposalId)}
+        onShowEvidence={setEvidenceProposalId}
       />
 
-      {/* 3. Automation Policy Card */}
       <Show when={props.view.projectId}>
         <AutomationPolicyCard
           view={props.view}
@@ -373,7 +368,6 @@ export function LearningDashboard(props: {
           onOpenMethod={() => setMethodOpen(true)}
           onOpenHistory={() => openHistory()}
         />
-
         <LearningHistory
           view={props.view}
           busy={props.busy}
@@ -382,7 +376,6 @@ export function LearningDashboard(props: {
         />
       </Show>
 
-      {/* 4. Work, quality & cost Card */}
       <WorkQualitySummaryCard
         view={props.view}
         busy={props.busy}
@@ -390,7 +383,6 @@ export function LearningDashboard(props: {
         onRefresh={props.onRefresh}
       />
 
-      {/* Modals for deep inspection & methodology */}
       <Show when={props.view.projectId}>
         <SettingsDialog
           open={methodOpen()}
@@ -403,13 +395,13 @@ export function LearningDashboard(props: {
             </button>
           }
         >
-          <p class="work-note m-0 max-w-[72ch] text-xs leading-[var(--leading-body)] text-ink-muted">
-            {t("knowledge.learningMethodCadence")}
-          </p>
-          <p class="work-note m-0 max-w-[72ch] text-xs leading-[var(--leading-body)] text-ink-muted">
-            {props.view.scope === "personal"
-              ? t("knowledge.learningMethodAuthorityPersonal")
-              : t("knowledge.learningMethodAuthorityProject")}
+          <p class={WORK_NOTE_CLASS}>{t("knowledge.learningMethodCadence")}</p>
+          <p class={WORK_NOTE_CLASS}>
+            {t(
+              props.view.scope === "personal"
+                ? "knowledge.learningMethodAuthorityPersonal"
+                : "knowledge.learningMethodAuthorityProject",
+            )}
           </p>
         </SettingsDialog>
 

@@ -85,7 +85,4 @@ func TestComputeLockfileHashAndPreparationHash(t *testing.T) {
 	if prepA == prepB || prepA == prepC || prepB == prepC {
 		t.Fatalf("preparation hash collided across command/lockfile changes: %q %q %q", prepA, prepB, prepC)
 	}
-	if got, err := ComputePreparationHashForCheckout(dir, []string{"bun", "install"}); err != nil || got != prepA {
-		t.Fatalf("ComputePreparationHashForCheckout mismatch: got %q want %q (%v)", got, prepA, err)
-	}
 }

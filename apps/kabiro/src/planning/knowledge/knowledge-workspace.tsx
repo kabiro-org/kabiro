@@ -280,49 +280,43 @@ export function KnowledgeWorkspace(props: {
     return pageSnapshot(page);
   }
 
+  function hydrateDraft(key: string, incoming: ReturnType<typeof readyPageSnapshot>) {
+    let retained = draftStore.get(key);
+    try {
+      retained ??= readDraft(key, localStorage);
+    } catch {
+      /* In-memory drafts remain available. */
+    }
+    if (!incoming) return retained;
+    return retained ? reconcileDraft(retained, incoming) : draftFrom(incoming);
+  }
+
   createChangeEffect(
     () => ({
       key: documentKey(),
       incoming: !props.openDocument ? readyPageSnapshot(props.selectedPage) : undefined,
     }),
     ({ key, incoming }) => {
-      if (key === draftKey) return;
-      clearTimeout(autosaveTimer);
-      retainDraft();
-      closeHistory();
-      draftKey = key;
-      let retained = draftStore.get(key);
-      try {
-        retained ??= readDraft(key, localStorage);
-      } catch {
-        /* In-memory drafts remain available. */
+      if (key !== draftKey) {
+        clearTimeout(autosaveTimer);
+        retainDraft();
+        closeHistory();
+        draftKey = key;
+        setDraft(hydrateDraft(key, incoming));
+        setSaveState(submissions.get(key)?.kind === "save" ? "saving" : "idle");
+        setSaveError("");
+        setLinkNotice("");
+        return;
       }
-      const next = incoming;
-      setDraft(next ? (retained ? reconcileDraft(retained, next) : draftFrom(next)) : retained);
-      setSaveState(submissions.get(key)?.kind === "save" ? "saving" : "idle");
-      setSaveError("");
-      setLinkNotice("");
-    },
-  );
-
-  createEffect(
-    () => (!props.openDocument ? readyPageSnapshot(props.selectedPage) : undefined),
-    (incoming) => {
       // Reconcile an observed server revision against one snapshot of local work.
       if (!incoming) return;
       const current = untrack(draft);
       if (!current) {
-        let retained = draftKey ? draftStore.get(draftKey) : undefined;
-        try {
-          retained ??= draftKey ? readDraft(draftKey, localStorage) : undefined;
-        } catch {
-          /* In-memory drafts remain available. */
-        }
-        setDraft(retained ? reconcileDraft(retained, incoming) : draftFrom(incoming));
+        setDraft(hydrateDraft(key, incoming));
         return;
       }
       if (current.base.id !== incoming.id) return;
-      const submitted = draftKey ? submissions.get(draftKey) : undefined;
+      const submitted = submissions.get(key);
       const ownWrite =
         submitted &&
         incoming.version === submitted.target.version &&
@@ -331,9 +325,7 @@ export function KnowledgeWorkspace(props: {
       const next = ownWrite
         ? acknowledgeDraft(current, submitted, incoming)
         : reconcileDraft(current, incoming);
-      if (next !== current) {
-        setDraft(next);
-      }
+      if (next !== current) setDraft(next);
     },
   );
 

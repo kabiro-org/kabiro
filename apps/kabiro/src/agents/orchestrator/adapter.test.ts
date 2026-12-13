@@ -1,11 +1,19 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
 import type { ProjectAgentOutput } from "#domain/conversation";
 import { planningDesign, planningProduct } from "../../../../../test/fixtures/technical-planning";
 import type { ConversationEntry } from "../conversations/store";
-import { requirementsInterviewSkill } from "../skills/reviewed";
+import { nativeInputSize } from "../models/execution-policy";
+import { starterSkills } from "../skills/starters";
 import { generateProjectResponse } from "./adapter";
+import { compactResearchPrompt, createResearchContextProcessor } from "./research-service";
 import { createProjectStreamRuntime } from "./stream-runtime";
 import { ProjectAgentOutputError } from "./structured-output";
+
+const requirementsInterviewSkill = (() => {
+  const skill = starterSkills[0]?.content;
+  if (!skill) throw new Error("Missing requirements-interview starter skill");
+  return skill;
+})();
 
 type ReqOpts = Parameters<typeof generateProjectResponse>[0];
 type Obj = Record<string, unknown>;
@@ -114,6 +122,56 @@ const rJson = (model: string, output: unknown[], extra: Obj = {}) =>
     usage: rUsage,
     ...extra,
   });
+const rDelta = (delta: string) => ({
+  type: "response.output_text.delta",
+  item_id: "msg-owned",
+  output_index: 0,
+  delta,
+});
+const lunaSSE = (
+  model: string,
+  item: Obj,
+  doneItem: Obj,
+  runDeltas: (emitDelta: (s: string) => void) => Promise<void> | void,
+  usage: Obj = rUsage,
+) =>
+  sseStream(async (emit) => {
+    emit({ type: "response.created", response: { id: "r1", created_at: 1, model } });
+    emit({ type: "response.output_item.added", output_index: 0, item });
+    await runDeltas((s) => emit(rDelta(s)));
+    emit({ type: "response.output_item.done", output_index: 0, item: doneItem });
+    emit({ type: "response.completed", response: { usage } });
+  });
+const chatStream = (
+  model: string,
+  run: (send: (c: string) => void) => Promise<void>,
+  usage?: Obj,
+) =>
+  sseStream(async (emit, raw) => {
+    await run((c) => emit(chunk(model, { role: "assistant", content: c })));
+    emit(chunk(model, {}, "stop", usage));
+    raw("data: [DONE]\n\n");
+  });
+const codeRes = (
+  projectID: string,
+  commitSha: string,
+  paths: (q: string) => string[],
+  readBody: (path: string) => string | Promise<string>,
+  authorize?: () => Promise<void>,
+): ReqOpts["research"] => ({
+  ...baseRes,
+  ...(authorize ? { authorize } : {}),
+  code: {
+    projectID,
+    paths: async (q) => ({ commitSha, paths: paths(q), truncated: false }),
+    read: async (input) => ({
+      ...input,
+      body: await readBody(input.path),
+      truncated: false,
+      url: `https://forge.invalid/${input.path}`,
+    }),
+  },
+});
 const outJson = (output: Obj) => JSON.stringify({ output });
 const ansJson = (message: string, citations: unknown[] = []) =>
   outJson({ kind: "answer", message, citations });
@@ -207,17 +265,17 @@ test("preserves structured context, sends current input once, and checks technic
   for (const s of ctxNeedles) expect(cap).toContain(s);
   expect(cap.split("CURRENT_UNIQUE_INPUT")).toHaveLength(2);
 
+  let langCap = "";
+  const langSrv = serve(async (req) => {
+    langCap = JSON.stringify(((await req.json()) as Obj)["messages"] ?? []);
+    return chatReply("owned-locale", { content: ansJson("OK.") });
+  });
   for (const [locale, expectedNeedle] of [
     ["de", "strictly in German (Deutsch)"],
     ["en", "strictly in English"],
     [undefined, "in the user's language"],
   ] as const) {
-    let langCap = "";
-    const srv = serve(async (req) => {
-      langCap = JSON.stringify(((await req.json()) as Obj)["messages"] ?? []);
-      return chatReply("owned-locale", { content: ansJson("OK.") });
-    });
-    await callAgent(srv.url, {
+    await callAgent(langSrv.url, {
       modelId: "owned-locale",
       ...(locale ? { responseLocale: locale } : {}),
     });
@@ -241,19 +299,12 @@ test("preserves structured context, sends current input once, and checks technic
       previousRequirement: JSON.stringify(planningProduct),
     },
     prompt: "Prepare the technical design.",
-    research: {
-      ...baseRes,
-      code: {
-        projectID,
-        paths: async () => ({ commitSha: commit, paths: ["src/invoices.ts"], truncated: false }),
-        read: async (v) => ({
-          ...v,
-          body: "1: export async function authorizedInvoices() {}",
-          truncated: false,
-          url: "https://forge.invalid/src/invoices.ts",
-        }),
-      },
-    },
+    research: codeRes(
+      projectID,
+      commit,
+      () => ["src/invoices.ts"],
+      () => "1: export async function authorizedInvoices() {}",
+    ),
   });
   expect(res.kind).toBe("technical-design");
   const techNeedles = [
@@ -401,23 +452,9 @@ test("Luna Responses reasoning/tools/store=false, batched memoized research, and
       : { type: "message", id: "msg-owned" };
     const done = call ? item : rMsg(lunaOut);
     if (!b["stream"]) return rJson("gpt-6-luna", [done]);
-    const evts: unknown[] = [
-      { type: "response.created", response: { id: "r1", created_at: 1, model: "gpt-6-luna" } },
-      { type: "response.output_item.added", output_index: 0, item },
-      ...(call
-        ? []
-        : [
-            {
-              type: "response.output_text.delta",
-              item_id: "msg-owned",
-              output_index: 0,
-              delta: lunaOut,
-            },
-          ]),
-      { type: "response.output_item.done", output_index: 0, item: done },
-      { type: "response.completed", response: { usage: rUsage } },
-    ];
-    return sse(evts, false);
+    return lunaSSE("gpt-6-luna", item, done, (emitDelta) => {
+      if (!call) emitDelta(lunaOut);
+    });
   });
   const o1 = await callAgent(sLuna.url, {
     modelId: "gpt-6-luna",
@@ -508,14 +545,11 @@ test("stream coalesces bursts, throttles authorize, and never exposes partial pl
   const first = Promise.withResolvers<void>();
   const burstParts: string[] = [];
   const sBurst = serve(() =>
-    sseStream(async (emit, raw) => {
-      const send = (c: string) => emit(chunk("owned-stream", { role: "assistant", content: c }));
+    chatStream("owned-stream", async (send) => {
       send('{"output":{"kind":"answer","message":"First');
       await release.promise;
       for (let i = 0; i < 100; i++) send(" x");
       send(' Tail","citations":[]}}');
-      emit(chunk("owned-stream", {}, "stop"));
-      raw("data: [DONE]\n\n");
     }),
   );
   const pBurst = callAgent(sBurst.url, {
@@ -541,16 +575,13 @@ test("stream coalesces bursts, throttles authorize, and never exposes partial pl
   let authCalls = 0;
   const authParts: string[] = [];
   const sAuth = serve(() =>
-    sseStream(async (emit, raw) => {
-      const send = (c: string) => emit(chunk("owned-stream", { role: "assistant", content: c }));
+    chatStream("owned-stream", async (send) => {
       send('{"output":{"kind":"answer","message":"Chunk0');
       for (let i = 1; i <= 4; i++) {
         await Bun.sleep(50);
         send(` Chunk${i}`);
       }
       send('","citations":[]}}');
-      emit(chunk("owned-stream", {}, "stop"));
-      raw("data: [DONE]\n\n");
     }),
   );
   const rAuth = await callAgent(sAuth.url, {
@@ -637,44 +668,27 @@ test.each(["owned-stream", "gpt-6-luna"])(
         await release.promise;
         return chatReply(modelId, { content: prefix + suffix });
       }
-      return sseStream(async (emit, raw) => {
-        const delta = (c: string) =>
-          luna
-            ? {
-                type: "response.output_text.delta",
-                item_id: "msg-owned",
-                output_index: 0,
-                delta: c,
-              }
-            : chunk(modelId, { role: "assistant", content: c });
-        if (luna) {
-          emit({ type: "response.created", response: { id: "r1", created_at: 1, model: modelId } });
-          emit({
-            type: "response.output_item.added",
-            output_index: 0,
-            item: { type: "message", id: "msg-owned" },
-          });
-        }
-        emit(delta(prefix));
-        await release.promise;
-        emit(delta(suffix));
-        if (luna) {
-          emit({ type: "response.output_item.done", output_index: 0, item: rMsg(prefix + suffix) });
-          emit({
-            type: "response.completed",
-            response: { usage: { input_tokens: 10, output_tokens: 5 } },
-          });
-        } else {
-          emit(
-            chunk(modelId, {}, "stop", {
-              prompt_tokens: 10,
-              completion_tokens: 5,
-              total_tokens: 15,
-            }),
-          );
-          raw("data: [DONE]\n\n");
-        }
-      });
+      if (luna)
+        return lunaSSE(
+          modelId,
+          { type: "message", id: "msg-owned" },
+          rMsg(prefix + suffix),
+          async (emitDelta) => {
+            emitDelta(prefix);
+            await release.promise;
+            emitDelta(suffix);
+          },
+          { input_tokens: 10, output_tokens: 5 },
+        );
+      return chatStream(
+        modelId,
+        async (send) => {
+          send(prefix);
+          await release.promise;
+          send(suffix);
+        },
+        { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 },
+      );
     });
     const pending = callAgent(s.url, {
       modelId,
@@ -748,30 +762,23 @@ test.each([
       prompt: "Design CLI help.",
       signal: AbortSignal.any([AbortSignal.timeout(10_000), cancel.signal]),
       ...(streaming ? { answerText: async () => {} } : {}),
-      research: {
-        ...baseRes,
-        authorize: async () => {
+      research: codeRes(
+        projectID,
+        commit,
+        (q) => {
+          lookups++;
+          return [q];
+        },
+        (path) => {
+          lookups++;
+          inspected.push(path);
+          if (interruption === "cancelled" && lookups >= 14) cancel.abort(new Error("Cancelled"));
+          return "1: source";
+        },
+        async () => {
           if (interruption === "authority" && lookups >= 14) throw new Error("Revoked");
         },
-        code: {
-          projectID,
-          paths: async (q) => {
-            lookups++;
-            return { commitSha: commit, paths: [q], truncated: false };
-          },
-          read: async (input) => {
-            lookups++;
-            inspected.push(input.path);
-            if (interruption === "cancelled" && lookups >= 14) cancel.abort(new Error("Cancelled"));
-            return {
-              ...input,
-              body: "1: source",
-              truncated: false,
-              url: `https://forge.invalid/${input.path}`,
-            };
-          },
-        },
-      },
+      ),
     });
     if (interruption !== "none") {
       await expect(response).rejects.toThrow();
@@ -911,27 +918,18 @@ test.each([
       modelId,
       prompt: "Inspect all source pages. HUMAN_SCOPE_MUST_REMAIN_READ_ONLY.",
       signal: AbortSignal.timeout(8_000),
-      research: {
-        ...baseRes,
-        code: {
-          projectID: crypto.randomUUID(),
-          paths: async () => ({ commitSha: commit, paths, truncated: false }),
-          read: async (input) => {
-            reads.push(input.path);
-            const body =
-              `1: IMMUTABLE_BODY_FOR_${input.path}\n${"// retained immutable route implementation\n".repeat(400)}`.slice(
-                0,
-                15_500,
-              );
-            return {
-              ...input,
-              body,
-              truncated: false,
-              url: `https://forge.invalid/source/${commit}/${input.path}`,
-            };
-          },
+      research: codeRes(
+        crypto.randomUUID(),
+        commit,
+        () => paths,
+        (path) => {
+          reads.push(path);
+          return `1: IMMUTABLE_BODY_FOR_${path}\n${"// retained immutable route implementation\n".repeat(400)}`.slice(
+            0,
+            15_500,
+          );
         },
-      },
+      ),
     });
     expect([res.kind, res.message, seen.length]).toEqual(["answer", "All inspected.", 9]);
     expect(reads).toEqual(paths);
@@ -978,14 +976,11 @@ test.each([
     const release = Promise.withResolvers<void>();
     cleanups.push(async () => release.resolve());
     const srv = serve(() =>
-      sseStream(async (emit, raw) => {
-        emit(chunk("owned-stream", { role: "assistant", content: chunks[0] }));
+      chatStream("owned-stream", async (send) => {
+        send(chunks[0]);
         if (!withInit) ready.resolve();
         await release.promise;
-        for (const ch of chunks.slice(1))
-          emit(chunk("owned-stream", { role: "assistant", content: ch }));
-        emit(chunk("owned-stream", {}, "stop"));
-        raw("data: [DONE]\n\n");
+        for (const ch of chunks.slice(1)) send(ch);
       }),
     );
     const initial: string[] = [];
@@ -1048,4 +1043,152 @@ test("stream runtime fans out progress events across subscribers", async () => {
     { phase: "searching", completedLookups: 0 },
     { phase: "reading", completedLookups: 3 },
   ]);
+});
+
+describe("research context compaction", () => {
+  type Prompt = Parameters<typeof compactResearchPrompt>[0];
+  type ReqParam = Parameters<
+    NonNullable<ReturnType<typeof createResearchContextProcessor>["processLLMRequest"]>
+  >[0];
+  type ToolVal = Record<string, string | number | boolean | Record<string, string | number>>;
+
+  const commitSha = "a".repeat(40);
+  const toolStep = (
+    id: string,
+    toolName: string,
+    input: Record<string, string | number>,
+    value: ToolVal,
+  ): Prompt => [
+    { role: "assistant", content: [{ type: "tool-call", toolCallId: id, toolName, input }] },
+    {
+      role: "tool",
+      content: [{ type: "tool-result", toolCallId: id, toolName, output: { type: "json", value } }],
+    },
+  ];
+  const sourceStep = (id: string, body: string, toolName = "readCode"): Prompt =>
+    toolStep(
+      id,
+      toolName,
+      { commitSha, path: `src/${id}.astro`, startLine: 1, lineCount: 80 },
+      {
+        body,
+        path: `src/${id}.astro`,
+        commitSha,
+        startLine: 1,
+        lineCount: 80,
+        citation: { id: "owned-project", source: "code", reference: 1 },
+        truncated: false,
+      },
+    );
+
+  test("retains authority, paired calls, provenance, latest reads, and compacts readCode/readProject", () => {
+    const sys = { role: "system" as const, content: "Binding read-only authority" };
+    const usr = {
+      role: "user" as const,
+      content: [{ type: "text" as const, text: "Decisions intact" }],
+    };
+    const codePrompt: Prompt = [
+      sys,
+      usr,
+      ...sourceStep("old", "old immutable source\n".repeat(14_000)),
+      ...sourceStep("latest", "latest"),
+    ];
+    const before = JSON.stringify(codePrompt);
+    const proj = compactResearchPrompt(codePrompt);
+    expect(JSON.stringify(codePrompt)).toBe(before);
+    expect([
+      proj[0] === codePrompt[0],
+      proj[1] === codePrompt[1],
+      proj[2] === codePrompt[2],
+      proj.at(-1) === codePrompt.at(-1),
+    ]).toEqual([true, true, true, true]);
+    expect(proj[3]?.role === "tool" ? proj[3].content[0] : null).toMatchObject({
+      toolCallId: "old",
+      toolName: "readCode",
+      output: {
+        type: "json",
+        value: {
+          sourceTextOmittedFromPrompt: true,
+          path: "src/old.astro",
+          commitSha,
+          citation: { id: "owned-project", source: "code", reference: 1 },
+          reread: {
+            tool: "readCode",
+            arguments: { path: "src/old.astro", commitSha, startLine: 1, lineCount: 80 },
+          },
+        },
+      },
+    });
+    expect(nativeInputSize({ messages: proj, systemMessages: [] }).textBytes).toBeLessThan(
+      256 * 1024,
+    );
+    const short = sourceStep("small", "Small");
+    expect(compactResearchPrompt(short)).toBe(short);
+
+    const wProj = compactResearchPrompt([
+      sys,
+      usr,
+      ...toolStep(
+        "wiki-old",
+        "readProject",
+        { source: "knowledge", id: "page-1", offset: 0 },
+        { id: "page-1", version: 2, body: "Long wiki prose\n".repeat(18_000) },
+      ),
+      ...sourceStep("latest", "latest"),
+    ]);
+    expect(nativeInputSize({ messages: wProj, systemMessages: [] }).textBytes).toBeLessThan(
+      256 * 1024,
+    );
+    expect(wProj[3]?.role === "tool" ? wProj[3].content[0] : null).toMatchObject({
+      toolCallId: "wiki-old",
+      toolName: "readProject",
+      output: {
+        type: "json",
+        value: {
+          id: "page-1",
+          version: 2,
+          sourceTextOmittedFromPrompt: true,
+          reread: {
+            tool: "readProject",
+            arguments: { source: "knowledge", id: "page-1", offset: 0 },
+          },
+        },
+      },
+    });
+  });
+
+  test("cannot bypass oversized authored input, latest results, mutations, or authority loss", async () => {
+    const proc = createResearchContextProcessor({
+      signal: AbortSignal.timeout(2_000),
+      authorize: async () => {},
+    });
+    for (const prompt of [
+      [
+        {
+          role: "user" as const,
+          content: [{ type: "text" as const, text: "x".repeat(256 * 1024) }],
+        },
+        ...sourceStep("old", "old\n".repeat(25_000)),
+        ...sourceStep("latest", "latest"),
+      ],
+      sourceStep("latest", "new source\n".repeat(30_000)),
+      [
+        ...sourceStep("mutation", "retained effectful result\n".repeat(12_000), "createTicket"),
+        ...sourceStep("latest", "latest"),
+      ],
+    ] as Prompt[])
+      await expect(proc.processLLMRequest?.({ prompt } as ReqParam)).rejects.toThrow(
+        "Model input bound reached",
+      );
+
+    const revoked = createResearchContextProcessor({
+      signal: AbortSignal.timeout(2_000),
+      authorize: async () => {
+        throw new Error("Execution authority ended");
+      },
+    });
+    await expect(
+      revoked.processLLMRequest?.({ prompt: sourceStep("small", "small") } as ReqParam),
+    ).rejects.toThrow("Execution authority ended");
+  });
 });

@@ -1,3 +1,6 @@
+import { Agent, type AgentConfig, type ToolsInput } from "@mastra/core/agent";
+import { noopLogger } from "@mastra/core/logger";
+import type { ProcessInputStepArgs } from "@mastra/core/processors";
 import { ModelExecutionBoundError, modelExecutionBound } from "../../shared/model-execution-bound";
 
 export { ModelExecutionBoundError, modelExecutionBound };
@@ -9,6 +12,23 @@ export const nativeAgentPolicy = {
   errorProcessorDefaults: false,
   maxProcessorRetries: 0,
 } as const;
+
+/**
+ * Constructs a non-durable Mastra Agent with Kabiro's retry/processor policy
+ * and `noopLogger` so raw provider errors or credentials never leak to stderr.
+ */
+export function createNativeAgent<
+  TAgentId extends string = string,
+  TTools extends ToolsInput = ToolsInput,
+>(config: AgentConfig<TAgentId, TTools>): Agent<TAgentId, TTools> {
+  const agent = new Agent({
+    durable: false,
+    ...nativeAgentPolicy,
+    ...config,
+  });
+  agent.__setLogger(noopLogger);
+  return agent;
+}
 
 export function nativeInputSize(input: {
   messages: readonly unknown[];
@@ -101,5 +121,3 @@ export function knownModelRejection(cause: unknown) {
   }
   return false;
 }
-
-import type { ProcessInputStepArgs } from "@mastra/core/processors";

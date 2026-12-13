@@ -79,10 +79,7 @@ func handleParentOperation(ctx context.Context, assignment protocol.Assignment, 
 		}
 	case "skills-install":
 		response.Error = protocol.ErrorText(skills.InstallAdmittedSkills(ctx, assignment, message.Data))
-	case "git-prepare-commit", "git-observe-commit", "git-prepare-integration":
-		if assignment.NativeActorUID() != "" {
-			ctx = gitops.WithNativeCommitGit(ctx, true)
-		}
+	case "git-prepare-commit", "git-prepare-integration":
 		commit, err := gitops.PrepareCommit(ctx, assignment.WorkspaceFolder, message)
 		if err != nil {
 			response.Error = err.Error()
@@ -90,9 +87,6 @@ func handleParentOperation(ctx context.Context, assignment protocol.Assignment, 
 			response.CommitSHA = commit
 		}
 	case "git-push":
-		if assignment.NativeActorUID() != "" {
-			ctx = gitops.WithNativeCommitGit(ctx, true)
-		}
 		remote, err := gitops.PushCommit(ctx, assignment.WorkspaceFolder, message)
 		if err != nil {
 			response.Error = err.Error()

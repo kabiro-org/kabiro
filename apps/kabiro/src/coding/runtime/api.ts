@@ -1,4 +1,5 @@
 export { type createRuntimeController, createRuntimeService } from "./controller";
+export { waitForRuntimeCondition } from "./demand";
 export {
   createDesktopVncHandler,
   type DesktopVncSocketData,

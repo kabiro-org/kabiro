@@ -28,7 +28,7 @@ export type AgentTurnMcpObservation = {
   isError: boolean;
 };
 
-export type AgentTurnMeta = {
+type AgentTurnMeta = {
   inputDigest?: string | null;
   loadedSkillRevisionIds?: string[];
   admittedMcp?: Record<string, Record<string, unknown>>;

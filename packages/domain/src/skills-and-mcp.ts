@@ -237,12 +237,12 @@ export type SkillLibraryView = {
 };
 
 // A choice only affects this library identity. Untouched identities continue to inherit.
-export const resolveLibraryChoice = (
-  choices: LibraryChoice[],
+export const resolveLibraryChoice: (
+  choices: readonly LibraryChoice[],
   libraryId: string,
-  role: "planning" | "build",
-  personal = true,
-) => resolveScopedChoice(choices, libraryId, role, personal);
+  role: SkillRole,
+  personal?: boolean,
+) => LibraryChoice | undefined = resolveScopedChoice;
 
 export function librarySkillAssignments(
   entries: SkillLibraryEntry[],
@@ -467,12 +467,12 @@ export type MCPAssignment = {
   required: boolean;
 };
 
-export const resolveMCPChoice = (
-  choices: MCPChoice[],
+export const resolveMCPChoice: (
+  choices: readonly MCPChoice[],
   libraryId: string,
   role: MCPRole,
-  personal = true,
-) => resolveScopedChoice(choices, libraryId, role, personal);
+  personal?: boolean,
+) => MCPChoice | undefined = resolveScopedChoice;
 
 export function validateMCPSelection(
   available: MCPTool[],

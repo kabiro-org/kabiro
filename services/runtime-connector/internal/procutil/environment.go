@@ -7,9 +7,10 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"regexp"
 	"strings"
 	"syscall"
+
+	"kabiro.dev/services/runtime-connector/internal/protocol"
 )
 
 type EnvironmentVariable struct {
@@ -28,13 +29,11 @@ type RuntimeEnvironment struct {
 	Bundle  EnvironmentBundle `json:"bundle"`
 }
 
-var environmentName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,127}$`)
-
 func ValidateEnvironmentName(name string) bool {
-	if !environmentName.MatchString(name) {
+	if !protocol.EnvNamePattern.MatchString(name) {
 		return false
 	}
-	for _, prefix := range []string{"KABIRO_", "CODER_", "KUBERNETES_", "DOCKER_", "BAO_", "VAULT_"} {
+	for _, prefix := range []string{"KABIRO_", "KUBERNETES_"} {
 		if strings.HasPrefix(name, prefix) {
 			return false
 		}
@@ -76,7 +75,6 @@ func RetryRuntimeEnvironmentRead(err error) bool {
 	}
 	var request *url.Error
 	if errors.As(err, &request) {
-		// Tinyproxy can report temporary DNS failures as a CONNECT reason phrase.
 		switch request.Err.Error() {
 		case "Unable to connect", http.StatusText(http.StatusInternalServerError), http.StatusText(http.StatusBadGateway),
 			http.StatusText(http.StatusServiceUnavailable), http.StatusText(http.StatusGatewayTimeout):

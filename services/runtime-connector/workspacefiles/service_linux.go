@@ -30,7 +30,6 @@ type Service struct {
 	revoke context.CancelFunc
 	life   sync.RWMutex
 	active bool
-	writes sync.Mutex
 }
 
 var sourceIdentity = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,63}$`)
@@ -106,10 +105,6 @@ func (service *Service) ServeHTTP(response http.ResponseWriter, request *http.Re
 	if decoder.Decode(new(any)) != io.EOF {
 		sourceError(response, http.StatusBadRequest, "Invalid source request")
 		return
-	}
-	if operation == "write" || operation == "mkdir" || operation == "rename" || operation == "delete" {
-		service.writes.Lock()
-		defer service.writes.Unlock()
 	}
 	var value any
 	var err error

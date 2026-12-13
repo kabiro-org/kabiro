@@ -110,6 +110,11 @@ export function createSetupReadiness(input: {
   let stopping = false;
   let closing: Promise<void> | undefined;
 
+  const notifyLifecycle = (
+    projectID: string,
+    runner: Parameters<typeof notifyInvalidation>[0] = db,
+  ) => notifyInvalidation(runner, { projectId: projectID, scope: "lifecycle" });
+
   function patchTask(
     projectID: string,
     name: SetupTask,
@@ -200,9 +205,7 @@ export function createSetupReadiness(input: {
           ).returning({ id: project.id }),
         ),
       );
-      if (updated.some((rows) => rows.length > 0)) {
-        await notifyInvalidation(db, { projectId: projectID, scope: "lifecycle" });
-      }
+      if (updated.some((rows) => rows.length > 0)) await notifyLifecycle(projectID);
     }
     return views;
   }
@@ -228,7 +231,7 @@ export function createSetupReadiness(input: {
           setupReadiness: expression`jsonb_set(${project.setupReadiness}, '{wiki}', ${JSON.stringify(updated)}::jsonb)`,
         })
         .where(eq(project.id, projectID));
-      await notifyInvalidation(transaction, { projectId: projectID, scope: "lifecycle" });
+      await notifyLifecycle(projectID, transaction);
     });
   }
 
@@ -262,9 +265,7 @@ export function createSetupReadiness(input: {
         ),
       )
       .returning({ id: project.id });
-    if (updated.length > 0) {
-      await notifyInvalidation(db, { projectId: projectID, scope: "lifecycle" });
-    }
+    if (updated.length > 0) await notifyLifecycle(projectID);
   }
 
   async function failInterrupted(projectID: string) {
@@ -293,7 +294,7 @@ export function createSetupReadiness(input: {
       }
       if (changed) {
         await tx.update(project).set({ setupReadiness: next }).where(eq(project.id, projectID));
-        await notifyInvalidation(transaction, { projectId: projectID, scope: "lifecycle" });
+        await notifyLifecycle(projectID, transaction);
       }
     });
   }
@@ -315,7 +316,7 @@ export function createSetupReadiness(input: {
       commandID: expression<string>`${project.setupReadiness}->${name}::text->'payload'->>'commandId'`,
     });
     if (!claim) return;
-    await notifyInvalidation(db, { projectId: projectID, scope: "lifecycle" });
+    await notifyLifecycle(projectID);
     const owned = [
       expression`${project.setupReadiness}->${name}::text->'payload'->>'commandId' = ${claim.commandID}`,
       expression`${project.setupReadiness}->${name}::text->>'state' = 'running'`,
@@ -333,7 +334,7 @@ export function createSetupReadiness(input: {
         },
         ...owned,
       );
-      await notifyInvalidation(db, { projectId: projectID, scope: "lifecycle" });
+      await notifyLifecycle(projectID);
     } catch (cause) {
       logFailure("Project readiness step failed", cause, {
         projectId: projectID,
@@ -347,7 +348,7 @@ export function createSetupReadiness(input: {
         { state: "failed", error: failure, completedAt: new Date().toISOString() },
         ...owned,
       );
-      await notifyInvalidation(db, { projectId: projectID, scope: "lifecycle" });
+      await notifyLifecycle(projectID);
     }
   }
 
@@ -506,7 +507,7 @@ export function createSetupReadiness(input: {
         ? expression`(${project.setupReadiness}->${name}::text->>'state' = 'failed' OR (${project.setupReadiness}->${name}::text->>'state' = 'running' AND ${project.setupReadiness}->${name}::text->'result'->>'operationId' = ${observed.operationID}))`
         : expression`${project.setupReadiness}->${name}::text->>'state' = 'failed'`,
     );
-    await notifyInvalidation(db, { projectId: projectID, scope: "lifecycle" });
+    await notifyLifecycle(projectID);
     await start(projectID, userID, starter, false, name === "wiki");
   }
 
@@ -542,37 +543,32 @@ export function createSetupReadiness(input: {
 
   async function markConfigurationReady(projectID: string, userID: string) {
     const now = new Date().toISOString();
-    const freshEntry: ProjectSetupReadinessEntry = {
-      id: crypto.randomUUID(),
-      state: "ready",
-      payload: { task: "configuration", commandId: crypto.randomUUID() },
-      result: null,
-      error: null,
-      createdBy: userID,
-      createdAt: now,
-      updatedAt: now,
-      completedAt: now,
-    };
-    await db
-      .update(project)
-      .set({
-        setupReadiness: expression`jsonb_set(
-          ${project.setupReadiness},
-          '{configuration}',
-          CASE
-            WHEN (${project.setupReadiness}->'configuration') IS NOT NULL
-            THEN (${project.setupReadiness}->'configuration') || jsonb_build_object(
-              'state', 'ready',
-              'error', NULL,
-              'completedAt', COALESCE(${project.setupReadiness}->'configuration'->>'completedAt', now()::text),
-              'updatedAt', now()::text
-            )
-            ELSE ${JSON.stringify(freshEntry)}::jsonb
-          END
-        )`,
-      })
-      .where(eq(project.id, projectID));
-    await notifyInvalidation(db, { projectId: projectID, scope: "lifecycle" });
+    const updated = await patchTask(
+      projectID,
+      "configuration",
+      { state: "ready", error: null, completedAt: now },
+      expression`(${project.setupReadiness}->'configuration') IS NOT NULL`,
+    ).returning({ id: project.id });
+    if (updated.length === 0) {
+      const freshEntry: ProjectSetupReadinessEntry = {
+        id: crypto.randomUUID(),
+        state: "ready",
+        payload: { task: "configuration", commandId: crypto.randomUUID() },
+        result: null,
+        error: null,
+        createdBy: userID,
+        createdAt: now,
+        updatedAt: now,
+        completedAt: now,
+      };
+      await db
+        .update(project)
+        .set({
+          setupReadiness: expression`jsonb_set(${project.setupReadiness}, '{configuration}', ${JSON.stringify(freshEntry)}::jsonb)`,
+        })
+        .where(eq(project.id, projectID));
+    }
+    await notifyLifecycle(projectID);
     void start(projectID, userID, false).catch(
       reportFailure("Confirmed Project preparation needs attention"),
     );

@@ -27,11 +27,7 @@ import { projectAccessIn } from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";
 import type { ResolvedModelConnection } from "../models/inference-contracts";
 import { isModernCatalogueModel, providerCatalogue } from "../models/native";
-import {
-  createWorkspaceAgentExecutor,
-  createWorkspaceVoiceSynthesizer,
-  findAwakeWorkspaceID,
-} from "./agent-workspace-exec";
+import { createWorkspaceAgentExecutor, findAwakeWorkspaceID } from "./agent-workspace-exec";
 import {
   createEvalOperations,
   createRunOperations,
@@ -45,13 +41,11 @@ import {
   normalizeKnowledgeMediaType,
   type ProjectAgentsContext,
   type ProjectAgentsControllerDependencies,
-  readAgentKnowledgeDocs,
-  readAgentSkills,
+  readJsonColumn,
   requireProjectAgent,
   resolveCompatibleModelId,
   SUPPORTED_KNOWLEDGE_MEDIA_TYPES,
-  storeAgentKnowledgeDocs,
-  storeAgentSkills,
+  storeJsonColumn,
   summarizeRunRow,
   toAgentView,
   toEvalView,
@@ -288,11 +282,6 @@ export function createProjectAgentsController(dependencies: ProjectAgentsControl
       ? createWorkspaceAgentExecutor({ database, workspaceCommands, runtimeHub })
       : undefined;
 
-  const synthesizeWorkspaceVoice =
-    workspaceCommands && runtimeHub
-      ? createWorkspaceVoiceSynthesizer({ database, workspaceCommands, runtimeHub })
-      : undefined;
-
   const requireMember = (userID: string, projectID: string) =>
     database.client.begin(async (sql) => projectAccessIn(sql, userID, projectID));
 
@@ -331,7 +320,7 @@ export function createProjectAgentsController(dependencies: ProjectAgentsControl
     for (let attempt = 0; attempt < 2; attempt++) {
       const snapshot = await requireProjectAgent(database.db, projectID, agentID);
       const nextDocs = mutate(snapshot.knowledgeDocs ?? []);
-      const storedDocs = await storeAgentKnowledgeDocs(nextDocs);
+      const storedDocs = await storeJsonColumn("agent-knowledge", nextDocs);
       const saved = await database.client.begin(async (sql) => {
         const db = drizzleTransaction(sql);
         const [locked] = await db
@@ -373,7 +362,7 @@ export function createProjectAgentsController(dependencies: ProjectAgentsControl
       await requireDeveloperOrManager(userID, projectID);
       const input = projectAgentCreateInput.parse(raw);
       const now = new Date();
-      const storedSkills = await storeAgentSkills(input.skills);
+      const storedSkills = await storeJsonColumn("agent-skills", input.skills);
       return database.client.begin(async (sql) => {
         await sql`SELECT pg_advisory_xact_lock(hashtextextended(${`project-agent-create:${projectID}`}, 0))`;
         const db = drizzleTransaction(sql);
@@ -431,7 +420,7 @@ export function createProjectAgentsController(dependencies: ProjectAgentsControl
         Object.entries(patch).filter(([, value]) => value !== undefined),
       );
       const storedSkills =
-        inputSkills !== undefined ? await storeAgentSkills(inputSkills) : undefined;
+        inputSkills !== undefined ? await storeJsonColumn("agent-skills", inputSkills) : undefined;
       const updated = await database.client.begin(async (sql) => {
         const db = drizzleTransaction(sql);
         const [row] = await db
@@ -454,8 +443,10 @@ export function createProjectAgentsController(dependencies: ProjectAgentsControl
         return row;
       });
       const [skills, knowledgeDocs] = await Promise.all([
-        inputSkills !== undefined ? Promise.resolve(inputSkills) : readAgentSkills(updated.skills),
-        readAgentKnowledgeDocs(updated.knowledgeDocs),
+        inputSkills !== undefined
+          ? Promise.resolve(inputSkills)
+          : readJsonColumn(updated.skills, []),
+        readJsonColumn(updated.knowledgeDocs, []),
       ]);
       return toAgentView({ ...updated, skills, knowledgeDocs });
     },
@@ -538,49 +529,6 @@ export function createProjectAgentsController(dependencies: ProjectAgentsControl
     },
     ...createRunOperations(ctx),
     ...createEvalOperations(ctx),
-    async speak(
-      userID: string,
-      projectID: string,
-      agentID: string,
-      input: { text: string; speaker?: string | undefined },
-    ): Promise<
-      | {
-          source: "mastra";
-          mediaType: "audio/mpeg" | "audio/wav" | "audio/ogg" | "audio/webm";
-          audioBase64: string;
-        }
-      | { source: "unavailable" }
-    > {
-      await requireDeveloperOrManager(userID, projectID);
-      const agentRow = await requireProjectAgent(database.db, projectID, agentID);
-      if (!synthesizeWorkspaceVoice) return { source: "unavailable" };
-      const text = input.text.trim().slice(0, 1500);
-      if (!text) return { source: "unavailable" };
-      const repoInfo = await repoSync.inspectProjectRepository(projectID);
-      const mastraRoot =
-        repoInfo.repoAgents.find((a) => slugifyAgentName(a.id || a.name) === agentRow.slug)
-          ?.mastraRoot ||
-        repoInfo.mastraRoots[0] ||
-        "src/mastra";
-      const speaker =
-        input.speaker?.trim() ||
-        normalizeProjectAgentCapabilities(agentRow.capabilities).voice?.speaker ||
-        undefined;
-      const result = await synthesizeWorkspaceVoice({
-        userID,
-        projectID,
-        mastraRoot,
-        agentSlug: agentRow.slug,
-        text,
-        speaker,
-      });
-      if (!result.executed) return { source: "unavailable" };
-      return {
-        source: "mastra",
-        mediaType: result.mediaType,
-        audioBase64: result.audioBase64,
-      };
-    },
     async importRepoAgent(
       userID: string,
       projectID: string,

@@ -6,15 +6,87 @@ import { CommandError } from "../../apps/kabiro/src/shared/command-error";
 import { chooseSettingsPage, test } from "../fixtures/browser-test";
 import { browserFunction, mockKabiroFunctions } from "../fixtures/server-functions";
 import { signIn } from "../support/kabiro-fixture";
+import {
+  expectNoHorizontalOverflow,
+  mockUnavailableWorkspaceRuntime,
+  openSettingsFromDock,
+} from "./support/browser-seed";
 
-test.beforeEach(async ({ page }) => {
-  await mockKabiroFunctions(page, {
-    workspaces: {
-      ensurePersonalSource: async () => {
-        throw new CommandError("unavailable", "Settings fixture owns no editor compute");
+const EMPTY_LIMITS = {
+  requests: null,
+  tokens: null,
+  remainingRequests: null,
+  remainingTokens: null,
+};
+const readyRoleCheck = (modelId: string, structuredOutput = true) => ({
+  status: "ready" as const,
+  modelId,
+  toolCall: true,
+  structuredOutput,
+  limits: EMPTY_LIMITS,
+});
+const makeCatalogue = (
+  overrides: {
+    models?: string[];
+    connections?: ModelConnectionView[];
+    roles?: Array<{
+      role: "planning" | "build";
+      active: { connectionID: string; version: number; modelId: string } | null;
+      check: null;
+    }>;
+    deployment?: Array<{
+      role: "planning" | "build";
+      provider: "openai";
+      modelId: string;
+      endpoint: string;
+      configured: boolean;
+      connectionID: string;
+    }>;
+  } = {},
+) => ({
+  providers: [
+    { provider: "openai" as const, label: "OpenAI", models: overrides.models ?? ["example-model"] },
+  ],
+  connections: overrides.connections ?? [],
+  roles: overrides.roles ?? [],
+  deployment: overrides.deployment ?? [],
+});
+const makeModelView = (
+  overrides: Partial<ModelSettingsView> & {
+    planningModels?: string[];
+    buildModels?: string[];
+    allowPlanningOverride?: boolean;
+    reasoningEffort?: "medium" | "high" | "xhigh" | "max";
+  },
+): ModelSettingsView => {
+  const models = overrides.models ?? ["example-model"];
+  return {
+    version: overrides.version ?? 0,
+    source: overrides.source ?? "administrator",
+    planningModelId: overrides.planningModelId ?? models[0] ?? "",
+    buildModelId: overrides.buildModelId ?? models[1] ?? models[0] ?? "",
+    models,
+    rules: {
+      planning: {
+        models: overrides.planningModels ?? models,
+        allowOverride: overrides.allowPlanningOverride ?? true,
+      },
+      build: {
+        models: overrides.buildModels ?? models,
+        allowOverride: true,
+        reasoningEffort: overrides.reasoningEffort ?? "medium",
       },
     },
-  });
+    connection: overrides.connection ?? {
+      configured: true,
+      host: "provider.example",
+      buildProvider: "openai",
+    },
+  };
+};
+
+test.beforeEach(async ({ page }) => {
+  await mockUnavailableWorkspaceRuntime(page, "Settings fixture owns no editor compute");
 });
 
 async function openKabiroModels(page: Page) {
@@ -39,27 +111,19 @@ test("first-run model setup has no placeholder defaults and keeps its primary ac
   const models = ["kabiro-planning-model", "kabiro-coding-model"];
   await mockKabiroFunctions(page, {
     models: {
-      get: async (): Promise<ModelSettingsView> => ({
-        version: 0,
-        source: "environment",
-        planningModelId: models[0] ?? "",
-        buildModelId: models[1] ?? "",
-        models,
-        rules: {
-          planning: { models, allowOverride: true },
-          build: { models, allowOverride: true, reasoningEffort: "medium" },
-        },
-        connection: { configured: false, host: null, buildProvider: "openai" },
-      }),
-      catalogue: async () => ({
-        providers: [{ provider: "openai", label: "OpenAI", models: ["example-model"] }],
-        connections: [],
-        roles: [
-          { role: "planning", active: null, check: null },
-          { role: "build", active: null, check: null },
-        ],
-        deployment: [],
-      }),
+      get: async () =>
+        makeModelView({
+          source: "environment",
+          models,
+          connection: { configured: false, host: null, buildProvider: "openai" },
+        }),
+      catalogue: async () =>
+        makeCatalogue({
+          roles: [
+            { role: "planning", active: null, check: null },
+            { role: "build", active: null, check: null },
+          ],
+        }),
     },
   });
   const settings = await openKabiroModels(page);
@@ -82,7 +146,7 @@ test("first-run model setup has no placeholder defaults and keeps its primary ac
   await mkdir(".kabiro/test-results/model-settings", { recursive: true });
   await page.screenshot({ path: ".kabiro/test-results/model-settings/first-run-desktop.png" });
   await page.setViewportSize({ width: 390, height: 844 });
-  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+  await expectNoHorizontalOverflow(page, 390);
   await settings.getByRole("button", { name: "Add connection", exact: true }).click();
   await expect(settings.getByLabel("API key", { exact: true })).toHaveAttribute("type", "password");
   await expect(settings.getByText(/API keys are encrypted at rest/)).toBeVisible();
@@ -110,21 +174,21 @@ test("a newly adopted connection stays selected while its check runs and after t
   const finish = Promise.withResolvers<void>();
   await mockKabiroFunctions(page, {
     models: {
-      catalogue: async () => ({
-        providers: [{ provider: "openai", label: "OpenAI", models: ["example-model"] }],
-        connections: adopted ? [original, selected] : [original],
-        roles: [{ role: "planning", active: null, check: null }],
-        deployment: [
-          {
-            role: "planning",
-            provider: "openai",
-            modelId: "example-model",
-            endpoint: selected.endpoint,
-            configured: true,
-            connectionID: selected.connectionID,
-          },
-        ],
-      }),
+      catalogue: async () =>
+        makeCatalogue({
+          connections: adopted ? [original, selected] : [original],
+          roles: [{ role: "planning", active: null, check: null }],
+          deployment: [
+            {
+              role: "planning",
+              provider: "openai",
+              modelId: "example-model",
+              endpoint: selected.endpoint,
+              configured: true,
+              connectionID: selected.connectionID,
+            },
+          ],
+        }),
       adoptDeployment: async () => {
         adopted = true;
         return selected;
@@ -132,18 +196,7 @@ test("a newly adopted connection stays selected while its check runs and after t
       selectRole: async () => {
         probing.resolve();
         await finish.promise;
-        return {
-          status: "ready",
-          modelId: "example-model",
-          toolCall: true,
-          structuredOutput: true,
-          limits: {
-            requests: null,
-            tokens: null,
-            remainingRequests: null,
-            remainingTokens: null,
-          },
-        };
+        return readyRoleCheck("example-model");
       },
     },
   });
@@ -203,7 +256,7 @@ test("model administration is readable and keyboard accessible at desktop and na
   await settings.getByRole("button", { name: "Cancel", exact: true }).click();
   await page.screenshot({ path: ".kabiro/test-results/model-settings/models-wide.png" });
   await page.setViewportSize({ width: 390, height: 844 });
-  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+  await expectNoHorizontalOverflow(page, 390);
   for (const control of await settings
     .locator(".settings-content select, .settings-content input, .settings-content button")
     .all()) {
@@ -229,18 +282,8 @@ test("model permissions save with exact version and retain the draft on conflict
     allowOverride = true;
   const writes: unknown[] = [];
   const modelIDs = ["approved-planning", "approved-build", "approved-alternative"];
-  const view = (): ModelSettingsView => ({
-    version,
-    source: "administrator",
-    planningModelId: "approved-planning",
-    buildModelId: "approved-build",
-    models: modelIDs,
-    rules: {
-      planning: { models: modelIDs, allowOverride },
-      build: { models: modelIDs, allowOverride: true, reasoningEffort: "medium" },
-    },
-    connection: { configured: true, host: "provider.example", buildProvider: "openai" },
-  });
+  const view = () =>
+    makeModelView({ version, models: modelIDs, allowPlanningOverride: allowOverride });
   await mockKabiroFunctions(page, {
     models: {
       get: async () => view(),
@@ -285,11 +328,7 @@ test("model permissions save with exact version and retain the draft on conflict
   );
   await expect(override).toBeChecked();
   await page.getByRole("button", { name: "Home", exact: true }).click();
-  await page.locator(".dock-avatar-trigger").click();
-  await page
-    .locator("#profile-popover")
-    .getByRole("button", { name: /Settings/ })
-    .click();
+  await openSettingsFromDock(page);
   await expect(override).toBeChecked();
   await settings.getByRole("button", { name: "Reload settings" }).click();
   await expect(override).not.toBeChecked();
@@ -306,27 +345,31 @@ test("Coding reasoning is adjustable without permitting low or disabled reasonin
   const writes: unknown[] = [];
   await mockKabiroFunctions(page, {
     models: {
-      catalogue: async () => ({
-        providers: [{ provider: "openai", label: "OpenAI", models: ["plan", "gpt-6.1-sol"] }],
-        connections: [
-          {
-            connectionID,
-            version: 1,
-            provider: "openai",
-            endpoint: "https://owned.openai.azure.com/openai/v1",
-            configured: true,
-          },
-        ],
-        roles: [
-          { role: "planning", active: { connectionID, version: 1, modelId: "plan" }, check: null },
-          {
-            role: "build",
-            active: { connectionID, version: 1, modelId: "gpt-6.1-sol" },
-            check: null,
-          },
-        ],
-        deployment: [],
-      }),
+      catalogue: async () =>
+        makeCatalogue({
+          models: ["plan", "gpt-6.1-sol"],
+          connections: [
+            {
+              connectionID,
+              version: 1,
+              provider: "openai",
+              endpoint: "https://owned.openai.azure.com/openai/v1",
+              configured: true,
+            },
+          ],
+          roles: [
+            {
+              role: "planning",
+              active: { connectionID, version: 1, modelId: "plan" },
+              check: null,
+            },
+            {
+              role: "build",
+              active: { connectionID, version: 1, modelId: "gpt-6.1-sol" },
+              check: null,
+            },
+          ],
+        }),
       selectRole: async (_actor, value) => {
         writes.push(value);
         if (conflict) throw new CommandError("conflict", "Settings changed elsewhere");
@@ -338,26 +381,17 @@ test("Coding reasoning is adjustable without permitting low or disabled reasonin
           throw new Error("Coding check must carry the selected reasoning");
         reasoningEffort = value.reasoningEffort;
         version++;
-        return {
-          status: "ready",
-          modelId: value.modelId,
-          toolCall: true,
-          structuredOutput: false,
-          limits: { requests: null, tokens: null, remainingRequests: null, remainingTokens: null },
-        };
+        return readyRoleCheck(value.modelId, false);
       },
-      get: async (): Promise<ModelSettingsView> => ({
-        version,
-        source: "administrator",
-        planningModelId: "plan",
-        buildModelId: "gpt-6.1-sol",
-        models: ["plan", "gpt-6.1-sol"],
-        rules: {
-          planning: { models: ["plan"], allowOverride: true },
-          build: { models: ["gpt-6.1-sol"], allowOverride: true, reasoningEffort },
-        },
-        connection: { configured: true, host: "owned.openai.azure.com", buildProvider: "openai" },
-      }),
+      get: async () =>
+        makeModelView({
+          version,
+          models: ["plan", "gpt-6.1-sol"],
+          planningModels: ["plan"],
+          buildModels: ["gpt-6.1-sol"],
+          reasoningEffort,
+          connection: { configured: true, host: "owned.openai.azure.com", buildProvider: "openai" },
+        }),
     },
   });
   const settings = await openKabiroModels(page);
@@ -384,7 +418,7 @@ test("Coding reasoning is adjustable without permitting low or disabled reasonin
   await page.screenshot({ path: ".kabiro/test-results/model-settings/coding-reasoning-wide.png" });
   await page.setViewportSize({ width: 390, height: 844 });
   await select.scrollIntoViewIfNeeded();
-  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+  await expectNoHorizontalOverflow(page, 390);
   await page.screenshot({
     path: ".kabiro/test-results/model-settings/coding-reasoning-narrow.png",
   });
@@ -398,12 +432,7 @@ test("connection setup is separate from model calls, recovers a rejected endpoin
   let roleCalls = 0;
   await mockKabiroFunctions(page, {
     models: {
-      catalogue: async () => ({
-        providers: [{ provider: "openai", label: "OpenAI", models: ["example-model"] }],
-        connections: saved ? [saved] : [],
-        roles: [],
-        deployment: [],
-      }),
+      catalogue: async () => makeCatalogue({ connections: saved ? [saved] : [] }),
       selectRole: async () => {
         roleCalls++;
         throw new Error("This connection-only test must never probe");

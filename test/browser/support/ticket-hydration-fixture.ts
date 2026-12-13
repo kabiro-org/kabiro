@@ -3,7 +3,6 @@ import { resolve } from "node:path";
 import type { Page } from "@playwright/test";
 import solid from "@solidjs/vite-plugin";
 import { createServer, type ViteDevServer } from "vite";
-import { CommandError } from "../../../apps/kabiro/src/shared/command-error";
 import { kabiroFixtureStart } from "../../fixtures/browser-build";
 import { fixtureValue } from "../../fixtures/value";
 
@@ -64,7 +63,7 @@ function Surface() {
           clarificationAction={{ label: "", status: false }}
           codingOptionsOpen={false} implementationAvailable canDevelop={false}
           onSaveDocument={async (input) => { setWrites(v => [...v, input]); return undefined; }}
-          onConfirmRequirements={commission} onImplement={commission} onCodingOptions={commission}
+          onConfirmRequirements={commission} onImplement={commission}
           onInterview={commission} onAssignEpic={noop} onFollowUp={noop} onOpenTicket={noop}
           onOpenEpic={noop} onTrash={noop} onRestore={noop} onStopImplementation={noop}
           onOpenIDE={noop} onApproveDelivery={noop}
@@ -146,12 +145,4 @@ export async function seedRetainedTicketDraft(page: Page, edited: boolean) {
       ),
     { key: HYDRATION_TICKET_STORAGE_KEY, isEdited: edited },
   );
-}
-
-export function noRuntimeWorkspaceMocks(reason: string) {
-  return {
-    ensurePersonalSource: async () => {
-      throw new CommandError("unavailable", reason);
-    },
-  };
 }

@@ -267,31 +267,41 @@ export function serializeLearningGroup<T>(
   );
 }
 
-export async function lockLearningPolicyIn(sql: DatabaseTransaction, projectId: string) {
-  const [row] = await drizzleTransaction(sql)
-    .select({ learningPolicy: project.learningPolicy })
-    .from(project)
-    .where(eq(project.id, projectId))
-    .for("share");
-  return row?.learningPolicy;
+export async function hasRunningReview(
+  db: ReturnType<typeof drizzleTransaction>,
+  scope: { projectId: string; ownerId: string | null; developerOnly: boolean },
+) {
+  const [busy] = await db
+    .select({ id: learningReview.id })
+    .from(learningReview)
+    .where(
+      and(
+        eq(learningReview.projectId, scope.projectId),
+        ownerPredicate(learningReview.ownerId, scope.ownerId),
+        eq(learningReview.developerOnly, scope.developerOnly),
+        eq(learningReview.state, "running"),
+      ),
+    )
+    .limit(1);
+  return Boolean(busy);
 }
 
-function isLearningPolicyEnabled(
-  policies: Awaited<ReturnType<typeof lockLearningPolicyIn>>,
+export async function learningEnabledIn(
+  sql: Sql | TransactionSql,
+  projectId: string,
   ownerId: string | null,
+  lock = true,
 ) {
+  const query = drizzleTransaction(sql)
+    .select({ learningPolicy: project.learningPolicy })
+    .from(project)
+    .where(eq(project.id, projectId));
+  const [row] = lock ? await query.for("share") : await query.limit(1);
+  const policies = row?.learningPolicy;
   return (
     !policies ||
     (policies["project"]?.enabled !== false && (!ownerId || policies[ownerId]?.enabled !== false))
   );
-}
-
-export async function learningEnabledIn(
-  sql: DatabaseTransaction,
-  projectId: string,
-  ownerId: string | null,
-) {
-  return isLearningPolicyEnabled(await lockLearningPolicyIn(sql, projectId), ownerId);
 }
 
 export async function retainLearningArtifactsIn(

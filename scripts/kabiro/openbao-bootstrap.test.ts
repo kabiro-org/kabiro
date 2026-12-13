@@ -186,9 +186,7 @@ test("first bootstrap configures least-privilege roles/policies, timeouts, root 
         "kabiro-environments": openBaoPolicy,
         "kabiro-admin": adminPolicy,
       });
-      for (const cap of ["create", "read", "update", "delete"] as const) {
-        expect(allowed(openBaoPolicy, "kabiro/data/agent-runtimes/*", cap)).toBe(true);
-      }
+      expect(openBaoPolicy).not.toContain("agent-runtimes");
       expect(openBaoPolicy).not.toContain("deploy-targets");
       expect(openBaoPolicy).not.toContain("deploy-oidc");
       expect(backupPolicy).toContain(

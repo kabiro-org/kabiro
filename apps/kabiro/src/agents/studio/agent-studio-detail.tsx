@@ -412,8 +412,24 @@ function PlaygroundSandboxBar(props: {
   isPublished: boolean;
 }) {
   const wb = () => props.wb;
-  const liveWorkspace = () => Boolean(props.detail.workspaceAwake && props.detail.repoAgent);
-  const pausedWorkspace = () => Boolean(!props.detail.workspaceAwake && props.detail.repoAgent);
+  const workspaceBadge = () =>
+    props.detail.workspaceAwake && props.detail.repoAgent
+      ? {
+          pill: "border-[color-mix(in_srgb,var(--color-success)_45%,transparent)] bg-[color-mix(in_srgb,var(--color-success)_14%,transparent)] text-ink",
+          dot: "bg-[var(--color-success)]",
+          label: t("desktop.agentsPlaygroundLiveBadge"),
+        }
+      : !props.detail.workspaceAwake && props.detail.repoAgent
+        ? {
+            pill: "border-line-subtle bg-card text-ink-muted",
+            dot: "bg-ink-faint",
+            label: t("desktop.agentsPlaygroundPausedBadge"),
+          }
+        : {
+            pill: "border-line-accent/60 bg-accent/65 text-river-deep",
+            dot: "bg-river-deep",
+            label: t("desktop.agentsPlaygroundSandboxBadge"),
+          };
   return (
     <div class="flex flex-wrap items-center justify-between gap-2 border-b border-line-subtle bg-window/45 px-4 py-2">
       <div class="flex min-w-0 flex-wrap items-center gap-2">
@@ -421,30 +437,10 @@ function PlaygroundSandboxBar(props: {
           <AgentOrb seed={slugifyAgentName(props.agentName || "agent")} size={18} />
         </span>
         <span
-          class={`inline-flex flex-none items-center gap-1.5 rounded-pill border px-2.5 py-0.5 text-[11px] font-medium ${
-            liveWorkspace()
-              ? "border-[color-mix(in_srgb,var(--color-success)_45%,transparent)] bg-[color-mix(in_srgb,var(--color-success)_14%,transparent)] text-ink"
-              : pausedWorkspace()
-                ? "border-line-subtle bg-card text-ink-muted"
-                : "border-line-accent/60 bg-accent/65 text-river-deep"
-          }`}
+          class={`inline-flex flex-none items-center gap-1.5 rounded-pill border px-2.5 py-0.5 text-[11px] font-medium ${workspaceBadge().pill}`}
         >
-          <span
-            class={`size-1.5 rounded-full ${
-              liveWorkspace()
-                ? "bg-[var(--color-success)]"
-                : pausedWorkspace()
-                  ? "bg-ink-faint"
-                  : "bg-river-deep"
-            }`}
-          />
-          <span>
-            {liveWorkspace()
-              ? t("desktop.agentsPlaygroundLiveBadge")
-              : pausedWorkspace()
-                ? t("desktop.agentsPlaygroundPausedBadge")
-                : t("desktop.agentsPlaygroundSandboxBadge")}
-          </span>
+          <span class={`size-1.5 rounded-full ${workspaceBadge().dot}`} />
+          <span>{workspaceBadge().label}</span>
         </span>
         <span class="truncate font-mono text-[11px] text-ink-muted">{props.activeModelLabel}</span>
         <span class="text-ink-faint" aria-hidden="true">
@@ -504,13 +500,7 @@ function PlaygroundSandboxBar(props: {
               class={WORKBENCH_PILL_BTN}
               onClick={() => wb().stopVoicePlayback()}
             >
-              <span>
-                {wb().voicePlaybackSource() === "mastra"
-                  ? t("desktop.agentsVoiceSourceMastra")
-                  : wb().voicePlaybackSource() === "synthesizing"
-                    ? t("desktop.agentsVoiceSynthesizing")
-                    : t("desktop.agentsVoiceSourceBrowser")}
-              </span>
+              <span>{t("desktop.agentsVoiceSourceBrowser")}</span>
             </button>
           </Show>
         </Show>

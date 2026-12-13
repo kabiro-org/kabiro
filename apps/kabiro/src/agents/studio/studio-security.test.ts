@@ -18,10 +18,8 @@ import {
 import {
   findAwakeWorkspaceID,
   parseWorkspaceAgentStdout,
-  parseWorkspaceVoiceStdout,
   type WorkspaceAgentExecutionResult,
 } from "./agent-workspace-exec";
-import type { createProjectAgentsController } from "./controller";
 import {
   requireContributorOrHigherAuthority,
   requireDeveloperOrManagerAuthority,
@@ -32,7 +30,6 @@ import {
   type ProjectAgentsContext,
   resolveCompatibleModelId,
 } from "./controller-views";
-import { createProjectAgentRoutes } from "./routes";
 
 mock.module("@solidjs/web/jsx-dev-runtime", () => ({
   jsxDEV: () => null,
@@ -731,61 +728,6 @@ describe("Agents Studio security hardening", () => {
       expect(parseEvalImportText(raw)).toEqual(expected);
     });
 
-    test.each([
-      [
-        "valid audio/mpeg payload",
-        `__KABIRO_AGENT_VOICE_RESULT__:${JSON.stringify({ ok: true, mediaType: "audio/mpeg", audioBase64: "SUQzBAAAAAAAI1RTU0UAAAAP" })}`,
-        { executed: true, mediaType: "audio/mpeg", audioBase64: "SUQzBAAAAAAAI1RTU0UAAAAP" },
-      ],
-      [
-        "disallowed mediaType rejected",
-        `__KABIRO_AGENT_VOICE_RESULT__:${JSON.stringify({ ok: true, mediaType: "text/html", audioBase64: "SUQzBAAAAAAAI1RTU0UAAAAP" })}`,
-        { executed: false },
-      ],
-      [
-        "unsuccessful synthesis returns executed false",
-        `__KABIRO_AGENT_VOICE_RESULT__:${JSON.stringify({ ok: false })}`,
-        { executed: false },
-      ],
-    ] as const)(
-      "parseWorkspaceVoiceStdout enforces audio MIME & payload bounds: %s",
-      (_label, raw, expected) => {
-        expect(parseWorkspaceVoiceStdout(raw)).toEqual(expected);
-      },
-    );
-
-    test.each([
-      ["valid synthesis", "POST", JSON.stringify({ text: "Hello world", speaker: "Puck" }), 200],
-      ["rejects non-POST", "GET", undefined, 405],
-      ["rejects blank text", "POST", JSON.stringify({ text: "   " }), 400],
-      ["rejects unexpected field", "POST", JSON.stringify({ text: "Hi", extra: true }), 400],
-    ] as const)(
-      "voice/speak route validates method, schema, and no-store security headers: %s",
-      async (_label, method, body, expectedStatus) => {
-        const pid = "11111111-1111-4111-8111-111111111111";
-        const aid = "22222222-2222-4222-8222-222222222222";
-        const routes = createProjectAgentRoutes({
-          speak: async () => ({
-            source: "mastra",
-            mediaType: "audio/mpeg",
-            audioBase64: "SUQzBAAAAAAAI1RTU0UAAAAP",
-          }),
-        } as unknown as ReturnType<typeof createProjectAgentsController>);
-        const res = await routes(
-          new Request(`https://kabiro.test/api/project-agents/${pid}/agents/${aid}/voice/speak`, {
-            method,
-            headers: body ? { "content-type": "application/json" } : {},
-            ...(body ? { body } : {}),
-          }),
-          "user-1",
-        );
-        expect(res?.status).toBe(expectedStatus);
-        if (expectedStatus === 200 || expectedStatus === 400) {
-          expect(res?.headers.get("cache-control")).toBe("no-store");
-          expect(res?.headers.get("x-content-type-options")).toBe("nosniff");
-        }
-      },
-    );
     test.each([
       [
         "strips matching provider prefix",

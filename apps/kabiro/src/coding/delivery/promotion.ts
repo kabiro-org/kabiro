@@ -17,12 +17,13 @@ import {
 } from "#db/schema";
 import type { ForgeRepository } from "#forge/contracts";
 import type { createForgejoClient } from "#forge/forge";
-import { type BroadcastPhraser, broadcastWorkerGateIn } from "../../agents/conversations/api";
+import { broadcastWorkerGateIn } from "../../agents/conversations/api";
 import { projectDevelopmentAuthorityIn } from "../../platform/access/authority";
 import { reportFailure } from "../../platform/server/failure-log";
 import { CommandError } from "../../shared/command-error";
 import type { RuntimeAttemptView } from "../runtime/types";
 import { bounded, currentPromotionSubquery } from "./controller-projection";
+import { stopVerificationResources } from "./verification";
 
 export const MAX_STAGING_PROMOTIONS = 5;
 const DELIVERY_PROMOTION_KIND = "delivery.promotion";
@@ -234,8 +235,6 @@ type PromotionChange = {
   runtimeAttemptID: string | null;
 };
 
-type CleanupStep = "stoppedPreviousStaging" | "pausedWorkspace" | "retiredBranch";
-
 export function createDeliveryPromotion(
   database: ReturnType<typeof createDatabase>,
   runtime: {
@@ -245,74 +244,13 @@ export function createDeliveryPromotion(
   },
   forge: Pick<ReturnType<typeof createForgejoClient>, "deleteRunner">,
   retireBranch: (id: string) => Promise<void>,
-  broadcastPhraser?: BroadcastPhraser,
 ) {
-  const completedCleanup = new Map<string, Set<CleanupStep>>();
-
   async function patchChangePromotion(changeID: string, promotionID: string, patch: SQL) {
     await database.db
       .update(changeModel)
       .set({ stagingPromotions: patchPromotion(promotionID, patch) })
       .where(eq(changeModel.id, changeID));
     await notifyChangeById(database.db, changeID, { releases: true });
-  }
-
-  async function syncRuntimeCleanup(
-    done: Set<CleanupStep>,
-    previousAttemptID: string | null,
-    workspaceAttemptID: string | null,
-  ) {
-    const ids = [
-      ...(previousAttemptID && !done.has("stoppedPreviousStaging") ? [previousAttemptID] : []),
-      ...(workspaceAttemptID && !done.has("pausedWorkspace") ? [workspaceAttemptID] : []),
-    ];
-    if (!ids.length) return;
-    const rows = await database.db
-      .select({
-        id: runtimeAttempt.id,
-        state: runtimeAttempt.state,
-      })
-      .from(runtimeAttempt)
-      .where(inArray(runtimeAttempt.id, ids));
-    const byID = new Map(rows.map((row) => [row.id, row]));
-    const previous = previousAttemptID ? byID.get(previousAttemptID) : undefined;
-    if (previous?.state === "stopped") done.add("stoppedPreviousStaging");
-    const workspace = workspaceAttemptID ? byID.get(workspaceAttemptID) : undefined;
-    if (workspace && ["paused", "stopped"].includes(workspace.state)) done.add("pausedWorkspace");
-  }
-
-  async function verificationCleanupSteps(changeID: string, repository: ForgeRepository) {
-    const rows = await database.db
-      .select({
-        id: verification.id,
-        runtimeAttemptID: verification.runtimeAttemptId,
-        runtimeState: runtimeAttempt.state,
-        runnerID: query<string | null>`${verification.meta}->>'runnerId'`,
-      })
-      .from(verification)
-      .leftJoin(runtimeAttempt, eq(runtimeAttempt.id, verification.runtimeAttemptId))
-      .where(eq(verification.changeId, changeID));
-
-    const steps: Promise<unknown>[] = [];
-    for (const recorded of rows) {
-      const stopped = recorded.runtimeState === "stopped";
-      if (recorded.runtimeAttemptID && !stopped)
-        steps.push(runtime.stop(recorded.runtimeAttemptID));
-      if (!recorded.runnerID) continue;
-      steps.push(
-        forge.deleteRunner(repository, Number(recorded.runnerID)).then(async () => {
-          await database.db
-            .update(verification)
-            .set({
-              meta: query`${verification.meta} || jsonb_build_object('runnerId', NULL::bigint)`,
-              updatedAt: query`now()`,
-            })
-            .where(eq(verification.id, recorded.id));
-          await notifyChangeById(database.db, changeID);
-        }),
-      );
-    }
-    return steps;
   }
 
   async function cleanupDelivery(
@@ -324,43 +262,53 @@ export function createDeliveryPromotion(
       replacementAttemptID: string | null;
     },
   ) {
-    let done = completedCleanup.get(promotion.id);
-    if (!done) {
-      done = new Set<CleanupStep>();
-      completedCleanup.set(promotion.id, done);
-    }
-    const completed = done;
     const stopPreviousID =
       promotion.previousAttemptID && promotion.previousAttemptID !== promotion.replacementAttemptID
         ? promotion.previousAttemptID
         : null;
 
     try {
-      await syncRuntimeCleanup(completed, stopPreviousID, change.runtimeAttemptID);
-      const steps = await verificationCleanupSteps(change.id, repository);
+      const runtimeIDs = [
+        ...(stopPreviousID ? [stopPreviousID] : []),
+        ...(change.runtimeAttemptID ? [change.runtimeAttemptID] : []),
+      ];
+      const [attemptRows, verificationRows] = await Promise.all([
+        runtimeIDs.length
+          ? database.db
+              .select({ id: runtimeAttempt.id, state: runtimeAttempt.state })
+              .from(runtimeAttempt)
+              .where(inArray(runtimeAttempt.id, runtimeIDs))
+          : Promise.resolve([]),
+        database.db
+          .select({
+            id: verification.id,
+            runtimeAttemptID: verification.runtimeAttemptId,
+            runtimeState: runtimeAttempt.state,
+            runnerID: query<string | null>`${verification.meta}->>'runnerId'`,
+          })
+          .from(verification)
+          .leftJoin(runtimeAttempt, eq(runtimeAttempt.id, verification.runtimeAttemptId))
+          .where(eq(verification.changeId, change.id)),
+      ]);
+      const attemptStateByID = new Map(attemptRows.map((row) => [row.id, row.state]));
+      const steps: Promise<unknown>[] = verificationRows.map((recorded) =>
+        stopVerificationResources({ db: database.db, runtime, forge }, repository, recorded),
+      );
+      if (stopPreviousID && attemptStateByID.get(stopPreviousID) !== "stopped") {
+        steps.push(runtime.stop(stopPreviousID));
+      }
+      const workspaceState = change.runtimeAttemptID
+        ? attemptStateByID.get(change.runtimeAttemptID)
+        : undefined;
       if (
-        promotion.previousAttemptID &&
-        promotion.previousAttemptID !== promotion.replacementAttemptID &&
-        !completed.has("stoppedPreviousStaging")
-      )
-        steps.push(
-          runtime
-            .stop(promotion.previousAttemptID)
-            .then(() => void completed.add("stoppedPreviousStaging")),
-        );
-      if (change.runtimeAttemptID && !completed.has("pausedWorkspace"))
-        steps.push(
-          runtime.pause(change.runtimeAttemptID).then(() => void completed.add("pausedWorkspace")),
-        );
+        change.runtimeAttemptID &&
+        (!workspaceState || !["paused", "stopped"].includes(workspaceState))
+      ) {
+        steps.push(runtime.pause(change.runtimeAttemptID));
+      }
 
       const settled = await Promise.allSettled(steps);
-      if (!completed.has("retiredBranch")) {
-        settled.push(
-          ...(await Promise.allSettled([
-            retireBranch(change.id).then(() => void completed.add("retiredBranch")),
-          ])),
-        );
-      }
+      settled.push(...(await Promise.allSettled([retireBranch(change.id)])));
       const failed = settled.find((item) => item.status === "rejected");
       if (failed) throw failed.reason;
 
@@ -373,7 +321,6 @@ export function createDeliveryPromotion(
           'updatedAt', now()
         )`,
       );
-      completedCleanup.delete(promotion.id);
     } catch (cause) {
       const error = bounded(cause instanceof Error ? cause.message : "Delivery cleanup failed");
       await patchChangePromotion(
@@ -437,17 +384,13 @@ export function createDeliveryPromotion(
       );
       await database.client
         .begin((tx) =>
-          broadcastWorkerGateIn(
-            tx,
-            {
-              projectId: change.projectID,
-              ticketId: change.ticketID,
-              gate: "blocked",
-              gateKey: `blocked-promotion:${change.id}:${promotion.id}`,
-              summary: "Replacement Staging failed before readiness.",
-            },
-            broadcastPhraser,
-          ),
+          broadcastWorkerGateIn(tx, {
+            projectId: change.projectID,
+            ticketId: change.ticketID,
+            gate: "blocked",
+            gateKey: `blocked-promotion:${change.id}:${promotion.id}`,
+            summary: "Replacement Staging failed before readiness.",
+          }),
         )
         .catch(reportFailure("Delivery promotion blocked gate notification failed"));
       return;
@@ -499,16 +442,12 @@ export function createDeliveryPromotion(
         .update(ticket)
         .set({ state: "done", version: query`${ticket.version} + 1`, updatedAt: query`now()` })
         .where(eq(ticket.id, change.ticketID));
-      await broadcastWorkerGateIn(
-        transaction,
-        {
-          projectId: change.projectID,
-          ticketId: change.ticketID,
-          gate: "delivered",
-          gateKey: `delivered:${change.id}`,
-        },
-        broadcastPhraser,
-      );
+      await broadcastWorkerGateIn(transaction, {
+        projectId: change.projectID,
+        ticketId: change.ticketID,
+        gate: "delivered",
+        gateKey: `delivered:${change.id}`,
+      });
       await notifyInvalidation(transaction, [
         ...changeInvalidationEvents({
           projectId: change.projectID,

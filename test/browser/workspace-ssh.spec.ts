@@ -1,31 +1,25 @@
 import { expect, type Page } from "@playwright/test";
 import { computeOpenSSHFingerprint, parseOpenSSHPublicKey } from "#domain/workspace";
 import type { KabiroServices } from "../../apps/kabiro/src/platform/server-functions/context";
-import { chooseSettingsPage, openProjectMenu, test } from "../fixtures/browser-test";
+import { chooseSettingsPage, test } from "../fixtures/browser-test";
 import {
   browserFunction,
   compiledKabiroEndpoint,
   kabiroFunctionMatcher,
 } from "../fixtures/server-functions";
-import { createBrowserSession, mockUnavailableWorkspaceRuntime } from "./support/browser-seed";
+import {
+  createBrowserSession,
+  openSettingsFromDock,
+  selectProjectFromMenu,
+} from "./support/browser-seed";
 
 test.use({ viewport: { width: 1440, height: 900 }, reducedMotion: "reduce" });
 test.setTimeout(120_000);
 
 type ClipboardProbeWindow = Window & { __copiedTexts?: string[] };
 
-let session: Awaited<ReturnType<typeof createBrowserSession>> | undefined;
+let session: Awaited<ReturnType<typeof createBrowserSession>>;
 const createdFingerprints: string[] = [];
-
-async function addProject(name: string, slugPrefix: string) {
-  if (!session) throw new Error("Session not initialized");
-  const { projectId } = await session.addProject({
-    name,
-    slugPrefix,
-    repositoryUrl: "https://example.invalid/workspace-ssh.git",
-  });
-  return projectId;
-}
 
 async function generateEd25519PublicKey(comment: string) {
   const keyType = "ssh-ed25519";
@@ -99,7 +93,10 @@ test.beforeEach(async ({ page }) => {
       },
     });
   });
-  session = await createBrowserSession(page);
+  session = await createBrowserSession(page, {
+    mockNoRuntime: "Compute is outside this UI fixture.",
+    projectDefaults: { repositoryUrl: "https://example.invalid/workspace-ssh.git" },
+  });
 });
 
 test.afterEach(async ({ page }) => {
@@ -115,7 +112,6 @@ test.afterEach(async ({ page }) => {
     }
   } finally {
     await session?.dispose(page);
-    session = undefined;
   }
 });
 
@@ -125,9 +121,7 @@ test("Security settings manage real Ed25519 SSH keys against PostgreSQL with val
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));
 
-  await mockUnavailableWorkspaceRuntime(page, "Compute is outside this UI fixture.");
-
-  await addProject("SSH Keys Proof", "ssh-keys");
+  await session.addProject({ name: "SSH Keys Proof", slugPrefix: "ssh-keys" });
   const { publicKey, fingerprint } = await generateEd25519PublicKey("macbook@kabiro.test");
   createdFingerprints.push(fingerprint);
 
@@ -172,11 +166,7 @@ test("Security settings manage real Ed25519 SSH keys against PostgreSQL with val
     expect(listedBefore.value.some((item) => item.fingerprint === fingerprint)).toBe(true);
   }
 
-  await page.locator(".dock-avatar-trigger").click();
-  await page
-    .locator("#profile-popover")
-    .getByRole("button", { name: /Settings/ })
-    .click();
+  await openSettingsFromDock(page);
   await chooseSettingsPage(page, "Profile & security", "Account");
 
   const securitySection = page.getByRole("region", { name: "Profile & security" });
@@ -216,23 +206,18 @@ test("Local Agent Connect dialog renders MCP URL, generated prompt, and SSH comm
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));
 
-  await mockUnavailableWorkspaceRuntime(page, "Compute is outside this UI fixture.");
-
   await interceptFunctions(page, ["getSSHGatewayInfo"], {
     sshGateway: {
       publicConfig: () => ({ enabled: true, host: "ssh.kabiro.test", port: 2222 }),
     } as unknown as NonNullable<KabiroServices["sshGateway"]>,
   });
 
-  const projectID = await addProject("Local Connect Project", "local-connect");
-  const slugPrefix = `local-connect-${projectID.slice(0, 8)}`;
+  const { projectId: projectID, projectSlug } = await session.addProject({
+    name: "Local Connect Project",
+    slugPrefix: "local-connect",
+  });
 
-  await openProjectMenu(page);
-  await page
-    .getByRole("region", { name: "Projects", exact: true })
-    .getByRole("button")
-    .filter({ hasText: slugPrefix })
-    .click();
+  await selectProjectFromMenu(page, projectSlug);
   await expect(page.getByRole("region", { name: "Ticket board" })).toBeVisible();
 
   await page.keyboard.press("Control+k");

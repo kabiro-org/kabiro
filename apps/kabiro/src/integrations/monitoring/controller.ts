@@ -17,7 +17,6 @@ import {
   monitoringSave,
 } from "#domain/monitoring";
 import { slugifyAgentName } from "#domain/project-agents";
-import type { createAccessController } from "../../platform/access/api";
 import { projectAuthorityIn } from "../../platform/access/authority";
 import { type BlobRef, storeJsonBlob, storeTextBlob } from "../../platform/storage/objects";
 import { CommandError, parseBoundedCommand } from "../../shared/command-error";
@@ -88,14 +87,6 @@ async function findAuthenticatedHook(
     : null;
 }
 
-async function authenticateHook(
-  database: MonitoringDatabase,
-  id: string,
-  presented: string,
-): Promise<AuthenticatedHookPreview | null> {
-  return findAuthenticatedHook(database, id, presented);
-}
-
 async function lockAuthenticatedHookIn(db: DrizzleTx, id: string, presented: string) {
   const [hook] = await db
     .select({
@@ -136,26 +127,6 @@ async function findExistingSignalFingerprints(
   return new Set(rows.map((row) => row.fingerprint));
 }
 
-async function findExistingProductionTraceIds(
-  database: MonitoringDatabase,
-  projectId: string,
-  agentTraces: readonly OtelAgentTrace[],
-): Promise<Set<string>> {
-  const traceIds = [...new Set(agentTraces.map((t) => t.traceId))];
-  if (traceIds.length === 0) return new Set();
-  const rows = await database.db
-    .select({ traceId: projectAgentRun.traceId })
-    .from(projectAgentRun)
-    .where(
-      and(
-        eq(projectAgentRun.projectId, projectId),
-        eq(projectAgentRun.source, "production"),
-        inArray(projectAgentRun.traceId, traceIds),
-      ),
-    );
-  return new Set(rows.map((row) => row.traceId).filter((v): v is string => Boolean(v)));
-}
-
 async function prepareSignalContexts(
   signals: readonly MonitoringSignal[],
   skipFingerprints?: ReadonlySet<string>,
@@ -177,11 +148,9 @@ async function prepareSignalContexts(
 
 async function prepareTraceBlobs(
   agentTraces: readonly OtelAgentTrace[],
-  skipTraceIds?: ReadonlySet<string>,
 ): Promise<Map<string, { outputText: string; steps: OtelAgentTrace["steps"] }>> {
   const unique = new Map<string, OtelAgentTrace>();
   for (const trace of agentTraces) {
-    if (skipTraceIds?.has(trace.traceId)) continue;
     if (!unique.has(trace.traceId)) unique.set(trace.traceId, trace);
   }
   if (unique.size === 0) return new Map();
@@ -488,13 +457,14 @@ async function receiveOtelPayload(
   let capturePayloads = preview.captureOtelPayloads;
   for (let attempt = 0; attempt < 2; attempt++) {
     const parsed = parseOtlpTraces(rawPayload, { capturePayloads });
-    const [existingFingerprints, existingTraceIds] = await Promise.all([
-      findExistingSignalFingerprints(deps.database, id, parsed.signals),
-      findExistingProductionTraceIds(deps.database, preview.projectId, parsed.agentTraces),
-    ]);
+    const existingFingerprints = await findExistingSignalFingerprints(
+      deps.database,
+      id,
+      parsed.signals,
+    );
     const [storedContexts, storedTraces] = await Promise.all([
       prepareSignalContexts(parsed.signals, existingFingerprints),
-      prepareTraceBlobs(parsed.agentTraces, existingTraceIds),
+      prepareTraceBlobs(parsed.agentTraces),
     ]);
     const outcome = await deps.database.client.begin(async (sql) => {
       const db = drizzleTransaction(sql);
@@ -771,7 +741,7 @@ export function createMonitoringController(
       action: "disable" | "rotate",
       value: z.input<typeof monitoringChange>,
     ) => changeMonitoringHook(deps, projectId, id, userId, action, value),
-    authenticate: (id: string, presented: string) => authenticateHook(database, id, presented),
+    authenticate: (id: string, presented: string) => findAuthenticatedHook(database, id, presented),
     receive: (
       id: string,
       presented: string,
@@ -795,7 +765,6 @@ const parseMonitoringInput = <T>(input: unknown, schema: z.ZodType<T>) =>
 
 export function createMonitoringService(
   controller: Pick<ReturnType<typeof createMonitoringController>, "view" | "save" | "change">,
-  _access?: Pick<ReturnType<typeof createAccessController>, "requireProject">,
 ) {
   const change =
     (action: "disable" | "rotate") =>

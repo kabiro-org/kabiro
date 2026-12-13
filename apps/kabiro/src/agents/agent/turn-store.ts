@@ -1,18 +1,8 @@
-import {
-  and,
-  asc,
-  eq,
-  sql as expression,
-  inArray,
-  isNotNull,
-  ne,
-  notExists,
-  or,
-} from "drizzle-orm";
+import { and, asc, eq, sql as expression, inArray, isNotNull, ne, or } from "drizzle-orm";
 import type { z } from "zod";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { agentTurnInvalidationEvents, notifyInvalidation } from "#db/invalidation";
-import { agentTurn, change } from "#db/schema";
+import { agentTurn } from "#db/schema";
 import {
   type AgentTurnCommand,
   agentTurnAuthorityInput,
@@ -246,7 +236,7 @@ export function createAgentTurnStore(database: Database) {
     persist: (sql: DatabaseTransaction, current: boolean) => Promise<void>,
   ) =>
     database.client.begin(async (sql) => {
-      await lockTurnChangeIn(sql, id);
+      const lockedChangeID = await lockTurnChangeIn(sql, id);
       const rows = await drizzleTransaction(sql)
         .select()
         .from(agentTurn)
@@ -259,7 +249,7 @@ export function createAgentTurnStore(database: Database) {
         )
         .for("update");
       if (!rows[0]) return false;
-      const current = await currentAuthorityIn(sql, toTurnRecord(rows[0]));
+      const current = await currentAuthorityIn(sql, toTurnRecord(rows[0]), lockedChangeID);
       await persist(sql, current);
       return current;
     });
@@ -319,57 +309,14 @@ export function createAgentTurnStore(database: Database) {
         );
     },
 
-    failRevokedPendingPreparation(id: string, ownerToken: string, summary: string) {
-      assertOutcomeSummary(summary);
-      return database.client.begin(async (sql) => {
-        await lockTurnChangeIn(sql, id);
-        const db = drizzleTransaction(sql);
-        const livePending = turnLeasePredicate(id, "pending", { kind: "live", ownerToken });
-        const [owned] = await db.select().from(agentTurn).where(livePending).for("update");
-        if (!owned) return false;
-        const record = toTurnRecord(owned);
-        if (
-          record.authority.mode !== "build" ||
-          !("changeId" in record.command) ||
-          (await currentAuthorityIn(sql, record))
-        )
-          return false;
-        // A Source/predecessor fence can legitimately wait. Record only revoked
-        // admission authority, and let every published Stop settle its own Turn.
-        const failed = await db
-          .update(agentTurn)
-          .set(settledFields("failed", summary))
-          .where(
-            and(
-              livePending,
-              notExists(
-                db
-                  .select({ id: change.id })
-                  .from(change)
-                  .where(
-                    and(
-                      eq(change.id, record.command.changeId),
-                      eq(change.sessionStopPending, true),
-                    ),
-                  ),
-              ),
-            ),
-          )
-          .returning({ id: agentTurn.id });
-        if (failed.length === 1) {
-          await notifyInvalidation(sql, agentTurnInvalidationEvents(owned));
-        }
-        return failed.length === 1;
-      });
-    },
-
     beginDispatch(id: string, ownerToken: string) {
       return database.client.begin(async (sql) => {
-        await lockTurnChangeIn(sql, id);
+        const lockedChangeID = await lockTurnChangeIn(sql, id);
         const db = drizzleTransaction(sql);
         const livePending = turnLeasePredicate(id, "pending", { kind: "live", ownerToken });
         const owned = await db.select().from(agentTurn).where(livePending).for("update");
-        if (!owned[0] || !(await currentAuthorityIn(sql, toTurnRecord(owned[0])))) return null;
+        if (!owned[0] || !(await currentAuthorityIn(sql, toTurnRecord(owned[0]), lockedChangeID)))
+          return null;
         const rows = await db
           .update(agentTurn)
           .set({ state: "dispatching", updatedAt: expression`now()` })
@@ -425,11 +372,12 @@ export function createAgentTurnStore(database: Database) {
     renew(id: string, ownerToken: string, milliseconds = 30_000) {
       const duration = leaseDuration(milliseconds);
       return database.client.begin(async (sql) => {
-        await lockTurnChangeIn(sql, id);
+        const lockedChangeID = await lockTurnChangeIn(sql, id);
         const db = drizzleTransaction(sql);
         const liveLease = turnLeasePredicate(id, LIVE_TURN_STATES, { kind: "live", ownerToken });
         const [owned] = await db.select().from(agentTurn).where(liveLease).for("update");
-        if (!owned || !(await currentAuthorityIn(sql, toTurnRecord(owned)))) return false;
+        if (!owned || !(await currentAuthorityIn(sql, toTurnRecord(owned), lockedChangeID)))
+          return false;
         const rows = await db
           .update(agentTurn)
           .set({ ownerExpiresAt: leaseExpirySql(duration), updatedAt: expression`now()` })
@@ -439,15 +387,34 @@ export function createAgentTurnStore(database: Database) {
       });
     },
 
-    async failPending(id: string, ownerToken: string, summary: string) {
+    async failPending(
+      id: string,
+      ownerToken: string,
+      summary: string,
+      onFailed?: (transaction: DatabaseTransaction) => Promise<void>,
+    ) {
       assertOutcomeSummary(summary);
-      const rows = await database.db
-        .update(agentTurn)
-        .set(settledFields("failed", summary))
-        .where(turnLeasePredicate(id, "pending", { kind: "live", ownerToken }))
-        .returning();
-      if (rows[0]) await notifyInvalidation(database.db, agentTurnInvalidationEvents(rows[0]));
-      return rows.length === 1;
+      if (!onFailed) {
+        const rows = await database.db
+          .update(agentTurn)
+          .set(settledFields("failed", summary))
+          .where(turnLeasePredicate(id, "pending", { kind: "live", ownerToken }))
+          .returning();
+        if (rows[0]) await notifyInvalidation(database.db, agentTurnInvalidationEvents(rows[0]));
+        return rows.length === 1;
+      }
+      return database.client.begin(async (transaction) => {
+        await lockTurnChangeIn(transaction, id);
+        const rows = await drizzleTransaction(transaction)
+          .update(agentTurn)
+          .set(settledFields("failed", summary))
+          .where(turnLeasePredicate(id, "pending", { kind: "live", ownerToken }))
+          .returning();
+        if (!rows[0]) return false;
+        await onFailed(transaction);
+        await notifyInvalidation(transaction, agentTurnInvalidationEvents(rows[0]));
+        return true;
+      });
     },
 
     // Only the worker whose runtime startup has rejected may record this
@@ -456,7 +423,7 @@ export function createAgentTurnStore(database: Database) {
     failUnboundStartup(id: string, ownerToken: string, summary: string) {
       assertOutcomeSummary(summary);
       return database.client.begin(async (sql) => {
-        await lockTurnChangeIn(sql, id);
+        const lockedChangeID = await lockTurnChangeIn(sql, id);
         const [owned] = await drizzleTransaction(sql)
           .select()
           .from(agentTurn)
@@ -467,7 +434,7 @@ export function createAgentTurnStore(database: Database) {
         if (
           record.authority.mode !== "build" ||
           !("changeId" in record.command) ||
-          !(await currentAuthorityIn(sql, record))
+          !(await currentAuthorityIn(sql, record, lockedChangeID))
         )
           return false;
         // Authority may wait on Change/Stop. A fresh statement after those
@@ -497,11 +464,14 @@ export function createAgentTurnStore(database: Database) {
       persistOutcome: (sql: DatabaseTransaction) => Promise<void>,
     ) {
       return database.client.begin(async (sql) => {
-        await lockTurnChangeIn(sql, id);
+        const lockedChangeID = await lockTurnChangeIn(sql, id);
         const db = drizzleTransaction(sql);
         const liveDispatching = turnLeasePredicate(id, "dispatching", { kind: "live", ownerToken });
         const admitted = await db.select().from(agentTurn).where(liveDispatching).for("update");
-        if (!admitted[0] || !(await currentAuthorityIn(sql, toTurnRecord(admitted[0]))))
+        if (
+          !admitted[0] ||
+          !(await currentAuthorityIn(sql, toTurnRecord(admitted[0]), lockedChangeID))
+        )
           return false;
         const rows = await db
           .update(agentTurn)
@@ -527,13 +497,15 @@ export function createAgentTurnStore(database: Database) {
       state: "completed" | "failed" | "stopped" | "uncertain",
       summary: string,
       persistOutcome?: (transaction: DatabaseTransaction) => Promise<void>,
+      onSettled?: (transaction: DatabaseTransaction) => Promise<void>,
     ) {
       assertOutcomeSummary(summary);
       if (persistOutcome && state !== "completed") {
         throw new Error("Only a completed Agent turn may publish product effects");
       }
       return database.client.begin(async (transaction) => {
-        if (persistOutcome) await lockTurnChangeIn(transaction, id);
+        const lockedChangeID =
+          persistOutcome || onSettled ? await lockTurnChangeIn(transaction, id) : null;
         const db = drizzleTransaction(transaction);
         const liveDispatched = turnLeasePredicate(id, DISPATCHED_TURN_STATES, {
           kind: "live",
@@ -541,7 +513,10 @@ export function createAgentTurnStore(database: Database) {
         });
         const owned = await db.select().from(agentTurn).where(liveDispatched).for("update");
         if (!owned[0]) return false;
-        if (persistOutcome && !(await currentAuthorityIn(transaction, toTurnRecord(owned[0]))))
+        if (
+          persistOutcome &&
+          !(await currentAuthorityIn(transaction, toTurnRecord(owned[0]), lockedChangeID))
+        )
           return false;
         await persistOutcome?.(transaction);
         const settled = await db
@@ -553,6 +528,7 @@ export function createAgentTurnStore(database: Database) {
           // Throwing rolls back effects if ownership expired while the transaction ran.
           throw new CommandError("conflict", "Agent turn ownership expired before settlement");
         }
+        await onSettled?.(transaction);
         await notifyInvalidation(transaction, agentTurnInvalidationEvents(owned[0]));
         return true;
       });

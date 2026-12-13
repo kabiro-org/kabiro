@@ -4,7 +4,11 @@ import { runtimeAttempt } from "#db/schema";
 import { nativeLifecycleWindowMS } from "#domain/runtime";
 import { workspaceAuthorityIn, workspaceWriteAuthorityIn } from "../../platform/access/workspace";
 import { CommandError } from "../../shared/command-error";
-import type { createRuntimeController, RuntimeHub } from "../runtime/api";
+import {
+  type createRuntimeController,
+  type RuntimeHub,
+  waitForRuntimeCondition,
+} from "../runtime/api";
 
 const UNUSABLE_ATTEMPT_STATES = new Set(["stopped", "stopping", "failed"]);
 const WAITABLE_ATTEMPT_STATES = new Set([
@@ -47,31 +51,6 @@ async function verifyObservedAttemptDuringWait(
       "Compute is unavailable. Observe its recorded outcome before retrying.",
     );
   return observed.state;
-}
-
-function sleepWithSignal(ms: number, signal: AbortSignal | undefined): Promise<void> {
-  if (!signal) return Bun.sleep(ms);
-  if (signal.aborted) return Promise.resolve();
-  return new Promise<void>((resolve) => {
-    const done = () => {
-      clearTimeout(timer);
-      signal.removeEventListener("abort", done);
-      resolve();
-    };
-    const timer = setTimeout(done, ms);
-    timer.unref?.();
-    signal.addEventListener("abort", done, { once: true });
-  });
-}
-
-function waitForAttemptUpdate(
-  hub: Partial<Pick<RuntimeHub, "waitForUpdate">>,
-  attemptID: string,
-  waitMS: number,
-  signal: AbortSignal | undefined,
-): Promise<void> {
-  if (hub.waitForUpdate) return hub.waitForUpdate(attemptID, waitMS, signal);
-  return sleepWithSignal(waitMS, signal);
 }
 
 /** Demand resumes the original native Workspace, never inference or failed compute. */
@@ -117,41 +96,49 @@ export function createWorkspaceComputeAccess(
     sourceOnly: boolean,
     signal: AbortSignal | undefined,
   ) {
-    const deadline = Date.now() + nativeLifecycleWindowMS;
     let lastObserveAt = 0;
-    let pollDelayMS = 250;
-    for (;;) {
+    const ready = await waitForRuntimeCondition({
+      attemptID,
+      hub,
+      timeoutMS: nativeLifecycleWindowMS,
+      signal,
+      initialDelayMS: 250,
+      maxDelayMS: 1_500,
+      nextDelayMS: (delay) => delay * 2,
+      minWaitMS: 10,
+      check: async () => {
+        signal?.throwIfAborted();
+        if (closing())
+          throw new CommandError("unavailable", "Kabiro is stopping. No operation was dispatched.");
+        const [current] = await database.db
+          .select({ id: runtimeAttempt.id, state: runtimeAttempt.state })
+          .from(runtimeAttempt)
+          .where(
+            and(
+              eq(runtimeAttempt.workspaceId, workspaceID),
+              ne(runtimeAttempt.state, "provisioning"),
+            ),
+          )
+          .orderBy(desc(runtimeAttempt.generation))
+          .limit(1);
+        if (current?.id !== attemptID)
+          throw new CommandError("conflict", "Workspace compute changed during preparation");
+        if (isAttemptReadyForAccess(hub, attemptID, current.state, sourceOnly)) return "done";
+        const now = Date.now();
+        if (!WAITABLE_ATTEMPT_STATES.has(current.state) || now - lastObserveAt >= 1_500) {
+          lastObserveAt = now;
+          const observedState = await verifyObservedAttemptDuringWait(runtime, attemptID, signal);
+          if (isAttemptReadyForAccess(hub, attemptID, observedState, sourceOnly)) return "done";
+        }
+        return "wait";
+      },
+    });
+    if (!ready) {
       signal?.throwIfAborted();
-      if (closing())
-        throw new CommandError("unavailable", "Kabiro is stopping. No operation was dispatched.");
-      const [current] = await database.db
-        .select({ id: runtimeAttempt.id, state: runtimeAttempt.state })
-        .from(runtimeAttempt)
-        .where(
-          and(
-            eq(runtimeAttempt.workspaceId, workspaceID),
-            ne(runtimeAttempt.state, "provisioning"),
-          ),
-        )
-        .orderBy(desc(runtimeAttempt.generation))
-        .limit(1);
-      if (current?.id !== attemptID)
-        throw new CommandError("conflict", "Workspace compute changed during preparation");
-      if (isAttemptReadyForAccess(hub, attemptID, current.state, sourceOnly)) return;
-      const now = Date.now();
-      if (!WAITABLE_ATTEMPT_STATES.has(current.state) || now - lastObserveAt >= 1_500) {
-        lastObserveAt = now;
-        const observedState = await verifyObservedAttemptDuringWait(runtime, attemptID, signal);
-        if (isAttemptReadyForAccess(hub, attemptID, observedState, sourceOnly)) return;
-      }
-      if (Date.now() >= deadline)
-        throw new CommandError(
-          "unavailable",
-          "Compute preparation is not confirmed. No operation was dispatched.",
-        );
-      const waitMS = Math.min(pollDelayMS, Math.max(10, deadline - Date.now()));
-      await waitForAttemptUpdate(hub, attemptID, waitMS, signal);
-      pollDelayMS = Math.min(pollDelayMS * 2, 1_500);
+      throw new CommandError(
+        "unavailable",
+        "Compute preparation is not confirmed. No operation was dispatched.",
+      );
     }
   }
 

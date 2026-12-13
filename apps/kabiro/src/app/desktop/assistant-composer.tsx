@@ -1,4 +1,4 @@
-import { createMemo, createSignal, Match, Show, Switch } from "solid-js";
+import { createMemo, createSignal, Show } from "solid-js";
 import { AgentBlockers } from "../../agents/agent/configuration";
 import { conversationQuestion } from "../../agents/conversations/conversation-components";
 import { ChatSkillPicker } from "../../agents/skills/chat-picker";
@@ -18,23 +18,23 @@ import {
   BuildStatusNotices,
   bindComposerRequestSync,
   buildTextareaPlaceholder,
-  COMPOSER_FORM_CLASS,
-  COMPOSER_INPUT_SHELL_BASE_CLASS,
   COMPOSER_PRIMARY_BUTTON_CLASS,
   COMPOSER_TEXTAREA_CLASS,
-  ComposerDropHint,
+  ComposerDropForm,
+  ComposerFocusStrip,
+  ComposerShell,
   conversationTextareaPlaceholder,
-  createComposerTicketDrop,
   createConversationOutbox,
   createKeyedPromptQueue,
+  createPersistedQueueStorage,
   createStopGuard,
   dictateIntoTextarea,
   enqueueSubmittedMessage,
   findReviewTicketID,
-  handleComposerFormReset,
   prependActiveIDEFile,
   QueuedMessagesStrip,
   resizeIfMounted,
+  type StoredQueuedItem,
   submitInterviewReply,
 } from "./assistant-composer-shared";
 import { composerKeyDown } from "./assistant-interaction";
@@ -43,11 +43,9 @@ import { buildAgentStatus } from "./kabiro-agent-state";
 import type { DesktopContext, InterviewReplyTarget } from "./kabiro-view-models";
 import { RunningTasksFooter } from "./orchestrator-chrome";
 import { ChatObjectPicker } from "./orchestrator-objects";
-import { StudioFocusChip } from "./studio-focus-chip";
 
-const AGENT_INPUT_SHELL_CLASS = [
-  COMPOSER_INPUT_SHELL_BASE_CLASS,
-  "overflow-hidden gap-0 mt-0 mx-2.5 mb-2.5",
+const AGENT_INPUT_SHELL_EXTRA_CLASS = [
+  "gap-0",
   "has-[.agent-composer[data-drop-target=true]]:border-river-deep",
   "has-[.agent-composer[data-drop-target=true]]:bg-[color-mix(in_srgb,var(--material-accent)_46%,var(--material-popover))]",
   "has-[.agent-composer[data-drop-target=true]]:[box-shadow:var(--shadow-focus),0_6px_24px_color-mix(in_srgb,var(--color-river-deep)_14%,transparent)]",
@@ -131,6 +129,56 @@ function stageContextKey(ctx: StageContextBridge | undefined): string {
   return `studio:${ctx.space}`;
 }
 
+function describeStageContext(
+  ctx: StageContextBridge,
+  commands: Pick<DesktopContext["commands"], "spaceActions" | "composerRequests">,
+): {
+  emphasis: string;
+  subtitle?: string | undefined;
+  actionLabel: string;
+  onAction: () => void;
+} {
+  switch (ctx.kind) {
+    case "ticket":
+      return {
+        emphasis: ctx.ref,
+        subtitle: ctx.title,
+        actionLabel: t("desktop.switchToThread"),
+        onAction: () => void commands.spaceActions.openTicketThread(ctx.id),
+      };
+    case "draft":
+      return {
+        emphasis: t("common.draft"),
+        subtitle: ctx.title || undefined,
+        actionLabel: ctx.inMainOrchestrator
+          ? t("desktop.askAboutDraft")
+          : t("desktop.switchToOrchestrator"),
+        onAction: () => {
+          if (ctx.inMainOrchestrator) {
+            commands.composerRequests.requestComposer({
+              text: t("desktop.refineDraftPrefill", { title: ctx.title }),
+              focus: true,
+            });
+          } else {
+            void commands.spaceActions.selectChatTarget({ kind: "orchestrator" });
+          }
+        },
+      };
+    case "studio":
+      return {
+        emphasis: ctx.label,
+        actionLabel: t("desktop.openSpaceThread", { space: ctx.label }),
+        onAction: () =>
+          void commands.spaceActions.selectChatTarget({ kind: "coding", space: ctx.space }),
+      };
+  }
+}
+
+const CONTEXT_STRIP_CLASS =
+  "chat-composer-context-strip flex items-center justify-between gap-2 py-1.5 px-3 border-b border-line-subtle text-xs";
+const CONTEXT_SWITCH_CLASS =
+  "chat-composer-context-switch flex-none border-0 p-0 min-h-0 bg-transparent text-river-deep text-xs font-semibold cursor-pointer hover:underline";
+
 function ComposerContextStrips(props: {
   desktop: DesktopContext;
   explicitReplyTarget: InterviewReplyTarget | undefined;
@@ -141,12 +189,18 @@ function ComposerContextStrips(props: {
   onClearReplyTarget?: (() => void) | undefined;
 }) {
   const { spaceActions, composerRequests, codingCommands } = props.desktop.commands;
+  const stageRow = createMemo(() =>
+    props.stageContext
+      ? describeStageContext(props.stageContext, { spaceActions, composerRequests })
+      : undefined,
+  );
+
   return (
     <>
       <Show when={props.explicitReplyTarget}>
         {(target) => (
           <div
-            class="chat-composer-context-strip is-reply flex items-center justify-between gap-2 py-1.5 px-3 border-b border-line-subtle border-l-2 border-l-river-deep bg-river-soft/45 text-xs text-river-deep"
+            class={`${CONTEXT_STRIP_CLASS} is-reply border-l-2 border-l-river-deep bg-river-soft/45 text-river-deep`}
             role="status"
           >
             <span class="chat-composer-context-label min-w-0 overflow-hidden text-ellipsis whitespace-nowrap">
@@ -166,140 +220,36 @@ function ComposerContextStrips(props: {
         )}
       </Show>
 
-      <Show when={!props.explicitReplyTarget && props.stageContext}>
-        {(ctx) => (
+      <Show when={!props.explicitReplyTarget ? stageRow() : undefined}>
+        {(row) => (
           <div
-            class="chat-composer-context-strip is-viewing flex items-center justify-between gap-2 py-1.5 px-3 border-b border-line-subtle bg-[color-mix(in_srgb,var(--material-window)_48%,transparent)] text-xs text-ink-muted"
+            class={`${CONTEXT_STRIP_CLASS} is-viewing bg-[color-mix(in_srgb,var(--material-window)_48%,transparent)] text-ink-muted`}
             role="status"
           >
-            <Switch>
-              <Match when={ctx().kind === "ticket" ? ctx() : undefined}>
-                {(ticket) => {
-                  const item = () => ticket() as Extract<StageContextBridge, { kind: "ticket" }>;
-                  return (
-                    <>
-                      <span class="chat-composer-context-label min-w-0 overflow-hidden text-ellipsis whitespace-nowrap">
-                        {t("desktop.viewingPrefix")}{" "}
-                        <strong class="font-medium text-ink">{item().ref}</strong>
-                        <Show when={item().title}>
-                          {(title) => (
-                            <span class="chat-composer-context-title text-ink-faint">
-                              {" "}
-                              · {title()}
-                            </span>
-                          )}
-                        </Show>
-                      </span>
-                      <span class="inline-flex flex-none items-center gap-1.5">
-                        <button
-                          type="button"
-                          class="chat-composer-context-switch flex-none border-0 p-0 min-h-0 bg-transparent text-river-deep text-xs font-semibold cursor-pointer hover:underline"
-                          onClick={() => void spaceActions.openTicketThread(item().id)}
-                        >
-                          {t("desktop.switchToThread")}
-                        </button>
-                        <Show when={props.onDismissStageContext}>
-                          <button
-                            type="button"
-                            class="inline-grid size-4 place-items-center border-0 rounded-pill bg-transparent p-0 text-ink-faint cursor-pointer hover:text-ink [&_svg]:size-2.5"
-                            aria-label={t("desktop.dismissContextAria")}
-                            onClick={() => props.onDismissStageContext?.()}
-                          >
-                            <Icon name="close" />
-                          </button>
-                        </Show>
-                      </span>
-                    </>
-                  );
-                }}
-              </Match>
-              <Match when={ctx().kind === "draft" ? ctx() : undefined}>
-                {(draft) => {
-                  const item = () => draft() as Extract<StageContextBridge, { kind: "draft" }>;
-                  return (
-                    <>
-                      <span class="chat-composer-context-label min-w-0 overflow-hidden text-ellipsis whitespace-nowrap">
-                        {t("desktop.viewingPrefix")}{" "}
-                        <strong class="font-medium text-ink">{t("common.draft")}</strong>
-                        <Show when={item().title}>
-                          <span class="chat-composer-context-title text-ink-faint">
-                            {" "}
-                            · {item().title}
-                          </span>
-                        </Show>
-                      </span>
-                      <span class="inline-flex flex-none items-center gap-1.5">
-                        <button
-                          type="button"
-                          class="chat-composer-context-switch flex-none border-0 p-0 min-h-0 bg-transparent text-river-deep text-xs font-semibold cursor-pointer hover:underline"
-                          onClick={() => {
-                            if (item().inMainOrchestrator) {
-                              composerRequests.requestComposer({
-                                text: t("desktop.refineDraftPrefill", { title: item().title }),
-                                focus: true,
-                              });
-                            } else {
-                              void spaceActions.selectChatTarget({ kind: "orchestrator" });
-                            }
-                          }}
-                        >
-                          {item().inMainOrchestrator
-                            ? t("desktop.askAboutDraft")
-                            : t("desktop.switchToOrchestrator")}
-                        </button>
-                        <Show when={props.onDismissStageContext}>
-                          <button
-                            type="button"
-                            class="inline-grid size-4 place-items-center border-0 rounded-pill bg-transparent p-0 text-ink-faint cursor-pointer hover:text-ink [&_svg]:size-2.5"
-                            aria-label={t("desktop.dismissContextAria")}
-                            onClick={() => props.onDismissStageContext?.()}
-                          >
-                            <Icon name="close" />
-                          </button>
-                        </Show>
-                      </span>
-                    </>
-                  );
-                }}
-              </Match>
-              <Match when={ctx().kind === "studio" ? ctx() : undefined}>
-                {(studio) => {
-                  const item = () => studio() as Extract<StageContextBridge, { kind: "studio" }>;
-                  return (
-                    <>
-                      <span class="chat-composer-context-label min-w-0 overflow-hidden text-ellipsis whitespace-nowrap">
-                        {t("desktop.viewingPrefix")}{" "}
-                        <strong class="font-medium text-ink">{item().label}</strong>
-                      </span>
-                      <span class="inline-flex flex-none items-center gap-1.5">
-                        <button
-                          type="button"
-                          class="chat-composer-context-switch flex-none border-0 p-0 min-h-0 bg-transparent text-river-deep text-xs font-semibold cursor-pointer hover:underline"
-                          onClick={() =>
-                            void spaceActions.selectChatTarget({
-                              kind: "coding",
-                              space: item().space,
-                            })
-                          }
-                        >
-                          {t("desktop.openSpaceThread", { space: item().label })}
-                        </button>
-                        <Show when={props.onDismissStageContext}>
-                          <button
-                            type="button"
-                            class="inline-grid size-4 place-items-center border-0 rounded-pill bg-transparent p-0 text-ink-faint cursor-pointer hover:text-ink [&_svg]:size-2.5"
-                            aria-label={t("desktop.dismissContextAria")}
-                            onClick={() => props.onDismissStageContext?.()}
-                          >
-                            <Icon name="close" />
-                          </button>
-                        </Show>
-                      </span>
-                    </>
-                  );
-                }}
-              </Match>
-            </Switch>
+            <span class="chat-composer-context-label min-w-0 overflow-hidden text-ellipsis whitespace-nowrap">
+              {t("desktop.viewingPrefix")}{" "}
+              <strong class="font-medium text-ink">{row().emphasis}</strong>
+              <Show when={row().subtitle}>
+                {(subtitle) => (
+                  <span class="chat-composer-context-title text-ink-faint"> · {subtitle()}</span>
+                )}
+              </Show>
+            </span>
+            <span class="inline-flex flex-none items-center gap-1.5">
+              <button type="button" class={CONTEXT_SWITCH_CLASS} onClick={() => row().onAction()}>
+                {row().actionLabel}
+              </button>
+              <Show when={props.onDismissStageContext}>
+                <button
+                  type="button"
+                  class="inline-grid size-4 place-items-center border-0 rounded-pill bg-transparent p-0 text-ink-faint cursor-pointer hover:text-ink [&_svg]:size-2.5"
+                  aria-label={t("desktop.dismissContextAria")}
+                  onClick={() => props.onDismissStageContext?.()}
+                >
+                  <Icon name="close" />
+                </button>
+              </Show>
+            </span>
           </div>
         )}
       </Show>
@@ -307,7 +257,7 @@ function ComposerContextStrips(props: {
       <Show when={!props.activeReplyTarget && !props.stageContext && props.buildStatusLine}>
         {(status) => (
           <div
-            class="chat-composer-context-strip is-build flex items-center justify-between gap-2 py-1.5 px-3 border-b border-line-subtle bg-[color-mix(in_srgb,var(--material-window)_48%,transparent)] text-xs text-ink-muted"
+            class={`${CONTEXT_STRIP_CLASS} is-build bg-[color-mix(in_srgb,var(--material-window)_48%,transparent)] text-ink-muted`}
             role="status"
           >
             <span class="chat-composer-context-label min-w-0 overflow-hidden text-ellipsis whitespace-nowrap">
@@ -316,7 +266,7 @@ function ComposerContextStrips(props: {
             <Show when={props.desktop.agentState.agent().stopPending}>
               <button
                 type="button"
-                class="chat-composer-context-switch flex-none border-0 p-0 min-h-0 bg-transparent text-river-deep text-xs font-semibold cursor-pointer hover:underline"
+                class={CONTEXT_SWITCH_CLASS}
                 disabled={props.desktop.core.pending()}
                 onClick={() => void codingCommands.checkStopStatus()}
               >
@@ -439,8 +389,8 @@ export function AssistantComposer(props: {
   });
 
   return (
-    <div
-      class={`${AGENT_INPUT_SHELL_CLASS} ${
+    <ComposerShell
+      class={`${AGENT_INPUT_SHELL_EXTRA_CLASS} ${
         activeReplyTarget() ? "interview-active min-h-0 p-0" : "p-0"
       }`}
     >
@@ -501,57 +451,19 @@ export function AssistantComposer(props: {
         onOpenThread={(ticketID) => void spaceActions.openTicketThread(ticketID)}
         onOpenCodingSession={props.onOpenCodingSession}
       />
-    </div>
+    </ComposerShell>
   );
 }
 
-const BUILD_QUEUE_STORAGE_KEY = "kabiro:build-queue:v1";
-
-type BuildQueuedItem = { readonly id: string; readonly text: string };
-type BuildQueueMap = Record<string, ReadonlyArray<BuildQueuedItem>>;
-
-function readBuildQueue(): BuildQueueMap {
-  try {
-    const raw = sessionStorage.getItem(BUILD_QUEUE_STORAGE_KEY);
-    if (!raw) return {};
-    const parsed = JSON.parse(raw) as unknown;
-    if (!parsed || typeof parsed !== "object") return {};
-    const out: BuildQueueMap = {};
-    for (const [key, list] of Object.entries(parsed as Record<string, unknown>)) {
-      if (!Array.isArray(list)) continue;
-      const valid = list.filter(
-        (item): item is BuildQueuedItem =>
-          Boolean(item) &&
-          typeof item === "object" &&
-          typeof (item as { id?: unknown }).id === "string" &&
-          typeof (item as { text?: unknown }).text === "string",
-      );
-      if (valid.length > 0) out[key] = valid;
-    }
-    return out;
-  } catch {
-    return {};
-  }
-}
-
-function persistBuildQueue(map: BuildQueueMap): void {
-  try {
-    const cleaned: BuildQueueMap = {};
-    for (const [key, list] of Object.entries(map)) {
-      if (list.length > 0) cleaned[key] = list;
-    }
-    if (Object.keys(cleaned).length === 0) sessionStorage.removeItem(BUILD_QUEUE_STORAGE_KEY);
-    else sessionStorage.setItem(BUILD_QUEUE_STORAGE_KEY, JSON.stringify(cleaned));
-  } catch {
-    /* Keep queue active in memory. */
-  }
-}
+const buildQueueStorage = createPersistedQueueStorage<StoredQueuedItem>(
+  "session",
+  "kabiro:build-queue:v1",
+);
 
 function BuildComposerSection(props: { desktop: DesktopContext }) {
   const { signals, board, pending, assistantContextLoading } = props.desktop.core;
   const { agentState, presentation } = props.desktop;
   const { composerRequests, codingCommands } = props.desktop.commands;
-  const drop = createComposerTicketDrop(() => props.desktop);
   const [textareaElement, setTextareaElement] = createSignal<HTMLTextAreaElement | undefined>();
   let buildTextarea: HTMLTextAreaElement | undefined;
   const [dismissedFile, setDismissedFile] = createSignal<string | undefined>(undefined);
@@ -566,10 +478,10 @@ function BuildComposerSection(props: { desktop: DesktopContext }) {
   const stopGuardActive = createStopGuard(showingStop);
   const buildInputDisabled = () => pending() || assistantContextLoading() || isReviewTurn();
 
-  const buildQueue = createKeyedPromptQueue<BuildQueuedItem>({
+  const buildQueue = createKeyedPromptQueue<StoredQueuedItem>({
     key: () => presentation.threadChange()?.id ?? "none",
-    initial: readBuildQueue(),
-    onPersist: persistBuildQueue,
+    initial: buildQueueStorage.read(),
+    onPersist: buildQueueStorage.write,
     canDrain: () =>
       Boolean(presentation.threadChange()) &&
       presentation.canPromptBuild() &&
@@ -644,17 +556,12 @@ function BuildComposerSection(props: { desktop: DesktopContext }) {
         onRemove={(id) => buildQueue.remove(id)}
       />
       <Show when={presentation.agentCanRun()}>
-        <form
-          class={`agent-composer build-composer ${COMPOSER_FORM_CLASS}`}
-          data-drop-target={drop.dropTarget() ? "true" : undefined}
-          onDragEnter={drop.onDragEnter}
-          onDragOver={drop.onDragOver}
-          onDragLeave={drop.onDragLeave}
-          onDrop={drop.onDrop}
+        <ComposerDropForm
+          desktop={props.desktop}
+          class="build-composer"
+          showDropHint={presentation.canPromptBuild()}
           onSubmit={handleBuildSubmit}
-          onReset={handleComposerFormReset}
         >
-          <ComposerDropHint visible={drop.dropTarget() && presentation.canPromptBuild()} />
           <Show when={presentation.canPromptBuild() ? attachedIDEFile() : undefined}>
             {(file) => <AttachedIDEFileChip path={file().path} onDismiss={setDismissedFile} />}
           </Show>
@@ -710,7 +617,7 @@ function BuildComposerSection(props: { desktop: DesktopContext }) {
               onTranscript={(transcript) => dictateIntoTextarea(buildTextarea, transcript)}
             />
           </div>
-        </form>
+        </ComposerDropForm>
         <Show when={!props.desktop.modelRelayConfigured()}>
           <p class="agent-configuration-note mt-1.5 mb-0 mx-0 py-2 px-3 border border-line-danger rounded-xs text-danger bg-danger-surface text-xs leading-[var(--leading-body)]">
             {t("desktop.modelConnectionRequired")}
@@ -729,7 +636,6 @@ function ConversationComposerForm(props: {
   const { signals, board, studio, assistantContextLoading, assistantPending } = props.desktop.core;
   const { agentState } = props.desktop;
   const { composerRequests, conversationCommands } = props.desktop.commands;
-  const drop = createComposerTicketDrop(() => props.desktop);
   const outbox = createConversationOutbox(() => props.desktop);
   const [textareaElement, setTextareaElement] = createSignal<HTMLTextAreaElement | undefined>();
   let chatTextarea: HTMLTextAreaElement | undefined;
@@ -770,32 +676,20 @@ function ConversationComposerForm(props: {
 
   return (
     <>
-      <Show when={!signals.assistantTicketID() && studio.activeStudioFocus()}>
-        {(focus) => (
-          <div class="flex items-center gap-1.5 border-b border-line-subtle bg-[color-mix(in_srgb,var(--material-window)_42%,transparent)] px-3 py-1.5">
-            <StudioFocusChip
-              focus={focus()}
-              onClear={() => studio.setActiveStudioFocus(undefined)}
-            />
-          </div>
-        )}
-      </Show>
+      <ComposerFocusStrip
+        focus={!signals.assistantTicketID() ? studio.activeStudioFocus() : undefined}
+        onClear={() => studio.setActiveStudioFocus(undefined)}
+      />
       <QueuedMessagesStrip
         messages={outbox.queuedMessages()}
         online={outbox.browserOnline()}
         onRemove={outbox.removeQueued}
       />
-      <form
-        class={`agent-composer conversation-composer relative z-[4] flex-none [&[hidden]]:hidden ${COMPOSER_FORM_CLASS}`}
-        data-drop-target={drop.dropTarget() ? "true" : undefined}
-        onDragEnter={drop.onDragEnter}
-        onDragOver={drop.onDragOver}
-        onDragLeave={drop.onDragLeave}
-        onDrop={drop.onDrop}
+      <ComposerDropForm
+        desktop={props.desktop}
+        class="conversation-composer relative z-[4] flex-none [&[hidden]]:hidden"
         onSubmit={(event) => void handleSubmit(event)}
-        onReset={handleComposerFormReset}
       >
-        <ComposerDropHint visible={drop.dropTarget()} />
         <TextareaAttachments
           disabled={inputDisabled()}
           scopeKey={agentState.agentCommandScope("project-message")}
@@ -872,7 +766,7 @@ function ConversationComposerForm(props: {
             </button>
           </div>
         </div>
-      </form>
+      </ComposerDropForm>
     </>
   );
 }

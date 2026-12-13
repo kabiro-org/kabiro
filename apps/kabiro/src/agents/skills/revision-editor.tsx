@@ -13,29 +13,23 @@ import { ChoiceSelect } from "../../app/ui/select";
 import { SettingsDialog } from "../../app/ui/settings-dialog";
 import { saveSkill } from "../../platform/server-functions/agents";
 import { serverCall } from "../../platform/server-functions/result";
-import { APIRequestError } from "../../shared/api-client";
 import { plainErrorMessage } from "../../shared/command-error";
 import { decodeUploadedFile } from "./library-state";
 
 async function readSkillAttachmentFile(
   file: File,
 ): Promise<{ path: string; body: string; encoding: "utf8" | "base64" }> {
-  if (file.size > 700000) throw new Error(t("settingsOps.skillsErrAttachmentSize"));
+  if (file.size > 700_000) throw new Error(t("settingsOps.skillsErrAttachmentSize"));
   const { body, encoding } = await decodeUploadedFile(file);
   return { path: `assets/${file.name.replace(/[^A-Za-z0-9_.-]/g, "-")}`, body, encoding };
 }
 
-function slugifySkillKey(name: string): string {
-  return name
+const slugifySkillKey = (name: string) =>
+  name
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-|-$/g, "")
     .slice(0, 64);
-}
-
-function defaultSkillKey(name: string): string {
-  return slugifySkillKey(name) || "custom-skill";
-}
 
 export function SkillRevisionEditor(props: {
   content: SkillContent;
@@ -58,43 +52,22 @@ export function SkillRevisionEditor(props: {
     expectedRevision: props.entry?.current.revision ?? 0,
   }));
   const [draft, setDraft] = createSignal(initial.content);
-  let currentDraft = initial.content;
-  let draftVersion = 0;
-  let expectedRevision = initial.expectedRevision;
   const [scope, setScope] = createSignal<SkillScope>(initial.scope);
-  let currentScope = initial.scope;
-  const [saveState, setSaveState] = createSignal<"idle" | "saving" | "saved" | "failed">("idle");
-  const busy = () => saveState() === "saving";
-  let saving = false;
-  let attachmentReads = 0;
+  const [saving, setSaving] = createSignal(false);
   const [attaching, setAttaching] = createSignal(false);
   const [saveNotice, setSaveNotice] = createSignal("");
   const [error, setError] = createSignal("");
   const [reviewed, setReviewed] = createSignal(initial.reviewed);
-  const [compareOpen, setCompareOpen] = createSignal(false);
-  const [sourceOpen, setSourceOpen] = createSignal(false);
-  let pending:
-    | {
-        libraryId: string;
-        revisionId: string;
-        expectedRevision: number;
-        scope: SkillScope;
-        projectId?: string;
-        content: SkillContent;
-        draftVersion: number;
-      }
-    | undefined;
+  const [modal, setModal] = createSignal<"compare" | "source" | null>(null);
+  let draftVersion = 0;
+  let expectedRevision = initial.expectedRevision;
+  let attachmentReads = 0;
+
   const update = (patch: Partial<SkillContent>) => {
-    currentDraft = { ...currentDraft, ...patch };
     draftVersion += 1;
-    setDraft(currentDraft);
+    setDraft((cur) => ({ ...cur, ...patch }));
   };
-  const changeScope = (value: SkillScope) => {
-    if (pending || expectedRevision > 0 || props.entry) return;
-    currentScope = value;
-    setScope(value);
-    draftVersion += 1;
-  };
+
   async function attach(list: FileList | null) {
     if (!list?.length) return;
     attachmentReads += 1;
@@ -103,14 +76,13 @@ export function SkillRevisionEditor(props: {
       const files: NonNullable<SkillContent["files"]> = [];
       for (const file of list) {
         const encoded = await readSkillAttachmentFile(file);
-        if (files.some((value) => value.path === encoded.path))
+        if (files.some((v) => v.path === encoded.path))
           throw new Error(t("settingsOps.skillsErrAttachmentDuplicate", { name: file.name }));
         files.push(encoded);
       }
-      // Commit the batch against the latest owned draft, not the pre-read file list.
-      const existing = currentDraft.files ?? [];
+      const existing = draft().files ?? [];
       for (const file of files) {
-        if (existing.some((value) => value.path === file.path))
+        if (existing.some((v) => v.path === file.path))
           throw new Error(
             t("settingsOps.skillsErrAttachmentDuplicate", { name: file.path.slice(7) }),
           );
@@ -128,60 +100,54 @@ export function SkillRevisionEditor(props: {
       setAttaching(attachmentReads > 0);
     }
   }
-  function preparePendingSubmission() {
-    if (pending) return pending;
-    const content = skillContentInput.safeParse({
-      ...currentDraft,
-      key: props.entry ? currentDraft.key : defaultSkillKey(currentDraft.name),
-    });
-    if (!content.success) {
-      setError(content.error.issues[0]?.message ?? t("settingsOps.skillsErrCheckSkill"));
-      return undefined;
-    }
-    pending = {
-      libraryId: initial.libraryId,
-      revisionId: crypto.randomUUID(),
-      expectedRevision,
-      scope: currentScope,
-      ...(props.projectId ? { projectId: props.projectId } : {}),
-      content: content.data,
-      draftVersion,
-    };
-    return pending;
-  }
+
   async function save(event: SubmitEvent) {
     event.preventDefault();
-    if (saving || !reviewed()) return;
-    const submission = preparePendingSubmission();
-    if (!submission) return;
-    const { draftVersion: submittedVersion, ...input } = submission;
-    saving = true;
-    setSaveState("saving");
+    if (saving() || !reviewed()) return;
+    const current = draft();
+    const parsed = skillContentInput.safeParse({
+      ...current,
+      key: props.entry ? current.key : slugifySkillKey(current.name) || "custom-skill",
+    });
+    if (!parsed.success) {
+      setError(parsed.error.issues[0]?.message ?? t("settingsOps.skillsErrCheckSkill"));
+      return;
+    }
+    const submittedVersion = draftVersion;
+    const targetScope = scope();
+    setSaving(true);
     setError("");
     setSaveNotice("");
     try {
-      const saved = await serverCall(saveSkill({ data: [input] }));
-      expectedRevision = submission.expectedRevision + 1;
-      pending = undefined;
-      setSaveState("saved");
+      const saved = await serverCall(
+        saveSkill({
+          data: [
+            {
+              libraryId: initial.libraryId,
+              revisionId: crypto.randomUUID(),
+              expectedRevision,
+              scope: targetScope,
+              ...(props.projectId ? { projectId: props.projectId } : {}),
+              content: parsed.data,
+            },
+          ],
+        }),
+      );
+      expectedRevision += 1;
       if (draftVersion === submittedVersion && attachmentReads === 0)
-        props.onSaved({ ...saved, scope: submission.scope });
+        props.onSaved({ ...saved, scope: targetScope });
       else setSaveNotice(t("settingsOps.skillsSaveNoticeLaterChanges"));
     } catch (cause) {
-      // Confirmed validation/access denials did not write. Let the person correct
-      // them; transport failures and unknown outcomes retain the exact request.
-      if (cause instanceof APIRequestError && [400, 401, 403, 404, 422].includes(cause.status))
-        pending = undefined;
-      setSaveState("failed");
       setError(
         cause instanceof Error
           ? plainErrorMessage(cause.message)
           : t("settingsOps.skillsErrSaveFailed"),
       );
     } finally {
-      saving = false;
+      setSaving(false);
     }
   }
+
   return (
     <form
       class="skill-editor grid max-w-[800px] gap-3"
@@ -189,7 +155,7 @@ export function SkillRevisionEditor(props: {
       onSubmit={(event) => void save(event)}
     >
       <h3 tabindex="-1">
-        {props.entry ? t("settingsOps.skillsEditSkill") : t("settingsOps.skillsNewSkill")}
+        {t(props.entry ? "settingsOps.skillsEditSkill" : "settingsOps.skillsNewSkill")}
       </h3>
       <label>
         {t("common.name")}
@@ -198,7 +164,7 @@ export function SkillRevisionEditor(props: {
           required
           maxlength={100}
           value={draft().name}
-          disabled={busy()}
+          disabled={saving()}
           onValueChange={(name) => {
             const key = slugifySkillKey(name);
             update({ name, ...(!props.entry && key.length > 1 ? { key } : {}) });
@@ -212,7 +178,7 @@ export function SkillRevisionEditor(props: {
           rows={2}
           maxlength={500}
           value={draft().description}
-          disabled={busy()}
+          disabled={saving()}
           onValueChange={(description) => update({ description })}
         />
       </label>
@@ -223,7 +189,7 @@ export function SkillRevisionEditor(props: {
           rows={9}
           maxlength={24000}
           value={draft().instructions}
-          disabled={busy()}
+          disabled={saving()}
           onValueChange={(instructions) => update({ instructions })}
         />
       </label>
@@ -232,7 +198,7 @@ export function SkillRevisionEditor(props: {
         <ChoiceSelect
           aria-label={t("common.availableTo")}
           value={scope()}
-          disabled={busy() || Boolean(props.entry) || Boolean(pending) || expectedRevision > 0}
+          disabled={saving() || Boolean(props.entry) || expectedRevision > 0}
           options={[
             { value: "personal", label: t("settingsOps.scopeOnlyMe") },
             ...(props.canManageProject && props.projectId
@@ -242,7 +208,11 @@ export function SkillRevisionEditor(props: {
               ? [{ value: "system", label: t("settingsOps.skillsScopeEveryone") }]
               : []),
           ]}
-          onChange={(value) => changeScope(value as SkillScope)}
+          onChange={(value) => {
+            if (expectedRevision > 0 || props.entry) return;
+            draftVersion += 1;
+            setScope(value as SkillScope);
+          }}
         />
       </div>
       <p class="model-settings-note">{t("settingsOps.skillsSaveVersionNote")}</p>
@@ -253,16 +223,16 @@ export function SkillRevisionEditor(props: {
         <h4>{t("settingsOps.skillsEditorOptionsTitle")}</h4>
         <label>
           {t("settingsOps.skillsInvocationName")}
-          <Input value={draft().key} disabled={busy()} onValueChange={(key) => update({ key })} />
+          <Input value={draft().key} disabled={saving()} onValueChange={(key) => update({ key })} />
         </label>
         <div class="control-actions">
           <Show when={props.entry?.current}>
-            <button type="button" class="quiet-button" onClick={() => setCompareOpen(true)}>
+            <button type="button" class="quiet-button" onClick={() => setModal("compare")}>
               {t("settingsOps.skillsCompareWithSaved")}
             </button>
           </Show>
           <Show when={draft().sourceSkill}>
-            <button type="button" class="quiet-button" onClick={() => setSourceOpen(true)}>
+            <button type="button" class="quiet-button" onClick={() => setModal("source")}>
               {t("settingsOps.skillsOriginalSkillMd")}
             </button>
           </Show>
@@ -274,17 +244,17 @@ export function SkillRevisionEditor(props: {
               <label class="model-checkbox flex! items-center gap-2">
                 <Checkbox
                   checked={draft().roles.includes(role)}
-                  disabled={busy()}
+                  disabled={saving()}
                   onCheckedChange={(checked) =>
                     update({
                       roles:
                         checked === true
                           ? [...draft().roles, role]
-                          : draft().roles.filter((value) => value !== role),
+                          : draft().roles.filter((v) => v !== role),
                     })
                   }
                 />
-                {role === "planning" ? t("common.planning") : t("common.build")}
+                {t(role === "planning" ? "common.planning" : "common.build")}
               </label>
             )}
           </For>
@@ -303,13 +273,13 @@ export function SkillRevisionEditor(props: {
               <Textarea
                 rows={4}
                 value={file().body}
-                onValueChange={(body) => {
+                onValueChange={(body) =>
                   update({
-                    references: draft().references.map((value, current) =>
-                      current === index ? { ...value, body } : value,
+                    references: draft().references.map((v, cur) =>
+                      cur === index ? { ...v, body } : v,
                     ),
-                  });
-                }}
+                  })
+                }
               />
             </label>
           )}
@@ -317,7 +287,7 @@ export function SkillRevisionEditor(props: {
         <button
           type="button"
           class="quiet-button"
-          disabled={busy() || draft().references.length >= 8}
+          disabled={saving() || draft().references.length >= 8}
           onClick={() =>
             update({
               references: [
@@ -334,7 +304,7 @@ export function SkillRevisionEditor(props: {
           <input
             type="file"
             multiple
-            disabled={busy()}
+            disabled={saving()}
             onChange={(event) => void attach(event.currentTarget.files)}
           />
         </label>
@@ -344,18 +314,20 @@ export function SkillRevisionEditor(props: {
             <div class="skill-file my-3 flex flex-wrap items-start justify-between gap-3 [&_code]:min-w-0 [&_code]:[overflow-wrap:anywhere]">
               <code>{file.path}</code>
               <small>
-                {file.encoding === "base64"
-                  ? t("settingsOps.skillsFileKindBinary")
-                  : file.executable
-                    ? t("settingsOps.skillsFileKindExecutable")
-                    : t("settingsOps.skillsFileKindText")}
+                {t(
+                  file.encoding === "base64"
+                    ? "settingsOps.skillsFileKindBinary"
+                    : file.executable
+                      ? "settingsOps.skillsFileKindExecutable"
+                      : "settingsOps.skillsFileKindText",
+                )}
               </small>
               <button
                 type="button"
                 class="quiet-button"
-                disabled={busy()}
+                disabled={saving()}
                 onClick={() =>
-                  update({ files: draft().files?.filter((value) => value.path !== file.path) })
+                  update({ files: draft().files?.filter((v) => v.path !== file.path) })
                 }
               >
                 {t("settingsOps.skillsRemoveFile", { path: file.path })}
@@ -382,40 +354,32 @@ export function SkillRevisionEditor(props: {
           <p class="model-settings-note">{draft().review?.adaptations}</p>
         </Show>
         <SettingsDialog
-          open={compareOpen() && Boolean(props.entry?.current)}
-          title={t("settingsOps.skillsCompareWithSaved")}
+          open={
+            (modal() === "compare" && Boolean(props.entry?.current)) ||
+            (modal() === "source" && Boolean(draft().sourceSkill))
+          }
+          title={t(
+            modal() === "compare"
+              ? "settingsOps.skillsCompareWithSaved"
+              : "settingsOps.skillsOriginalSkillMd",
+          )}
           wide
-          onClose={() => setCompareOpen(false)}
+          onClose={() => setModal(null)}
           footer={
-            <button type="button" class="primary-button" onClick={() => setCompareOpen(false)}>
+            <button type="button" class="primary-button" onClick={() => setModal(null)}>
               {t("common.done")}
             </button>
           }
         >
-          <Show when={props.entry?.current}>
-            {(saved) => (
-              <pre>
-                {createPatch(
+          <pre>
+            {modal() === "compare" && props.entry?.current
+              ? createPatch(
                   draft().key,
-                  JSON.stringify(saved().content, null, 2),
+                  JSON.stringify(props.entry.current.content, null, 2),
                   JSON.stringify(draft(), null, 2),
-                ).slice(0, 50000)}
-              </pre>
-            )}
-          </Show>
-        </SettingsDialog>
-        <SettingsDialog
-          open={sourceOpen() && Boolean(draft().sourceSkill)}
-          title={t("settingsOps.skillsOriginalSkillMd")}
-          wide
-          onClose={() => setSourceOpen(false)}
-          footer={
-            <button type="button" class="primary-button" onClick={() => setSourceOpen(false)}>
-              {t("common.done")}
-            </button>
-          }
-        >
-          <pre>{draft().sourceSkill}</pre>
+                ).slice(0, 50_000)
+              : draft().sourceSkill}
+          </pre>
         </SettingsDialog>
       </section>
       <Show when={props.warnings?.length}>
@@ -438,16 +402,16 @@ export function SkillRevisionEditor(props: {
         <p role="status">{saveNotice()}</p>
       </Show>
       <footer class="model-settings-actions flex-wrap">
-        <button type="button" class="quiet-button" disabled={busy()} onClick={props.onCancel}>
+        <button type="button" class="quiet-button" disabled={saving()} onClick={props.onCancel}>
           {t("settingsOps.backToLibrary")}
         </button>
         <Show when={props.onDiscard}>
-          <button type="button" class="quiet-button" disabled={busy()} onClick={props.onDiscard}>
+          <button type="button" class="quiet-button" disabled={saving()} onClick={props.onDiscard}>
             {t("settingsOps.discardDraft")}
           </button>
         </Show>
-        <button type="submit" class="primary-button" disabled={busy() || !reviewed()}>
-          {busy() ? t("common.saving") : t("settingsOps.skillsSaveBtn")}
+        <button type="submit" class="primary-button" disabled={saving() || !reviewed()}>
+          {t(saving() ? "common.saving" : "settingsOps.skillsSaveBtn")}
         </button>
       </footer>
     </form>

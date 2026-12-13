@@ -19,26 +19,19 @@ import (
 )
 
 type Connection struct {
-	connection   *websocket.Conn
-	readTimeout  time.Duration
-	writeLock    sync.Mutex
-	readOnce     sync.Once
-	incoming     chan controlFrame
-	readerDone   chan struct{}
-	closeOnce    sync.Once
-	done         chan struct{}
-	source       *ParentSourceStreams
-	sourceCtx    context.Context
-	cancelSource context.CancelFunc
+	connection  *websocket.Conn
+	readTimeout time.Duration
+	writeLock   sync.Mutex
+	readOnce    sync.Once
+	incoming    chan controlFrame
+	readerDone  chan struct{}
+	closeOnce   sync.Once
+	done        chan struct{}
 }
 
 type controlFrame struct {
 	message protocol.Message
 	err     error
-}
-
-func NewConnection(connection *websocket.Conn) *Connection {
-	return &Connection{connection: connection, done: make(chan struct{})}
 }
 
 func Dial(ctx context.Context, assignment protocol.Assignment, role string, token string) (*Connection, error) {
@@ -81,10 +74,6 @@ func Dial(ctx context.Context, assignment protocol.Assignment, role string, toke
 	}
 	connection.SetReadLimit(protocol.MaxControlBytes)
 	conn := &Connection{connection: connection, done: make(chan struct{})}
-	if role == "parent" && assignment.NativeSource() != nil {
-		conn.source = NewParentSourceStreams(assignment.NativeSource())
-		conn.sourceCtx, conn.cancelSource = context.WithCancel(ctx)
-	}
 	conn.ArmReadDeadline(procutil.ControlReadTimeout)
 	go conn.KeepAlive(ctx, procutil.ControlPingInterval)
 	watchWallClockJump(ctx, conn.done, time.Second, 2*time.Second, func() { _ = conn.Close() })
@@ -178,12 +167,10 @@ func (control *Connection) ArmReadDeadline(timeout time.Duration) {
 	})
 }
 
-// Parent can prepare images and hooks before its application read loop starts.
-// One transport reader still has to process Ping/Pong frames during that work.
-// Native Source is initialized before Parent bootstrap. Serve its authenticated
-// streams here even while images and hooks are being prepared. Other application
-// messages stay ordered and bounded; reading never dispatches an operation,
-// restarts preparation or changes its admission.
+// StartReader runs one transport reader so Ping/Pong frames are processed even
+// before the caller enters its application Read loop (for example while Child
+// waits for declared channels to pass health probes). Application messages stay
+// ordered and bounded.
 func (control *Connection) StartReader() {
 	control.readOnce.Do(func() {
 		control.incoming = make(chan controlFrame, procutil.ControlReadQueueLimit)
@@ -202,16 +189,6 @@ func (control *Connection) StartReader() {
 				}
 				var frame controlFrame
 				frame.err = control.connection.ReadJSON(&frame.message)
-				if frame.err == nil && control.source != nil {
-					switch frame.message.Type {
-					case "http-request":
-						control.source.Start(control.sourceCtx, control, frame.message)
-						continue
-					case "stream-close":
-						control.source.Close(frame.message.StreamID)
-						continue
-					}
-				}
 				select {
 				case control.incoming <- frame:
 				case <-control.done:
@@ -223,10 +200,6 @@ func (control *Connection) StartReader() {
 			}
 		}()
 	})
-}
-
-func (control *Connection) ReaderDone() <-chan struct{} {
-	return control.readerDone
 }
 
 func (control *Connection) Done() <-chan struct{} {
@@ -299,9 +272,6 @@ func (control *Connection) Close() error {
 	var err error
 	control.closeOnce.Do(func() {
 		close(control.done)
-		if control.cancelSource != nil {
-			control.cancelSource()
-		}
 		if control.connection != nil {
 			err = control.connection.Close()
 		}

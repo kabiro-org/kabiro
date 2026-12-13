@@ -225,21 +225,6 @@ export function dockChat(
   };
 }
 
-export function dockChatIfExpanded(
-  state: DesktopLayoutState,
-  stageSlot: StagePaneSlot,
-): DesktopLayoutState {
-  if (state.primary === "chat" && state.secondary === null) {
-    return {
-      workspaceVisible: state.workspaceVisible,
-      primary: "chat",
-      secondary: stageSlot,
-      narrowPane: "primary",
-    };
-  }
-  return state;
-}
-
 export function openStageSpace(
   state: DesktopLayoutState,
   stageSlot: StagePaneSlot,
@@ -507,19 +492,9 @@ interface ActiveIDEFile {
   readonly path: string;
 }
 
-interface ActiveIDEContext {
-  readonly workspaceID: string | undefined;
-  readonly kind: "personal" | "ticket";
-  readonly ticketID?: string | undefined;
-  readonly label: string;
-}
-
 const [activeIDEFile, setActiveIDEFile] = createSignal<ActiveIDEFile | undefined>(undefined);
-const [activeIDEContext, setActiveIDEContext] = createSignal<ActiveIDEContext | undefined>(
-  undefined,
-);
 
-export { activeIDEContext, activeIDEFile, setActiveIDEContext, setActiveIDEFile };
+export { activeIDEFile, setActiveIDEFile };
 
 export interface WarmupEnvironment {
   // Narrow windows and touch devices keep the editor cold until it is opened.

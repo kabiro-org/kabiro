@@ -45,13 +45,34 @@ const AUDIO_CONSTRAINTS: MediaStreamConstraints = {
   audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
 };
 
+function tryIgnore(fn: () => void): void {
+  try {
+    fn();
+  } catch {
+    // Teardown operations on WebSocket/MediaRecorder/SpeechRecognition/AudioContext may throw if already closed.
+  }
+}
+
+function startElapsedTicker(
+  intervalMs: number,
+  onElapsed: (seconds: number) => void,
+  limit?: { maxSeconds: number; onReached: () => void },
+): () => void {
+  const startedAt = Date.now();
+  const id = setInterval(() => {
+    const secs = Math.floor((Date.now() - startedAt) / 1000);
+    onElapsed(secs);
+    if (limit && secs >= limit.maxSeconds) limit.onReached();
+  }, intervalMs);
+  return () => clearInterval(id);
+}
+
 function parseStreamMessage(data: unknown): Record<string, unknown> | undefined {
   if (typeof data !== "string") return undefined;
   try {
     const parsed: unknown = JSON.parse(data);
     return parsed && typeof parsed === "object" ? (parsed as Record<string, unknown>) : undefined;
-  } catch (cause) {
-    void cause;
+  } catch {
     // Ignore malformed WebSocket frames from the transcription server.
     return undefined;
   }
@@ -72,12 +93,13 @@ interface StreamSessionHost {
   onStopAudio: () => void;
 }
 
+type StreamTimerSlot = "handshake" | "commit";
+
 class LiveVoiceStreamSession {
   private socket: WebSocket | undefined;
   private pcmCapture: PcmStreamCaptureHandle | undefined;
-  private handshakeTimer: ReturnType<typeof setTimeout> | undefined;
-  private commitTimer: ReturnType<typeof setTimeout> | undefined;
-  private elapsedTimer: ReturnType<typeof setInterval> | undefined;
+  private readonly timers: Partial<Record<StreamTimerSlot, ReturnType<typeof setTimeout>>> = {};
+  private stopElapsed: (() => void) | undefined;
   private ready = false;
   private committing = false;
   private emittedAnyFinal = false;
@@ -93,17 +115,17 @@ class LiveVoiceStreamSession {
     let ws: WebSocket;
     try {
       ws = new WebSocket(buildStreamWebSocketURL(contextHint));
-    } catch (cause) {
-      void cause;
+    } catch {
+      // WebSocket construction failed; fall back to batch recording.
       this.triggerBatchFallback();
       return false;
     }
 
     ws.binaryType = "arraybuffer";
     this.socket = ws;
-    this.handshakeTimer = setTimeout(() => {
+    this.setTimer("handshake", STREAM_HANDSHAKE_TIMEOUT_MS, () => {
       if (this.socket === ws && !this.ready) this.triggerBatchFallback();
-    }, STREAM_HANDSHAKE_TIMEOUT_MS);
+    });
 
     ws.onmessage = (event) => this.handleSocketMessage(ws, event);
     ws.onerror = () => {
@@ -118,28 +140,25 @@ class LiveVoiceStreamSession {
   commit(): void {
     this.committing = true;
     this.stopPcm();
-    if (this.elapsedTimer) {
-      clearInterval(this.elapsedTimer);
-      this.elapsedTimer = undefined;
-    }
+    this.stopElapsed?.();
+    this.stopElapsed = undefined;
     this.host.onStopAudio();
     const ws = this.socket;
     if (!ws || ws.readyState !== WebSocket.OPEN) {
-      this.finishIdle(this.emittedAnyFinal);
+      this.finishIdle();
       return;
     }
     this.host.onPhase("transcribing");
     try {
       ws.send(JSON.stringify({ type: "commit" }));
-    } catch (cause) {
-      void cause;
+    } catch {
       // If commit cannot be transmitted, finalize immediately with any transcript received.
-      this.finishIdle(this.emittedAnyFinal);
+      this.finishIdle();
       return;
     }
-    this.commitTimer = setTimeout(() => {
-      if (this.socket === ws) this.finishIdle(this.emittedAnyFinal);
-    }, STREAM_COMMIT_FALLBACK_MS);
+    this.setTimer("commit", STREAM_COMMIT_FALLBACK_MS, () => {
+      if (this.socket === ws) this.finishIdle();
+    });
   }
 
   close(sendCancel: boolean): void {
@@ -151,39 +170,32 @@ class LiveVoiceStreamSession {
     this.committing = false;
     if (!ws) return;
     if (sendCancel && ws.readyState === WebSocket.OPEN) {
-      try {
-        ws.send(JSON.stringify({ type: "cancel" }));
-      } catch (cause) {
-        void cause;
-        // WebSocket may close while sending the cancel frame.
-      }
+      tryIgnore(() => ws.send(JSON.stringify({ type: "cancel" })));
     }
-    try {
-      ws.close(1000, "closed");
-    } catch (cause) {
-      void cause;
-      // Ignore redundant close attempts on already-closed sockets.
+    tryIgnore(() => ws.close(1000, "closed"));
+  }
+
+  private setTimer(slot: StreamTimerSlot, ms: number, fn: () => void): void {
+    this.clearTimer(slot);
+    this.timers[slot] = setTimeout(fn, ms);
+  }
+
+  private clearTimer(slot: StreamTimerSlot): void {
+    if (this.timers[slot] !== undefined) {
+      clearTimeout(this.timers[slot]);
+      delete this.timers[slot];
     }
   }
 
   private clearTimers(): void {
-    if (this.handshakeTimer) {
-      clearTimeout(this.handshakeTimer);
-      this.handshakeTimer = undefined;
-    }
-    if (this.commitTimer) {
-      clearTimeout(this.commitTimer);
-      this.commitTimer = undefined;
-    }
-    if (this.elapsedTimer) {
-      clearInterval(this.elapsedTimer);
-      this.elapsedTimer = undefined;
-    }
+    this.clearTimer("handshake");
+    this.clearTimer("commit");
+    this.stopElapsed?.();
+    this.stopElapsed = undefined;
   }
 
   private stopPcm(): void {
-    if (!this.pcmCapture) return;
-    this.pcmCapture.stop();
+    this.pcmCapture?.stop();
     this.pcmCapture = undefined;
   }
 
@@ -202,7 +214,7 @@ class LiveVoiceStreamSession {
     }
   }
 
-  private finishIdle(hadFinal: boolean): void {
+  private finishIdle(hadFinal = this.emittedAnyFinal): void {
     this.resetToIdle(hadFinal ? undefined : t("voice.errNoSpeech"));
   }
 
@@ -222,13 +234,11 @@ class LiveVoiceStreamSession {
         this.handleReady(ws);
         break;
       case "delta":
-        this.handleDelta(msg);
-        break;
       case "final":
-        this.handleFinal(msg);
+        this.handleTranscriptChunk(msg, msg["type"] === "final");
         break;
       case "done":
-        this.finishIdle(this.emittedAnyFinal);
+        this.finishIdle();
         break;
       case "error":
         this.handleErrorEvent(msg);
@@ -244,37 +254,23 @@ class LiveVoiceStreamSession {
     const wasCommitting = this.committing;
     const hadFinal = this.emittedAnyFinal;
     const wasCancelled = this.host.isCancelled();
-    this.clearTimers();
-    this.stopPcm();
     this.socket = undefined;
-    this.ready = false;
-    this.committing = false;
-
-    if (wasCancelled) {
-      this.host.onStopAudio();
-      this.clearInterim();
-      this.host.onPhase("idle");
-      return;
-    }
-    if (!wasReady) {
+    if (!wasCancelled && !wasReady) {
       this.triggerBatchFallback();
       return;
     }
-    this.host.onStopAudio();
-    this.clearInterim();
-    this.host.onPhase("idle");
-    if (wasCommitting) {
-      if (!hadFinal) this.host.callbacks.onError(t("voice.errNoSpeech"));
-    } else {
-      this.host.callbacks.onError(t("voice.errStreamDisconnected"));
-    }
+    const err = wasCancelled
+      ? undefined
+      : wasCommitting
+        ? hadFinal
+          ? undefined
+          : t("voice.errNoSpeech")
+        : t("voice.errStreamDisconnected");
+    this.resetToIdle(err);
   }
 
   private handleReady(ws: WebSocket): void {
-    if (this.handshakeTimer) {
-      clearTimeout(this.handshakeTimer);
-      this.handshakeTimer = undefined;
-    }
+    this.clearTimer("handshake");
     if (this.host.isCancelled()) {
       this.close(true);
       this.host.onStopAudio();
@@ -306,12 +302,10 @@ class LiveVoiceStreamSession {
         }
         this.pcmCapture = handle;
         const maxSeconds = this.host.callbacks.getServerStatus()?.maxSeconds ?? DEFAULT_MAX_SECONDS;
-        const startedAt = Date.now();
-        this.elapsedTimer = setInterval(() => {
-          const secs = Math.floor((Date.now() - startedAt) / 1000);
-          this.host.callbacks.onElapsed(secs);
-          if (secs >= maxSeconds) this.commit();
-        }, 250);
+        this.stopElapsed = startElapsedTicker(250, this.host.callbacks.onElapsed, {
+          maxSeconds,
+          onReached: () => this.commit(),
+        });
         this.host.onPhase("recording");
       })
       .catch(() => {
@@ -319,35 +313,28 @@ class LiveVoiceStreamSession {
       });
   }
 
-  private handleDelta(msg: Record<string, unknown>): void {
+  private handleTranscriptChunk(msg: Record<string, unknown>, isFinal: boolean): void {
     if (this.host.isCancelled()) return;
     const itemId = typeof msg["itemId"] === "string" && msg["itemId"] ? msg["itemId"] : "default";
-    const text = typeof msg["text"] === "string" ? msg["text"] : "";
-    if (!text) return;
-    this.interimByItem.set(itemId, `${this.interimByItem.get(itemId) ?? ""}${text}`);
-    this.host.callbacks.onInterim([...this.interimByItem.values()].join(" ").trim());
-  }
-
-  private handleFinal(msg: Record<string, unknown>): void {
-    if (this.host.isCancelled()) return;
-    const itemId = typeof msg["itemId"] === "string" && msg["itemId"] ? msg["itemId"] : "default";
-    const text = typeof msg["text"] === "string" ? msg["text"].trim() : "";
-    this.interimByItem.delete(itemId);
-    this.host.callbacks.onInterim([...this.interimByItem.values()].join(" ").trim());
-    if (text) {
-      this.emittedAnyFinal = true;
-      this.host.callbacks.onTranscript(text);
+    const raw = typeof msg["text"] === "string" ? msg["text"] : "";
+    if (isFinal) {
+      this.interimByItem.delete(itemId);
+      const text = raw.trim();
+      if (text) {
+        this.emittedAnyFinal = true;
+        this.host.callbacks.onTranscript(text);
+      }
+    } else {
+      if (!raw) return;
+      this.interimByItem.set(itemId, `${this.interimByItem.get(itemId) ?? ""}${raw}`);
     }
+    this.host.callbacks.onInterim([...this.interimByItem.values()].join(" ").trim());
   }
 
   private handleErrorEvent(msg: Record<string, unknown>): void {
     const code = typeof msg["code"] === "string" ? msg["code"] : undefined;
     const message = typeof msg["message"] === "string" ? msg["message"] : undefined;
-    if (!this.ready) {
-      if (code === "voice.stream_busy") {
-        this.resetToIdle(translateErrorCode(code, message));
-        return;
-      }
+    if (!this.ready && code !== "voice.stream_busy") {
       this.triggerBatchFallback();
       return;
     }
@@ -361,13 +348,19 @@ class VoiceRecorder implements VoiceRecorderController {
   private audioContext: AudioContext | undefined;
   private streamSession: LiveVoiceStreamSession | undefined;
   private rafID: number | undefined;
-  private timerID: ReturnType<typeof setInterval> | undefined;
+  private stopElapsed: (() => void) | undefined;
   private recognition: SpeechRecognitionLike | undefined;
   private chunks: Blob[] = [];
   private cancelled = false;
   private speechFinalBuffer = "";
 
   constructor(private readonly callbacks: VoiceRecorderCallbacks) {}
+
+  private resetStartState(): void {
+    this.cancelled = false;
+    this.callbacks.onClearNotice();
+    this.callbacks.onElapsed(0);
+  }
 
   private async requestMicrophone(): Promise<MediaStream | undefined> {
     try {
@@ -387,11 +380,8 @@ class VoiceRecorder implements VoiceRecorderController {
   }
 
   async startStreaming(): Promise<void> {
-    this.cancelled = false;
+    this.resetStartState();
     this.callbacks.onInterim("");
-    this.callbacks.onClearNotice();
-    this.callbacks.onElapsed(0);
-
     const stream = await this.requestMicrophone();
     if (!stream) return;
 
@@ -411,10 +401,8 @@ class VoiceRecorder implements VoiceRecorderController {
   }
 
   async startServerBatch(): Promise<void> {
-    this.cancelled = false;
+    this.resetStartState();
     this.chunks = [];
-    this.callbacks.onClearNotice();
-    this.callbacks.onElapsed(0);
     const stream = await this.requestMicrophone();
     if (stream) this.beginMediaRecorderWithStream(stream);
   }
@@ -422,11 +410,9 @@ class VoiceRecorder implements VoiceRecorderController {
   startBrowserSpeech(): void {
     const Ctor = resolveSpeechRecognition();
     if (!Ctor) return;
-    this.cancelled = false;
+    this.resetStartState();
     this.speechFinalBuffer = "";
     this.callbacks.onInterim("");
-    this.callbacks.onClearNotice();
-    this.callbacks.onElapsed(0);
 
     const instance = new Ctor();
     instance.continuous = true;
@@ -449,33 +435,27 @@ class VoiceRecorder implements VoiceRecorderController {
       }
       this.callbacks.onInterim([this.speechFinalBuffer, interim.trim()].filter(Boolean).join(" "));
     };
-    instance.onerror = (event) => {
-      this.stopTimersAndAudio();
-      this.recognition = undefined;
-      this.callbacks.onInterim("");
-      this.callbacks.onPhase("idle");
-      if (!this.cancelled) this.callbacks.onError(speechErrorMessage(event?.error));
-    };
-    instance.onend = () => {
+    const endSpeech = (errorCode?: string) => {
       this.stopTimersAndAudio();
       this.recognition = undefined;
       const committed = this.speechFinalBuffer.trim();
       this.speechFinalBuffer = "";
       this.callbacks.onInterim("");
       this.callbacks.onPhase("idle");
-      if (!this.cancelled && committed) this.callbacks.onTranscript(committed);
+      if (this.cancelled) return;
+      if (errorCode !== undefined) this.callbacks.onError(speechErrorMessage(errorCode));
+      else if (committed) this.callbacks.onTranscript(committed);
     };
+    instance.onerror = (event) => endSpeech(event?.error ?? "");
+    instance.onend = () => endSpeech();
 
-    const startedAt = Date.now();
-    this.timerID = setInterval(() => {
-      this.callbacks.onElapsed(Math.floor((Date.now() - startedAt) / 1000));
-    }, 500);
+    this.stopElapsed = startElapsedTicker(500, this.callbacks.onElapsed);
     this.recognition = instance;
     this.callbacks.onPhase("recording");
     try {
       instance.start();
-    } catch (cause) {
-      void cause;
+    } catch {
+      // SpeechRecognition.start may throw if another recognition is active or unsupported.
       this.stopTimersAndAudio();
       this.recognition = undefined;
       this.callbacks.onPhase("idle");
@@ -527,28 +507,20 @@ class VoiceRecorder implements VoiceRecorderController {
     this.streamSession?.close(true);
     this.streamSession = undefined;
     this.stopTimersAndAudio();
-    try {
+    tryIgnore(() => {
       if (this.mediaRecorder && this.mediaRecorder.state !== "inactive") this.mediaRecorder.stop();
-    } catch (cause) {
-      void cause;
-      // MediaRecorder may already be inactive during unmount cleanup.
-    }
+    });
     this.mediaRecorder = undefined;
-    try {
+    tryIgnore(() => {
       this.recognition?.abort?.();
       this.recognition?.stop();
-    } catch (cause) {
-      void cause;
-      // SpeechRecognition may already be stopped during unmount cleanup.
-    }
+    });
     this.recognition = undefined;
   }
 
   private stopTimersAndAudio(): void {
-    if (this.timerID) {
-      clearInterval(this.timerID);
-      this.timerID = undefined;
-    }
+    this.stopElapsed?.();
+    this.stopElapsed = undefined;
     if (this.rafID !== undefined) {
       cancelAnimationFrame(this.rafID);
       this.rafID = undefined;
@@ -558,8 +530,7 @@ class VoiceRecorder implements VoiceRecorderController {
       this.mediaStream = undefined;
     }
     if (this.audioContext) {
-      void this.audioContext.close().catch((cause) => {
-        void cause;
+      void this.audioContext.close().catch(() => {
         // AudioContext may already be closed during teardown.
       });
       this.audioContext = undefined;
@@ -568,7 +539,7 @@ class VoiceRecorder implements VoiceRecorderController {
 
   private startAudioLevelMeter(stream: MediaStream): void {
     if (prefersReducedMotion() || typeof AudioContext === "undefined") return;
-    try {
+    tryIgnore(() => {
       const ctx = new AudioContext();
       this.audioContext = ctx;
       const source = ctx.createMediaStreamSource(stream);
@@ -584,10 +555,7 @@ class VoiceRecorder implements VoiceRecorderController {
         this.rafID = requestAnimationFrame(tick);
       };
       this.rafID = requestAnimationFrame(tick);
-    } catch (cause) {
-      void cause;
-      // Audio metering is decorative; recording still succeeds without it.
-    }
+    });
   }
 
   private beginMediaRecorderWithStream(stream: MediaStream): void {
@@ -602,11 +570,10 @@ class VoiceRecorder implements VoiceRecorderController {
     };
     recorder.onstop = () => {
       this.stopTimersAndAudio();
-      const wasCancelled = this.cancelled;
       const recorded = this.chunks;
       this.chunks = [];
       this.mediaRecorder = undefined;
-      if (wasCancelled || recorded.length === 0) {
+      if (this.cancelled || recorded.length === 0) {
         this.callbacks.onPhase("idle");
         return;
       }
@@ -616,29 +583,24 @@ class VoiceRecorder implements VoiceRecorderController {
 
     this.startAudioLevelMeter(stream);
     const maxSeconds = this.callbacks.getServerStatus()?.maxSeconds ?? DEFAULT_MAX_SECONDS;
-    const startedAt = Date.now();
-    this.timerID = setInterval(() => {
-      const secs = Math.floor((Date.now() - startedAt) / 1000);
-      this.callbacks.onElapsed(secs);
-      if (secs >= maxSeconds) this.finish();
-    }, 250);
+    this.stopElapsed = startElapsedTicker(250, this.callbacks.onElapsed, {
+      maxSeconds,
+      onReached: () => this.finish(),
+    });
     this.callbacks.onPhase("recording");
     recorder.start(250);
   }
 
   private handleStreamFallback(): void {
     this.streamSession = undefined;
-    if (this.timerID) {
-      clearInterval(this.timerID);
-      this.timerID = undefined;
-    }
+    this.stopElapsed?.();
+    this.stopElapsed = undefined;
     const retainedStream = this.mediaStream;
     if (retainedStream && this.callbacks.canUseServerSTT() && !this.cancelled) {
       try {
         this.beginMediaRecorderWithStream(retainedStream);
         return;
-      } catch (cause) {
-        void cause;
+      } catch {
         // Fall through to clean error reporting if MediaRecorder also fails.
       }
     }
@@ -684,8 +646,8 @@ class VoiceRecorder implements VoiceRecorderController {
       const text = payload?.text?.trim() ?? "";
       if (text) this.callbacks.onTranscript(text);
       else this.callbacks.onError(t("voice.errNoSpeech"));
-    } catch (cause) {
-      void cause;
+    } catch {
+      // Network error while uploading audio for batch transcription.
       this.callbacks.onError(t("voice.errServiceUnreachable"));
     } finally {
       this.callbacks.onPhase("idle");

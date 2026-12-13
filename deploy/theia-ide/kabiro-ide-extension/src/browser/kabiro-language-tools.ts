@@ -27,61 +27,34 @@ const markerOwner = "kabiro-project-language";
 const CHANGE_DEBOUNCE_MS = 180;
 const converter = new ProtocolToMonacoConverter();
 
-const completionKinds = [
-  monaco.languages.CompletionItemKind.Text,
-  monaco.languages.CompletionItemKind.Method,
-  monaco.languages.CompletionItemKind.Function,
-  monaco.languages.CompletionItemKind.Constructor,
-  monaco.languages.CompletionItemKind.Field,
-  monaco.languages.CompletionItemKind.Variable,
-  monaco.languages.CompletionItemKind.Class,
-  monaco.languages.CompletionItemKind.Interface,
-  monaco.languages.CompletionItemKind.Module,
-  monaco.languages.CompletionItemKind.Property,
-  monaco.languages.CompletionItemKind.Unit,
-  monaco.languages.CompletionItemKind.Value,
-  monaco.languages.CompletionItemKind.Enum,
-  monaco.languages.CompletionItemKind.Keyword,
-  monaco.languages.CompletionItemKind.Snippet,
-  monaco.languages.CompletionItemKind.Color,
-  monaco.languages.CompletionItemKind.File,
-  monaco.languages.CompletionItemKind.Reference,
-  monaco.languages.CompletionItemKind.Folder,
-  monaco.languages.CompletionItemKind.EnumMember,
-  monaco.languages.CompletionItemKind.Constant,
-  monaco.languages.CompletionItemKind.Struct,
-  monaco.languages.CompletionItemKind.Event,
-  monaco.languages.CompletionItemKind.Operator,
-  monaco.languages.CompletionItemKind.TypeParameter,
-];
-
-const symbolKinds = [
-  monaco.languages.SymbolKind.File,
-  monaco.languages.SymbolKind.Module,
-  monaco.languages.SymbolKind.Namespace,
-  monaco.languages.SymbolKind.Package,
-  monaco.languages.SymbolKind.Class,
-  monaco.languages.SymbolKind.Method,
-  monaco.languages.SymbolKind.Property,
-  monaco.languages.SymbolKind.Field,
-  monaco.languages.SymbolKind.Constructor,
-  monaco.languages.SymbolKind.Enum,
-  monaco.languages.SymbolKind.Interface,
-  monaco.languages.SymbolKind.Function,
-  monaco.languages.SymbolKind.Variable,
-  monaco.languages.SymbolKind.Constant,
-  monaco.languages.SymbolKind.String,
-  monaco.languages.SymbolKind.Number,
-  monaco.languages.SymbolKind.Boolean,
-  monaco.languages.SymbolKind.Array,
-  monaco.languages.SymbolKind.Object,
-  monaco.languages.SymbolKind.Key,
-  monaco.languages.SymbolKind.Null,
-  monaco.languages.SymbolKind.EnumMember,
-  monaco.languages.SymbolKind.Struct,
-  monaco.languages.SymbolKind.Event,
-  monaco.languages.SymbolKind.Operator,
-  monaco.languages.SymbolKind.TypeParameter,
+const CK = monaco.languages.CompletionItemKind;
+// LSP CompletionItemKind (1-based) maps to Monaco's non-sequential enum values.
+const completionKinds: readonly monaco.languages.CompletionItemKind[] = [
+  CK.Text,
+  CK.Method,
+  CK.Function,
+  CK.Constructor,
+  CK.Field,
+  CK.Variable,
+  CK.Class,
+  CK.Interface,
+  CK.Module,
+  CK.Property,
+  CK.Unit,
+  CK.Value,
+  CK.Enum,
+  CK.Keyword,
+  CK.Snippet,
+  CK.Color,
+  CK.File,
+  CK.Reference,
+  CK.Folder,
+  CK.EnumMember,
+  CK.Constant,
+  CK.Struct,
+  CK.Event,
+  CK.Operator,
+  CK.TypeParameter,
 ];
 
 interface ResolvedCompletionItem extends monaco.languages.CompletionItem {
@@ -109,25 +82,21 @@ function markdown(
 function convertSymbol(
   item: lsp.DocumentSymbol | lsp.SymbolInformation,
 ): monaco.languages.DocumentSymbol {
-  if ("selectionRange" in item) {
-    return {
-      name: item.name,
-      detail: item.detail ?? "",
-      kind: symbolKinds[(item.kind ?? 1) - 1] ?? monaco.languages.SymbolKind.Variable,
-      tags: item.deprecated ? [monaco.languages.SymbolTag.Deprecated] : [],
-      range: converter.asRange(item.range),
-      selectionRange: converter.asRange(item.selectionRange),
-      children: item.children?.map(convertSymbol),
-    };
-  }
-  const range = converter.asRange(item.location.range);
+  const hierarchical = "selectionRange" in item;
+  const range = converter.asRange(hierarchical ? item.range : item.location.range);
+  // LSP SymbolKind (1..26) matches Monaco SymbolKind (0..25) 1:1.
+  const kind =
+    item.kind >= 1 && item.kind <= 26
+      ? ((item.kind - 1) as monaco.languages.SymbolKind)
+      : monaco.languages.SymbolKind.Variable;
   return {
     name: item.name,
-    detail: item.containerName ?? "",
-    kind: symbolKinds[(item.kind ?? 1) - 1] ?? monaco.languages.SymbolKind.Variable,
+    detail: (hierarchical ? item.detail : item.containerName) ?? "",
+    kind,
     tags: item.deprecated ? [monaco.languages.SymbolTag.Deprecated] : [],
     range,
-    selectionRange: range,
+    selectionRange: hierarchical ? converter.asRange(item.selectionRange) : range,
+    ...(hierarchical ? { children: item.children?.map(convertSymbol) } : {}),
   };
 }
 
@@ -188,16 +157,12 @@ export class KabiroLanguageTools implements FrontendApplicationContribution, Res
   private busy = false;
 
   onStart() {
-    this.dispose.push(
+    this.dispose.pushAll([
       this.commands.registerCommand(
         { id: commandID, label: "Start or stop project language tools" },
-        {
-          execute: () => this.toggle(),
-        },
+        { execute: () => this.toggle() },
       ),
-    );
-    this.dispose.push(this.editors.onCurrentEditorChanged(() => this.select()));
-    this.dispose.push(
+      this.editors.onCurrentEditorChanged(() => this.select()),
       kabiroRuntimeContext.subscribe((state) => {
         if (state && state.workspaceID === this.workspaceID) {
           if (["pausing", "paused", "pause-uncertain"].includes(state.state)) {
@@ -215,13 +180,25 @@ export class KabiroLanguageTools implements FrontendApplicationContribution, Res
         }
         this.reconcile();
       }),
-    );
-    this.dispose.push(
-      kabiroWriteContext.subscribe(() => {
-        this.reconcile();
-      }),
-    );
-    this.dispose.push(monaco.editor.onDidCreateModel((model) => this.watch(model)));
+      kabiroWriteContext.subscribe(() => this.reconcile()),
+      monaco.editor.onDidCreateModel((model) => this.watch(model)),
+    ]);
+    const locations = async (
+      model: monaco.editor.ITextModel,
+      position: monaco.Position,
+      method: string,
+      token: monaco.CancellationToken,
+      extra?: Record<string, unknown>,
+    ) => {
+      const reply = await this.query<lsp.Location | lsp.Location[] | lsp.LocationLink[] | null>(
+        model,
+        method,
+        { ...this.at(model, position), ...extra },
+        token,
+      );
+      return reply ? mapLocationResults(reply.peer, reply.result) : undefined;
+    };
+
     for (const language of [
       "typescript",
       "typescriptreact",
@@ -230,20 +207,18 @@ export class KabiroLanguageTools implements FrontendApplicationContribution, Res
       "python",
     ]) {
       const selector = { scheme: workspaceScheme, language };
-      this.dispose.push(
+      this.dispose.pushAll([
         monaco.languages.registerCompletionItemProvider(selector, {
           triggerCharacters: [".", '"', "'", "/", "@", "<"],
           provideCompletionItems: async (model, position, _context, token) => {
-            const peer = this.peer(model);
-            if (!peer) return undefined;
-            const result = await languageRequest<lsp.CompletionList | lsp.CompletionItem[] | null>(
-              peer.connection,
-              peer.socket,
+            const reply = await this.query<lsp.CompletionList | lsp.CompletionItem[] | null>(
+              model,
               "textDocument/completion",
               this.at(model, position),
               token,
             );
-            if (!result || this.peer(model) !== peer) return undefined;
+            if (!reply) return undefined;
+            const { peer, result } = reply;
             const word = model.getWordUntilPosition(position);
             const range = {
               startLineNumber: position.lineNumber,
@@ -256,9 +231,7 @@ export class KabiroLanguageTools implements FrontendApplicationContribution, Res
               suggestions: (Array.isArray(result) ? result : result.items).map(
                 (item): ResolvedCompletionItem => ({
                   label: item.label,
-                  kind:
-                    completionKinds[(item.kind ?? 1) - 1] ??
-                    monaco.languages.CompletionItemKind.Text,
+                  kind: completionKinds[(item.kind ?? 1) - 1] ?? CK.Text,
                   detail: item.detail,
                   documentation: markdown(item.documentation),
                   sortText: item.sortText,
@@ -282,9 +255,7 @@ export class KabiroLanguageTools implements FrontendApplicationContribution, Res
             };
           },
           resolveCompletionItem: async (item, token) => {
-            const resolved = item as ResolvedCompletionItem;
-            const peer = resolved._kabiroPeer;
-            const raw = resolved._kabiroLspItem;
+            const { _kabiroPeer: peer, _kabiroLspItem: raw } = item as ResolvedCompletionItem;
             if (!peer || !raw || this.peers.get(peer.language) !== peer) return item;
             try {
               const next = await languageRequest<lsp.CompletionItem | null>(
@@ -308,23 +279,20 @@ export class KabiroLanguageTools implements FrontendApplicationContribution, Res
             }
           },
         }),
-      );
-      this.dispose.push(
         monaco.languages.registerHoverProvider(selector, {
           provideHover: async (model, position, token) => {
-            const peer = this.peer(model);
-            if (!peer) return undefined;
-            const result = await languageRequest<lsp.Hover | null>(
-              peer.connection,
-              peer.socket,
+            const reply = await this.query<lsp.Hover | null>(
+              model,
               "textDocument/hover",
               this.at(model, position),
               token,
             );
-            if (!result || this.peer(model) !== peer) return undefined;
-            const content = Array.isArray(result.contents) ? result.contents : [result.contents];
+            if (!reply) return undefined;
+            const content = Array.isArray(reply.result.contents)
+              ? reply.result.contents
+              : [reply.result.contents];
             return {
-              range: converter.asRange(result.range),
+              range: converter.asRange(reply.result.range),
               contents: content.flatMap((value) => {
                 const converted = markdown(value);
                 return converted ? [converted] : [];
@@ -332,22 +300,18 @@ export class KabiroLanguageTools implements FrontendApplicationContribution, Res
             };
           },
         }),
-      );
-      this.dispose.push(
         monaco.languages.registerSignatureHelpProvider(selector, {
           signatureHelpTriggerCharacters: ["(", ","],
           signatureHelpRetriggerCharacters: [","],
           provideSignatureHelp: async (model, position, token) => {
-            const peer = this.peer(model);
-            if (!peer) return undefined;
-            const result = await languageRequest<lsp.SignatureHelp | null>(
-              peer.connection,
-              peer.socket,
+            const reply = await this.query<lsp.SignatureHelp | null>(
+              model,
               "textDocument/signatureHelp",
               this.at(model, position),
               token,
             );
-            if (!result?.signatures.length || this.peer(model) !== peer) return undefined;
+            if (!reply?.result.signatures.length) return undefined;
+            const { result } = reply;
             return {
               value: {
                 activeSignature: result.activeSignature ?? 0,
@@ -366,164 +330,65 @@ export class KabiroLanguageTools implements FrontendApplicationContribution, Res
             };
           },
         }),
-      );
-      this.dispose.push(
         monaco.languages.registerDefinitionProvider(selector, {
-          provideDefinition: async (model, position, token) => {
-            const peer = this.peer(model);
-            if (!peer) return undefined;
-            const result = await languageRequest<
-              lsp.Location | lsp.Location[] | lsp.LocationLink[] | null
-            >(
-              peer.connection,
-              peer.socket,
-              "textDocument/definition",
-              this.at(model, position),
-              token,
-            );
-            if (!result || this.peer(model) !== peer) return undefined;
-            return mapLocationResults(peer, result);
-          },
+          provideDefinition: (m, p, t) => locations(m, p, "textDocument/definition", t),
         }),
-      );
-      this.dispose.push(
         monaco.languages.registerTypeDefinitionProvider(selector, {
-          provideTypeDefinition: async (model, position, token) => {
-            const peer = this.peer(model);
-            if (!peer) return undefined;
-            const result = await languageRequest<
-              lsp.Location | lsp.Location[] | lsp.LocationLink[] | null
-            >(
-              peer.connection,
-              peer.socket,
-              "textDocument/typeDefinition",
-              this.at(model, position),
-              token,
-            );
-            if (!result || this.peer(model) !== peer) return undefined;
-            return mapLocationResults(peer, result);
-          },
+          provideTypeDefinition: (m, p, t) => locations(m, p, "textDocument/typeDefinition", t),
         }),
-      );
-      this.dispose.push(
         monaco.languages.registerImplementationProvider(selector, {
-          provideImplementation: async (model, position, token) => {
-            const peer = this.peer(model);
-            if (!peer) return undefined;
-            const result = await languageRequest<
-              lsp.Location | lsp.Location[] | lsp.LocationLink[] | null
-            >(
-              peer.connection,
-              peer.socket,
-              "textDocument/implementation",
-              this.at(model, position),
-              token,
-            );
-            if (!result || this.peer(model) !== peer) return undefined;
-            return mapLocationResults(peer, result);
-          },
+          provideImplementation: (m, p, t) => locations(m, p, "textDocument/implementation", t),
         }),
-      );
-      this.dispose.push(
         monaco.languages.registerReferenceProvider(selector, {
-          provideReferences: async (model, position, context, token) => {
-            const peer = this.peer(model);
-            if (!peer) return undefined;
-            const result = await languageRequest<lsp.Location[] | null>(
-              peer.connection,
-              peer.socket,
-              "textDocument/references",
-              {
-                ...this.at(model, position),
-                context: { includeDeclaration: context.includeDeclaration },
-              },
-              token,
-            );
-            if (!result || this.peer(model) !== peer) return undefined;
-            return mapLocationResults(peer, result);
-          },
+          provideReferences: (m, p, ctx, t) =>
+            locations(m, p, "textDocument/references", t, {
+              context: { includeDeclaration: ctx.includeDeclaration },
+            }),
         }),
-      );
-      this.dispose.push(
         monaco.languages.registerDocumentSymbolProvider(selector, {
           provideDocumentSymbols: async (model, token) => {
-            const peer = this.peer(model);
-            if (!peer) return undefined;
-            const result = await languageRequest<
-              lsp.DocumentSymbol[] | lsp.SymbolInformation[] | null
-            >(
-              peer.connection,
-              peer.socket,
+            const reply = await this.query<lsp.DocumentSymbol[] | lsp.SymbolInformation[] | null>(
+              model,
               "textDocument/documentSymbol",
               { textDocument: { uri: model.uri.toString() } },
               token,
             );
-            if (!result || this.peer(model) !== peer) return undefined;
-            return result.map(convertSymbol);
+            return reply?.result.map(convertSymbol);
           },
         }),
-      );
-      this.dispose.push(
         monaco.languages.registerDocumentHighlightProvider(selector, {
           provideDocumentHighlights: async (model, position, token) => {
-            const peer = this.peer(model);
-            if (!peer) return undefined;
-            const result = await languageRequest<lsp.DocumentHighlight[] | null>(
-              peer.connection,
-              peer.socket,
+            const reply = await this.query<lsp.DocumentHighlight[] | null>(
+              model,
               "textDocument/documentHighlight",
               this.at(model, position),
               token,
             );
-            if (!result || this.peer(model) !== peer) return undefined;
-            return result.map((entry) => ({
+            return reply?.result.map((entry) => ({
               range: converter.asRange(entry.range),
-              kind:
-                entry.kind === 3
-                  ? monaco.languages.DocumentHighlightKind.Write
-                  : entry.kind === 2
-                    ? monaco.languages.DocumentHighlightKind.Read
-                    : monaco.languages.DocumentHighlightKind.Text,
+              kind: ((entry.kind ?? 1) - 1) as monaco.languages.DocumentHighlightKind,
             }));
           },
         }),
-      );
-      this.dispose.push(
         monaco.languages.registerFoldingRangeProvider(selector, {
           provideFoldingRanges: async (model, _context, token) => {
-            const peer = this.peer(model);
-            if (!peer) return undefined;
-            const result = await languageRequest<lsp.FoldingRange[] | null>(
-              peer.connection,
-              peer.socket,
+            const reply = await this.query<lsp.FoldingRange[] | null>(
+              model,
               "textDocument/foldingRange",
               { textDocument: { uri: model.uri.toString() } },
               token,
             );
-            if (!result || this.peer(model) !== peer) return undefined;
-            return result.map((entry) => ({
+            return reply?.result.map((entry) => ({
               start: entry.startLine + 1,
               end: entry.endLine + 1,
-              kind:
-                entry.kind === "comment"
-                  ? monaco.languages.FoldingRangeKind.Comment
-                  : entry.kind === "imports"
-                    ? monaco.languages.FoldingRangeKind.Imports
-                    : entry.kind === "region"
-                      ? monaco.languages.FoldingRangeKind.Region
-                      : undefined,
+              kind: entry.kind ? new monaco.languages.FoldingRangeKind(entry.kind) : undefined,
             }));
           },
         }),
-      );
-      this.dispose.push(
         monaco.languages.registerInlayHintsProvider(selector, {
           provideInlayHints: async (model, range, token) => {
-            const peer = this.peer(model);
-            if (!peer) return undefined;
-            const result = await languageRequest<lsp.InlayHint[] | null>(
-              peer.connection,
-              peer.socket,
+            const reply = await this.query<lsp.InlayHint[] | null>(
+              model,
               "textDocument/inlayHint",
               {
                 textDocument: { uri: model.uri.toString() },
@@ -535,9 +400,9 @@ export class KabiroLanguageTools implements FrontendApplicationContribution, Res
               token,
               5_000,
             );
-            if (!result || this.peer(model) !== peer) return undefined;
+            if (!reply) return undefined;
             return {
-              hints: result.map((hint) => ({
+              hints: reply.result.map((hint) => ({
                 position: converter.asPosition(hint.position),
                 label:
                   typeof hint.label === "string"
@@ -546,12 +411,7 @@ export class KabiroLanguageTools implements FrontendApplicationContribution, Res
                         label: part.value,
                         tooltip: markdown(part.tooltip),
                       })),
-                kind:
-                  hint.kind === 1
-                    ? monaco.languages.InlayHintKind.Type
-                    : hint.kind === 2
-                      ? monaco.languages.InlayHintKind.Parameter
-                      : undefined,
+                kind: hint.kind as monaco.languages.InlayHintKind | undefined,
                 paddingLeft: hint.paddingLeft,
                 paddingRight: hint.paddingRight,
                 tooltip: markdown(hint.tooltip),
@@ -560,7 +420,7 @@ export class KabiroLanguageTools implements FrontendApplicationContribution, Res
             };
           },
         }),
-      );
+      ]);
     }
     this.select();
   }
@@ -813,6 +673,28 @@ export class KabiroLanguageTools implements FrontendApplicationContribution, Res
     });
   }
 
+  private async query<T>(
+    model: monaco.editor.ITextModel,
+    method: string,
+    params: unknown,
+    token: monaco.CancellationToken,
+    timeout?: number,
+  ): Promise<{ peer: Peer; result: NonNullable<T> } | undefined> {
+    const peer = this.peer(model);
+    if (!peer) return undefined;
+    const result = await languageRequest<T>(
+      peer.connection,
+      peer.socket,
+      method,
+      params,
+      token,
+      timeout,
+    );
+    return result != null && this.peer(model) === peer
+      ? { peer, result: result as NonNullable<T> }
+      : undefined;
+  }
+
   private peer(model: monaco.editor.ITextModel) {
     const language = languagePreset(model.getLanguageId());
     const peer = language && this.peers.get(language);
@@ -912,7 +794,7 @@ export class KabiroLanguageTools implements FrontendApplicationContribution, Res
       tooltip:
         failure ??
         (peer?.ready
-          ? "Completion, diagnostics, outline, references, signature help and Go to Definition use this Workspace's native Work container. Click to stop language tools without pausing compute."
+          ? "Completion, diagnostics, outline, references, signature help and Go to Definition use this Workspace's environment. Click to stop language tools without pausing compute."
           : allowed
             ? "Start project language tools. This may start or resume Workspace compute and run Project preparation. Your unsaved buffers stay in the editor."
             : "Language tools require editing control. Source files and syntax highlighting remain available."),

@@ -422,24 +422,26 @@ function parseNamedComponents(
   mastraRoot: string,
   options: {
     regex: RegExp;
-    fallbackVar: string;
-    existing: readonly { id: string; mastraRoot: string }[];
+    fallbackId: (match: RegExpMatchArray) => string;
+    existing?: readonly { id: string; mastraRoot: string }[];
     filter?: (snippet: string) => boolean;
+    useNameField?: boolean;
   },
 ): RepoProcessorSummary[] {
   const found: RepoProcessorSummary[] = [];
   for (const match of file.content.matchAll(options.regex)) {
     const snippet = extractBalancedBlock(file.content, match.index ?? 0);
     if (options.filter && !options.filter(snippet)) continue;
-    const id = strField(snippet, "id") ?? slugifyAgentName(match[1] ?? options.fallbackVar);
+    const id = strField(snippet, "id") ?? options.fallbackId(match);
     if (
-      options.existing.some((item) => item.id === id && item.mastraRoot === mastraRoot) ||
-      found.some((item) => item.id === id && item.mastraRoot === mastraRoot)
+      options.existing &&
+      (options.existing.some((item) => item.id === id && item.mastraRoot === mastraRoot) ||
+        found.some((item) => item.id === id && item.mastraRoot === mastraRoot))
     )
       continue;
     found.push({
       id,
-      name: strField(snippet, "name") ?? id,
+      name: (options.useNameField !== false ? strField(snippet, "name") : undefined) ?? id,
       description: strField(snippet, "description") ?? "",
       path: file.path,
       mastraRoot,
@@ -465,7 +467,7 @@ function parseRepoProcessors(
     return [];
   return parseNamedComponents(file, mastraRoot, {
     regex: /(?:const|export\s+const)\s+(\w+)\s*=\s*\{/g,
-    fallbackVar: "processor",
+    fallbackId: (match) => slugifyAgentName(match[1] ?? "processor"),
     existing,
     filter: (snippet) =>
       /\b(?:processInput|processOutputResult|processOutputStream)\b/.test(snippet),
@@ -480,36 +482,29 @@ function parseRepoScorers(
   if (!CODE_FILE_RE.test(file.path) || !/createScorer\s*\(/.test(file.content)) return [];
   return parseNamedComponents(file, mastraRoot, {
     regex: /(?:const|export\s+const)\s+(\w+)\s*=\s*createScorer\s*\(/g,
-    fallbackVar: "scorer",
+    fallbackId: (match) => slugifyAgentName(match[1] ?? "scorer"),
     existing,
   });
 }
 
 function parseRepoTools(file: RepoFile, mastraRoot: string): RepoToolSummary[] {
   if (!CODE_FILE_RE.test(file.path) || !/createTool\s*\(/.test(file.content)) return [];
-  const makeTool = (snippet: string, fallbackId: string): RepoToolSummary => {
-    const id = strField(snippet, "id") ?? fallbackId;
-    return {
-      id,
-      name: id,
-      description: strField(snippet, "description") ?? "",
-      path: file.path,
-      mastraRoot,
-      sourceCode: snippet,
-    };
-  };
-  const named = [
-    ...file.content.matchAll(/(?:const|export\s+const)\s+(\w+)\s*=\s*createTool\s*\(/g),
-  ].map((m) => makeTool(extractBalancedBlock(file.content, m.index ?? 0), m[1] ?? "tool"));
+  const named = parseNamedComponents(file, mastraRoot, {
+    regex: /(?:const|export\s+const)\s+(\w+)\s*=\s*createTool\s*\(/g,
+    fallbackId: (match) => match[1] ?? "tool",
+    useNameField: false,
+  });
   if (named.length > 0) return named;
   const fallback =
     file.path
       .split("/")
       .pop()
       ?.replace(/\.\w+$/, "") ?? "tool";
-  return [...file.content.matchAll(/createTool\s*\(/g)].map((m) =>
-    makeTool(extractBalancedBlock(file.content, m.index ?? 0), fallback),
-  );
+  return parseNamedComponents(file, mastraRoot, {
+    regex: /createTool\s*\(/g,
+    fallbackId: () => fallback,
+    useNameField: false,
+  });
 }
 
 /**

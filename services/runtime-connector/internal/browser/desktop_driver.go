@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"strconv"
@@ -41,10 +42,10 @@ type agentDesktopDriver struct {
 	state     desktopSessionState
 }
 
-func newAgentDesktopDriver(display, session string) *agentDesktopDriver {
+func newAgentDesktopDriver(session string) *agentDesktopDriver {
 	return &agentDesktopDriver{
 		binary: "/usr/local/bin/agent-desktop",
-		state:  desktopSessionState{Display: display, AgentSessionID: session, RFBAddress: defaultVNCAddress},
+		state:  desktopSessionState{Display: desktopDisplay, AgentSessionID: session, RFBAddress: defaultVNCAddress},
 	}
 }
 
@@ -246,10 +247,6 @@ func (d *agentDesktopDriver) commandArgsFor(state desktopSessionState, tool stri
 	}
 }
 
-func (d *agentDesktopDriver) commandArgs(tool string, raw json.RawMessage) ([]string, error) {
-	return d.commandArgsFor(d.effectiveState(), tool, raw)
-}
-
 func (d *agentDesktopDriver) Execute(ctx context.Context, tool string, raw json.RawMessage) ([]byte, error) {
 	if !d.Available() {
 		return nil, errors.New("agent-desktop binary is unavailable in this environment")
@@ -285,75 +282,75 @@ func (d *agentDesktopDriver) Execute(ctx context.Context, tool string, raw json.
 	return stdout.Bytes(), nil
 }
 
-// mirrorVisibleCursor moves the X11 pointer smoothly to (x, y) on the virtual
-// desktop when xdotool is available so CDP-driven clicks show cursor motion
-// in the desktop video and live VNC feed. Runs in the UID 0 gateway and drops
-// privileges via prepareNativeBrowserProcess.
-func mirrorVisibleCursor(ctx context.Context, display string, x, y int) {
-	if display == "" || x < 0 || y < 0 {
-		return
+func (worker *nativeBrowserWorker) callDesktop(ctx context.Context, scope RuntimeRequest) (string, error) {
+	if err := worker.renewAuthority(scope, false); err != nil {
+		return "", err
 	}
-	xdotool, err := exec.LookPath("xdotool")
-	if err != nil {
-		return
+	worker.mu.Lock()
+	defer worker.mu.Unlock()
+	if worker.closed || worker.ctx.Err() != nil {
+		return "", errors.New("desktop session is no longer active")
 	}
-	cmd := exec.CommandContext(ctx, xdotool, "mousemove", "--sync", strconv.Itoa(x), strconv.Itoa(y))
-	if err := prepareNativeBrowserProcess(cmd); err != nil {
-		return
+	if scope.Call.Name == "desktop_shell" {
+		if worker.desktopSandboxDir == "" {
+			var err error
+			if worker.desktopSandboxDir, err = createDisposableSandboxDir(); err != nil {
+				return "", err
+			}
+		}
+		return runDisposableShellInDir(ctx, worker.desktopSandboxDir, scope.Call.Arguments)
 	}
-	cmd.Env = []string{"PATH=/usr/local/bin:/usr/bin:/bin", "DISPLAY=" + display}
-	_ = cmd.Run()
+	if state, ok := readDesktopSessionState(desktopReadyPath); ok {
+		worker.desktopDriver = newAgentDesktopDriverFromState(state)
+	} else if worker.desktopDriver == nil {
+		worker.desktopDriver = newAgentDesktopDriver("")
+	}
+	output, err := worker.desktopDriver.Execute(ctx, scope.Call.Name, scope.Call.Arguments)
+	return string(output), err
 }
 
-// extractBrowserActionCoordinates reads optional x/y or bounding-box coordinates
-// reported in a CDP browser tool response so mirrorVisibleCursor can animate the
-// X11 pointer onto the interacted element in the desktop recording.
-func extractBrowserActionCoordinates(raw json.RawMessage) (int, int, bool) {
-	if len(raw) == 0 {
-		return 0, 0, false
+// ensurePreviewDesktop starts the lightweight --preview desktop worker on
+// demand when a human viewer connects over VNC to a Preview Desktop Actor.
+func (worker *nativeBrowserWorker) ensurePreviewDesktop(ctx context.Context) error {
+	worker.mu.Lock()
+	if worker.closed || worker.ctx.Err() != nil {
+		worker.mu.Unlock()
+		return errors.New("preview desktop session is no longer active")
 	}
-	var payload struct {
-		StructuredContent struct {
-			X      *float64 `json:"x"`
-			Y      *float64 `json:"y"`
-			Bounds *struct {
-				X      float64 `json:"x"`
-				Y      float64 `json:"y"`
-				Width  float64 `json:"width"`
-				Height float64 `json:"height"`
-			} `json:"bounds"`
-		} `json:"structuredContent"`
-	}
-	if json.Unmarshal(raw, &payload) != nil {
-		return 0, 0, false
-	}
-	const chromeTopBarOffsetY = 80
-	if payload.StructuredContent.Bounds != nil {
-		b := payload.StructuredContent.Bounds
-		x := int(b.X + b.Width/2)
-		y := int(b.Y + b.Height/2 + chromeTopBarOffsetY)
-		if x >= 0 && y >= 0 && x <= 1280 && y <= 720 {
-			return x, y, true
+	if worker.process == nil {
+		if worker.startProxy == nil {
+			worker.mu.Unlock()
+			return errors.New("native Browser relay is unavailable")
 		}
-	}
-	if payload.StructuredContent.X != nil && payload.StructuredContent.Y != nil {
-		x := int(*payload.StructuredContent.X)
-		y := int(*payload.StructuredContent.Y) + chromeTopBarOffsetY
-		if x >= 0 && y >= 0 && x <= 1280 && y <= 720 {
-			return x, y, true
+		if err := worker.writeAppsConfig(); err != nil {
+			worker.mu.Unlock()
+			return errors.New("browser App assignment could not be written")
 		}
+		cleanup, err := worker.startProxy(worker.ctx)
+		if err != nil {
+			worker.mu.Unlock()
+			return err
+		}
+		worker.proxyStop = cleanup
+		command := exec.Command("/usr/local/bin/kabiro-browser-worker", "--preview")
+		if err := prepareNativeBrowserProcess(command); err != nil {
+			cleanup()
+			worker.proxyStop = nil
+			worker.mu.Unlock()
+			return err
+		}
+		command.Env = []string{"PATH=/usr/local/bin:/usr/bin:/bin", "TMPDIR=/tmp", "CI=1"}
+		command.Dir, command.Stdout, command.Stderr = "/tmp", io.Discard, io.Discard
+		if err := command.Start(); err != nil {
+			cleanup()
+			worker.proxyStop = nil
+			worker.mu.Unlock()
+			return errors.New("preview desktop worker failed to start")
+		}
+		worker.process, worker.wait = command, make(chan error, 1)
+		go func() { worker.wait <- command.Wait() }()
 	}
-	return 0, 0, false
-}
+	worker.mu.Unlock()
 
-func mirrorCursorForBrowserCall(ctx context.Context, callName string, raw json.RawMessage) {
-	if callName != "browser_click" && callName != "browser_fill" {
-		return
-	}
-	if !desktopDisplayActive() {
-		return
-	}
-	if x, y, ok := extractBrowserActionCoordinates(raw); ok {
-		mirrorVisibleCursor(ctx, desktopDisplay, x, y)
-	}
+	return waitForXvncReady(ctx, 4*time.Second)
 }

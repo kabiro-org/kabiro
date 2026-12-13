@@ -317,7 +317,6 @@ test.each([
           state: genState,
           sourceCommitSha: genSha,
           pageCount: null,
-          conflictCount: null,
           failure: genState === "failed" ? "Model error" : null,
           createdBy: "33333333-3333-4333-8333-333333333333",
           modelId: "m1",
@@ -347,11 +346,9 @@ test.each([
           handledVersion: "1",
           nextAttemptAt: now,
           error: null,
-          leaseOwner: null,
-          leaseExpiresAt: null,
           createdAt: now,
           updatedAt: now,
-        } as ProjectKnowledgeState["sourceUpdates"][number] & { configDigest: string },
+        },
       ],
     };
     let updates = 0;
@@ -489,7 +486,6 @@ test("knowledge controller reconcile short-circuits on attempted headSha before 
     state: "failed",
     sourceCommitSha: rev,
     pageCount: null,
-    conflictCount: null,
     failure: "Previous failure",
     createdBy: userID,
     modelId: "m1",

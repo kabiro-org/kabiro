@@ -3,12 +3,15 @@ import { z } from "zod";
 import type { ForgeRepository } from "./contracts";
 import {
   basicAuth,
-  createAllow404Http,
+  collectPages,
   createForgeTransport,
+  isNotFound,
+  nullOnNotFound,
   permissionSchema,
   RESTRICTED_ACCOUNT_PATCH,
   readBoundedResponseBytes,
   repositoryPath,
+  segment,
 } from "./forge-http";
 
 const userSchema = z.looseObject({
@@ -66,7 +69,6 @@ const TOKEN_SCOPES = {
   publish: "write:package",
   packages: "read:package",
 } as const;
-const seg = encodeURIComponent;
 
 // Native Forgejo publication and machine access. No consumer endpoints are accepted.
 export function createForgejoReleases(options: {
@@ -77,60 +79,96 @@ export function createForgejoReleases(options: {
 }) {
   const origin = new URL("/", options.apiURL);
   const send = options.fetch ?? fetch;
-  const transport = createForgeTransport({
-    apiURL: options.apiURL,
-    token: options.token,
-    timeoutMs: 15_000,
-    ...(options.fetch ? { fetch: options.fetch } : {}),
-  });
-  const {
-    allow404: request,
-    reqJson,
-    pages,
-  } = createAllow404Http(transport, {
-    formatError: (status) => `Forgejo publication operation failed (${status})`,
-    overflowMessage: "Forgejo publication inventory exceeds its bound",
-    unavailableMessage: "Forgejo publication inventory is unavailable",
-    extractItems: (data) =>
-      Array.isArray(data)
-        ? data
-        : ((data as { workflow_runs?: unknown } | null)?.workflow_runs ?? []),
-  });
-  const adminAuth = () => {
-    if (!options.adminToken)
-      throw new Error("Forgejo machine access administration is unavailable");
-    return `Bearer ${options.adminToken}`;
+  const formatError = (status: number) => `Forgejo publication operation failed (${status})`;
+  const makeTransport = (token: string) =>
+    createForgeTransport({
+      apiURL: options.apiURL,
+      token,
+      timeoutMs: 15_000,
+      formatError,
+      ...(options.fetch ? { fetch: options.fetch } : {}),
+    });
+  const transport = makeTransport(options.token);
+  const adminTransport = options.adminToken ? makeTransport(options.adminToken) : undefined;
+  const admin = () => {
+    if (!adminTransport) throw new Error("Forgejo machine access administration is unavailable");
+    return adminTransport;
   };
-  const adminReq = (route: string, method = "GET", body?: unknown) =>
-    request(route, method, body, adminAuth());
-  const adminJson = <T>(route: string, schema: z.ZodType<T>, method = "GET", body?: unknown) =>
-    reqJson(route, schema, method, body, adminAuth());
+  const sendBody = (
+    t: ReturnType<typeof createForgeTransport>,
+    path: string,
+    method: string,
+    body?: unknown,
+  ) => t.response(path, { method, ...(body !== undefined ? { body: JSON.stringify(body) } : {}) });
+  const requireFound = async <T>(fn: () => Promise<T>, message: string): Promise<T> => {
+    try {
+      return await fn();
+    } catch (cause) {
+      if (isNotFound(cause)) throw new Error(message);
+      throw cause;
+    }
+  };
+  const pages = (path: string) =>
+    collectPages({
+      overflowMessage: "Forgejo publication inventory exceeds its bound",
+      async fetchPage(page) {
+        const data = await requireFound(
+          () => transport.json(`${path}${path.includes("?") ? "&" : "?"}limit=50&page=${page}`),
+          "Forgejo publication inventory is unavailable",
+        );
+        return z
+          .array(z.unknown())
+          .parse(
+            Array.isArray(data)
+              ? data
+              : ((data as { workflow_runs?: unknown } | null)?.workflow_runs ?? []),
+          );
+      },
+    });
 
   async function verifyReleaseMatch(
     repo: ForgeRepository,
     tag: string,
     expected: { version: string; sha: string; notes: string },
     rawRelease: unknown,
-    opts: { requireTagOk?: boolean; mismatchMessage: string },
+    mismatchMessage: string,
   ) {
     const value = releaseRecordSchema.parse(rawRelease);
-    const tagRes = await request(`${repositoryPath(repo)}/tags/${tag}`);
-    if (opts.requireTagOk && !tagRes.ok) throw new Error("Release tag readback is unavailable");
-    const actual = tagCommitSchema.parse(await tagRes.json());
+    const actual = await requireFound(
+      () => transport.parse(`${repositoryPath(repo)}/tags/${segment(tag)}`, tagCommitSchema),
+      "Release tag readback is unavailable",
+    );
     if (
       actual.commit.sha !== expected.sha ||
       value.draft ||
       value.name !== expected.version ||
       value.body !== expected.notes
     )
-      throw new Error(opts.mismatchMessage);
+      throw new Error(mismatchMessage);
     return value.html_url;
+  }
+
+  async function ensurePackageOwner(owner: string) {
+    const orgRoute = `orgs/${segment(owner)}`;
+    if ((await nullOnNotFound(() => admin().response(orgRoute))) === null)
+      await sendBody(admin(), "orgs", "POST", {
+        username: owner,
+        visibility: "private",
+        repo_admin_change_team_access: false,
+      });
+    const org = await admin().parse(
+      orgRoute,
+      z.looseObject({ username: z.string(), visibility: z.string() }),
+    );
+    if (org.username !== owner || org.visibility !== "private")
+      throw new Error("Private package owner was not confirmed");
   }
 
   return {
     configuredAccess: Boolean(options.adminToken),
     async dispatch(repo: ForgeRepository, sha: string, id: string, version: string, owner: string) {
-      const res = await request(
+      const res = await sendBody(
+        transport,
         `${repositoryPath(repo)}/actions/workflows/kabiro-release.yml/dispatches`,
         "POST",
         {
@@ -145,24 +183,24 @@ export function createForgejoReleases(options: {
         .parse(await res.json());
     },
     runs: async (repo: ForgeRepository, sha: string) =>
-      (await pages(`${repositoryPath(repo)}/actions/runs?head_sha=${sha}`)).map(readRun),
-    async run(repo: ForgeRepository, id: number) {
-      const res = await request(`${repositoryPath(repo)}/actions/runs/${id}`);
-      return res.ok ? readRun(await res.json()) : null;
-    },
+      (await pages(`${repositoryPath(repo)}/actions/runs?head_sha=${segment(sha)}`)).map(readRun),
+    run: (repo: ForgeRepository, id: number) =>
+      nullOnNotFound(async () =>
+        readRun(await transport.json(`${repositoryPath(repo)}/actions/runs/${id}`)),
+      ),
     async jobs(repo: ForgeRepository, label: string) {
       // This API expects all labels a runner offers, not a search intersection.
       const labels =
         label && label !== "kabiro-publication" ? `kabiro-publication,${label}` : label;
-      const res = await request(
-        `${repositoryPath(repo)}/actions/runners/jobs${labels ? `?labels=${seg(labels)}` : ""}`,
-      );
-      if (!res.ok) throw new Error("Publication jobs are unavailable");
       return (
-        z
-          .array(jobSchema)
-          .nullable()
-          .parse(await res.json()) ?? []
+        (await requireFound(
+          () =>
+            transport.parse(
+              `${repositoryPath(repo)}/actions/runners/jobs${labels ? `?labels=${segment(labels)}` : ""}`,
+              z.array(jobSchema).nullable(),
+            ),
+          "Publication jobs are unavailable",
+        )) ?? []
       );
     },
     async attestTask(repo: ForgeRepository, handle: string, expected: PublicationRun) {
@@ -184,10 +222,10 @@ export function createForgejoReleases(options: {
       );
     },
     async ensureMachine(username: string, password: string) {
-      const userRoute = `users/${seg(username)}`;
-      let res = await adminReq(userRoute);
-      if (res.status === 404) {
-        await adminReq("admin/users", "POST", {
+      const userRoute = `users/${segment(username)}`;
+      let account = await nullOnNotFound(() => admin().parse(userRoute, userSchema));
+      if (!account) {
+        await sendBody(admin(), "admin/users", "POST", {
           username,
           password,
           email: `${username}@kabiro.invalid`,
@@ -196,9 +234,8 @@ export function createForgejoReleases(options: {
           send_notify: false,
           visibility: "private",
         });
-        res = await adminReq(userRoute);
+        account = await admin().parse(userRoute, userSchema);
       }
-      const account = userSchema.parse(await res.json());
       if (
         account.login !== username ||
         account.email !== `${username}@kabiro.invalid` ||
@@ -207,146 +244,165 @@ export function createForgejoReleases(options: {
         !account.restricted
       )
         throw new Error("Existing native identity is not the intended restricted Kabiro machine");
-      const configured = await adminJson(
-        `admin/users/${seg(username)}`,
-        z.looseObject({ is_admin: z.boolean(), restricted: z.boolean() }),
+      const configured = await admin().parseBody(
+        `admin/users/${segment(username)}`,
         "PATCH",
         { active: true, prohibit_login: false, ...RESTRICTED_ACCOUNT_PATCH },
+        z.looseObject({ is_admin: z.boolean(), restricted: z.boolean() }),
       );
       if (configured.is_admin || !configured.restricted)
         throw new Error("Machine account restriction was not confirmed");
       return account.id;
     },
-    async ensurePackageOwner(owner: string) {
-      const orgRoute = `orgs/${seg(owner)}`;
-      if ((await adminReq(orgRoute)).status === 404)
-        await adminReq("orgs", "POST", {
-          username: owner,
-          visibility: "private",
-          repo_admin_change_team_access: false,
-        });
-      const org = await adminJson(
-        orgRoute,
-        z.looseObject({ username: z.string(), visibility: z.string() }),
-      );
-      if (org.username !== owner || org.visibility !== "private")
-        throw new Error("Private package owner was not confirmed");
-    },
     async packageGrant(owner: string, username: string, write: boolean) {
-      await this.ensurePackageOwner(owner);
-      const route = `orgs/${seg(owner)}/teams`;
-      const teams = await adminJson(`${route}?limit=50`, z.array(teamSchema));
+      await ensurePackageOwner(owner);
+      const route = `orgs/${segment(owner)}/teams`;
+      const teams = await admin().parse(`${route}?limit=50`, z.array(teamSchema));
       const name = write ? "Publishers" : "Readers";
       const permission = write ? "write" : "read";
       const team =
         teams.find((v) => v.name === name) ??
-        (await adminJson(route, teamSchema, "POST", {
-          name,
-          permission,
-          includes_all_repositories: false,
-          can_create_org_repo: false,
-          units: ["repo.packages"],
-        }));
+        (await admin().parseBody(
+          route,
+          "POST",
+          {
+            name,
+            permission,
+            includes_all_repositories: false,
+            can_create_org_repo: false,
+            units: ["repo.packages"],
+          },
+          teamSchema,
+        ));
       if (team.permission !== permission)
         throw new Error("Package team permission differs from intent");
-      await adminReq(`teams/${team.id}/members/${seg(username)}`, "PUT");
-      if ((await adminReq(`orgs/${seg(owner)}/members/${seg(username)}`)).status !== 204)
+      await sendBody(admin(), `teams/${team.id}/members/${segment(username)}`, "PUT");
+      if (
+        (
+          await nullOnNotFound(() =>
+            admin().response(`orgs/${segment(owner)}/members/${segment(username)}`),
+          )
+        )?.status !== 204
+      )
         throw new Error("Private package membership was not confirmed");
     },
     async gitGrant(repo: ForgeRepository, username: string) {
-      const collab = `${repositoryPath(repo)}/collaborators/${seg(username)}`;
-      await adminReq(collab, "PUT", { permission: "read" });
-      if ((await adminJson(`${collab}/permission`, permissionSchema)).permission !== "read")
+      const collab = `${repositoryPath(repo)}/collaborators/${segment(username)}`;
+      await sendBody(admin(), collab, "PUT", { permission: "read" });
+      if ((await admin().parse(`${collab}/permission`, permissionSchema)).permission !== "read")
         throw new Error("Read-only repository grant was not confirmed");
     },
-    async issueToken(
+    issueToken: (
       repo: ForgeRepository,
       username: string,
       password: string,
       scope: "git" | "packages" | "publish",
       name: string,
-    ) {
-      const res = await request(
-        `users/${seg(username)}/tokens`,
-        "POST",
-        {
-          name,
-          scopes: [TOKEN_SCOPES[scope]],
-          ...(scope === "git" ? { repositories: [repo] } : {}),
-        },
-        basicAuth(username, password),
-      );
-      if (!res.ok) throw new Error("Machine token was not confirmed");
-      return z.looseObject({ id: z.number(), sha1: z.string().min(1) }).parse(await res.json());
-    },
+    ) =>
+      requireFound(
+        () =>
+          transport.parseBody(
+            `users/${segment(username)}/tokens`,
+            "POST",
+            {
+              name,
+              scopes: [TOKEN_SCOPES[scope]],
+              ...(scope === "git" ? { repositories: [repo] } : {}),
+            },
+            z.looseObject({ id: z.number(), sha1: z.string().min(1) }),
+            { headers: { authorization: basicAuth(username, password) } },
+          ),
+        "Machine token was not confirmed",
+      ),
     async revokeMachine(repo: ForgeRepository, owner: string, username: string) {
       // Remove current ACLs, not only the PAT. Existing OCI bearers must lose owner access too.
-      const collab = `${repositoryPath(repo)}/collaborators/${seg(username)}`;
-      const member = `orgs/${seg(owner)}/members/${seg(username)}`;
-      await adminReq(collab, "DELETE");
-      await adminReq(member, "DELETE");
-      const grant = await adminReq(`${collab}/permission`);
-      if (grant.ok && permissionSchema.parse(await grant.json()).permission !== "none")
+      const collab = `${repositoryPath(repo)}/collaborators/${segment(username)}`;
+      const member = `orgs/${segment(owner)}/members/${segment(username)}`;
+      await admin().deleteOptional(collab);
+      await admin().deleteOptional(member);
+      const grant = await nullOnNotFound(() =>
+        admin().parse(`${collab}/permission`, permissionSchema),
+      );
+      if (grant && grant.permission !== "none")
         throw new Error("Repository revocation was not confirmed");
-      if ((await adminReq(member)).status !== 404)
+      if ((await nullOnNotFound(() => admin().response(member))) !== null)
         throw new Error("Package membership revocation was not confirmed");
-      await adminReq(`admin/users/${seg(username)}`, "PATCH", {
+      await sendBody(admin(), `admin/users/${segment(username)}`, "PATCH", {
         active: false,
         prohibit_login: true,
       });
     },
     async protectReleaseTags(repo: ForgeRepository) {
-      const res = await request(`${repositoryPath(repo)}/tag_protections`);
-      if (!res.ok) throw new Error("Release tag protection is unavailable");
-      const rule = z
-        .array(
-          z.looseObject({
-            name_pattern: z.string(),
-            whitelist_usernames: z.array(z.string()).nullable(),
-            whitelist_teams: z.array(z.string()).nullable(),
-          }),
-        )
-        .parse(await res.json())
-        .find((v) => v.name_pattern === "v*");
+      const rules = await requireFound(
+        () =>
+          transport.parse(
+            `${repositoryPath(repo)}/tag_protections`,
+            z.array(
+              z.looseObject({
+                name_pattern: z.string(),
+                whitelist_usernames: z.array(z.string()).nullable(),
+                whitelist_teams: z.array(z.string()).nullable(),
+              }),
+            ),
+          ),
+        "Release tag protection is unavailable",
+      );
+      const rule = rules.find((v) => v.name_pattern === "v*");
       if (
         rule &&
         (JSON.stringify(rule.whitelist_usernames) !== JSON.stringify([repo.owner]) ||
           (rule.whitelist_teams?.length ?? 0) !== 0)
       )
         throw new Error("Release tag protection differs from Kabiro ownership");
-      if (!rule) {
-        const created = await request(`${repositoryPath(repo)}/tag_protections`, "POST", {
-          name_pattern: "v*",
-          whitelist_usernames: [repo.owner],
-          whitelist_teams: [],
-        });
-        if (!created.ok) throw new Error("Release tag protection was not confirmed");
-      }
+      if (!rule)
+        await requireFound(
+          () =>
+            sendBody(transport, `${repositoryPath(repo)}/tag_protections`, "POST", {
+              name_pattern: "v*",
+              whitelist_usernames: [repo.owner],
+              whitelist_teams: [],
+            }),
+          "Release tag protection was not confirmed",
+        );
     },
     async ensureRelease(repo: ForgeRepository, version: string, sha: string, notes: string) {
       const tag = `v${version}`;
       await this.protectReleaseTags(repo);
-      const existingTag = await request(`${repositoryPath(repo)}/tags/${tag}`);
-      if (existingTag.ok && tagCommitSchema.parse(await existingTag.json()).commit.sha !== sha)
+      const existingTag = await nullOnNotFound(() =>
+        transport.parse(`${repositoryPath(repo)}/tags/${segment(tag)}`, tagCommitSchema),
+      );
+      if (existingTag && existingTag.commit.sha !== sha)
         throw new Error("Existing version identifies another source commit");
-      const existing = await request(`${repositoryPath(repo)}/releases/tags/${tag}`);
-      if (existing.ok)
-        return verifyReleaseMatch(repo, tag, { version, sha, notes }, await existing.json(), {
-          mismatchMessage: "Existing release differs from immutable intent",
-        });
-      const res = await request(`${repositoryPath(repo)}/releases`, "POST", {
-        tag_name: tag,
-        target_commitish: sha,
-        name: version,
-        body: notes,
-        draft: false,
-        prerelease: false,
-      });
-      if (!res.ok) throw new Error("Native release was not confirmed");
-      return verifyReleaseMatch(repo, tag, { version, sha, notes }, await res.json(), {
-        requireTagOk: true,
-        mismatchMessage: "Published source differs from the recorded intent",
-      });
+      const existing = await nullOnNotFound(() =>
+        transport.json(`${repositoryPath(repo)}/releases/tags/${segment(tag)}`),
+      );
+      if (existing !== null)
+        return verifyReleaseMatch(
+          repo,
+          tag,
+          { version, sha, notes },
+          existing,
+          "Existing release differs from immutable intent",
+        );
+      const created = await requireFound(
+        () =>
+          transport.jsonBody(`${repositoryPath(repo)}/releases`, "POST", {
+            tag_name: tag,
+            target_commitish: sha,
+            name: version,
+            body: notes,
+            draft: false,
+            prerelease: false,
+          }),
+        "Native release was not confirmed",
+      );
+      return verifyReleaseMatch(
+        repo,
+        tag,
+        { version, sha, notes },
+        created,
+        "Published source differs from the recorded intent",
+      );
     },
     versionExists: async (
       owner: string,
@@ -354,8 +410,9 @@ export function createForgejoReleases(options: {
       version: string,
       type: "container" | "generic" = "container",
     ) =>
-      (await adminReq(`packages/${seg(owner)}/${type}/${seg(name)}/${seg(version)}`)).status !==
-      404,
+      (await nullOnNotFound(() =>
+        admin().response(`packages/${segment(owner)}/${type}/${segment(name)}/${segment(version)}`),
+      )) !== null,
     async genericFile(
       owner: string,
       name: string,
@@ -364,17 +421,18 @@ export function createForgejoReleases(options: {
       username: string,
       token: string,
     ) {
-      const res = await request(
-        `packages/${seg(owner)}/generic/${seg(name)}/${seg(version)}/files`,
-        "GET",
-        undefined,
-        basicAuth(username, token),
+      const files = await requireFound(
+        () =>
+          transport.parse(
+            `packages/${segment(owner)}/generic/${segment(name)}/${segment(version)}/files`,
+            z.array(
+              z.looseObject({ name: z.string(), sha256: z.string().regex(/^[a-f0-9]{64}$/) }),
+            ),
+            { headers: { authorization: basicAuth(username, token) } },
+          ),
+        "Expected generic package is unavailable",
       );
-      if (!res.ok) throw new Error("Expected generic package is unavailable");
-      const file = z
-        .array(z.looseObject({ name: z.string(), sha256: z.string().regex(/^[a-f0-9]{64}$/) }))
-        .parse(await res.json())
-        .find((v) => v.name === filename);
+      const file = files.find((v) => v.name === filename);
       if (!file) throw new Error("Expected release file is unavailable");
       return `sha256:${file.sha256}`;
     },
@@ -396,13 +454,13 @@ export function createForgejoReleases(options: {
         return res;
       };
       const auth = await fetchRegistry(
-        `/v2/token?service=container_registry&scope=${seg(`repository:${owner}/${name}:pull`)}`,
+        `/v2/token?service=container_registry&scope=${segment(`repository:${owner}/${name}:pull`)}`,
         { authorization: basicAuth(username, token) },
         "Registry authentication was not confirmed",
       );
       const { token: bearer } = z.looseObject({ token: z.string() }).parse(await auth.json());
       const res = await fetchRegistry(
-        `/v2/${seg(owner)}/${seg(name)}/manifests/${seg(version)}`,
+        `/v2/${segment(owner)}/${segment(name)}/manifests/${segment(version)}`,
         {
           authorization: `Bearer ${bearer}`,
           accept:

@@ -35,7 +35,6 @@ import {
   prepareBrowserSession,
   READ_ONLY_OBSERVATION_CALLS,
   readBrowserLeaseExpiry,
-  reopenBrowserSession,
   toBrowserSession,
   validateBrowserAuthorityIn,
 } from "./browser-controller-session";
@@ -116,32 +115,28 @@ async function insertRecordingIntent(
   const allowed = await ctx.turns.validateExecution(session.turnID, ownerToken, async (sql) => {
     await ctx.validateCurrentIn(sql, session, ownerToken);
     const db = drizzleTransaction(sql);
+    const [review] = await db
+      .select({
+        id: candidateReview.id,
+        changeId: candidateReview.changeId,
+        commitSha: candidateReview.commitSha,
+      })
+      .from(candidateReview)
+      .where(eq(candidateReview.turnId, session.turnID))
+      .limit(1);
+    if (!review) return;
     const [intent] = await db
       .insert(reviewMedia)
-      .select(
-        db
-          .select({
-            id: query<string>`${session.id}::uuid`.as("id"),
-            changeId: candidateReview.changeId,
-            reviewId: candidateReview.id,
-            browserSessionId: query<string>`${session.id}::uuid`.as("browser_session_id"),
-            createdBy: query<null>`NULL::uuid`.as("created_by"),
-            kind: query<string>`'recording'::text`.as("kind"),
-            commitSha: candidateReview.commitSha,
-            runtimeAttemptId: query<string>`${session.attemptID}::uuid`.as("runtime_attempt_id"),
-            sourceContext: query<null>`NULL::jsonb`.as("source_context"),
-            state: query<string>`'intended'::text`.as("state"),
-            byteLength: query<null>`NULL::integer`.as("byte_length"),
-            sha256: query<null>`NULL::text`.as("sha256"),
-            durationMs: query<null>`NULL::integer`.as("duration_ms"),
-            reason: query<null>`NULL::text`.as("reason"),
-            createdAt: query<Date>`clock_timestamp()`.as("created_at"),
-            completedAt: query<null>`NULL::timestamptz`.as("completed_at"),
-            deletedAt: query<null>`NULL::timestamptz`.as("deleted_at"),
-          })
-          .from(candidateReview)
-          .where(eq(candidateReview.turnId, session.turnID)),
-      )
+      .values({
+        id: session.id,
+        changeId: review.changeId,
+        reviewId: review.id,
+        browserSessionId: session.id,
+        kind: "recording",
+        commitSha: review.commitSha,
+        runtimeAttemptId: session.attemptID,
+        state: "intended",
+      })
       .onConflictDoNothing()
       .returning({
         id: reviewMedia.id,
@@ -375,20 +370,14 @@ async function dispatchBrowserOperation(
   const payload = buildBrowserOperationPayload(session, action, expiresAt, call);
   return ctx.native.operation(session, payload, async (send) => {
     const allowed = await ctx.turns.validateExecution(session.turnID, ownerToken, async (sql) => {
-      const freshExpiresAt = await validateBrowserAuthorityIn(sql, session, ownerToken);
-      if (
-        Date.parse(expiresAt) - Date.now() < 1_000 ||
-        Date.parse(expiresAt) > Date.parse(freshExpiresAt) + 500
-      ) {
+      await validateBrowserAuthorityIn(sql, session, ownerToken);
+      if (Date.parse(expiresAt) - Date.now() < 1_000) {
         throw new CommandError(
           "conflict",
           "Browser dispatch lease expired while awaiting authority",
         );
       }
       signal?.throwIfAborted();
-      // Recheck Stop/current scope at the actual frame send, then release the
-      // transaction before awaiting the browser. The lease cannot be extended
-      // by a delayed frame or an unconfirmed outcome.
       send();
     });
     if (!allowed) {
@@ -405,7 +394,7 @@ type BrowserActionContext = BrowserSessionContext & {
 
 async function executeBrowserCall(
   ctx: BrowserActionContext,
-  initialSession: BrowserSession,
+  session: BrowserSession,
   ownerToken: string,
   input: unknown,
   requestID: string | number,
@@ -415,29 +404,20 @@ async function executeBrowserCall(
   const [reported] = await ctx.database.db
     .select({ id: candidateReview.id })
     .from(candidateReview)
-    .where(
-      and(eq(candidateReview.turnId, initialSession.turnID), isNotNull(candidateReview.result)),
-    );
+    .where(and(eq(candidateReview.turnId, session.turnID), isNotNull(candidateReview.result)));
   if (reported) {
     throw new CommandError(
       "conflict",
       "Review report is already recorded. Finish this review without further App actions.",
     );
   }
-  const slot = ctx.guard.claimCallSlot(initialSession, requestID);
-  let session = initialSession;
-  let reopened = false;
   if (session.state === "closed") {
-    if (call.name !== "browser_open") {
-      throw new CommandError(
-        "conflict",
-        "The previous browser ended. Use browser_open to start a fresh inspection, then inspect browser_snapshot. Never replay an unconfirmed App action.",
-      );
-    }
-    slot.record();
-    session = await reopenBrowserSession(ctx, session, ownerToken);
-    reopened = true;
+    throw new CommandError(
+      "conflict",
+      "The browser session ended. Start a new authorized turn to continue inspection.",
+    );
   }
+  const slot = ctx.guard.claimCallSlot(session, requestID);
   if (ctx.guard.requiresObservation(session.id) && !READ_ONLY_OBSERVATION_CALLS.has(call.name)) {
     throw new CommandError(
       "conflict",
@@ -486,10 +466,7 @@ async function executeBrowserCall(
     }
     const inspection = { ...context, changeId: session.changeID };
     const newlyConfirmed = await confirmBrowserSessionActive(ctx.database, session.id, inspection);
-    const freshInspection =
-      (reopened || (session.ordinal > 1 && newlyConfirmed)) && call.name === "browser_open";
     if (call.name === "browser_snapshot") ctx.guard.clearObservation(session.id);
-    if (freshInspection) ctx.guard.markNeedsObservation(session.id);
     if (call.name === "browser_open" || newlyConfirmed) {
       await beginBrowserRecording(
         {
@@ -505,32 +482,14 @@ async function executeBrowserCall(
         ownerToken,
       );
     }
-    return {
-      ...result,
-      structuredContent: inspection,
-      ...(freshInspection
-        ? {
-            content: [
-              ...result.content,
-              {
-                type: "text" as const,
-                text: "Kabiro opened a fresh browser after confirmed cleanup. Previous cookies and UI state were not restored. Inspect browser_snapshot before another action; do not replay any unconfirmed mutation.",
-              },
-            ],
-          }
-        : {}),
-    };
+    return { ...result, structuredContent: inspection };
   } catch (cause) {
     await ctx.closeSession(session.id, cause);
     const failure = classifyBrowserFailure(cause);
     const reason = failure.message ? `: ${failure.message}` : "";
     throw new CommandError(
       "conflict",
-      `Browser inspection was not confirmed${reason}. Do not replay a UI mutation without checking the App; ${
-        failure.category !== "terminal"
-          ? "after exact cleanup is confirmed, use browser_open for a fresh browser and inspect browser_snapshot before another action."
-          : "start a new authorized turn if its browser has ended."
-      }`,
+      `Browser inspection was not confirmed${reason}. Do not replay a UI mutation without checking the App; start a new authorized turn if its browser has ended.`,
     );
   }
 }
@@ -587,23 +546,15 @@ export function createBuildBrowserController(
     if (previous) return previous;
     const failure = classifyBrowserFailure(cause);
     const summary = failure.message ? `Inspection ended: ${failure.message}` : null;
-    const reopenAllowed = failure.category !== "terminal";
-    const resolveOutcomeSummary = (
-      current: { meta: { outcomeSummary?: string | null } },
-      fallback: string,
-    ) =>
-      typeof current.meta.outcomeSummary === "string" &&
-      current.meta.outcomeSummary.startsWith("Inspection ended: ")
-        ? current.meta.outcomeSummary
-        : fallback;
     const work = (async () => {
+      // Persist cleanupIntendedAt before native close so concurrent browser calls
+      // and renewals are fenced while DeleteActor is in flight.
       const fenced = await mutateBrowserSessionById(database, id, (current, now) => {
         if (current.state === "closed" || current.meta.cleanupIntendedAt) return undefined;
         return {
           state: current.state,
           meta: {
             ...current.meta,
-            reopenAllowed: current.meta.reopenAllowed ?? reopenAllowed,
             cleanupIntendedAt: now,
             outcomeSummary: current.meta.outcomeSummary ?? summary ?? null,
           },
@@ -617,32 +568,24 @@ export function createBuildBrowserController(
         "Recording interrupted. App observations and QA results are retained separately.",
       );
       guard.clearObservation(id);
-      const recordCleanupOutcome = (confirmed: boolean) =>
-        mutateBrowserSessionById(database, id, (current, now) => {
-          if (current.state === "closed") return undefined;
-          return {
-            state: confirmed ? "closed" : "active",
-            meta: {
-              ...current.meta,
-              reopenAllowed: current.meta.reopenAllowed ?? reopenAllowed,
-              cleanupIntendedAt: current.meta.cleanupIntendedAt ?? now,
-              ...(confirmed ? { cleanupConfirmedAt: now } : {}),
-              outcomeSummary: resolveOutcomeSummary(
-                current,
-                confirmed
-                  ? "Original native Browser Actor and template deletion confirmed"
-                  : "Native Browser cleanup is unconfirmed; retain its original identity for cleanup",
-              ),
-            },
-          };
-        });
       try {
         await native.close(session);
-        await recordCleanupOutcome(true);
+        await mutateBrowserSessionById(database, id, (current, now) =>
+          current.state === "closed"
+            ? undefined
+            : {
+                state: "closed",
+                meta: {
+                  ...current.meta,
+                  cleanupIntendedAt: current.meta.cleanupIntendedAt ?? now,
+                  outcomeSummary:
+                    current.meta.outcomeSummary ??
+                    "Original native Browser Actor and template deletion confirmed",
+                },
+              },
+        );
       } catch {
-        // Parent teardown or a disconnected control socket is not native absence;
-        // retain the row as non-closed with cleanupIntendedAt for reconciliation.
-        await recordCleanupOutcome(false);
+        // Leave state non-closed with cleanupIntendedAt set so reconcileCleanup retries.
       }
     })();
     closing.set(id, work);
@@ -682,19 +625,14 @@ export function createBuildBrowserController(
       id: string,
       authorization: string | null,
       purpose: "browser" | "facade" = "browser",
-    ) =>
-      authorizeBrowserSession(
-        sessionCtx,
-        id,
-        authorization,
-        purpose === "facade" ? "facade" : "active",
-      ),
+    ) => authorizeBrowserSession(sessionCtx, id, authorization, purpose === "facade"),
     authorizeRuntime: (
       attemptID: string,
       turnID: string,
       authorization: string | null,
       purpose: "browser" | "facade" = "browser",
-    ) => authorizeRuntimeBrowser(sessionCtx, attemptID, turnID, authorization, purpose),
+    ) =>
+      authorizeRuntimeBrowser(sessionCtx, attemptID, turnID, authorization, purpose === "facade"),
     call: (
       session: BrowserSession,
       ownerToken: string,

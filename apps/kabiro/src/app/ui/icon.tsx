@@ -65,7 +65,6 @@ export type IconName =
   | "alert-circle"
   | "callout"
   | "toggle"
-  | "grip"
   | "monitor"
   | "sun"
   | "moon";
@@ -305,14 +304,6 @@ export function Icon(props: { name: IconName }) {
         </Match>
         <Match when={props.name === "toggle"}>
           <path d="m9 7 6 5-6 5V7Z" />
-        </Match>
-        <Match when={props.name === "grip"}>
-          <circle cx="9" cy="6.5" r="1.2" fill="currentColor" stroke="none" />
-          <circle cx="15" cy="6.5" r="1.2" fill="currentColor" stroke="none" />
-          <circle cx="9" cy="12" r="1.2" fill="currentColor" stroke="none" />
-          <circle cx="15" cy="12" r="1.2" fill="currentColor" stroke="none" />
-          <circle cx="9" cy="17.5" r="1.2" fill="currentColor" stroke="none" />
-          <circle cx="15" cy="17.5" r="1.2" fill="currentColor" stroke="none" />
         </Match>
         <Match when={props.name === "monitor"}>
           <rect x="3" y="4" width="18" height="12" rx="2" />

@@ -164,12 +164,8 @@ func createDisposableSandboxDir() (string, error) {
 	return dir, nil
 }
 
-// runDisposableShell executes a verification command inside an isolated
+// runDisposableShellInDir executes a verification command inside an isolated
 // throwaway sandbox directory (zero Workspace write or git push authority).
-func runDisposableShell(ctx context.Context, raw json.RawMessage) (string, error) {
-	return runDisposableShellInDir(ctx, "", raw)
-}
-
 func runDisposableShellInDir(ctx context.Context, sandboxDir string, raw json.RawMessage) (string, error) {
 	var args struct {
 		Command   string `json:"command"`

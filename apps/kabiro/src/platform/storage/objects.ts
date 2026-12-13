@@ -113,9 +113,7 @@ export function resolveS3Client(config: S3ClientConfig): InstanceType<typeof Bun
   return client;
 }
 
-type CachedBlobEntry =
-  | { kind: "text"; value: string; bytes: number }
-  | { kind: "binary"; value: Uint8Array; bytes: number };
+type CachedBlobEntry = { value: string; bytes: number };
 
 export type BlobLruCache = {
   get(key: string): CachedBlobEntry | undefined;
@@ -253,11 +251,10 @@ export function createPrivateObjects(): PrivateObjects {
       if (timer !== undefined) clearTimeout(timer);
     }
   }
-  async function read(key: string, optional = false) {
+  async function read(key: string) {
     const response = await request(key, "GET");
     if (response.status === 404) {
       await response.body?.cancel();
-      if (optional) return undefined;
       throw new CommandError("unavailable", "The stored file is unavailable.");
     }
     const maximum = 125 * 1024 * 1024;
@@ -305,20 +302,18 @@ export function createPrivateObjects(): PrivateObjects {
     },
     async put(key, data, mediaType) {
       // Callers record installation-scoped immutable file identities before I/O.
-      // Reconciliation only accepts the same bytes, never a replacement identity.
-      const previous = await read(key, true);
-      if (previous) {
-        if (objectDigest(previous) !== objectDigest(data))
+      // Conditional PUT (If-None-Match: *) creates new objects in one round-trip;
+      // on 412 precondition failed, verify the existing object has identical bytes.
+      const response = await request(key, "PUT", data, mediaType);
+      await response.body?.cancel();
+      if (response.ok) return;
+      if (response.status === 412) {
+        const existing = await read(key);
+        if (objectDigest(existing) !== objectDigest(data))
           throw new Error("Stored file does not match its immutable content");
         return;
       }
-      const response = await request(key, "PUT", data, mediaType);
-      await response.body?.cancel();
-      const observed = await read(key);
-      if (observed && objectDigest(observed) !== objectDigest(data))
-        throw new Error("Stored file does not match its immutable content");
-      if (!response.ok && response.status !== 412)
-        throw new Error("File write could not be confirmed");
+      throw new Error("File write could not be confirmed");
     },
     async putNew(key, data, mediaType) {
       // Fresh UUID keys never collide with existing objects; issue a single
@@ -327,11 +322,7 @@ export function createPrivateObjects(): PrivateObjects {
       await response.body?.cancel();
       if (!response.ok) throw new Error("File write could not be confirmed");
     },
-    async read(key) {
-      const data = await read(key);
-      if (!data) throw new CommandError("not-found", "The retained file is unavailable.");
-      return data;
-    },
+    read,
     async remove(key) {
       const response = await request(key, "DELETE");
       await response.body?.cancel();
@@ -363,23 +354,13 @@ export type BlobRef = {
 
 const TEXT_BLOB_PREFIX = "s3blob:v1:";
 const TEXT_BLOB_ESCAPE = "s3esc:v1:";
-const BINARY_BLOB_MAGIC = Buffer.from("KABIRO_S3BLOB_V1:");
 const DEFAULT_BLOB_THRESHOLD = 512;
-const DEFAULT_BINARY_BLOB_THRESHOLD = 4096;
 
 export function escapeInlineTextBlob(text: string): string {
   if (text.startsWith(TEXT_BLOB_PREFIX) || text.startsWith(TEXT_BLOB_ESCAPE)) {
     return `${TEXT_BLOB_ESCAPE}${text}`;
   }
   return text;
-}
-
-function hasBinaryBlobMagic(bytes: Uint8Array): boolean {
-  if (bytes.byteLength < BINARY_BLOB_MAGIC.byteLength) return false;
-  for (let i = 0; i < BINARY_BLOB_MAGIC.byteLength; i++) {
-    if (bytes[i] !== BINARY_BLOB_MAGIC[i]) return false;
-  }
-  return true;
 }
 
 export function isBlobRef(value: unknown): value is BlobRef {
@@ -421,36 +402,17 @@ async function readCompressedBlob(ref: BlobRef, objects: PrivateObjects): Promis
   );
 }
 
-function readCachedBlob(
-  kind: "text",
-  ref: BlobRef,
-  objects: PrivateObjects,
-  cache?: BlobLruCache,
-): Promise<string>;
-function readCachedBlob(
-  kind: "binary",
-  ref: BlobRef,
-  objects: PrivateObjects,
-  cache?: BlobLruCache,
-): Promise<Uint8Array>;
 async function readCachedBlob(
-  kind: CachedBlobEntry["kind"],
   ref: BlobRef,
   objects: PrivateObjects,
   cache: BlobLruCache = defaultBlobCache,
-): Promise<string | Uint8Array> {
-  const key = `${resolveBlobScopeKey(objects)}|${ref.key}|${ref.sha256}|${ref.bytes}|${kind}`;
+): Promise<string> {
+  const key = `${resolveBlobScopeKey(objects)}|${ref.key}|${ref.sha256}|${ref.bytes}`;
   const cached = cache.get(key);
-  if (cached?.kind === kind) {
-    return cached.kind === "binary" ? cached.value.slice() : cached.value;
-  }
+  if (cached !== undefined) return cached.value;
   const raw = await readCompressedBlob(ref, objects);
-  if (kind === "binary") {
-    cache.set(key, { kind: "binary", value: raw.slice(), bytes: raw.byteLength });
-    return raw;
-  }
   const text = new TextDecoder().decode(raw);
-  cache.set(key, { kind: "text", value: text, bytes: raw.byteLength });
+  cache.set(key, { value: text, bytes: raw.byteLength });
   return text;
 }
 
@@ -484,7 +446,7 @@ export async function readTextBlob(
   if (!isBlobRef(parsed))
     throw new CommandError("unavailable", "The stored blob reference is invalid.");
   const objects = options?.objects ?? createPrivateObjects();
-  return readCachedBlob("text", parsed, objects, options?.cache);
+  return readCachedBlob(parsed, objects, options?.cache);
 }
 
 export async function storeJsonBlob<T>(
@@ -507,41 +469,5 @@ export async function readJsonBlob<T>(
 ): Promise<T> {
   if (!isBlobRef(stored)) return stored;
   const objects = options?.objects ?? createPrivateObjects();
-  return JSON.parse(await readCachedBlob("text", stored, objects, options?.cache)) as T;
-}
-
-export async function storeBinaryBlob(
-  namespace: string,
-  data: Uint8Array,
-  options?: { minBytes?: number; objects?: PrivateObjects },
-): Promise<Uint8Array> {
-  if (data.byteLength === 0 || hasBinaryBlobMagic(data)) return data;
-  const threshold = options?.minBytes ?? DEFAULT_BINARY_BLOB_THRESHOLD;
-  if (data.byteLength < threshold) return data;
-  const objects = options?.objects ?? (objectStorageConfigured() ? createPrivateObjects() : null);
-  if (!objects) return data;
-  const raw: Uint8Array<ArrayBuffer> = new Uint8Array(data);
-  const ref = await putCompressedBlob(namespace, raw, objects);
-  const payload = new TextEncoder().encode(JSON.stringify(ref));
-  const sentinel = new Uint8Array(BINARY_BLOB_MAGIC.byteLength + payload.byteLength);
-  sentinel.set(BINARY_BLOB_MAGIC, 0);
-  sentinel.set(payload, BINARY_BLOB_MAGIC.byteLength);
-  return sentinel;
-}
-
-export async function readBinaryBlob(
-  stored: Uint8Array,
-  options?: { objects?: PrivateObjects; cache?: BlobLruCache },
-): Promise<Uint8Array> {
-  if (!hasBinaryBlobMagic(stored)) return stored;
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(new TextDecoder().decode(stored.subarray(BINARY_BLOB_MAGIC.byteLength)));
-  } catch {
-    throw new CommandError("unavailable", "The stored blob reference is invalid.");
-  }
-  if (!isBlobRef(parsed))
-    throw new CommandError("unavailable", "The stored blob reference is invalid.");
-  const objects = options?.objects ?? createPrivateObjects();
-  return readCachedBlob("binary", parsed, objects, options?.cache);
+  return JSON.parse(await readCachedBlob(stored, objects, options?.cache)) as T;
 }

@@ -137,3 +137,16 @@ func FlattenHeaders(headers http.Header) map[string]string {
 	}
 	return result
 }
+
+// ValidCommitSHA reports whether value is a lowercase 40-char SHA-1 or 64-char SHA-256 commit hash.
+func ValidCommitSHA(value string) bool {
+	if len(value) != 40 && len(value) != 64 {
+		return false
+	}
+	for _, char := range value {
+		if !((char >= '0' && char <= '9') || (char >= 'a' && char <= 'f')) {
+			return false
+		}
+	}
+	return true
+}

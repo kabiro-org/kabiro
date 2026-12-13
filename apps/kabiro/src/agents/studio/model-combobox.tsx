@@ -54,6 +54,7 @@ export interface ModelComboboxProps {
   configuredEnvKeys?: readonly string[] | undefined;
   ariaLabel: string;
   defaultLabel: string;
+  disabled?: boolean | undefined;
   onChange: (nextModelId: string) => void;
   onOpenSettings?: (() => void) | undefined;
 }
@@ -143,8 +144,9 @@ export function ModelCombobox(props: ModelComboboxProps) {
     >
       <PopoverTrigger
         type="button"
+        disabled={Boolean(props.disabled)}
         aria-label={props.ariaLabel}
-        class="flex min-h-8.5 w-full cursor-pointer items-center justify-between gap-2 rounded-sm border border-line-subtle bg-card px-2.5 py-1.5 text-left text-xs text-ink transition-colors hover:border-line-accent focus:border-line-accent focus:outline-none"
+        class="flex min-h-8.5 w-full cursor-pointer items-center justify-between gap-2 rounded-sm border border-line-subtle bg-card px-2.5 py-1.5 text-left text-xs text-ink transition-colors hover:border-line-accent focus:border-line-accent focus:outline-none disabled:cursor-default disabled:opacity-75"
       >
         <span class="flex min-w-0 items-center gap-2">
           <span class="truncate font-mono text-xs text-ink">

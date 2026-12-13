@@ -832,7 +832,6 @@ describe("learning", () => {
         state: "running" | "succeeded" | "failed",
         failure: string | null = null,
         pageCount: number | null = null,
-        conflictCount: number | null = null,
       ) => {
         const now = new Date().toISOString();
         return {
@@ -841,7 +840,6 @@ describe("learning", () => {
           state,
           sourceCommitSha: commit,
           pageCount,
-          conflictCount,
           failure,
           createdBy: o.userID,
           modelId: null,
@@ -862,7 +860,7 @@ describe("learning", () => {
       let cursor = await collectLearningCases(db);
       expect(await wikiCases(okId)).toHaveLength(0);
       await db.client`UPDATE kabiro.project SET knowledge_state = jsonb_set(knowledge_state, '{generations}',
-        (SELECT jsonb_agg(CASE WHEN gen->>'id' = ${okId} THEN gen || jsonb_build_object('state', 'succeeded', 'pageCount', 5, 'conflictCount', 0, 'completedAt', now()::text, 'updatedAt', now()::text) ELSE gen END)
+        (SELECT jsonb_agg(CASE WHEN gen->>'id' = ${okId} THEN gen || jsonb_build_object('state', 'succeeded', 'pageCount', 5, 'completedAt', now()::text, 'updatedAt', now()::text) ELSE gen END)
          FROM jsonb_array_elements(COALESCE(knowledge_state->'generations', '[]'::jsonb)) AS gen)) WHERE id=${o.projectID}`;
       cursor = await collectLearningCases(db, cursor);
       cursor = await collectLearningCases(db, cursor);

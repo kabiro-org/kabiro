@@ -14,7 +14,6 @@ import type { ForgeRepository } from "#forge/contracts";
 import type { createForgejoClient } from "#forge/forge";
 import { forgeRepositoryFromURL } from "#forge/repository";
 import { publishWorkspaceCandidate } from "../../agents/agent/api";
-import type { BroadcastPhraser } from "../../agents/conversations/api";
 import { createAccessController } from "../../platform/access/api";
 import { CommandError } from "../../shared/command-error";
 import { deliveryViewSchema } from "./contracts";
@@ -55,19 +54,12 @@ export function createDeliveryController(
   integration?: DeliveryIntegration,
   options?: {
     access?: Pick<ReturnType<typeof createAccessController>, "requireDevelopment">;
-    broadcastPhraser?: BroadcastPhraser;
   },
 ) {
   const db = drizzleTransaction(database.client);
   const access = options?.access ?? createAccessController(database);
   const { client: forge, owner: allowedOwner } = forgeBinding;
-  const reconcilePromotion = createDeliveryPromotion(
-    database,
-    runtime,
-    forge,
-    retireBranch,
-    options?.broadcastPhraser,
-  );
+  const reconcilePromotion = createDeliveryPromotion(database, runtime, forge, retireBranch);
   const running = new Map<string, Promise<boolean>>();
   const dirty = new Set<string>();
   const pending = new Set<Promise<unknown>>();
@@ -82,7 +74,6 @@ export function createDeliveryController(
     forge,
     agent,
     failedCorrections,
-    options?.broadcastPhraser,
   );
   const changeRow = (changeID: string) => readDeliveryChange(db, changeID);
   const ensureReview = (change: DeliveryChange) =>
@@ -237,7 +228,9 @@ export function createDeliveryController(
   ): Promise<{ change: DeliveryChange | null; progressed: boolean }> {
     if (!(await resolveDeliveryWait(change))) return { change: null, progressed: false };
     if (change.commitSHA) {
-      const blocked = await isChangeBlockedForDelivery(database, change.id, change.commitSHA);
+      const blocked = await isChangeBlockedForDelivery(db, change.id, {
+        commitSHA: change.commitSHA,
+      });
       if (blocked && change.state !== "delivering") {
         await coordination.release(change.id);
         return { change: null, progressed: false };
@@ -403,7 +396,6 @@ export function createDeliveryController(
   }
 
   const api = {
-    async recover() {},
     sweep: reconcileAll,
     close() {
       closed = true;

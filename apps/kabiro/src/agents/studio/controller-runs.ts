@@ -27,8 +27,7 @@ import {
   type ProjectAgentsContext,
   prepareAgentExecution,
   type RuntimeToolBinding,
-  readAgentKnowledgeDocs,
-  readAgentSkills,
+  readJsonColumn,
   recordAgentRun,
   requireProjectAgent,
   resolveCompatibleModelId,
@@ -43,9 +42,7 @@ export async function requireDeveloperOrManagerAuthority(
   message = "Developer or Project Manager permission is required for Agents Studio actions.",
 ) {
   const authority = await requireMember(userID, projectID);
-  if (!authority.develop && !authority.manage) {
-    throw new CommandError("forbidden", message);
-  }
+  if (!authority.develop && !authority.manage) throw new CommandError("forbidden", message);
   return authority;
 }
 
@@ -79,11 +76,10 @@ async function buildSubAgentToolBindings(
     .select()
     .from(projectAgent)
     .where(eq(projectAgent.projectId, projectID));
-
+  const byId = new Map(subRows.map((row) => [row.id, row]));
   const bindings: RuntimeToolBinding[] = [];
   for (const subId of agent.subAgentIds) {
-    if (subId === agent.id) continue;
-    const sub = subRows.find((r) => r.id === subId);
+    const sub = subId !== agent.id ? byId.get(subId) : undefined;
     if (!sub) continue;
     bindings.push({
       id: `subagent_${sub.slug}`,
@@ -96,8 +92,8 @@ async function buildSubAgentToolBindings(
               ? args["message"]
               : JSON.stringify(args);
         const [skills, knowledgeDocs] = await Promise.all([
-          readAgentSkills(sub.skills),
-          readAgentKnowledgeDocs(sub.knowledgeDocs),
+          readJsonColumn(sub.skills, []),
+          readJsonColumn(sub.knowledgeDocs, []),
         ]);
         const subResult = await executeProjectAgentChat({
           agentId: sub.id,
@@ -127,18 +123,34 @@ async function buildSubAgentToolBindings(
 export function createToolBindingsLoader(deps: {
   database: ReturnType<typeof createDatabase>;
 }): ProjectAgentsContext["buildAgentToolBindings"] {
-  const { database } = deps;
+  return async (input) =>
+    (input.depth ?? 0) >= 1 || input.agent.subAgentIds.length === 0
+      ? []
+      : buildSubAgentToolBindings(
+          deps.database,
+          input.projectID,
+          input.agent,
+          input.connection,
+          input.defaultModelId,
+        );
+}
 
-  return async function buildAgentToolBindings(input) {
-    if ((input.depth ?? 0) >= 1 || input.agent.subAgentIds.length === 0) return [];
-    return buildSubAgentToolBindings(
-      database,
-      input.projectID,
-      input.agent,
-      input.connection,
-      input.defaultModelId,
-    );
-  };
+async function prepareContributorRun(
+  ctx: ProjectAgentsContext,
+  userID: string,
+  projectID: string,
+  agentID: string,
+  notFoundMessage?: string,
+) {
+  await requireContributorOrHigherAuthority(ctx.requireMember, userID, projectID);
+  const agentRow = await requireProjectAgent(
+    ctx.database.db,
+    projectID,
+    agentID,
+    notFoundMessage ? { notFoundMessage } : undefined,
+  );
+  const execution = await prepareAgentExecution(ctx, userID, projectID, agentRow);
+  return { agentRow, ...execution };
 }
 
 export function createRunOperations(ctx: ProjectAgentsContext) {
@@ -183,7 +195,6 @@ export function createRunOperations(ctx: ProjectAgentsContext) {
           scorerIds: normalizeProjectAgentCapabilities(agentRow.capabilities).scorers,
           stream,
         });
-
         const savedRun = await recordAgentRun(ctx.database.db, {
           ...baseRun,
           status: "ok",
@@ -225,66 +236,69 @@ export function createRunOperations(ctx: ProjectAgentsContext) {
       published: { outputText: string; durationMs: number; tokens: number | null; modelId: string };
       draft: { outputText: string; durationMs: number; tokens: number | null; modelId: string };
     }> {
-      await requireContributorOrHigherAuthority(ctx.requireMember, userID, projectID);
       const trimmed = message.trim();
-      if (!trimmed) throw new CommandError("invalid", "Message is required.");
-
-      const agentRow = await requireProjectAgent(ctx.database.db, projectID, agentID, {
-        notFoundMessage: "Project agent not found.",
-      });
-      const repoScan = await ctx.inspectProjectRepository(projectID);
-      const repoMatch = findRepoAgentMatch(repoScan.repoAgents, agentRow.slug);
+      if (!trimmed) {
+        await requireContributorOrHigherAuthority(ctx.requireMember, userID, projectID);
+        throw new CommandError("invalid", "Message is required.");
+      }
+      const { agentRow, modelId, connection, tools } = await prepareContributorRun(
+        ctx,
+        userID,
+        projectID,
+        agentID,
+        "Project agent not found.",
+      );
+      const repoMatch = findRepoAgentMatch(
+        (await ctx.inspectProjectRepository(projectID)).repoAgents,
+        agentRow.slug,
+      );
       if (!repoMatch) {
         throw new CommandError(
           "not-found",
           "No published version of this agent exists on main yet.",
         );
       }
-
-      const { modelId, connection, tools } = await prepareAgentExecution(
-        ctx,
-        userID,
-        projectID,
-        agentRow,
-      );
-
-      const shared = {
-        agentId: agentRow.id,
-        modelId,
-        reasoningEffort: agentRow.reasoningEffort ?? null,
-        memoryEnabled: false,
-        connection,
-        message: trimmed,
-        history: [] as const,
-        tools,
-      };
-      const [publishedRes, draftRes] = await Promise.all([
+      const runVariant = (variant: {
+        name: string;
+        instructions: string;
+        skills: AgentRow["skills"];
+        knowledgeDocs: AgentRow["knowledgeDocs"];
+      }) =>
         executeProjectAgentChat({
-          ...shared,
+          agentId: agentRow.id,
+          modelId,
+          reasoningEffort: agentRow.reasoningEffort ?? null,
+          memoryEnabled: false,
+          connection,
+          message: trimmed,
+          history: [],
+          tools,
+          ...variant,
+        }).then((res) => ({
+          outputText: res.outputText,
+          durationMs: res.durationMs,
+          tokens:
+            res.inputTokens !== null || res.outputTokens !== null
+              ? (res.inputTokens ?? 0) + (res.outputTokens ?? 0)
+              : null,
+          modelId: res.modelId,
+        }));
+
+      const [published, draft] = await Promise.all([
+        runVariant({
           name: repoMatch.name || agentRow.name,
           instructions: repoMatch.instructions || repoMatch.instructionsPreview,
           skills: repoMatch.skills,
           knowledgeDocs: repoMatch.knowledgeDocs,
         }),
-        executeProjectAgentChat({
-          ...shared,
+        runVariant({
           name: agentRow.name,
           instructions: agentRow.instructions,
           skills: agentRow.skills ?? [],
           knowledgeDocs: agentRow.knowledgeDocs ?? [],
         }),
       ]);
-
-      const format = (res: typeof publishedRes) => ({
-        outputText: res.outputText,
-        durationMs: res.durationMs,
-        tokens:
-          res.inputTokens !== null || res.outputTokens !== null
-            ? (res.inputTokens ?? 0) + (res.outputTokens ?? 0)
-            : null,
-        modelId: res.modelId,
-      });
-      return { published: format(publishedRes), draft: format(draftRes) };
+      return { published, draft };
     },
   };
 }
@@ -295,77 +309,65 @@ function combineEvalVerdict(
   judgeVerdict: { pass: boolean; score: number; reason: string },
   repoScorerResults: ScorerResult[] | undefined,
 ) {
-  const failedRepoScorer = repoScorerResults?.find((s) => s.score < 0.5);
-  const avgRepoScore =
-    repoScorerResults && repoScorerResults.length > 0
-      ? repoScorerResults.reduce((acc, s) => acc + s.score, 0) / repoScorerResults.length
-      : null;
-
-  let reason = judgeVerdict.reason;
-  if (failedRepoScorer) {
-    reason = `${judgeVerdict.reason} [Scorer ${failedRepoScorer.id}: ${failedRepoScorer.reason || `score ${failedRepoScorer.score}`}]`;
-  } else if (repoScorerResults && repoScorerResults.length > 0) {
-    reason = `${judgeVerdict.reason} [${repoScorerResults.map((s) => `${s.id}: ${Math.round(s.score * 100)}%`).join(", ")}]`;
-  }
-
+  const scorers = repoScorerResults ?? [];
+  const failed = scorers.find((s) => s.score < 0.5);
+  const avg =
+    scorers.length > 0 ? scorers.reduce((sum, s) => sum + s.score, 0) / scorers.length : null;
+  const suffix = failed
+    ? ` [Scorer ${failed.id}: ${failed.reason || `score ${failed.score}`}]`
+    : scorers.length > 0
+      ? ` [${scorers.map((s) => `${s.id}: ${Math.round(s.score * 100)}%`).join(", ")}]`
+      : "";
   return {
-    pass: judgeVerdict.pass && !failedRepoScorer,
-    score:
-      avgRepoScore !== null
-        ? Number(((judgeVerdict.score + avgRepoScore) / 2).toFixed(2))
-        : judgeVerdict.score,
-    reason,
+    pass: judgeVerdict.pass && !failed,
+    score: avg !== null ? Number(((judgeVerdict.score + avg) / 2).toFixed(2)) : judgeVerdict.score,
+    reason: `${judgeVerdict.reason}${suffix}`,
   };
 }
 
 async function runSingleEvalCase(
   ctx: ProjectAgentsContext,
-  userID: string,
-  projectID: string,
-  agentRow: AgentRow,
-  testCase: EvalRow,
-  modelId: string,
-  connection: ResolvedModelConnection,
-  tools: RuntimeToolBinding[],
-  evalRepoMatch: RepoAgentSummary | undefined,
-  scorerIds: string[],
+  input: {
+    userID: string;
+    projectID: string;
+    agentRow: AgentRow;
+    testCase: EvalRow;
+    modelId: string;
+    connection: ResolvedModelConnection;
+    tools: RuntimeToolBinding[];
+    repoMatch: RepoAgentSummary | undefined;
+    scorerIds: string[];
+  },
 ): Promise<{ evalView?: ProjectAgentEvalView; runView?: ProjectAgentRunView }> {
   const { database } = ctx;
+  const { userID, projectID, agentRow, testCase, modelId, connection } = input;
   const startedAt = Date.now();
 
-  const saveEvalOutcome = async (fields: {
-    lastStatus: "pass" | "fail";
-    lastScore: number;
-    lastOutput: string;
-    lastReason: string;
-    lastDurationMs: number;
-    now: Date;
-  }) => {
-    const { now, ...rest } = fields;
+  const saveEvalOutcome = async (
+    fields: {
+      lastStatus: "pass" | "fail";
+      lastScore: number;
+      lastOutput: string;
+      lastReason: string;
+      lastDurationMs: number;
+    },
+    now = new Date(),
+  ) => {
     const [updated] = await database.db
       .update(projectAgentEval)
-      .set({ ...rest, lastRunAt: now, updatedAt: now })
+      .set({ ...fields, lastRunAt: now, updatedAt: now })
       .where(eq(projectAgentEval.id, testCase.id))
       .returning();
-    if (updated) {
-      await notifyInvalidation(database.db, { projectId: projectID, scope: "agents" });
-    }
+    if (updated) await notifyInvalidation(database.db, { projectId: projectID, scope: "agents" });
     return updated;
   };
 
   try {
-    const { execution, scorerResults: repoScorerResults } = await executeAgentTurn(ctx, {
-      userID,
-      projectID,
-      agentRow,
+    const { execution, scorerResults } = await executeAgentTurn(ctx, {
+      ...input,
       message: testCase.prompt,
       history: [],
       memoryEnabled: false,
-      modelId,
-      connection,
-      tools,
-      repoMatch: evalRepoMatch,
-      scorerIds,
     });
     const judgeVerdict = await gradeAgentEvalResponse({
       prompt: testCase.prompt,
@@ -374,16 +376,18 @@ async function runSingleEvalCase(
       modelId,
       connection,
     });
-    const verdict = combineEvalVerdict(judgeVerdict, repoScorerResults);
+    const verdict = combineEvalVerdict(judgeVerdict, scorerResults);
     const now = new Date();
-    const updatedEval = await saveEvalOutcome({
-      lastStatus: verdict.pass ? "pass" : "fail",
-      lastScore: verdict.score,
-      lastOutput: execution.outputText.slice(0, 8_000),
-      lastReason: verdict.reason,
-      lastDurationMs: execution.durationMs,
+    const updatedEval = await saveEvalOutcome(
+      {
+        lastStatus: verdict.pass ? "pass" : "fail",
+        lastScore: verdict.score,
+        lastOutput: execution.outputText.slice(0, 8_000),
+        lastReason: verdict.reason,
+        lastDurationMs: execution.durationMs,
+      },
       now,
-    });
+    );
     const savedRun = await recordAgentRun(database.db, {
       projectId: projectID,
       agentId: agentRow.id,
@@ -414,7 +418,6 @@ async function runSingleEvalCase(
       lastOutput: "",
       lastReason: errorMessage.slice(0, 500),
       lastDurationMs: Math.max(1, Date.now() - startedAt),
-      now: new Date(),
     });
     return updatedEval ? { evalView: toEvalView(updatedEval) } : {};
   }
@@ -474,49 +477,41 @@ export function createEvalOperations(ctx: ProjectAgentsContext) {
           ),
         )
         .orderBy(asc(projectAgentEval.createdAt));
-
       if (targets.length === 0) return { evals: [], runs: [] };
 
-      const [{ modelId, connection, tools }, evalRepoMatch] = await Promise.all([
+      const [{ modelId, connection, tools }, repoMatch] = await Promise.all([
         prepareAgentExecution(ctx, userID, projectID, agentRow),
         findWorkspaceRepoMatch(ctx, projectID, userID, agentRow.slug),
       ]);
-
       const scorerIds = normalizeProjectAgentCapabilities(agentRow.capabilities).scorers;
 
-      const EVAL_CONCURRENCY = 4;
-      const results: Array<{ evalView?: ProjectAgentEvalView; runView?: ProjectAgentRunView }> =
-        new Array(targets.length);
+      const results: Array<{ evalView?: ProjectAgentEvalView; runView?: ProjectAgentRunView }> = [];
       let nextIndex = 0;
       await Promise.all(
-        Array.from({ length: Math.min(EVAL_CONCURRENCY, targets.length) }, async () => {
-          for (;;) {
+        Array.from({ length: Math.min(4, targets.length) }, async () => {
+          while (nextIndex < targets.length) {
             const index = nextIndex++;
             const testCase = targets[index];
-            if (!testCase) return;
-            results[index] = await runSingleEvalCase(
-              ctx,
-              userID,
-              projectID,
-              agentRow,
-              testCase,
-              modelId,
-              connection,
-              tools,
-              evalRepoMatch,
-              scorerIds,
-            );
+            if (testCase) {
+              results[index] = await runSingleEvalCase(ctx, {
+                userID,
+                projectID,
+                agentRow,
+                testCase,
+                modelId,
+                connection,
+                tools,
+                repoMatch,
+                scorerIds,
+              });
+            }
           }
         }),
       );
-      const updatedEvals: ProjectAgentEvalView[] = [];
-      const createdRuns: ProjectAgentRunView[] = [];
-      for (const result of results) {
-        if (result?.evalView) updatedEvals.push(result.evalView);
-        if (result?.runView) createdRuns.push(result.runView);
-      }
-
-      return { evals: updatedEvals, runs: createdRuns };
+      return {
+        evals: results.flatMap((r) => (r?.evalView ? [r.evalView] : [])),
+        runs: results.flatMap((r) => (r?.runView ? [r.runView] : [])),
+      };
     },
   };
 }

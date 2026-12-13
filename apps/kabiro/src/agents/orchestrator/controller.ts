@@ -18,7 +18,6 @@ import { CommandError } from "../../shared/command-error";
 import { createAgentTurnStore, createUsageObservations, readTurnObservation } from "../agent/api";
 import type { AgentTurnRecord } from "../agent/turn-record";
 import {
-  type BroadcastPhraser,
   type ConversationRow,
   contextCommandIn,
   contextsIn,
@@ -37,8 +36,7 @@ import {
 } from "../models/api";
 import { createSkillController } from "../skills/api";
 import { createEpicConfirmation } from "./epic-confirmation";
-import { searchResearch } from "./research-service";
-import type { ProjectStreamRuntime } from "./stream-runtime";
+import { createProjectStreamRuntime } from "./stream-runtime";
 import {
   admitProjectTurn,
   filterVisibleEntries,
@@ -55,22 +53,6 @@ import { ProjectTurnStoppedError } from "./turn-publication";
 export { projectAgentStructuredOutput } from "./adapter";
 export type { ProjectResponseObserver } from "./turn-admission";
 
-export const searchProjectKnowledge = (
-  database: ProjectAgentDatabase,
-  projectID: string,
-  query: string,
-  userID: string,
-  access?: Pick<ReturnType<typeof createAccessController>, "requireProject">,
-) => searchResearch(database, projectID, userID, query, "knowledge", access);
-
-export const searchProjectTickets = (
-  database: ProjectAgentDatabase,
-  projectID: string,
-  query: string,
-  userID: string,
-  access?: Pick<ReturnType<typeof createAccessController>, "requireProject">,
-) => searchResearch(database, projectID, userID, query, "ticket", access);
-
 export function createProjectAgentController(
   database: ProjectAgentDatabase,
   knowledge?: ProjectKnowledgeTools,
@@ -82,7 +64,6 @@ export function createProjectAgentController(
     modelConnections?: ReturnType<typeof createModelConnections>;
     modelAllowedOrigins?: readonly string[];
     coordinator?: WorkerCoordinator;
-    broadcastPhraser?: BroadcastPhraser;
   },
 ) {
   const coordinator = deps?.coordinator;
@@ -108,13 +89,8 @@ export function createProjectAgentController(
   const progress = new Map<string, ProjectAgentProgress>();
   const pending = new Set<Promise<void>>();
   const responses = new Set<AbortController>();
-  let streamRuntimePromise: Promise<ProjectStreamRuntime> | undefined;
-  const getStreamRuntime = () => {
-    streamRuntimePromise ??= import("./stream-runtime").then(({ createProjectStreamRuntime }) =>
-      createProjectStreamRuntime(),
-    );
-    return streamRuntimePromise;
-  };
+  const streamRuntime = createProjectStreamRuntime();
+  const getStreamRuntime = () => Promise.resolve(streamRuntime);
   const activeTurns = new Map<
     string,
     {
@@ -238,7 +214,6 @@ export function createProjectAgentController(
     ...(knowledge ? { knowledge } : {}),
     ...(mcp ? { mcp } : {}),
     ...(coordinator ? { coordinator } : {}),
-    ...(deps?.broadcastPhraser ? { broadcastPhraser: deps.broadcastPhraser } : {}),
   };
 
   async function readArchivedCodingHistory(current: ConversationRow, developer: boolean) {
@@ -426,10 +401,7 @@ export function createProjectAgentController(
       for (const response of responses) response.abort();
       closing ??= (async () => {
         while (pending.size) await Promise.allSettled([...pending]);
-        if (streamRuntimePromise) {
-          const runtime = await streamRuntimePromise.catch(() => undefined);
-          await runtime?.shutdown();
-        }
+        await streamRuntime.shutdown();
       })();
       return closing;
     },

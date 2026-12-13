@@ -1,8 +1,6 @@
 export {
-  type BroadcastPhraser,
   broadcastWorkerGateForChangeIn,
   broadcastWorkerGateIn,
-  createBroadcastPhraser,
 } from "./broadcast";
 export {
   activateCodingContextIn,

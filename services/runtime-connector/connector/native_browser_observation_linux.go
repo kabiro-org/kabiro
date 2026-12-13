@@ -20,7 +20,7 @@ func validateNativeBrowserInspectionSource(assignment protocol.Assignment, sourc
 		source.service == nil || source.epoch.Load() == 0 ||
 		assignment.WorkspaceFolder != "/var/lib/kabiro/source/project" ||
 		assignment.ConnectorStateDir != trust.BootstrapStateDirectory ||
-		!nativeProjectActorUID.MatchString(assignment.NativeActorUID()) || actorUID != assignment.NativeActorUID() {
+		!protocol.UUIDPattern.MatchString(assignment.NativeActorUID()) || actorUID != assignment.NativeActorUID() {
 		return errors.New("browser inspection native Source identity is unavailable or changed")
 	}
 	return nil

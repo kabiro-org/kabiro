@@ -19,7 +19,7 @@ import type { KabiroBetterAuth } from "./server";
 
 const administratorID = emergencyAdministratorID;
 
-export type SessionPolicyInput = {
+type SessionPolicyInput = {
   readonly companySignIn?: boolean;
   readonly provider?: unknown;
   readonly emergencyOnly?: boolean;

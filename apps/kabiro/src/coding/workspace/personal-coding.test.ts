@@ -111,6 +111,20 @@ function createFakeDatabase() {
   );
   const db = {
     execute: () => Promise.resolve([]),
+    select: () => ({
+      from: () => ({
+        innerJoin: () => ({
+          where: () => ({
+            limit: () =>
+              Promise.resolve([{ projectId: PROJECT_ID, id: WORKSPACE_ID, ownerUserId: USER_ID }]),
+          }),
+        }),
+        where: () => ({
+          limit: () =>
+            Promise.resolve([{ projectId: PROJECT_ID, id: WORKSPACE_ID, ownerUserId: USER_ID }]),
+        }),
+      }),
+    }),
     insert: () => ({ values: () => Promise.resolve([]) }),
     update: () => ({
       set: (values: Record<string, unknown>) => {

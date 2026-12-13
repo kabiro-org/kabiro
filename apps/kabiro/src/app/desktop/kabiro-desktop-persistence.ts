@@ -1,20 +1,23 @@
 import type { Accessor, Setter, SourceAccessor } from "solid-js";
 import { createEffect, createSignal, untrack } from "solid-js";
+import { z } from "zod";
 import type { StudioFocus } from "#domain/conversation";
 import { retryPersonalWorkspaceStart } from "../../coding/workspace/ide-handshake";
 import { startPersonalWorkspace } from "../../platform/server-functions/coding";
 import { serverCall } from "../../platform/server-functions/result";
-import {
-  type DesktopState,
-  desktopStateSchema,
-  type PersistedReceipt,
-} from "../preferences/contracts";
 import { createChangeEffect } from "../realtime/reads";
 import type { ChatTarget } from "./desktop-space-state";
 import type { createKabiroWindowState, DesktopLifecycleGuard } from "./kabiro-window-state";
 import type { createDesktopReads } from "./reads";
 
-export type { DesktopState, PersistedReceipt } from "../preferences/contracts";
+export const desktopStateSchema = z
+  .object({
+    chatOpen: z.boolean(),
+    activeThreadTicketId: z.uuid().nullable(),
+  })
+  .strict();
+
+export type DesktopState = z.infer<typeof desktopStateSchema>;
 
 export interface StudioQueuedPromptState {
   text: string;
@@ -95,33 +98,12 @@ export function createKabiroStudioState(dependencies: KabiroStudioStateDependenc
   };
 }
 
-export function appendCompletedReceipt(
-  existing: readonly PersistedReceipt[],
-  receipt: {
-    id: string;
-    ticketId?: string | null | undefined;
-    ref?: string | null | undefined;
-    label: string;
-  },
-): PersistedReceipt[] {
-  const next: PersistedReceipt = {
-    id: receipt.id,
-    ticketId: receipt.ticketId ?? null,
-    ref: receipt.ref ?? null,
-    label: receipt.label,
-    completedAt: new Date().toISOString(),
-  };
-  return [next, ...existing.filter((entry) => entry.id !== next.id)].slice(0, 12);
-}
-
 export interface KabiroDesktopPersistenceDependencies {
   userID: string;
   signals: {
     selectedProjectID: SourceAccessor<string | undefined>;
     chatTarget: SourceAccessor<ChatTarget>;
     setChatTarget: Setter<ChatTarget>;
-    completedReceipts: SourceAccessor<PersistedReceipt[]>;
-    setCompletedReceipts: Setter<PersistedReceipt[]>;
   };
   windowState: ReturnType<typeof createKabiroWindowState>;
   reads: ReturnType<typeof createDesktopReads>;
@@ -131,7 +113,6 @@ export interface KabiroDesktopPersistenceDependencies {
 const defaultDesktopState: DesktopState = {
   chatOpen: false,
   activeThreadTicketId: null,
-  completedReceipts: [],
 };
 
 export function desktopStateStorageKey(userID: string, projectID: string): string {
@@ -162,13 +143,6 @@ export function writeStoredDesktopState(
     const payload: DesktopState = {
       chatOpen: state.chatOpen,
       activeThreadTicketId: state.activeThreadTicketId,
-      completedReceipts: state.completedReceipts.slice(0, 12).map((entry) => ({
-        id: entry.id,
-        ticketId: entry.ticketId ?? null,
-        ref: entry.ref ?? null,
-        label: entry.label,
-        completedAt: entry.completedAt,
-      })),
     };
     storage.setItem(desktopStateStorageKey(userID, projectID), JSON.stringify(payload));
   } catch {
@@ -194,13 +168,11 @@ export function bindKabiroDesktopPersistence(dependencies: KabiroDesktopPersiste
       setHydratedDesktopProjectID(undefined);
       lastSavedDesktopSignature = "";
       if (!projectID) {
-        signals.setCompletedReceipts([]);
         signals.setChatTarget({ kind: "orchestrator" });
         return;
       }
       if (lifecycle.disposed) return;
       const saved = readStoredDesktopState(userID, projectID);
-      signals.setCompletedReceipts(saved.completedReceipts);
       const nextThread = saved.activeThreadTicketId ?? undefined;
       signals.setChatTarget(
         nextThread ? { kind: "ticket", ticketID: nextThread } : { kind: "orchestrator" },
@@ -215,7 +187,6 @@ export function bindKabiroDesktopPersistence(dependencies: KabiroDesktopPersiste
         projectID,
         chatOpen: saved.chatOpen,
         activeThreadTicketId: saved.activeThreadTicketId,
-        completedReceipts: saved.completedReceipts,
       });
       setHydratedDesktopProjectID(projectID);
     },
@@ -227,14 +198,12 @@ export function bindKabiroDesktopPersistence(dependencies: KabiroDesktopPersiste
       hydrated: hydratedDesktopProjectID(),
       chatOpen: windowState.agentOpen(),
       activeThreadTicketId: persistedTicketID(signals.chatTarget()),
-      receipts: signals.completedReceipts(),
     }),
-    ({ projectID, hydrated, chatOpen: nextChatOpen, activeThreadTicketId, receipts }) => {
+    ({ projectID, hydrated, chatOpen: nextChatOpen, activeThreadTicketId }) => {
       if (lifecycle.disposed || !projectID || hydrated !== projectID) return;
       const payload: DesktopState = {
         chatOpen: nextChatOpen,
         activeThreadTicketId,
-        completedReceipts: receipts,
       };
       const signature = JSON.stringify({ projectID, ...payload });
       if (signature === lastSavedDesktopSignature) return;

@@ -14,19 +14,12 @@ import { createSettingsAction } from "../../shared/settings-action";
 import { canonicalMCPJSON, mcpDigest } from "./controller-library";
 import { createExternalKabiroMCP } from "./external";
 import {
-  activeMCPDraft,
-  applyMCPConnectResult,
   createMCPNavigation,
-  initialMCPDetailInteraction,
-  initialMCPDraftState,
+  initialMCPDetailState,
   type MCPEntry,
-  mcpAuthorizationUrl,
   openMCPDraft,
-  patchMCPDraftContent,
-  patchMCPDraftScope,
   resolvePendingMCPSave,
   syncMCPDetailAfterLoad,
-  toggleMCPToolSelection,
 } from "./library-state";
 import { createMCPOAuthCallback } from "./oauth-callback";
 import { createRemoteMCP, publicMCPAddress, secureMCPFetch } from "./oauth-provider";
@@ -591,24 +584,27 @@ describe("MCP library state and navigation", () => {
       authentication: "oauth",
       roles: ["planning", "build"],
     };
-    const opened = openMCPDraft(initialMCPDraftState(), {
+    const opened = openMCPDraft(null, {
       content: def,
       monitoringSetup: true,
       projectId: "proj-1",
       projectName: "Demo",
     });
-    if (opened.kind !== "draft") throw new Error("expected draft");
     const first = resolvePendingMCPSave(opened, def);
     const repeat = resolvePendingMCPSave(first.nextState, def);
     expect(repeat.submitted.input.libraryId).toBe(first.submitted.input.libraryId);
     expect(repeat.submitted.input.revisionId).toBe(first.submitted.input.revisionId);
-    const edited = patchMCPDraftContent(first.nextState, { description: "Updated" });
-    expect(activeMCPDraft(edited)?.content.description).toBe("Updated");
-    if (edited.kind !== "draft") throw new Error("expected draft");
+    const edited = {
+      ...first.nextState,
+      draft: {
+        ...first.nextState.draft,
+        content: { ...first.nextState.draft.content, description: "Updated" },
+      },
+    };
+    expect(edited.draft.content.description).toBe("Updated");
     expect(resolvePendingMCPSave(edited, edited.draft.content).submitted.input.revisionId).not.toBe(
       first.submitted.input.revisionId,
     );
-    expect(activeMCPDraft(patchMCPDraftScope(edited, "system"))?.scope).toBe("system");
 
     const baseEntry: MCPEntry = {
       id: "mcp-1",
@@ -629,13 +625,9 @@ describe("MCP library state and navigation", () => {
         editable: true,
       },
     };
-    const auth = applyMCPConnectResult(initialMCPDetailInteraction(), "https://auth.example/start");
-    expect(auth.kind).toBe("authorizing");
-    expect(mcpAuthorizationUrl(auth)).toBe("https://auth.example/start");
-    const sel = toggleMCPToolSelection(auth, "list_issues", true);
-    expect(sel.allowed).toEqual(["list_issues"]);
-    const narrowed = toggleMCPToolSelection(sel, "list_issues", false);
-    expect(narrowed.allowed).toEqual([]);
+    const auth = { ...initialMCPDetailState(), authorizationUrl: "https://auth.example/start" };
+    expect(auth.authorizationUrl).toBe("https://auth.example/start");
+    const sel = { ...auth, allowed: ["list_issues"] };
     if (!baseEntry.connection) throw new Error("expected connection");
     const synced = syncMCPDetailAfterLoad(sel, baseEntry, {
       ...baseEntry,
@@ -646,8 +638,8 @@ describe("MCP library state and navigation", () => {
         allowedTools: ["get_issue"],
       },
     });
-    expect(synced).toMatchObject({ kind: "idle", allowed: ["get_issue"] });
-    expect(mcpAuthorizationUrl(synced)).toBeUndefined();
+    expect(synced).toEqual({ token: "", allowed: ["get_issue"] });
+    expect(synced.authorizationUrl).toBeUndefined();
     expect(
       mcpReviewInput.safeParse({
         expectedVersion: 1,

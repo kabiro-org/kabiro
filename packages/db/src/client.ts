@@ -96,16 +96,8 @@ export function createDatabase(options?: number | { max?: number | undefined }) 
       lock_timeout: DEFAULT_LOCK_TIMEOUT_MS,
     },
   });
-  const coordination = () => {
-    const connection = postgres(url, { max: 1, idle_timeout: 0 });
-    // Configure the same codecs before its first raw or typed transaction.
-    // Binding only the transaction cannot initialize its pool serializers.
-    drizzleTransaction(connection);
-    return connection;
-  };
   return {
     client,
     db: drizzleTransaction(client),
-    coordination,
   };
 }

@@ -71,6 +71,53 @@ export type SkillFilters = {
   role: "all" | SkillRole;
   availability: "all" | "enabled" | "disabled" | "required";
 };
+export type SkillEditorDraft = {
+  content: SkillContent;
+  entry?: SkillLibraryEntry;
+  warnings?: string[];
+};
+
+export const initialSkillFilters = (): SkillFilters => ({
+  query: "",
+  owner: "all",
+  role: "all",
+  availability: "all",
+});
+
+export const defaultNewSkillContent = (): SkillContent => ({
+  key: "custom-skill",
+  name: "",
+  description: "",
+  instructions: "",
+  roles: ["planning", "build"],
+  references: [],
+});
+
+export const activeSkillFilterCount = (filters: SkillFilters) =>
+  [filters.owner, filters.role, filters.availability].filter((v) => v !== "all").length;
+
+export function resolveManagementScope(
+  view: SkillLibraryView | undefined,
+  projectId: string | undefined,
+  target: "project" | "system",
+): "project" | "system" {
+  return view?.canManageProject && projectId
+    ? view?.canManageSystem
+      ? target
+      : "project"
+    : "system";
+}
+
+export function resolveSkillScope(
+  view: SkillLibraryView | undefined,
+  projectId: string | undefined,
+  managing: boolean,
+  target: "project" | "system",
+): SkillScope {
+  return managing && (view?.canManageProject || view?.canManageSystem)
+    ? resolveManagementScope(view, projectId, target)
+    : "personal";
+}
 
 export function skillAvailability(
   entry: SkillLibraryEntry,
@@ -79,29 +126,25 @@ export function skillAvailability(
   role: SkillRole,
 ) {
   const scoped = choices.filter(
-    (choice) =>
-      scope === "personal" ||
-      (scope === "project" ? choice.scope !== "personal" : choice.scope === "system"),
+    (c) =>
+      scope === "personal" || (scope === "project" ? c.scope !== "personal" : c.scope === "system"),
   );
-  const own = scoped.find(
-    (choice) => choice.libraryId === entry.id && choice.role === role && choice.scope === scope,
-  );
+  const own = scoped.find((c) => c.libraryId === entry.id && c.role === role && c.scope === scope);
   const inherited = resolveLibraryChoice(
-    scoped.filter((choice) => choice.scope !== scope),
+    scoped.filter((c) => c.scope !== scope),
     entry.id,
     role,
   );
   const effective = resolveLibraryChoice(scoped, entry.id, role);
   const compatible = entry.current.content.roles.includes(role);
   const enabled = compatible && Boolean(effective && effective.state !== "disable");
-  const required = enabled && effective?.state === "required";
   return {
     own,
     inherited,
     effective,
     compatible,
     enabled,
-    required,
+    required: enabled && effective?.state === "required",
     locked: inherited?.state === "required",
   };
 }
@@ -116,235 +159,23 @@ export function matchesSkill(
   const roles = filters.role === "all" ? (["planning", "build"] as const) : [filters.role];
   const states = roles
     .map((role) => skillAvailability(entry, choices, scope, role))
-    .filter((state) => state.compatible);
+    .filter((s) => s.compatible);
   if (!states.length) return false;
   const query = filters.query.trim().toLocaleLowerCase();
   const { name, description, key } = entry.current.content;
   if (query && !`${name} ${description} ${key}`.toLocaleLowerCase().includes(query)) return false;
-  switch (filters.availability) {
-    case "enabled":
-      return states.some((state) => state.enabled);
-    case "disabled":
-      return states.every((state) => !state.enabled);
-    case "required":
-      return states.some((state) => state.required);
-    default:
-      return true;
-  }
-}
-
-export type SkillEditorDraft = {
-  content: SkillContent;
-  entry?: SkillLibraryEntry;
-  warnings?: string[];
-};
-
-export type SkillViewMode =
-  | { kind: "browse"; lastTarget: "project" | "system" }
-  | {
-      kind: "manage";
-      target: "project" | "system";
-    };
-
-export type SkillSurfaceState =
-  | { kind: "browser"; selectedId?: string; retainedDraft?: SkillEditorDraft }
-  | { kind: "editor"; selectedId?: string; draft: SkillEditorDraft }
-  | { kind: "import"; selectedId?: string };
-
-export type SkillActivityState =
-  | { kind: "idle"; status: string; error: string }
-  | { kind: "saving"; status: string; error: string };
-
-export const initialSkillFilters = (): SkillFilters => ({
-  query: "",
-  owner: "all",
-  role: "all",
-  availability: "all",
-});
-
-export const initialSkillViewMode = (): SkillViewMode => ({
-  kind: "browse",
-  lastTarget: "project",
-});
-
-export const initialSkillSurface = (): SkillSurfaceState => ({
-  kind: "browser",
-});
-
-export const initialSkillActivity = (): SkillActivityState => ({
-  kind: "idle",
-  status: "",
-  error: "",
-});
-
-function defaultNewSkillContent(): SkillContent {
-  return {
-    key: "custom-skill",
-    name: "",
-    description: "",
-    instructions: "",
-    roles: ["planning", "build"],
-    references: [],
-  };
-}
-
-export function activeSkillDraft(surface: SkillSurfaceState): SkillEditorDraft | undefined {
-  if (surface.kind === "editor") return surface.draft;
-  if (surface.kind === "browser") return surface.retainedDraft;
-  return undefined;
-}
-
-export function openSkillEditor(
-  surface: SkillSurfaceState,
-  entry?: SkillLibraryEntry,
-): SkillSurfaceState {
-  const existing = activeSkillDraft(surface);
-  const draft: SkillEditorDraft = existing ?? {
-    ...(entry ? { entry } : {}),
-    content: entry?.current.content ?? defaultNewSkillContent(),
-  };
-  return {
-    kind: "editor",
-    ...(surface.selectedId ? { selectedId: surface.selectedId } : {}),
-    draft,
-  };
-}
-
-export function openSkillSourceUpdateEditor(
-  surface: SkillSurfaceState,
-  entry: SkillLibraryEntry,
-  content: SkillContent,
-  warnings: string[],
-): SkillSurfaceState {
-  return {
-    kind: "editor",
-    ...(surface.selectedId ? { selectedId: surface.selectedId } : {}),
-    draft: { entry, content, warnings },
-  };
-}
-
-export function closeSkillEditor(surface: SkillSurfaceState): SkillSurfaceState {
-  const retained = activeSkillDraft(surface);
-  return {
-    kind: "browser",
-    ...(surface.selectedId ? { selectedId: surface.selectedId } : {}),
-    ...(retained ? { retainedDraft: retained } : {}),
-  };
-}
-
-export function discardSkillDraft(surface: SkillSurfaceState): SkillSurfaceState {
-  return {
-    kind: "browser",
-    ...(surface.selectedId ? { selectedId: surface.selectedId } : {}),
-  };
-}
-
-export function openSkillImport(surface: SkillSurfaceState): SkillSurfaceState {
-  if (activeSkillDraft(surface)) return surface;
-  return {
-    kind: "import",
-    ...(surface.selectedId ? { selectedId: surface.selectedId } : {}),
-  };
-}
-
-export function closeSkillImport(surface: SkillSurfaceState): SkillSurfaceState {
-  return {
-    kind: "browser",
-    ...(surface.selectedId ? { selectedId: surface.selectedId } : {}),
-  };
-}
-
-export function applySkillImportPreview(
-  surface: SkillSurfaceState,
-  preview: SkillEditorDraft,
-): SkillSurfaceState {
-  return {
-    kind: "editor",
-    ...(surface.selectedId ? { selectedId: surface.selectedId } : {}),
-    draft: preview,
-  };
-}
-
-export function selectSkillEntry(
-  surface: SkillSurfaceState,
-  selectedId: string | undefined,
-): SkillSurfaceState {
-  if (surface.kind === "editor") {
-    return {
-      kind: "editor",
-      draft: surface.draft,
-      ...(selectedId ? { selectedId } : {}),
-    };
-  }
-  if (surface.kind === "import") {
-    return {
-      kind: "import",
-      ...(selectedId ? { selectedId } : {}),
-    };
-  }
-  return {
-    kind: "browser",
-    ...(surface.retainedDraft ? { retainedDraft: surface.retainedDraft } : {}),
-    ...(selectedId ? { selectedId } : {}),
-  };
-}
-
-export function enterSkillManageMode(mode: SkillViewMode): SkillViewMode {
-  return mode.kind === "manage" ? mode : { kind: "manage", target: mode.lastTarget };
-}
-
-export function exitSkillManageMode(mode: SkillViewMode): SkillViewMode {
-  return mode.kind === "browse" ? mode : { kind: "browse", lastTarget: mode.target };
-}
-
-export function setSkillManageTarget(
-  mode: SkillViewMode,
-  target: "project" | "system",
-): SkillViewMode {
-  return mode.kind === "manage"
-    ? { kind: "manage", target }
-    : { kind: "browse", lastTarget: target };
-}
-
-export function canManageSkills(view: SkillLibraryView | undefined) {
-  return Boolean(view?.canManageProject || view?.canManageSystem);
-}
-
-export function resolveManagementScope(
-  view: SkillLibraryView | undefined,
-  projectId: string | undefined,
-  mode: SkillViewMode,
-): "project" | "system" {
-  const target = mode.kind === "manage" ? mode.target : mode.lastTarget;
-  return view?.canManageProject && projectId
-    ? view?.canManageSystem
-      ? target
-      : "project"
-    : "system";
-}
-
-export function resolveSkillScope(
-  view: SkillLibraryView | undefined,
-  projectId: string | undefined,
-  mode: SkillViewMode,
-): SkillScope {
-  return mode.kind === "manage" && canManageSkills(view)
-    ? resolveManagementScope(view, projectId, mode)
-    : "personal";
-}
-
-export function activeSkillFilterCount(filters: SkillFilters) {
-  return [filters.owner, filters.role, filters.availability].filter((value) => value !== "all")
-    .length;
+  if (filters.availability === "enabled") return states.some((s) => s.enabled);
+  if (filters.availability === "disabled") return states.every((s) => !s.enabled);
+  if (filters.availability === "required") return states.some((s) => s.required);
+  return true;
 }
 
 export function visibleSkillEntries(
   view: SkillLibraryView | undefined,
-  mode: SkillViewMode,
+  managing: boolean,
   scope: SkillScope,
   filters: SkillFilters,
 ) {
-  const managing = mode.kind === "manage";
   return (view?.entries ?? [])
     .filter(
       (entry) =>
@@ -353,15 +184,6 @@ export function visibleSkillEntries(
         matchesSkill(entry, view?.choices ?? [], scope, filters),
     )
     .toSorted((a, b) => a.current.content.name.localeCompare(b.current.content.name));
-}
-
-export function skillActivityBusy(activity: SkillActivityState) {
-  return activity.kind === "saving";
-}
-
-export function finishSkillMutation(activity: SkillActivityState): SkillActivityState {
-  if (activity.kind !== "saving") return activity;
-  return { kind: "idle", status: activity.status, error: activity.error };
 }
 
 export async function decodeUploadedFile(
@@ -377,10 +199,8 @@ export async function decodeUploadedFile(
   }
 }
 
-export function skillInvocationQuery(text: string, start: number, end = start) {
-  if (start !== end) return null;
-  return /(?:^|\s)\/([a-z0-9-]*)$/.exec(text.slice(0, start))?.[1] ?? null;
-}
+export const skillInvocationQuery = (text: string, start: number, end = start) =>
+  start !== end ? null : (/(?:^|\s)\/([a-z0-9-]*)$/.exec(text.slice(0, start))?.[1] ?? null);
 
 /** Insert guidance into the human draft. This never sends or activates anything. */
 export function insertSkillInvocation(

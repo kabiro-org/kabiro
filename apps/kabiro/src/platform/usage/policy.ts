@@ -63,7 +63,6 @@ export async function computeScopedAllocationsIn(
       FROM kabiro.runtime_attempt attempt
       WHERE attempt.atespace IS NOT NULL AND attempt.deleted_at IS NULL
         AND attempt.state <> 'paused'
-        AND NOT COALESCE((attempt.meta->>'createRejected')::boolean, false)
         AND NOT COALESCE((attempt.state='failed' AND attempt.observation->>'state'='ACTOR_STATE_CRASHED'
           AND NOT COALESCE((attempt.observation->>'hasWorkerAssignment')::boolean, false)),false)
       UNION ALL

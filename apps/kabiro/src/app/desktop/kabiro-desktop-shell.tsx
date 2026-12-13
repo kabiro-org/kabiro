@@ -58,16 +58,7 @@ export function KabiroDesktopShell() {
     const knowledgeOpen = workspaces.tabs().some((tab) => tab.view === "knowledge");
     return [
       planning.projects,
-      planning.memberships,
-      ...(signals.selectedProjectID()
-        ? [
-            planning.tickets,
-            planning.history,
-            planning.epics,
-            planning.dependencies,
-            planning.prerequisiteTickets,
-          ]
-        : []),
+      ...(signals.selectedProjectID() ? [planning.tickets] : []),
       ...(knowledgeOpen ? [knowledge.pages] : []),
       ...(workspaces.tabs().some((tab) => tab.view === "trash") ? [trashTickets] : []),
       ...(knowledge.selectedPageID() && knowledgeOpen ? [knowledge.page] : []),

@@ -14,7 +14,6 @@ import { json } from "./http";
 const CHANNEL = INVALIDATION_CHANNEL;
 const KEEPALIVE_MS = 25_000;
 const DEFAULT_COALESCE_MS = 15;
-const EVENT_BUFFER_SIZE = 256;
 export const SYSTEM_SCOPE_PROJECT_ID = SYSTEM_PROJECT_ID;
 
 const readInvalidationScope = z.enum(READ_INVALIDATION_SCOPES);
@@ -74,11 +73,6 @@ export type ReadInvalidationHubOptions = {
 
 type ReadNotification = Extract<RawInvalidationPayload, { projectId: string }>;
 
-type BufferedEvent = {
-  readonly seq: number;
-  readonly event: ReadNotification;
-};
-
 type QueuedInvalidation = {
   readonly seq: number;
   readonly payload: ReadInvalidationEvent;
@@ -112,19 +106,18 @@ function parseNotification(raw: string): RawInvalidationPayload | null {
 }
 
 function isAuthorized(userID: string, authority: UserAuthority, event: ReadNotification): boolean {
-  if (!authority.active) return false;
   if (event.projectId === SYSTEM_SCOPE_PROJECT_ID) {
-    if (event.audience === "shared") return true;
-    return event.audience === userID;
+    if (!authority.active) return false;
+    return event.audience === "shared" || event.audience === userID;
   }
   // Project membership INSERT/DELETE notifies the affected user with scope="projects"
   // even after removal, so removed projects disappear from their sidebar immediately.
   if (event.scope === "projects" && event.audience === userID) {
-    return true;
+    return authority.active;
   }
   const role = authority.projects.get(event.projectId);
-  const member = authority.systemManager || role !== undefined;
-  if (!member) return false;
+  if (!authority.systemManager && role === undefined) return false;
+  if (!authority.active) return false;
   if (event.audience === "shared") return true;
   if (event.audience === "developer") return authority.systemManager || role === "developer";
   return event.audience === userID;
@@ -163,8 +156,7 @@ async function loadUserAuthority(
 
 /**
  * Lock-free PostgreSQL LISTEN/NOTIFY fan-out hub for server-computed read
- * invalidation. Replaces the legacy `kabiro.read_version` table and its
- * project-wide commit advisory lock while preserving per-user audience isolation.
+ * invalidation with per-user audience isolation.
  */
 export function createReadInvalidationHub(
   database: ReadInvalidationHubDatabase,
@@ -173,101 +165,16 @@ export function createReadInvalidationHub(
   const coalesceMs = Math.max(0, options.coalesceMs ?? DEFAULT_COALESCE_MS);
   const subscribers = new Map<string, Set<ManagedSubscriber>>();
   const authorityCache = new Map<string, Promise<UserAuthority>>();
-  const indexedAuthority = new Map<string, UserAuthority>();
-  const projectUsers = new Map<string, Set<string>>();
-  const systemManagers = new Set<string>();
-  const pendingUsers = new Set<string>();
-  const ring: (BufferedEvent | undefined)[] = new Array(EVENT_BUFFER_SIZE);
-  let ringStart = 0;
-  let ringLength = 0;
-  let resyncBarrierSeq = 0;
   let listenMeta: Pick<postgres.ListenMeta, "unlisten"> | undefined;
   let starting: Promise<void> | undefined;
   let eventSeq = 0;
   let closed = false;
 
-  function recordEvent(event: ReadNotification): number {
-    const seq = ++eventSeq;
-    const entry: BufferedEvent = { seq, event };
-    if (ringLength < EVENT_BUFFER_SIZE) {
-      ring[(ringStart + ringLength) % EVENT_BUFFER_SIZE] = entry;
-      ringLength++;
-    } else {
-      ring[ringStart] = entry;
-      ringStart = (ringStart + 1) % EVENT_BUFFER_SIZE;
-    }
-    return seq;
-  }
-
-  function clearEventBuffer() {
-    ring.fill(undefined);
-    ringStart = 0;
-    ringLength = 0;
-  }
-
-  function planReconnect(
-    lastEventId: string | null,
-    userID: string,
-    authority: UserAuthority,
-  ):
-    | { readonly kind: "none" }
-    | { readonly kind: "resync" }
-    | { readonly kind: "replay"; readonly events: readonly QueuedInvalidation[] } {
+  function needsReconnectResync(lastEventId: string | null): boolean {
     const trimmed = lastEventId?.trim();
-    if (!trimmed) return { kind: "none" };
+    if (!trimmed) return false;
     const parsed = Number(trimmed);
-    if (!Number.isSafeInteger(parsed) || parsed <= 0 || parsed > eventSeq) {
-      return { kind: "resync" };
-    }
-    if (parsed === eventSeq) return { kind: "none" };
-    const oldest = ringLength > 0 ? ring[ringStart] : undefined;
-    if (parsed < resyncBarrierSeq || !oldest || parsed < oldest.seq - 1) {
-      return { kind: "resync" };
-    }
-    const missed = new Map<string, QueuedInvalidation>();
-    for (let i = 0; i < ringLength; i++) {
-      const entry = ring[(ringStart + i) % EVENT_BUFFER_SIZE];
-      if (!entry || entry.seq <= parsed) continue;
-      if (!isAuthorized(userID, authority, entry.event)) continue;
-      const payload: ReadInvalidationEvent = {
-        projectId: entry.event.projectId,
-        scope: entry.event.scope,
-        resourceId: entry.event.resourceId,
-      };
-      const key = `${payload.scope}:${payload.projectId}:${payload.resourceId}`;
-      missed.delete(key);
-      missed.set(key, { seq: entry.seq, payload });
-    }
-    return { kind: "replay", events: [...missed.values()] };
-  }
-
-  function unindexUser(userID: string) {
-    const previous = indexedAuthority.get(userID);
-    if (!previous) return;
-    systemManagers.delete(userID);
-    for (const projectId of previous.projects.keys()) {
-      const members = projectUsers.get(projectId);
-      if (!members) continue;
-      members.delete(userID);
-      if (members.size === 0) projectUsers.delete(projectId);
-    }
-    indexedAuthority.delete(userID);
-  }
-
-  function indexUser(userID: string, authority: UserAuthority) {
-    unindexUser(userID);
-    pendingUsers.delete(userID);
-    if (!authority.active) return;
-    indexedAuthority.set(userID, authority);
-    if (authority.systemManager) systemManagers.add(userID);
-    for (const projectId of authority.projects.keys()) {
-      let members = projectUsers.get(projectId);
-      if (!members) {
-        members = new Set();
-        projectUsers.set(projectId, members);
-      }
-      members.add(userID);
-    }
+    return !Number.isSafeInteger(parsed) || parsed <= 0 || parsed !== eventSeq;
   }
 
   function resolveAuthority(userID: string): Promise<UserAuthority> {
@@ -289,16 +196,10 @@ export function createReadInvalidationHub(
   function getUserAuthority(userID: string): Promise<UserAuthority> {
     const cached = authorityCache.get(userID);
     if (cached) return cached;
-    if (subscribers.has(userID)) pendingUsers.add(userID);
     const loaded = resolveAuthority(userID).then(
       (authority) => {
-        if (authorityCache.get(userID) === loaded) {
-          if (subscribers.has(userID)) {
-            indexUser(userID, authority);
-            if (!authority.active) closeUserSubscribers(userID);
-          } else {
-            pendingUsers.delete(userID);
-          }
+        if (authorityCache.get(userID) === loaded && subscribers.has(userID) && !authority.active) {
+          closeUserSubscribers(userID);
         }
         return authority;
       },
@@ -374,12 +275,7 @@ export function createReadInvalidationHub(
     };
   }
 
-  function addSubscriber(
-    userID: string,
-    raw: RawSubscriber,
-    authorityPromise: Promise<UserAuthority>,
-    authority: UserAuthority,
-  ) {
+  function addSubscriber(userID: string, raw: RawSubscriber) {
     const managed = createManagedSubscriber(raw);
     let set = subscribers.get(userID);
     if (!set) {
@@ -387,11 +283,6 @@ export function createReadInvalidationHub(
       subscribers.set(userID, set);
     }
     set.add(managed);
-    if (authorityCache.get(userID) === authorityPromise) {
-      if (!indexedAuthority.has(userID)) indexUser(userID, authority);
-    } else if (!indexedAuthority.has(userID)) {
-      pendingUsers.add(userID);
-    }
     return () => {
       managed.discardPending();
       const current = subscribers.get(userID);
@@ -400,21 +291,13 @@ export function createReadInvalidationHub(
       if (current.size === 0) {
         subscribers.delete(userID);
         authorityCache.delete(userID);
-        unindexUser(userID);
-        pendingUsers.delete(userID);
       }
     };
   }
 
   async function refreshUserAuthority(userID: string) {
     authorityCache.delete(userID);
-    unindexUser(userID);
-    const activeSet = subscribers.get(userID);
-    if (!activeSet?.size) {
-      pendingUsers.delete(userID);
-      return;
-    }
-    pendingUsers.add(userID);
+    if (!subscribers.get(userID)?.size) return;
     const loaded = getUserAuthority(userID);
     try {
       const authority = await loaded;
@@ -422,7 +305,7 @@ export function createReadInvalidationHub(
         closeUserSubscribers(userID);
       }
     } catch {
-      // Next notification or reconnect will retry authority load while user remains in pendingUsers.
+      // Next notification or reconnect will retry authority load.
     }
   }
 
@@ -438,10 +321,6 @@ export function createReadInvalidationHub(
     if (closed) return;
     const activeSet = subscribers.get(userID);
     if (!activeSet?.size) return;
-    if (!authority.active) {
-      closeUserSubscribers(userID);
-      return;
-    }
     if (!isAuthorized(userID, authority, event)) return;
     const payload: ReadInvalidationEvent = {
       projectId: event.projectId,
@@ -449,25 +328,6 @@ export function createReadInvalidationHub(
       resourceId: event.resourceId,
     };
     for (const subscriber of [...activeSet]) subscriber.enqueueInvalidate(payload, seq);
-  }
-
-  function deliverToProjectAudience(event: ReadNotification, seq: number) {
-    const members = projectUsers.get(event.projectId);
-    if (members) {
-      for (const userID of members) {
-        void deliverToUser(userID, event, seq);
-      }
-    }
-    for (const userID of systemManagers) {
-      if (!members?.has(userID)) {
-        void deliverToUser(userID, event, seq);
-      }
-    }
-    for (const userID of pendingUsers) {
-      if (!members?.has(userID) && !systemManagers.has(userID)) {
-        void deliverToUser(userID, event, seq);
-      }
-    }
   }
 
   function handleNotification(raw: string) {
@@ -478,31 +338,18 @@ export function createReadInvalidationHub(
       void refreshUserAuthority(parsed.userId);
       return;
     }
-    const seq = recordEvent(parsed);
+    const seq = ++eventSeq;
     if (parsed.audience !== "shared" && parsed.audience !== "developer") {
       if (subscribers.has(parsed.audience)) void deliverToUser(parsed.audience, parsed, seq);
       return;
     }
-    if (parsed.projectId === SYSTEM_SCOPE_PROJECT_ID) {
-      for (const userID of [...subscribers.keys()]) void deliverToUser(userID, parsed, seq);
-      return;
-    }
-    deliverToProjectAudience(parsed, seq);
+    for (const userID of [...subscribers.keys()]) void deliverToUser(userID, parsed, seq);
   }
 
   function handleListenReconnect() {
     if (closed) return;
     authorityCache.clear();
-    indexedAuthority.clear();
-    projectUsers.clear();
-    systemManagers.clear();
-    pendingUsers.clear();
-    for (const userID of subscribers.keys()) {
-      pendingUsers.add(userID);
-    }
     const seq = ++eventSeq;
-    resyncBarrierSeq = seq;
-    clearEventBuffer();
     for (const set of subscribers.values()) {
       for (const subscriber of [...set]) subscriber.sendResync(seq, "listen");
     }
@@ -574,47 +421,31 @@ export function createReadInvalidationHub(
           finish();
           return;
         }
-        const reconnectPlan = planReconnect(lastEventId, userID, authority);
-        removeSubscriber = addSubscriber(
-          userID,
-          {
-            send(event, data, eventId) {
-              if (ended) return;
-              try {
-                controller.enqueue(
-                  encoder.encode(
-                    `id: ${eventId}\nevent: ${event}\ndata: ${JSON.stringify(data)}\n\n`,
-                  ),
-                );
-              } catch {
-                // Stream closed by peer.
-                finish();
-              }
-            },
-            close: finish,
+        const resync = needsReconnectResync(lastEventId);
+        removeSubscriber = addSubscriber(userID, {
+          send(event, data, eventId) {
+            if (ended) return;
+            try {
+              controller.enqueue(
+                encoder.encode(
+                  `id: ${eventId}\nevent: ${event}\ndata: ${JSON.stringify(data)}\n\n`,
+                ),
+              );
+            } catch {
+              // Stream closed by peer.
+              finish();
+            }
           },
-          authorityPromise,
-          authority,
-        );
+          close: finish,
+        });
         request.signal.addEventListener("abort", finish, { once: true });
         try {
           controller.enqueue(encoder.encode("event: ready\ndata: {}\n\n"));
-          if (reconnectPlan.kind === "resync") {
-            if (eventSeq === 0) {
-              eventSeq = 1;
-              resyncBarrierSeq = 1;
-            }
+          if (resync) {
+            if (eventSeq === 0) eventSeq = 1;
             controller.enqueue(
               encoder.encode(`id: ${eventSeq}\nevent: resync\ndata: {"reason":"connect"}\n\n`),
             );
-          } else if (reconnectPlan.kind === "replay") {
-            for (const item of reconnectPlan.events) {
-              controller.enqueue(
-                encoder.encode(
-                  `id: ${item.seq}\nevent: invalidate\ndata: ${JSON.stringify(item.payload)}\n\n`,
-                ),
-              );
-            }
           }
         } catch {
           // Stream closed immediately.
@@ -646,11 +477,6 @@ export function createReadInvalidationHub(
     }
     subscribers.clear();
     authorityCache.clear();
-    indexedAuthority.clear();
-    projectUsers.clear();
-    systemManagers.clear();
-    pendingUsers.clear();
-    clearEventBuffer();
     const meta = listenMeta;
     listenMeta = undefined;
     starting = undefined;

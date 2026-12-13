@@ -78,13 +78,3 @@ func ComputePreparationHash(command []string, lockfileHash string) string {
 	_, _ = fmt.Fprintf(hasher, "%s\x00", lockfileHash)
 	return hex.EncodeToString(hasher.Sum(nil))
 }
-
-// ComputePreparationHashForCheckout computes the deterministic SHA-256 hex
-// digest over preparationCommand and all present lockfiles in checkoutDir.
-func ComputePreparationHashForCheckout(checkoutDir string, preparationCommand []string) (string, error) {
-	lockfileHash, err := ComputeLockfileHash(checkoutDir)
-	if err != nil {
-		return "", err
-	}
-	return ComputePreparationHash(preparationCommand, lockfileHash), nil
-}

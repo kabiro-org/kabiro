@@ -70,22 +70,32 @@ export async function openSetupDialog(page: Page, signIn: SignIn) {
   return page.getByRole("region", { name: "Project setup", exact: true });
 }
 
-export async function openImportedSetup(page: Page, signIn: SignIn) {
-  const projectID = crypto.randomUUID();
-  const draft = {
+export function makeSetupDraft(
+  overrides: Partial<Parameters<typeof projectSetupView.parse>[0]> = {},
+) {
+  return projectSetupView.parse({
     id: crypto.randomUUID(),
     name: "Owned recovery import",
-    slug: `recovery-${projectID.slice(0, 8)}`,
+    slug: `recovery-${crypto.randomUUID().slice(0, 8)}`,
     kind: "import",
     sourceURL: "https://example.invalid/owned.git",
     state: "created",
-    projectID,
+    projectID: crypto.randomUUID(),
     commandID: crypto.randomUUID(),
     failure: null,
-  };
+    ...overrides,
+  });
+}
+
+export async function openImportedSetup(page: Page, signIn: SignIn) {
+  const projectID = crypto.randomUUID();
+  const draft = makeSetupDraft({
+    slug: `recovery-${projectID.slice(0, 8)}`,
+    projectID,
+  });
   await mockKabiroFunctions(page, {
     setup: {
-      draft: async () => projectSetupView.parse(draft),
+      draft: async () => draft,
       readiness: async () => [],
     },
   });

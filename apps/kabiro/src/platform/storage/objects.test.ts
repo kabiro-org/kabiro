@@ -8,11 +8,9 @@ import {
   isBlobRef,
   objectDigest,
   type PrivateObjects,
-  readBinaryBlob,
   readJsonBlob,
   readTextBlob,
   resolveS3Client,
-  storeBinaryBlob,
   storeJsonBlob,
   storeTextBlob,
 } from "./objects";
@@ -313,114 +311,6 @@ describe("gzipped unique-key S3 blobs", () => {
   });
 });
 
-describe("binary S3 blobs", () => {
-  test("keeps empty, below-threshold, and unconfigured-S3 binary payloads inline", async () => {
-    const store = createMockObjects();
-
-    const empty = new Uint8Array(0);
-    expect(await storeBinaryBlob("workspace-collab", empty, { objects: store.objects })).toEqual(
-      empty,
-    );
-
-    const small = new Uint8Array(2048).fill(7);
-    expect(await storeBinaryBlob("workspace-collab", small, { objects: store.objects })).toEqual(
-      small,
-    );
-    expect(await readBinaryBlob(small, { objects: store.objects })).toEqual(small);
-
-    const customThreshold = new Uint8Array(6000).fill(9);
-    expect(
-      await storeBinaryBlob("workspace-collab", customThreshold, {
-        minBytes: 8192,
-        objects: store.objects,
-      }),
-    ).toEqual(customThreshold);
-    expect(store.puts).toHaveLength(0);
-
-    await withS3Env(
-      { KABIRO_OBJECT_S3_BUCKET: undefined, KABIRO_OBJECT_S3_ENDPOINT: undefined },
-      async () => {
-        const large = new Uint8Array(12_000).fill(3);
-        expect(await storeBinaryBlob("workspace-collab", large)).toEqual(large);
-        expect(await readBinaryBlob(large)).toEqual(large);
-      },
-    );
-  });
-
-  test("round-trips binary blobs with KABIRO_S3BLOB_V1 sentinel, compression, and idempotency", async () => {
-    const store = createMockObjects();
-    const raw = new Uint8Array(16_384);
-    for (let i = 0; i < raw.length; i++) raw[i] = i % 13;
-
-    const sentinel = await storeBinaryBlob("workspace-collab", raw, { objects: store.objects });
-    const header = "KABIRO_S3BLOB_V1:";
-    expect(new TextDecoder().decode(sentinel.subarray(0, header.length))).toBe(header);
-    expect(sentinel.byteLength).toBeLessThan(300);
-
-    const ref = JSON.parse(new TextDecoder().decode(sentinel.subarray(header.length))) as BlobRef;
-    expect(isBlobRef(ref)).toBe(true);
-    expect(ref.key).toMatch(
-      new RegExp(
-        `^kabiro-blobs/v1/workspace-collab/[0-9a-f-]{36}-${ref.sha256.slice(0, 16)}\\.gz$`,
-      ),
-    );
-    expect(store.blobs.get(ref.key)?.mediaType).toBe("application/gzip");
-
-    const restored = await readBinaryBlob(sentinel, { objects: store.objects });
-    expect(restored).toEqual(raw);
-
-    // Identical bytes allocate a fresh unique key; passing the sentinel again is a no-op.
-    const sentinelAgain = await storeBinaryBlob("workspace-collab", raw, {
-      objects: store.objects,
-    });
-    const refAgain = JSON.parse(
-      new TextDecoder().decode(sentinelAgain.subarray(header.length)),
-    ) as BlobRef;
-    expect(refAgain.key).not.toBe(ref.key);
-    expect(await readBinaryBlob(sentinelAgain, { objects: store.objects })).toEqual(raw);
-    const putsBeforeRepass = store.puts.length;
-    expect(await storeBinaryBlob("workspace-collab", sentinel, { objects: store.objects })).toEqual(
-      sentinel,
-    );
-    expect(store.puts.length).toBe(putsBeforeRepass);
-  });
-
-  test.each(["tampered-byte", "wrong-length"] as const)(
-    "fails integrity verification on %s for binary blobs",
-    async (corruption) => {
-      const store = createMockObjects();
-      const raw = new Uint8Array(8192).fill(42);
-      const sentinel = await storeBinaryBlob("workspace-collab", raw, { objects: store.objects });
-      const ref = JSON.parse(
-        new TextDecoder().decode(sentinel.subarray("KABIRO_S3BLOB_V1:".length)),
-      ) as BlobRef;
-      const entry = store.blobs.get(ref.key);
-      if (!entry) throw new Error("Missing binary blob entry");
-      if (corruption === "tampered-byte") {
-        const tampered = entry.data.slice();
-        const last = tampered.length - 1;
-        tampered[last] = (tampered[last] ?? 0) ^ 0xff;
-        store.blobs.set(ref.key, { ...entry, data: tampered });
-      } else {
-        store.blobs.set(ref.key, { ...entry, data: entry.data.slice(0, -1) });
-      }
-      await expect(readBinaryBlob(sentinel, { objects: store.objects })).rejects.toThrow(
-        "integrity verification",
-      );
-    },
-  );
-
-  test.each<[string, Uint8Array]>([
-    ["malformed JSON", new TextEncoder().encode("KABIRO_S3BLOB_V1:{not-json")],
-    ["incomplete BlobRef", new TextEncoder().encode('KABIRO_S3BLOB_V1:{"$blob":"s3"}')],
-  ])("rejects %s binary blob pointer", async (_label, invalidSentinel) => {
-    const store = createMockObjects();
-    await expect(readBinaryBlob(invalidSentinel, { objects: store.objects })).rejects.toThrow(
-      "invalid",
-    );
-  });
-});
-
 describe("sweepOrphanedBlobs", () => {
   function mockGcDatabase(referencedKeys: string[]) {
     let queries = 0;
@@ -625,7 +515,7 @@ describe("S3 client cache and immutable blob LRU cache", () => {
     expect(recreated).not.toBe(first);
   });
 
-  test.each(["text", "json", "binary"] as const)(
+  test.each(["text", "json"] as const)(
     "serves repeated %s blob reads from LRU cache without re-fetching or leaking mutations",
     async (kind) => {
       const store = createMockObjects();
@@ -640,27 +530,15 @@ describe("S3 client cache and immutable blob LRU cache", () => {
         return;
       }
 
-      if (kind === "json") {
-        const raw = {
-          nested: { items: Array.from({ length: 40 }, (_, i) => ({ id: i, name: `item-${i}` })) },
-        };
-        const stored = await storeJsonBlob("cache-json", raw, { objects: store.objects });
-        const first = await readJsonBlob<typeof raw>(stored, { objects: store.objects, cache });
-        first.nested.items.push({ id: 999, name: "mutated" });
-        const second = await readJsonBlob<typeof raw>(stored, { objects: store.objects, cache });
-        expect(second).toEqual(raw);
-        expect(second.nested.items).toHaveLength(40);
-        expect(store.reads).toHaveLength(1);
-        return;
-      }
-
-      const raw = new Uint8Array(8192).fill(11);
-      const stored = await storeBinaryBlob("cache-binary", raw, { objects: store.objects });
-      const first = await readBinaryBlob(stored, { objects: store.objects, cache });
-      first[0] = 255;
-      const second = await readBinaryBlob(stored, { objects: store.objects, cache });
-      expect(second[0]).toBe(11);
+      const raw = {
+        nested: { items: Array.from({ length: 40 }, (_, i) => ({ id: i, name: `item-${i}` })) },
+      };
+      const stored = await storeJsonBlob("cache-json", raw, { objects: store.objects });
+      const first = await readJsonBlob<typeof raw>(stored, { objects: store.objects, cache });
+      first.nested.items.push({ id: 999, name: "mutated" });
+      const second = await readJsonBlob<typeof raw>(stored, { objects: store.objects, cache });
       expect(second).toEqual(raw);
+      expect(second.nested.items).toHaveLength(40);
       expect(store.reads).toHaveLength(1);
     },
   );

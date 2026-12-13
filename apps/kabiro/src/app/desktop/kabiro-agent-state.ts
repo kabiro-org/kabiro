@@ -1,9 +1,8 @@
 import type { Accessor } from "solid-js";
 import { createEffect, createSignal, onCleanup, untrack } from "solid-js";
-import { z } from "zod";
-import { interviewAnswerInput } from "#domain/conversation";
+import type { InterviewAnswer } from "#domain/conversation";
 import { deliveryBlocker } from "#domain/interface";
-import { type CodingReasoning, codingReasoningInput } from "#domain/models";
+import type { CodingReasoning } from "#domain/models";
 import type { AgentView } from "../../agents/agent/contracts";
 import { createAgentFollower } from "../../agents/agent/follow-agent";
 import type { ConversationView } from "../../agents/orchestrator/contracts";
@@ -169,6 +168,29 @@ export function buildAgentEmptyMessage(view: AgentView) {
 
 export function buildAgentActivityStopped(view: AgentView) {
   return view.state === "stopped" && view.runtimeState === "stopped" && !view.stopPending;
+}
+
+const TODO_TOOL_NAMES = new Set(["todowrite", "todo_write", "update_plan"]);
+
+function isTodoActivityName(name: string | undefined): boolean {
+  if (!name) return false;
+  const normalized = name.trim().toLowerCase();
+  return (
+    TODO_TOOL_NAMES.has(normalized) ||
+    normalized.endsWith("_todowrite") ||
+    normalized.endsWith("_todo_write") ||
+    normalized.endsWith("_update_plan")
+  );
+}
+
+export function latestAgentToolActivity(messages: AgentView["messages"]): string | undefined {
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index];
+    if (message?.role !== "tool" || isTodoActivityName(message.activity?.name)) continue;
+    const text = message.text.trim();
+    if (text) return text;
+  }
+  return undefined;
 }
 
 export function retainAgentActivity(
@@ -376,6 +398,11 @@ export function createKabiroAgentState(dependencies: KabiroAgentStateDependencie
 
   const agentCommandIds = createAgentCommandIds();
   const [commandAcknowledgements, setCommandAcknowledgements] = createSignal(0);
+  const pendingInterviewAnswers = new Map<string, InterviewAnswer>();
+  const pendingCodingReasonings = new Map<
+    string,
+    { revisionID?: string | undefined; reasoning: CodingReasoning }
+  >();
   const {
     drafts: messageDrafts,
     restored: restoredMessageScope,
@@ -401,10 +428,36 @@ export function createKabiroAgentState(dependencies: KabiroAgentStateDependencie
     ]);
   }
 
+  function rememberInterviewAnswer(scope: string, answer: InterviewAnswer) {
+    pendingInterviewAnswers.set(scope, answer);
+  }
+
+  function rememberCodingReasoning(
+    scope: string,
+    reasoning: CodingReasoning | undefined,
+    revisionID?: string,
+  ) {
+    if (reasoning) pendingCodingReasonings.set(scope, { revisionID, reasoning });
+    else pendingCodingReasonings.delete(scope);
+  }
+
+  function readCodingReasoning(scope: string, revisionID?: string): CodingReasoning | undefined {
+    const entry = pendingCodingReasonings.get(scope);
+    if (!entry) return undefined;
+    return revisionID === undefined || entry.revisionID === revisionID
+      ? entry.reasoning
+      : undefined;
+  }
+
   function acknowledgeCommand(scope: string, ...commandIds: string[]) {
     acknowledgeMessageDraft(scope, ...commandIds);
-    if (agentCommandIds.forget(scope, ...commandIds))
+    if (agentCommandIds.forget(scope, ...commandIds)) {
+      if (!agentCommandIds.latest(scope)) {
+        pendingInterviewAnswers.delete(scope);
+        pendingCodingReasonings.delete(scope);
+      }
       setCommandAcknowledgements((value) => value + 1);
+    }
   }
 
   function publishAgentView(
@@ -457,20 +510,7 @@ export function createKabiroAgentState(dependencies: KabiroAgentStateDependencie
   function chosenCodingReasoning() {
     commandAcknowledgements();
     const changeID = dependencies.selectedChange()?.id;
-    if (!changeID) return undefined;
-    try {
-      const pending = agentCommandIds.latest(agentCommandScope("change-start", changeID));
-      if (!pending) return undefined;
-      const saved = z
-        .object({
-          changeID: z.literal(changeID),
-          codingReasoning: codingReasoningInput.optional(),
-        })
-        .safeParse(JSON.parse(pending.input));
-      return saved.success ? saved.data.codingReasoning : undefined;
-    } catch {
-      return undefined;
-    }
+    return changeID ? readCodingReasoning(agentCommandScope("change-start", changeID)) : undefined;
   }
 
   function acknowledgeConversation(value: ConversationView) {
@@ -494,16 +534,7 @@ export function createKabiroAgentState(dependencies: KabiroAgentStateDependencie
   }
 
   function restoredInterviewAnswer(questionEntryID: string) {
-    try {
-      const pending = agentCommandIds.latest(agentCommandScope("project-answer", questionEntryID));
-      if (!pending) return undefined;
-      const input: unknown = JSON.parse(pending.input);
-      if (!input || typeof input !== "object" || !("answer" in input)) return undefined;
-      const parsed = interviewAnswerInput.safeParse(input.answer);
-      return parsed.success ? parsed.data : undefined;
-    } catch {
-      return undefined;
-    }
+    return pendingInterviewAnswers.get(agentCommandScope("project-answer", questionEntryID));
   }
 
   // The Project's saved Change list already carries every merge and Promotion, so a queued
@@ -672,6 +703,9 @@ export function createKabiroAgentState(dependencies: KabiroAgentStateDependencie
     restoreMessageDraft,
     agentCommandScope,
     acknowledgeCommand,
+    rememberInterviewAnswer,
+    rememberCodingReasoning,
+    readCodingReasoning,
     publishAgentView,
     resetAgentView,
     chosenCodingReasoning,

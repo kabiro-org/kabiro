@@ -29,7 +29,7 @@ type nativeControllerOptions struct {
 	recordUID    func(uid string) error
 }
 
-func selectNativeBootstrapTrust(workspaceFolder, connectorStateDir, kabiroCA string, prepare bool) (string, error) {
+func selectNativeBootstrapTrust(workspaceFolder, connectorStateDir, kabiroCA string) (string, error) {
 	if workspaceFolder != "/var/lib/kabiro/source/project" ||
 		connectorStateDir != trust.BootstrapStateDirectory {
 		return "", errors.New("native bootstrap trust requires its fixed private paths")
@@ -40,7 +40,7 @@ func selectNativeBootstrapTrust(workspaceFolder, connectorStateDir, kabiroCA str
 	if err != nil {
 		return "", errors.New("native trust projection is unavailable")
 	}
-	return trust.PrepareBootstrapTrust(trust.BootstrapStateDirectory, bundle, kabiroCA, prepare)
+	return trust.PrepareBootstrapTrust(trust.BootstrapStateDirectory, bundle, kabiroCA)
 }
 
 func RunSubstrateParent(ctx context.Context) error {
@@ -55,7 +55,7 @@ func RunSubstrateParent(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	actorUID, err := readNativeActorUID(nativeActorUIDPath)
+	actorUID, err := readNativeActorUID()
 	if err != nil {
 		return errors.New("native Actor UID is unavailable")
 	}
@@ -82,7 +82,7 @@ func RunSubstrateParent(ctx context.Context) error {
 			return err
 		}
 	}
-	ca, err := selectNativeBootstrapTrust(cfg.WorkspaceFolder, cfg.ConnectorStateDir, cfg.KabiroCA, true)
+	ca, err := selectNativeBootstrapTrust(cfg.WorkspaceFolder, cfg.ConnectorStateDir, cfg.KabiroCA)
 	if err != nil {
 		return err
 	}
@@ -158,9 +158,7 @@ func RunSubstrateParent(ctx context.Context) error {
 	assignment.SetNativeActorUID(actorUID)
 
 	opts := nativeControllerOptions{
-		readActorUID: func() (string, error) {
-			return readNativeActorUID(nativeActorUIDPath)
-		},
+		readActorUID: readNativeActorUID,
 		onFork: func(forkCtx context.Context, newUID string) (runtimeBootstrapResponse, error) {
 			fetchCtx, cancelFetch := context.WithTimeout(forkCtx, 3*time.Minute)
 			defer cancelFetch()
@@ -194,25 +192,7 @@ func publishNativeProjectTrust(private string) error {
 	if err != nil || !trust.ValidCertificates(content) {
 		return errors.New("native public trust bytes are invalid")
 	}
-	file, err := os.CreateTemp(trust.ProjectTrustDirectory, ".trust-")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(file.Name())
-	defer file.Close()
-	if err := file.Chmod(0644); err != nil {
-		return err
-	}
-	if _, err := file.Write(content); err != nil {
-		return err
-	}
-	if err := file.Sync(); err != nil {
-		return err
-	}
-	if err := file.Close(); err != nil {
-		return err
-	}
-	return os.Rename(file.Name(), trust.ProjectTrustFile)
+	return procutil.WriteFileAtomic(trust.ProjectTrustFile, content, 0644)
 }
 
 // Only Kabiro control and Source operations live here. Substrate owns Project
@@ -261,7 +241,7 @@ func runNativeControllerWithOptions(ctx context.Context, assignment protocol.Ass
 			return handleNativeBrowserInspection(ctx, cur, source, message)
 		case "source-update":
 			return handleSourceUpdate(ctx, cur, message)
-		case "skills-install", "workspace-git", "git-prepare-commit", "git-observe-commit", "git-prepare-integration", "git-push":
+		case "skills-install", "workspace-git", "git-prepare-commit", "git-prepare-integration", "git-push":
 			return handleParentOperation(ctx, cur, message)
 		default:
 			return protocol.Message{Type: "operation-response", OperationID: message.OperationID, Action: message.Action,
@@ -325,6 +305,11 @@ func runNativeControllerWithOptions(ctx context.Context, assignment protocol.Ass
 			}
 			continue
 		}
+		connCtx, cancelConn := context.WithCancel(ctx)
+		var sourceStreams *control.ParentSourceStreams
+		if handler := assignment.NativeSource(); handler != nil {
+			sourceStreams = control.NewParentSourceStreams(handler)
+		}
 		closeOnCancel := context.AfterFunc(ctx, func() { _ = controlConn.Close() })
 		hello := protocol.Message{Type: "hello", Role: "parent", AttemptID: assignment.RuntimeAttemptID, Generation: assignment.Generation}
 		if source.ready.Load() {
@@ -348,9 +333,18 @@ func runNativeControllerWithOptions(ctx context.Context, assignment protocol.Ass
 			case "stop":
 				_ = controlConn.Write(protocol.Message{Type: "status", Phase: "stopping"})
 				ready.Store(false)
+				cancelConn()
 				closeOnCancel()
 				controlConn.Close()
 				return nil
+			case "http-request":
+				if sourceStreams != nil {
+					sourceStreams.Start(connCtx, controlConn, message)
+				}
+			case "stream-close":
+				if sourceStreams != nil {
+					sourceStreams.Close(message.StreamID)
+				}
 			case "operation-request":
 				if !operations.submit(controlConn, message) {
 					_ = controlConn.Write(protocol.Message{Type: "operation-response", OperationID: message.OperationID,
@@ -359,6 +353,7 @@ func runNativeControllerWithOptions(ctx context.Context, assignment protocol.Ass
 			}
 		}
 		ready.Store(false)
+		cancelConn()
 		closeOnCancel()
 		controlConn.Close()
 	}

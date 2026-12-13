@@ -41,34 +41,19 @@ import {
   hashSkillContent,
 } from "./library-controller";
 import {
-  activeSkillDraft,
-  applySkillImportPreview,
-  closeSkillEditor,
-  closeSkillImport,
-  discardSkillDraft,
-  enterSkillManageMode,
-  exitSkillManageMode,
-  finishSkillMutation,
-  initialSkillActivity,
-  initialSkillSurface,
-  initialSkillViewMode,
   insertSkillInvocation,
   matchesSkill,
-  openSkillEditor,
-  openSkillImport,
   resolveManagementScope,
   resolveSkillScope,
   type SkillFilters,
-  selectSkillEntry,
-  setSkillManageTarget,
-  skillActivityBusy,
   skillAvailability,
   skillCover,
   skillInvocationQuery,
   skillSummary,
 } from "./library-state";
-import { requirementsInterviewSkill } from "./reviewed";
 import { starterSkills } from "./starters";
+
+const requirementsInterviewSkill = fixtureValue(starterSkills[0]?.content, "requirements starter");
 
 const sha256 = (value: string) => createHash("sha256").update(value).digest("hex");
 
@@ -231,81 +216,22 @@ describe("native skill installer", () => {
 });
 
 describe("skill library, gallery, native input, service, chat invocation, and covers", () => {
-  test("library surface, view mode, and activity state machines", () => {
-    const rev: SkillRevision = {
-      id: "rev-1",
-      revision: 1,
-      digest: "digest-1",
-      content: {
-        key: "test-skill",
-        name: "Test skill",
-        description: "Description",
-        instructions: "Instructions",
-        roles: ["planning", "build"],
-        references: [],
-      },
-    };
-    const entry: SkillLibraryEntry = {
-      id: "lib-1",
-      scope: "personal",
-      ownerId: "user-1",
-      projectId: null,
-      cover: null,
-      editable: true,
-      current: rev,
-    };
-
-    const opened = openSkillEditor(selectSkillEntry(initialSkillSurface(), entry.id), entry);
-    expect(opened.kind).toBe("editor");
-    expect(opened.selectedId).toBe(entry.id);
-    const draftRef = activeSkillDraft(opened);
-    expect(draftRef?.entry?.id).toBe(entry.id);
-    const closed = closeSkillEditor(opened);
-    expect(closed.kind).toBe("browser");
-    expect(activeSkillDraft(closed)).toBe(draftRef);
-    expect(openSkillImport(closed)).toBe(closed);
-    const resumed = openSkillEditor(closed);
-    expect(resumed.kind).toBe("editor");
-    expect(activeSkillDraft(resumed)).toBe(draftRef);
-    const discarded = discardSkillDraft(resumed);
-    expect(discarded.kind).toBe("browser");
-    expect(activeSkillDraft(discarded)).toBeUndefined();
-
-    const importing = openSkillImport(discarded);
-    expect(importing.kind).toBe("import");
-    const previewed = applySkillImportPreview(importing, {
-      content: rev.content,
-      warnings: ["Check references"],
-    });
-    expect(previewed.kind).toBe("editor");
-    expect(activeSkillDraft(previewed)?.warnings).toEqual(["Check references"]);
-    expect(closeSkillImport(importing).kind).toBe("browser");
-
+  test("library scope resolution", () => {
     const view: SkillLibraryView = {
       canManageProject: true,
       canManageSystem: true,
       entries: [],
       choices: [],
     };
-    const browse = initialSkillViewMode();
-    expect(resolveSkillScope(view, "proj-1", browse)).toBe("personal");
-    const manage = enterSkillManageMode(browse);
-    expect(manage.kind).toBe("manage");
-    expect(resolveManagementScope(view, "proj-1", manage)).toBe("project");
-    const sysManage = setSkillManageTarget(manage, "system");
-    expect(resolveSkillScope(view, "proj-1", sysManage)).toBe("system");
-    const exited = exitSkillManageMode(sysManage);
-    expect(exited).toEqual({ kind: "browse", lastTarget: "system" });
-    expect(resolveManagementScope(view, "proj-1", enterSkillManageMode(exited))).toBe("system");
-
-    expect(skillActivityBusy(initialSkillActivity())).toBe(false);
-    const saving = {
-      kind: "saving" as const,
-      status: "Saved",
-      error: "",
-    };
-    expect(skillActivityBusy(saving)).toBe(true);
-    expect(finishSkillMutation(saving)).toEqual({ kind: "idle", status: "Saved", error: "" });
+    expect(resolveSkillScope(view, "proj-1", false, "project")).toBe("personal");
+    expect(resolveManagementScope(view, "proj-1", "project")).toBe("project");
+    expect(resolveSkillScope(view, "proj-1", true, "system")).toBe("system");
+    expect(resolveManagementScope({ ...view, canManageSystem: false }, "proj-1", "system")).toBe(
+      "project",
+    );
+    expect(resolveManagementScope({ ...view, canManageProject: false }, "proj-1", "project")).toBe(
+      "system",
+    );
   });
 
   test("gallery availability inheritance, scope isolation, and metadata filters", () => {

@@ -15,8 +15,6 @@ type ProjectAgentVoiceConfig = z.infer<typeof projectAgentVoiceConfigSchema>;
 
 const projectAgentChannelKindSchema = z.enum(["web", "voice-ws", "slack", "teams", "discord"]);
 
-type ProjectAgentChannelKind = z.infer<typeof projectAgentChannelKindSchema>;
-
 const projectAgentPiiRuleSchema = z.enum(["iban", "email", "phone", "secrets"]);
 
 const projectAgentMcpServerSchema = z.object({
@@ -85,54 +83,50 @@ const VOICE_OPTIONAL_KEYS = [
   "language",
 ] as const;
 
+const dedupBy = <T, K>(items: readonly T[], key: (item: T) => K): T[] => {
+  const seen = new Set<K>();
+  return items.filter((item) => {
+    const k = key(item);
+    return !seen.has(k) && Boolean(seen.add(k));
+  });
+};
+
 export function normalizeProjectAgentCapabilities(
   raw: ProjectAgentCapabilitiesInput | null | undefined,
 ): ProjectAgentCapabilities {
   const parsed = projectAgentCapabilitiesSchema.safeParse(raw ?? {});
   if (!parsed.success) return { ...DEFAULT_AGENT_CAPABILITIES };
   const cap = parsed.data;
-  const dedup = <T>(items: readonly T[]) => [...new Set(items)];
-  let voice: ProjectAgentVoiceConfig | null = null;
-  if (cap.voice && cap.voice.mode !== "off") {
-    const next: ProjectAgentVoiceConfig = { mode: cap.voice.mode };
-    for (const key of VOICE_OPTIONAL_KEYS) {
-      if (cap.voice[key]) next[key] = cap.voice[key];
-    }
-    voice = next;
-  }
-  const seen = new Set<ProjectAgentChannelKind>();
-  const channels = cap.channels
-    .filter((ch) => !seen.has(ch.kind) && Boolean(seen.add(ch.kind)))
-    .map(({ kind, enabled }) => ({ kind, enabled }));
-
-  const seenMcp = new Set<string>();
-  const mcpServers = cap.mcpServers
-    .filter((srv) => !seenMcp.has(srv.id) && Boolean(seenMcp.add(srv.id)))
-    .map(({ id, name, url, authEnvVar, enabled }) => ({
-      id,
-      name,
-      url,
-      ...(authEnvVar ? { authEnvVar } : {}),
-      enabled,
-    }));
+  const voice: ProjectAgentVoiceConfig | null =
+    cap.voice && cap.voice.mode !== "off"
+      ? {
+          mode: cap.voice.mode,
+          ...Object.fromEntries(
+            VOICE_OPTIONAL_KEYS.flatMap((key) => (cap.voice?.[key] ? [[key, cap.voice[key]]] : [])),
+          ),
+        }
+      : null;
 
   return {
-    tools: dedup(cap.tools),
-    mcpServers,
+    tools: [...new Set(cap.tools)],
+    mcpServers: dedupBy(cap.mcpServers, (srv) => srv.id).map(
+      ({ id, name, url, authEnvVar, enabled }) => ({
+        id,
+        name,
+        url,
+        ...(authEnvVar ? { authEnvVar } : {}),
+        enabled,
+      }),
+    ),
     voice,
-    channels,
+    channels: dedupBy(cap.channels, (ch) => ch.kind),
     guardrails: {
-      pii: dedup(cap.guardrails.pii),
+      pii: [...new Set(cap.guardrails.pii)],
       promptInjection: cap.guardrails.promptInjection,
-      customProcessors: dedup(cap.guardrails.customProcessors),
+      customProcessors: [...new Set(cap.guardrails.customProcessors)],
     },
-    scorers: dedup(cap.scorers),
-    schedules: cap.schedules.map(({ id, cron, prompt, enabled }) => ({
-      id,
-      cron,
-      prompt,
-      enabled,
-    })),
+    scorers: [...new Set(cap.scorers)],
+    schedules: cap.schedules,
     a2a: { enabled: cap.a2a.enabled },
   };
 }

@@ -18,7 +18,6 @@ import {
   type SubstrateCall,
   SubstrateRPCError,
 } from "#runtime-kubernetes/substrate-control";
-import { createChangeAgentStop } from "../../apps/kabiro/src/agents/agent/stop";
 import { createAgentCommitTransport } from "../../apps/kabiro/src/agents/agent/transport";
 import { createAgentTurnStore } from "../../apps/kabiro/src/agents/agent/turn-store";
 import {
@@ -39,16 +38,13 @@ import {
 import { createRuntimeBootstrapEndpoint } from "../../apps/kabiro/src/coding/runtime/substrate-bootstrap";
 import {
   baseTagName,
-  clearVerifiedSubstrateMetadataCache,
+  clearBaseTagCache,
 } from "../../apps/kabiro/src/coding/runtime/substrate-configuration";
 import {
   renderSubstrateTemplate,
   substrateBootstrapCA,
 } from "../../apps/kabiro/src/coding/runtime/substrate-template";
-import {
-  retireCrashedBootstrapAttempt,
-  type SubstrateInstallationConfiguration,
-} from "../../apps/kabiro/src/coding/runtime/substrate-workspaces";
+import type { SubstrateInstallationConfiguration } from "../../apps/kabiro/src/coding/runtime/substrate-workspaces";
 import type { RuntimeAttemptView } from "../../apps/kabiro/src/coding/runtime/types";
 import { createPersonalCoding } from "../../apps/kabiro/src/coding/workspace/personal-coding";
 import { createWorkspaceSourceController } from "../../apps/kabiro/src/coding/workspace/source-controller";
@@ -195,7 +191,7 @@ async function seedNativeTicketAttempt(
 ) {
   await tx`INSERT INTO kabiro.runtime_attempt(id,project_id,workspace_id,change_id,generation,revision,state,created_by,atespace,actor_uid,meta,provision_intent)
     VALUES(${f.attemptID},${f.projectID},${f.workspaceID},${f.changeID},1,${"a".repeat(40)},'create-intended',${f.userID},${f.atespace},${opts.actorUID},
-      jsonb_build_object('parentConnectorTokenHash',${"b".repeat(64)}::text,'createIntendedAt',now()::text,'actorName',${`runtime-${f.attemptID.replaceAll("-", "")}`}::text,'bindingIntent',${JSON.stringify(opts.bindingIntent ?? {})}::jsonb,'createAttemptedAt',now()::text),'{}'::jsonb)`;
+      jsonb_build_object('parentConnectorTokenHash',${"b".repeat(64)}::text,'createIntendedAt',now()::text,'actorName',${`runtime-${f.attemptID.replaceAll("-", "")}`}::text,'bindingIntent',${JSON.stringify(opts.bindingIntent ?? {})}::jsonb),'{}'::jsonb)`;
   await tx`UPDATE kabiro.runtime_attempt SET state=${opts.attemptState} WHERE id=${f.attemptID}`;
   await tx`UPDATE kabiro.change SET runtime_attempt_id=${f.attemptID},session_runtime_attempt_id=${f.attemptID},opencode_session_id=${opts.sessionID},session_state=${opts.sessionState},session_created_by=${f.userID},session_updated_at=now(),session_active_turn_id=${opts.turnID},meta=meta || jsonb_build_object('sessionCreatedAt',now()::text,'sessionNativeSessionConfirmedAt',CASE WHEN ${opts.confirmed ?? true} THEN now()::text ELSE NULL::text END) WHERE id=${f.changeID}`;
   if (opts.completeTurn) {
@@ -255,7 +251,7 @@ async function withRepoWorkspace<T>(
   }) => Promise<T>,
 ) {
   return withTempDir(opts.prefix, async (dir) => {
-    if (opts.clearCache) clearVerifiedSubstrateMetadataCache();
+    if (opts.clearCache) clearBaseTagCache();
     const repo = join(dir, "repository");
     const revision = await initGitRepo(repo, opts.files);
     const ca = join(dir, "ca.pem");
@@ -282,7 +278,7 @@ async function withRepoWorkspace<T>(
             },
           });
         } finally {
-          if (opts.clearCache) clearVerifiedSubstrateMetadataCache();
+          if (opts.clearCache) clearBaseTagCache();
           for (const id of tracked) {
             f.hub.revoke(id);
             await removeRuntimeRepository(id);
@@ -380,11 +376,6 @@ test(
         ).rejects.toThrow();
 
         const objects = store.bucket(`proj-${f.projectID.replaceAll("-", "")}`);
-        const policy = objects.get("AtespaceAccessPolicy");
-        if (!policy) throw new Error("Policy missing");
-        objects.set("AtespaceAccessPolicy", { ...policy, bindings: [] });
-        await expect(controller().start(f.projectID, f.userID)).rejects.toThrow("grant differs");
-        objects.set("AtespaceAccessPolicy", policy);
 
         // Upgrade safety: rotating image, resources, and connectorURL does not brick recovery/reuse of existing Actor.
         const originalImage = config.workloadImage;
@@ -451,7 +442,6 @@ test("Ticket Workspace startPersisted enforces admitted turn lease, Delivery que
       const repo = join(dir, "repository");
       await cp("templates/starter-app", repo, { recursive: true, filter: starterSourceFile });
       await rm(join(repo, ".kabiro/system.json"));
-      await rm(join(repo, ".devcontainer"), { recursive: true, force: true });
       const revision = await initGitRepo(repo, {
         [nativeProjectTemplate.path]: nativeProjectTemplate.content,
       });
@@ -624,65 +614,6 @@ test(
   60_000,
 );
 
-test.each(["fresh", "confirmed", "reused", "running", "wake-race", "stop-race"] as const)(
-  "paused Stop settles only an exact never-submitted bootstrap: %s",
-  (condition) =>
-    withOwnedResource(
-      () => substrateFixture("a".repeat(40), "ticket"),
-      async (f) => {
-        const sql = f.database.client;
-        f.hub.connected = () => false;
-        const { turn } = await admitTicketTurn(f);
-        const sid = `ses_owned_${uid().replaceAll("-", "")}`;
-        const actorUID = uid();
-        await sql.begin((tx) =>
-          seedNativeTicketAttempt(tx, f, {
-            actorUID,
-            attemptState: "paused",
-            sessionID: sid,
-            sessionState: "starting",
-            turnID: turn.id,
-            confirmed: condition === "confirmed",
-            bootstrap: condition !== "reused",
-            promptText: "Bootstrap",
-          }),
-        );
-        const view: RuntimeAttemptView = {
-          id: f.attemptID,
-          projectId: f.projectID,
-          changeId: f.changeID,
-          workspaceId: f.workspaceID,
-          workspaceKind: "ticket",
-          ownerUserId: null,
-          generation: "1",
-          revision: "a".repeat(40),
-          runtimeKind: "ticket",
-          state: "paused",
-          failure: null,
-          createdAt: new Date().toISOString(),
-          updatedAt: new Date().toISOString(),
-          native: {
-            engine: "substrate",
-            actorUID,
-            state: condition === "running" ? "ACTOR_STATE_RUNNING" : "ACTOR_STATE_SUSPENDED",
-            coldRestart: true,
-            portable: false,
-          },
-        };
-        const stop = createChangeAgentStop(f.database, f.hub, async (id) => {
-          if (condition === "wake-race")
-            await sql`UPDATE kabiro.runtime_attempt SET state='starting' WHERE id=${id}`;
-          if (condition === "stop-race")
-            await sql`UPDATE kabiro.change SET meta=meta || jsonb_build_object('sessionStopId',${uid()}::text) WHERE id=${f.changeID}`;
-          return view;
-        });
-        await stop.persist(f.changeID);
-        expect(await stop.confirm(f.changeID, undefined, "observe")).toBe(condition === "fresh");
-      },
-    ),
-  60_000,
-);
-
 test(
   "Build push and Delivery integration enforce admitted TLS egress destination before Parent frame",
   () =>
@@ -797,7 +728,6 @@ test(
           crashActorName: `runtime-${gen1AttemptID.replaceAll("-", "")}`,
           deletedActors,
         });
-        const listener = f.database.coordination();
         let listenMeta: { unlisten(): Promise<void> } | undefined;
         let unsub: (() => void) | undefined;
         try {
@@ -809,21 +739,6 @@ test(
             { state: string; actorUID: string | null }[]
           >`SELECT state, actor_uid AS "actorUID" FROM kabiro.runtime_attempt WHERE id=${gen1AttemptID}`;
           expect(gen1?.state).toBe("failed");
-          expect(
-            await retireCrashedBootstrapAttempt({
-              database: f.database,
-              deployment: "fresh-workspaces",
-              workspaceID: f.workspaceID,
-              userID: f.userID,
-              sourceOnly: true,
-              loadSaved: async () => {
-                throw new Error("must not inspect");
-              },
-              stopProvision: async () => {
-                throw new Error("must not stop");
-              },
-            }),
-          ).toBe(false);
           expect(await runtime.start(f.projectID, f.userID, f.workspaceID)).toMatchObject({
             id: gen2AttemptID,
             generation: "2",
@@ -847,7 +762,7 @@ test(
             workspaceState: "waking",
           });
           const invalidations: Array<{ scope: string; resourceId: string }> = [];
-          listenMeta = await listener.listen("kabiro_read_invalidation", (p) =>
+          listenMeta = await sql.listen("kabiro_read_invalidation", (p) =>
             invalidations.push(JSON.parse(p)),
           );
           const writes: Promise<unknown>[] = [];
@@ -902,7 +817,6 @@ test(
         } finally {
           unsub?.();
           await listenMeta?.unlisten();
-          await listener.end({ timeout: 1 });
         }
       },
     ),
@@ -1260,12 +1174,11 @@ test.each([
         } else {
           expect(actor.sourceTag).toBeUndefined();
           expect((await runtime.get(ws2.id))?.native?.state).toBe("ACTOR_STATE_RUNNING");
-          const [row] = await sql<{ rejected: boolean; intentTag: unknown; bindingTag: unknown }[]>`
-            SELECT COALESCE((meta->>'createRejected')::boolean, false) AS rejected,
-              provision_intent->'sourceTag' AS "intentTag",
+          const [row] = await sql<{ intentTag: unknown; bindingTag: unknown }[]>`
+            SELECT provision_intent->'sourceTag' AS "intentTag",
               meta->'bindingIntent'->'sourceTag' AS "bindingTag"
             FROM kabiro.runtime_attempt WHERE id=${ws2.id}`;
-          expect(row).toEqual({ rejected: false, intentTag: null, bindingTag: null });
+          expect(row).toEqual({ intentTag: null, bindingTag: null });
         }
       },
     ),

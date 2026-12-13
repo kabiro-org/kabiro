@@ -62,7 +62,7 @@ export const frameInput = z.object({
   error: z.string().max(1024).optional(),
 });
 
-export type BrowserFrame = z.infer<typeof frameInput>;
+type BrowserFrame = z.infer<typeof frameInput>;
 
 export type PendingOperation = {
   action: string;
@@ -152,34 +152,25 @@ function extractValidatedResponseHeaders(response: Response): Record<string, str
   return returned;
 }
 
-async function streamUpstreamSocketMessages(
-  state: BrowserConnectionState,
-  frameId: string,
-  upstream: SubstrateBrowserAppSocket,
+async function readBoundedStream<T>(
+  stream: ReadableStream<T>,
   controller: AbortController,
+  sizeOf: (chunk: T) => number,
+  overflowMessage: string,
+  onChunk: (chunk: T) => void,
 ): Promise<void> {
-  const reader = upstream.messages.getReader();
+  const reader = stream.getReader();
   const cancel = () => void reader.cancel().catch(() => {});
   controller.signal.addEventListener("abort", cancel, { once: true });
-  let bytes = 0;
+  let total = 0;
   try {
     for (;;) {
       const { value, done } = await reader.read();
       if (done) break;
       controller.signal.throwIfAborted();
-      bytes += value.data.byteLength;
-      if (
-        ![1, 2].includes(value.messageType) ||
-        value.data.byteLength > 64 << 10 ||
-        bytes > 16 << 20
-      )
-        throw new Error("Native Browser App WebSocket output exceeds its bound");
-      state.send({
-        type: "app-socket-message",
-        id: frameId,
-        messageType: value.messageType,
-        data: Buffer.from(value.data).toString("base64"),
-      });
+      total += sizeOf(value);
+      if (total > 16 << 20) throw new Error(overflowMessage);
+      onChunk(value);
     }
   } finally {
     controller.signal.removeEventListener("abort", cancel);
@@ -215,7 +206,22 @@ async function forwardAppSocket(
       sending: Promise.resolve(),
     });
     state.send({ type: "app-socket-ready", id: frameId, protocol: upstream.protocol });
-    await streamUpstreamSocketMessages(state, frameId, upstream, controller);
+    await readBoundedStream(
+      upstream.messages,
+      controller,
+      (value) => value.data.byteLength,
+      "Native Browser App WebSocket output exceeds its bound",
+      (value) => {
+        if (![1, 2].includes(value.messageType) || value.data.byteLength > 64 << 10)
+          throw new Error("Native Browser App WebSocket output exceeds its bound");
+        state.send({
+          type: "app-socket-message",
+          id: frameId,
+          messageType: value.messageType,
+          data: Buffer.from(value.data).toString("base64"),
+        });
+      },
+    );
     controller.signal.throwIfAborted();
     state.send({ type: "app-socket-close", id: frameId });
   } finally {
@@ -225,52 +231,20 @@ async function forwardAppSocket(
   }
 }
 
-async function streamAppResponseBody(
-  state: BrowserConnectionState,
-  frameId: string,
-  body: ReadableStream<Uint8Array>,
-  controller: AbortController,
-): Promise<void> {
-  const reader = body.getReader();
-  const cancel = () => {
-    void reader.cancel().catch(() => {});
-  };
-  controller.signal.addEventListener("abort", cancel, { once: true });
-  let total = 0;
-  try {
-    for (;;) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      controller.signal.throwIfAborted();
-      total += value.byteLength;
-      if (total > 16 << 20) throw new Error("Native Browser App response exceeds its bound");
-      for (let offset = 0; offset < value.length; offset += 32 << 10) {
-        state.send({
-          type: "app-data",
-          id: frameId,
-          data: Buffer.from(value.subarray(offset, offset + (32 << 10))).toString("base64"),
-        });
-      }
-    }
-  } finally {
-    controller.signal.removeEventListener("abort", cancel);
-    await reader.cancel().catch(() => {});
-    reader.releaseLock();
-  }
-}
-
-function assertValidAppRequestFrame(frame: BrowserFrame): { method: string; path: string } {
+function assertValidAppRequestFrame(frame: BrowserFrame): {
+  method: string;
+  path: string;
+  target: URL;
+} {
   const invalidMethod =
     !frame.method ||
     !/^[A-Z]{1,32}$/.test(frame.method) ||
     frame.method === "CONNECT" ||
     frame.method === "TRACE";
-  const invalidPath =
-    !frame.path?.startsWith("/") || frame.path.startsWith("//") || /[\r\n\0\\]/.test(frame.path);
   const hasUpgrade = Boolean(frame.headers?.["Upgrade"] || frame.headers?.["upgrade"]);
-  if (invalidMethod || invalidPath || hasUpgrade || !frame.method || !frame.path)
+  if (invalidMethod || hasUpgrade || !frame.method || !frame.path)
     throw new Error("Native Browser App request is invalid");
-  return { method: frame.method, path: frame.path };
+  return { method: frame.method, path: frame.path, target: parseAppPath(frame.path) };
 }
 
 async function forwardAppRequest(
@@ -280,8 +254,7 @@ async function forwardAppRequest(
   app: string,
   controller: AbortController,
 ): Promise<void> {
-  const { method, path } = assertValidAppRequestFrame(frame);
-  const target = parseAppPath(path);
+  const { method, path, target } = assertValidAppRequestFrame(frame);
   const bytes = Buffer.from(frame.data ?? "", "base64");
   if (bytes.length > 1 << 20 || bytes.toString("base64") !== (frame.data ?? ""))
     throw new Error("Native Browser App body exceeds its bound");
@@ -296,7 +269,21 @@ async function forwardAppRequest(
   const returned = extractValidatedResponseHeaders(response);
   state.send({ type: "app-head", id: frameId, status: response.status, headers: returned });
   if (response.body) {
-    await streamAppResponseBody(state, frameId, response.body, controller);
+    await readBoundedStream(
+      response.body,
+      controller,
+      (value) => value.byteLength,
+      "Native Browser App response exceeds its bound",
+      (value) => {
+        for (let offset = 0; offset < value.length; offset += 32 << 10) {
+          state.send({
+            type: "app-data",
+            id: frameId,
+            data: Buffer.from(value.subarray(offset, offset + (32 << 10))).toString("base64"),
+          });
+        }
+      },
+    );
   }
   controller.signal.throwIfAborted();
   state.send({ type: "app-end", id: frameId });

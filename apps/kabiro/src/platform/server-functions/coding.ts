@@ -6,7 +6,7 @@ import {
   externalAccessInput,
   type ProjectEnvironment,
   projectEnvironment,
-  publishRelease,
+  type publishRelease,
 } from "#domain/project";
 import {
   candidateReviewRetryInput,
@@ -22,24 +22,22 @@ import {
   personalCodingShipInput,
   personalCodingViewInput,
 } from "../../coding/workspace/personal-coding";
-import { kabiroFreshWrite, kabiroRead, kabiroWrite } from "./context";
+import { idArg, kabiroFreshWrite, kabiroRead, kabiroWrite, twoIdArgs, uuid } from "./context";
 import { registerSharedReads } from "./shared-reads";
 
-const idArg = (args: [id: string]) => args;
-const uuid = (value: string) => z.uuid().parse(value);
 const parsePersonalView = (options?: z.input<typeof personalCodingViewInput>) =>
   options ? personalCodingViewInput.parse(options) : undefined;
 
 // --- Delivery ---
 
 export const getDelivery = createServerFn({ method: "POST" })
-  .validator((args: [changeID: string]) => args)
+  .validator(idArg)
   .handler(async ({ data: [changeID] }) =>
     kabiroRead((context) => context.delivery.get(context.actorID, uuid(changeID))),
   );
 
 export const approveDelivery = createServerFn({ method: "POST" })
-  .validator((args: [changeID: string]) => args)
+  .validator(idArg)
   .handler(async ({ data: [changeID] }) =>
     kabiroWrite((context) => context.delivery.approve(context.actorID, uuid(changeID))),
   );
@@ -83,7 +81,7 @@ export const resumeVerification = createServerFn({ method: "POST" })
 // --- Review ---
 
 export const getVisualReview = createServerFn({ method: "POST" })
-  .validator((args: [changeID: string]) => args)
+  .validator(idArg)
   .handler(async ({ data: [changeID] }) =>
     kabiroRead((context) => context.review.get(context.actorID, uuid(changeID))),
   );
@@ -109,37 +107,37 @@ export const sendReviewRevision = createServerFn({ method: "POST" })
 // --- Runtime ---
 
 export const startPersonalWorkspace = createServerFn({ method: "POST" })
-  .validator((args: [projectID: string]) => args)
+  .validator(idArg)
   .handler(async ({ data: [projectID] }) =>
     kabiroWrite((context) => context.runtime.startPersonal(context.actorID, uuid(projectID))),
   );
 
 export const startTicketWorkspace = createServerFn({ method: "POST" })
-  .validator((args: [changeID: string]) => args)
+  .validator(idArg)
   .handler(async ({ data: [changeID] }) =>
     kabiroWrite((context) => context.runtime.startTicket(context.actorID, uuid(changeID))),
   );
 
 export const stopRuntimeAttempt = createServerFn({ method: "POST" })
-  .validator((args: [attemptID: string]) => args)
+  .validator(idArg)
   .handler(async ({ data: [attemptID] }) =>
     kabiroWrite((context) => context.runtime.stop(context.actorID, uuid(attemptID))),
   );
 
 export const cancelChange = createServerFn({ method: "POST" })
-  .validator((args: [changeID: string]) => args)
+  .validator(idArg)
   .handler(async ({ data: [changeID] }) =>
     kabiroWrite((context) => context.runtime.cancelChange(context.actorID, uuid(changeID))),
   );
 
 export const getProjectLifecycle = createServerFn({ method: "POST" })
-  .validator((args: [projectID: string]) => args)
+  .validator(idArg)
   .handler(async ({ data: [projectID] }) =>
     kabiroRead((context) => context.runtime.projectLifecycle(context.actorID, uuid(projectID))),
   );
 
 export const ensureStaging = createServerFn({ method: "POST" })
-  .validator((args: [projectID: string]) => args)
+  .validator(idArg)
   .handler(async ({ data: [projectID] }) =>
     kabiroWrite((context) => context.runtime.ensureStaging(context.actorID, uuid(projectID))),
   );
@@ -159,7 +157,7 @@ export const ensureWorkspaceSource = createServerFn({ method: "POST" })
   );
 
 export const ensurePersonalSource = createServerFn({ method: "POST" })
-  .validator((args: [projectID: string]) => args)
+  .validator(idArg)
   .handler(async ({ data: [projectID] }) =>
     kabiroWrite((context) =>
       context.workspaces.ensurePersonalSource(context.actorID, uuid(projectID)),
@@ -167,7 +165,7 @@ export const ensurePersonalSource = createServerFn({ method: "POST" })
   );
 
 export const ensureChangeSource = createServerFn({ method: "POST" })
-  .validator((args: [changeID: string]) => args)
+  .validator(idArg)
   .handler(async ({ data: [changeID] }) =>
     kabiroWrite((context) =>
       context.workspaces.ensureChangeSource(context.actorID, uuid(changeID)),
@@ -366,7 +364,7 @@ export const saveEnvironment = createServerFn({ method: "POST" })
 // --- Releases ---
 
 export const getProjectReleases = createServerFn({ method: "POST" })
-  .validator((args: [projectID: string]) => args)
+  .validator(idArg)
   .handler(async ({ data: [projectID] }) =>
     kabiroRead((context) => context.releases.view(context.actorID, uuid(projectID))),
   );
@@ -374,13 +372,11 @@ export const getProjectReleases = createServerFn({ method: "POST" })
 export const publishProjectRelease = createServerFn({ method: "POST" })
   .validator((args: [projectID: string, input: z.input<typeof publishRelease>]) => args)
   .handler(async ({ data: [projectID, input] }) =>
-    kabiroWrite((context) =>
-      context.releases.publish(context.actorID, uuid(projectID), publishRelease.parse(input)),
-    ),
+    kabiroWrite((context) => context.releases.publish(context.actorID, uuid(projectID), input)),
   );
 
 export const reconcileProjectRelease = createServerFn({ method: "POST" })
-  .validator((args: [projectID: string, id: string]) => args)
+  .validator(twoIdArgs)
   .handler(async ({ data: [projectID, id] }) =>
     kabiroWrite((context) =>
       context.releases.reconcile(context.actorID, uuid(projectID), uuid(id)),
@@ -400,7 +396,7 @@ export const createReleaseAccess = createServerFn({ method: "POST" })
   );
 
 export const revokeReleaseAccess = createServerFn({ method: "POST" })
-  .validator((args: [projectID: string, id: string]) => args)
+  .validator(twoIdArgs)
   .handler(async ({ data: [projectID, id] }) =>
     kabiroFreshWrite((context) =>
       context.releases.revokeAccess(context.actorID, uuid(projectID), uuid(id)),
@@ -416,7 +412,7 @@ export const rotateReleaseAccess = createServerFn({ method: "POST" })
   );
 
 export const endProjectPublication = createServerFn({ method: "POST" })
-  .validator((args: [projectID: string, id: string]) => args)
+  .validator(twoIdArgs)
   .handler(async ({ data: [projectID, id] }) =>
     kabiroWrite((context) => context.releases.end(context.actorID, uuid(projectID), uuid(id))),
   );

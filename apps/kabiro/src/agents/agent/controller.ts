@@ -6,8 +6,6 @@ import type { CodingReasoning } from "#domain/models";
 import type { RuntimeHub } from "../../coding/runtime/api";
 import { reportFailure } from "../../platform/server/failure-log";
 import { createRecordedOpenCodeUsage } from "../../platform/usage/record-opencode";
-import { CommandError } from "../../shared/command-error";
-import type { BroadcastPhraser } from "../conversations/api";
 import {
   createModelConnections,
   createModelSettingsController,
@@ -25,7 +23,6 @@ import {
   opencode,
   type RenewExecution,
   type RuntimeController,
-  readAgentRow,
 } from "./controller-types";
 import { createAgentViews } from "./controller-views";
 import { createOpenCodeEvents } from "./opencode-events";
@@ -106,7 +103,6 @@ export function createAgentController(
     settings?: ReturnType<typeof createModelSettingsController>;
     connections?: ReturnType<typeof createModelConnections>;
     allowedOrigins?: readonly string[];
-    broadcastPhraser?: BroadcastPhraser;
   },
 ) {
   const activity = createAgentActivity(hub, browser);
@@ -133,7 +129,7 @@ export function createAgentController(
     (sql, context) => modelSettings.resolve("build", sql, context),
     (sql) => modelConnections.reference("build", sql),
   );
-  const stop = createChangeAgentStop(database, hub, runtime.get?.bind(runtime));
+  const stop = createChangeAgentStop(database, hub);
   const admitReview = createReviewAdmission(database, async (sql, context) => {
     const modelId = await modelSettings.resolve("build", sql, { ...context, personal: false });
     const modelConnection = await modelConnections.reference("build", sql);
@@ -184,12 +180,9 @@ export function createAgentController(
   const views = createAgentViews({ database, hub, archives, activity });
   const watchdog = createWorkerWatchdog({
     database,
-    modelSettings,
-    modelConnections,
     retainedMessages: views.retainedMessages,
     isClosed: activity.isClosed,
     signal: activity.signal,
-    ...(models?.broadcastPhraser ? { broadcastPhraser: models.broadcastPhraser } : {}),
   });
 
   async function admitAndDispatch(
@@ -301,30 +294,6 @@ export function createAgentController(
       } catch {
         activity.run(reconcileStop(changeID));
       }
-      return views.get(changeID);
-    },
-
-    async recheckStop(changeID: string, stopID: string) {
-      if (activity.isClosed()) throw new Error("Agent controller is closed");
-      const target = await readAgentRow(database, changeID);
-      if (!target?.stopPending) return views.get(changeID);
-      if (target.stopID !== stopID)
-        throw new CommandError(
-          "conflict",
-          "Stop changed. Refresh its status before checking confirmation.",
-        );
-      let confirmed = false;
-      try {
-        confirmed = await stop.confirm(changeID, stopID, "observe");
-      } catch {
-        // A failed read leaves Stop pending, with no mutation or paid replay.
-      }
-      if (!confirmed)
-        await stop.recordUnconfirmed(changeID, {
-          stopID,
-          attemptID: target.runtimeAttemptID,
-          sessionID: target.sessionID,
-        });
       return views.get(changeID);
     },
 

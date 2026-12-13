@@ -511,13 +511,12 @@ test("read invalidation hub emits monotonic SSE id headers, replays missed autho
       "event: ready\ndata: {}\n\n",
     );
 
-    // Recent Last-Event-ID within ring buffer -> replays only missed events (no resync).
-    const replayReader = await h.openStream(userA, { "last-event-id": "2" });
-    const replayFrames = await readSseUntil(replayReader, (buf) => buf.includes("id: 3\n"));
-    expect(replayFrames).toBe(
-      `event: ready\ndata: {}\n\nid: 3\nevent: invalidate\ndata: ${JSON.stringify({ projectId: projectA, scope: "review", resourceId: ticket2 })}\n\n`,
+    // Stale Last-Event-ID behind current eventSeq=3 -> emits resync.
+    const staleReader = await h.openStream(userA, { "last-event-id": "2" });
+    const staleFrames = await readSseUntil(staleReader, (buf) => buf.includes("event: resync\n"));
+    expect(staleFrames).toBe(
+      'event: ready\ndata: {}\n\nid: 3\nevent: resync\ndata: {"reason":"connect"}\n\n',
     );
-    expect(replayFrames).not.toContain("event: resync\n");
 
     // Last-Event-ID from a previous server instance -> emits resync without bumping seq for others.
     const prevInstanceReader = await h.openStream(userA, { "last-event-id": "999" });
@@ -541,12 +540,7 @@ type ReconnectCtx = {
 };
 
 test.each<
-  [
-    string,
-    (ctx: ReconnectCtx) => { userID: string; lastEventId: string },
-    "none" | "replay" | "resync",
-    ("res1" | "res2")[] | undefined,
-  ]
+  [string, (ctx: ReconnectCtx) => { userID: string; lastEventId: string }, "none" | "resync"]
 >([
   [
     "up-to-date reconnect emits nothing beyond ready",
@@ -555,10 +549,9 @@ test.each<
       return { userID: userA, lastEventId: "1" };
     },
     "none",
-    undefined,
   ],
   [
-    "recent reconnect replays only missed authorized events (skips other project & developer-only & private)",
+    "stale Last-Event-ID behind newer events emits resync",
     ({ emit, userA, userB, projectA, projectB, res1, res2 }) => {
       emit({ projectId: projectA, scope: "ticket", resourceId: res1, audience: "shared" });
       emit({ projectId: projectB, scope: "ticket", resourceId: res2, audience: "shared" });
@@ -567,42 +560,7 @@ test.each<
       emit({ projectId: projectA, scope: "review", resourceId: res2, audience: "shared" });
       return { userID: userA, lastEventId: "1" };
     },
-    "replay",
-    ["res2"],
-  ],
-  [
-    "multi-user reconnect with only other users' events emits nothing and avoids resync storm",
-    ({ emit, userA, projectA, projectB, res1, res2 }) => {
-      emit({ projectId: projectA, scope: "ticket", resourceId: res1, audience: "shared" });
-      for (let i = 0; i < 40; i++)
-        emit({ projectId: projectB, scope: "ticket", resourceId: res2, audience: "shared" });
-      return { userID: userA, lastEventId: "1" };
-    },
-    "none",
-    undefined,
-  ],
-  [
-    "boundary Last-Event-ID at exact 256-event window edge replays without resync",
-    ({ emit, userA, projectA, projectB, res1, res2 }) => {
-      emit({ projectId: projectA, scope: "ticket", resourceId: res1, audience: "shared" });
-      for (let i = 0; i < 255; i++)
-        emit({ projectId: projectB, scope: "ticket", resourceId: res1, audience: "shared" });
-      emit({ projectId: projectA, scope: "review", resourceId: res2, audience: "shared" });
-      return { userID: userA, lastEventId: "1" };
-    },
-    "replay",
-    ["res2"],
-  ],
-  [
-    "evicted Last-Event-ID older than 256-event window emits resync",
-    ({ emit, userA, projectA, projectB, res1 }) => {
-      emit({ projectId: projectA, scope: "ticket", resourceId: res1, audience: "shared" });
-      for (let i = 0; i < 257; i++)
-        emit({ projectId: projectB, scope: "ticket", resourceId: res1, audience: "shared" });
-      return { userID: userA, lastEventId: "1" };
-    },
     "resync",
-    undefined,
   ],
   [
     "invalid non-numeric Last-Event-ID emits resync",
@@ -611,10 +569,9 @@ test.each<
       return { userID: userA, lastEventId: "not-a-number" };
     },
     "resync",
-    undefined,
   ],
   [
-    "Last-Event-ID older than PG LISTEN reconnect barrier emits resync",
+    "Last-Event-ID across PG LISTEN reconnect emits resync",
     ({ emit, reconnect, userA, projectA, res1 }) => {
       emit({ projectId: projectA, scope: "ticket", resourceId: res1, audience: "shared" });
       reconnect();
@@ -622,64 +579,46 @@ test.each<
       return { userID: userA, lastEventId: "1" };
     },
     "resync",
-    undefined,
   ],
-])(
-  "read invalidation hub SSE reconnect: %s",
-  async (_name, setup, expectedKind, expectedReplayResources) => {
-    const [userA, userB, projectA, projectB, res1, res2] = Array.from({ length: 6 }, () =>
-      crypto.randomUUID(),
-    ) as [string, string, string, string, string, string];
-    const resourceByAlias: Record<"res1" | "res2", string> = { res1, res2 };
-    const h = createHubHarness((userID) =>
-      userID === userA
-        ? makeAuthority([[projectA, "product-contributor"]])
-        : makeAuthority([[projectB, "developer"]]),
+])("read invalidation hub SSE reconnect: %s", async (_name, setup, expectedKind) => {
+  const [userA, userB, projectA, projectB, res1, res2] = Array.from({ length: 6 }, () =>
+    crypto.randomUUID(),
+  ) as [string, string, string, string, string, string];
+  const h = createHubHarness((userID) =>
+    userID === userA
+      ? makeAuthority([[projectA, "product-contributor"]])
+      : makeAuthority([[projectB, "developer"]]),
+  );
+  try {
+    await h.hub.start();
+    const { userID, lastEventId } = setup({
+      emit: h.emit,
+      reconnect: h.reconnect,
+      userA,
+      userB,
+      projectA,
+      projectB,
+      res1,
+      res2,
+    });
+    const reader = await h.openStream(userID, { "last-event-id": lastEventId });
+    const frames = await readSseUntil(
+      reader,
+      (buf) => (expectedKind === "resync" ? buf.includes("event: resync\n") : false),
+      expectedKind === "none" ? 25 : 200,
     );
-    try {
-      await h.hub.start();
-      const { userID, lastEventId } = setup({
-        emit: h.emit,
-        reconnect: h.reconnect,
-        userA,
-        userB,
-        projectA,
-        projectB,
-        res1,
-        res2,
-      });
-      const reader = await h.openStream(userID, { "last-event-id": lastEventId });
-      const frames = await readSseUntil(
-        reader,
-        (buf) =>
-          expectedKind === "resync"
-            ? buf.includes("event: resync\n")
-            : expectedKind === "replay"
-              ? buf.includes("event: invalidate\n")
-              : false,
-        expectedKind === "none" ? 25 : 200,
-      );
 
-      expect(frames).toContain("event: ready\ndata: {}\n\n");
-      if (expectedKind === "none") {
-        expect(frames).toBe("event: ready\ndata: {}\n\n");
-      } else if (expectedKind === "resync") {
-        expect(frames).toContain('event: resync\ndata: {"reason":"connect"}\n\n');
-        expect(frames).not.toContain("event: invalidate\n");
-      } else {
-        expect(frames).not.toContain("event: resync\n");
-        const invalidateMatches = [...frames.matchAll(/event: invalidate\ndata: ([^\n]+)\n/g)].map(
-          (m) => JSON.parse(m[1] ?? "{}") as ReadInvalidationEvent,
-        );
-        expect(invalidateMatches.map((item) => item.resourceId)).toEqual(
-          (expectedReplayResources ?? []).map((alias) => resourceByAlias[alias]),
-        );
-      }
-    } finally {
-      await h.close();
+    expect(frames).toContain("event: ready\ndata: {}\n\n");
+    if (expectedKind === "none") {
+      expect(frames).toBe("event: ready\ndata: {}\n\n");
+    } else {
+      expect(frames).toContain('event: resync\ndata: {"reason":"connect"}\n\n');
+      expect(frames).not.toContain("event: invalidate\n");
     }
-  },
-);
+  } finally {
+    await h.close();
+  }
+});
 
 test.each([
   [500, 0, 375, 1_000],
@@ -886,7 +825,7 @@ test("PlanningProvider isolates optimistic background/board/knowledge mutations 
     const projectsGate = Promise.withResolvers();
     const bgGate = Promise.withResolvers();
     const bgFailGate = Promise.withResolvers();
-    let bgCalls = 0, failMove = false, failIcon = false, force401 = false;
+    let bgCalls = 0, failMove = false, failKnowledgeMove = false, failIcon = false, force401 = false;
 
     const transport = {
       listProjects: () => force401 ? Promise.reject(new CommandError("unauthenticated", "Expired")) : projectsGate.promise,
@@ -895,7 +834,6 @@ test("PlanningProvider isolates optimistic background/board/knowledge mutations 
         historyTickets: [], prerequisiteTickets: [], epics: [], dependencies: [],
       }),
       listTrashTickets: async () => ({ tickets: [] }),
-      findTickets: async () => ({ tickets: [] }),
       listKnowledgeOutline: async () => ({ pages: [makePage(PAGE_1, 0), makePage(PAGE_2, 1, "home")] }),
       getKnowledgePage: async (_p, id) => id === PAGE_1 ? { ...makePage(PAGE_1, 0), currentRevision: { id: "88888888-8888-4888-8888-888888888888", pageId: PAGE_1, ordinal: 1, title: "Page 0", body: "# P0", createdAt: 1000 } } : null,
       setProjectBackground: () => (++bgCalls === 1 ? bgGate.promise : bgFailGate.promise),
@@ -909,7 +847,10 @@ test("PlanningProvider isolates optimistic background/board/knowledge mutations 
       updateEpic: async (i) => ({ id: i.epicId, projectId: i.projectId, parentId: i.parentId ?? null, title: i.title ?? "E", description: i.description ?? "", version: i.expectedVersion + 1, createdBy: USER, createdAt: 1000, updatedAt: 1000 }),
       addTicketDependency: async (i) => ({ dependency: { projectId: i.projectId, ticketId: i.ticketId, prerequisiteId: i.prerequisiteId, createdBy: USER, createdAt: 2000 }, version: i.expectedVersion + 1 }),
       removeTicketDependency: async (i) => ({ ticketId: i.ticketId, prerequisiteId: i.prerequisiteId, version: i.expectedVersion + 1 }),
-      moveKnowledgePage: async (i) => ({ pageId: i.pageId, parentId: i.parentId, version: i.expectedVersion + 1 }),
+      moveKnowledgePage: async (i) => {
+        if (failKnowledgeMove) throw new CommandError("conflict", "Wiki move conflict");
+        return { pageId: i.pageId, parentId: i.parentId, version: i.expectedVersion + 1 };
+      },
       setKnowledgePageIcon: async (i) => {
         if (failIcon) throw new CommandError("conflict", "Wiki page changed");
         return { pageId: i.pageId, icon: i.icon, version: i.expectedVersion + 1 };
@@ -964,15 +905,13 @@ test("PlanningProvider isolates optimistic background/board/knowledge mutations 
       await assert.rejects(badBg, /Project Manager access required/); flush();
       assert.equal(untrack(ctx.projects.data)?.find((p) => p.id === PROJ_A)?.desktopBackgroundKey, "grand-canal-venice");
 
-      const epicCreate = ctx.client.mutate.epics.create({ id: EPIC_1, projectId: PROJ_A, title: "Launch", description: "", parentId: null });
+      await ctx.client.mutate.epics.create({ id: EPIC_1, projectId: PROJ_A, title: "Launch", description: "", parentId: null });
       flush();
       assert.deepEqual(untrack(ctx.board.epics.data)?.map((e) => e.id), [EPIC_1]);
-      await epicCreate;
 
-      const assign = ctx.client.mutate.tickets.assignEpic({ projectId: PROJ_A, ticketId: T1, expectedVersion: 1, epicId: EPIC_1 });
+      await ctx.client.mutate.tickets.assignEpic({ projectId: PROJ_A, ticketId: T1, expectedVersion: 1, epicId: EPIC_1 });
       flush();
       assert.equal(untrack(ctx.board.tickets.data)?.find((t) => t.id === T1)?.epicId, EPIC_1);
-      await assign;
 
       failMove = true;
       const badMove = ctx.client.mutate.tickets.move({ projectId: PROJ_A, ticketId: T1, expectedVersion: 2, state: "ready" });
@@ -982,20 +921,31 @@ test("PlanningProvider isolates optimistic background/board/knowledge mutations 
       assert.equal(untrack(ctx.board.tickets.data)?.find((t) => t.id === T1)?.state, "inbox");
       failMove = false;
 
-      const depAdd = ctx.client.mutate.dependencies.add({ projectId: PROJ_A, ticketId: T1, prerequisiteId: T2, expectedVersion: 2 });
+      await ctx.client.mutate.dependencies.add({ projectId: PROJ_A, ticketId: T1, prerequisiteId: T2, expectedVersion: 2 });
       flush();
       assert.equal(untrack(ctx.board.dependencies.data)?.length, 1);
-      await depAdd;
       await assert.rejects(ctx.client.mutate.dependencies.add({ projectId: PROJ_A, ticketId: T2, prerequisiteId: T1, expectedVersion: 1 }), /cycle/);
 
+      failKnowledgeMove = true;
+      const badKnowledgeMove = ctx.client.mutate.knowledge.move({ projectId: PROJ_A, pageId: PAGE_2, parentId: null, beforeId: PAGE_1, expectedVersion: 1 });
+      flush();
+      assert.equal(untrack(ctx.outline.data)?.find((p) => p.id === PAGE_2)?.sortOrder, 0);
+      assert.equal(untrack(ctx.page.data)?.sortOrder, 1);
+      await assert.rejects(badKnowledgeMove, /Wiki move conflict/); flush();
+      assert.equal(untrack(ctx.outline.data)?.find((p) => p.id === PAGE_2)?.sortOrder, 1);
+      assert.equal(untrack(ctx.page.data)?.sortOrder, 0);
+      failKnowledgeMove = false;
+
       failIcon = true;
-      const badIcon = ctx.client.mutate.knowledge.setIcon({ projectId: PROJ_A, pageId: PAGE_1, expectedVersion: 1, icon: "settings" });
+      await assert.rejects(ctx.client.mutate.knowledge.setIcon({ projectId: PROJ_A, pageId: PAGE_1, expectedVersion: 1, icon: "settings" }), /Wiki page changed/);
+      flush();
+      assert.equal(untrack(ctx.outline.data)?.find((p) => p.id === PAGE_1)?.icon, "knowledge");
+      assert.equal(untrack(ctx.page.data)?.icon, "knowledge");
+      failIcon = false;
+      await ctx.client.mutate.knowledge.setIcon({ projectId: PROJ_A, pageId: PAGE_1, expectedVersion: 1, icon: "settings" });
       flush();
       assert.equal(untrack(ctx.outline.data)?.find((p) => p.id === PAGE_1)?.icon, "settings");
       assert.equal(untrack(ctx.page.data)?.icon, "settings");
-      await assert.rejects(badIcon, /Wiki page changed/); flush();
-      assert.equal(untrack(ctx.outline.data)?.find((p) => p.id === PAGE_1)?.icon, "knowledge");
-      assert.equal(untrack(ctx.page.data)?.icon, "knowledge");
 
       force401 = true;
       ctx.projects.retry();
@@ -1140,7 +1090,7 @@ test("KabiroReadProvider skips focus/visibility resync while SSE is OPEN, closes
     import assert from "node:assert/strict";
     import { createRenderEffect, createRoot, flush, untrack } from "solid-js";
     ${BROWSER_SSE_PRELUDE}
-    const { KabiroReadProvider, observeKabiroRead, useKabiroReadConnection } = await import(${JSON.stringify(readsPath)});
+    const { KabiroReadProvider, browserOnline, observeKabiroRead, useKabiroReadConnection } = await import(${JSON.stringify(readsPath)});
     let reads = 0, connection;
     const dispose = createRoot((end) => {
       const provided = KabiroReadProvider({
@@ -1160,6 +1110,9 @@ test("KabiroReadProvider skips focus/visibility resync while SSE is OPEN, closes
     try {
       assert.equal(instances.length, 1);
       assert.equal(reads, 1);
+      assert.equal(untrack(browserOnline), true);
+      assert.equal(windowListeners.get("online")?.size, 1);
+      assert.equal(windowListeners.get("offline")?.size, 1);
 
       instances[0].readyState = FakeEventSource.OPEN;
       instances[0].emit("ready"); flush();
@@ -1172,8 +1125,13 @@ test("KabiroReadProvider skips focus/visibility resync while SSE is OPEN, closes
       assert.equal(reads, 1);
       assert.equal(instances.length, 1);
 
-      dispatch(windowListeners, "online");
+      dispatch(windowListeners, "offline"); flush();
+      assert.equal(untrack(browserOnline), false);
+      assert.deepEqual(untrack(connection.state), { name: "disconnected", reason: "offline" });
+
+      dispatch(windowListeners, "online"); flush();
       await Bun.sleep(10);
+      assert.equal(untrack(browserOnline), true);
       assert.equal(reads, 2);
       assert.equal(instances.length, 1);
 

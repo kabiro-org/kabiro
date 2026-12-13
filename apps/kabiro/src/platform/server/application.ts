@@ -43,8 +43,10 @@ export async function createKabiroApplication() {
     hooks,
   });
 
-  const { resolvePlanningModelRefIn, resolvePlanningConnection, broadcastPhraser } =
-    createPlanningBroadcast({ database, platform });
+  const { resolvePlanningModelRefIn, resolvePlanningConnection } = createPlanningBroadcast({
+    database,
+    platform,
+  });
 
   const protectChange = async (
     changeID: string,
@@ -76,7 +78,6 @@ export async function createKabiroApplication() {
     platform,
     runtime,
     hooks,
-    broadcastPhraser,
   });
 
   const deliveryController = createDeliveryController(
@@ -91,7 +92,7 @@ export async function createKabiroApplication() {
       agentController,
       runtime.runtimeController,
     ),
-    { access: platform.accessController, broadcastPhraser },
+    { access: platform.accessController },
   );
   const ticketTrash = createTicketTrashController(
     database,
@@ -109,7 +110,6 @@ export async function createKabiroApplication() {
     hooks,
     knowledgeController,
     agentController,
-    broadcastPhraser,
   });
   const monitoring = await wireMonitoring({
     config,
@@ -119,13 +119,11 @@ export async function createKabiroApplication() {
     runtime,
     hooks,
     knowledgeController,
-    broadcastPhraser,
   });
   const { orchestratorTriggers, hookEvents } = wireOrchestratorTriggers({
     config,
     database,
     agentController,
-    broadcastPhraser,
   });
   const lifecycle = await wireProjectLifecycle({
     config,

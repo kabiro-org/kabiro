@@ -7,7 +7,6 @@ import (
 )
 
 var CommitPattern = regexp.MustCompile(`^[a-f0-9]{40}$`)
-var browserCommitPattern = CommitPattern
 
 type InspectionContext struct {
 	SessionID           string `json:"sessionId"`
@@ -21,8 +20,6 @@ type InspectionContext struct {
 	RecordingTimeMS     *int64 `json:"recordingTimeMs,omitempty"`
 	Page                string `json:"page,omitempty"`
 }
-
-type browserInspectionContext = InspectionContext
 
 // Read only upstream's structured page identity, never a URL quoted in App text.
 // Query strings and fragments do not enter retained review evidence.

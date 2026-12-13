@@ -3,6 +3,7 @@ import { ThemeService } from "@theia/core/lib/browser/theming";
 import { BaseWidget, type Message } from "@theia/core/lib/browser/widgets/widget";
 import { inject, injectable, optional } from "@theia/core/shared/inversify";
 import { FileNavigatorContribution } from "@theia/navigator/lib/browser/navigator-contribution";
+import { codicon, el, menuItem } from "./kabiro-dom";
 import {
   type KabiroRuntimeReference,
   type KabiroRuntimeState,
@@ -144,61 +145,39 @@ function stateLabel(process: RuntimeProcess) {
   return (process.state[0]?.toUpperCase() ?? "") + process.state.slice(1);
 }
 
-const CONSOLE_ICON_PATHS: Record<string, string> = {
-  "debug-restart": "M3.5 8a4.5 4.5 0 1 1 1.3 3.2M3.5 11.5V8H7",
-  play: "M5 3.8 12.2 8 5 12.2V3.8Z",
-  "debug-stop": "M4.5 4.5h7v7h-7z",
-  "link-external":
-    "M9.5 3.5h3v3M12.5 3.5l-5 5M11.5 8.8v2.7a1 1 0 0 1-1 1H4.5a1 1 0 0 1-1-1v-6a1 1 0 0 1 1-1h2.7",
-  "clear-all": "M3.5 4.5h9M5 8h7.5M6.5 11.5H12",
-  trash: "M3.5 4.5h9M6 4.5V3.2h4v1.3M4.8 4.5l.6 8h5.2l.6-8",
-  add: "M8 3.5v9M3.5 8h9",
-  terminal: "M3.5 4.5 7 8l-3.5 3.5M8.5 11.5h4",
-  close: "M4.5 4.5l7 7M11.5 4.5l-7 7",
-};
-
-function consoleIcon(name: string, className?: string) {
-  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-  svg.setAttribute("viewBox", "0 0 16 16");
-  svg.setAttribute("aria-hidden", "true");
-  svg.setAttribute("class", className ? `kabiro-console-svg ${className}` : "kabiro-console-svg");
-  const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
-  path.setAttribute("d", CONSOLE_ICON_PATHS[name] ?? CONSOLE_ICON_PATHS["terminal"] ?? "");
-  svg.append(path);
-  return svg;
-}
-
-function codiconButton(options: {
-  icon: string;
-  label: string;
-  title?: string;
-  control?: string;
-  className?: string;
-  action: () => void;
-}) {
-  const button = document.createElement("button");
-  button.type = "button";
-  button.className = options.className
-    ? `kabiro-console-icon-btn ${options.className}`
-    : "kabiro-console-icon-btn";
-  button.setAttribute("aria-label", options.label);
-  button.title = options.title ?? options.label;
-  if (options.control) button.dataset.control = options.control;
-  button.append(consoleIcon(options.icon));
-  button.addEventListener("click", (event) => {
-    event.stopPropagation();
-    options.action();
-  });
-  return button;
-}
-
-function textButton(label: string, action: () => void, control = label) {
-  const button = document.createElement("button");
-  button.type = "button";
-  button.textContent = label;
-  button.dataset.control = control;
-  button.addEventListener("click", action);
-  return button;
+function iconBtn(
+  icon: string,
+  label: string,
+  action: () => void,
+  opts?: {
+    title?: string;
+    control?: string;
+    className?: string;
+    disabled?: boolean;
+    busy?: boolean;
+  },
+) {
+  return el(
+    "button",
+    {
+      type: "button",
+      class: opts?.className
+        ? `kabiro-console-icon-btn ${opts.className}`
+        : "kabiro-console-icon-btn",
+      title: opts?.title ?? label,
+      disabled: opts?.disabled,
+      dataset: { control: opts?.control },
+      "aria-label": label,
+      "aria-busy": opts?.busy === undefined ? undefined : String(opts.busy),
+      on: {
+        click: (event) => {
+          event.stopPropagation();
+          action();
+        },
+      },
+    },
+    codicon(icon),
+  );
 }
 
 type ProcessHubListener = (processes: readonly RuntimeProcess[]) => void;
@@ -253,15 +232,56 @@ export const kabiroProcessHub = new KabiroProcessHub();
 
 @injectable()
 export class KabiroRuntimeWidget extends BaseWidget {
-  readonly #header = document.createElement("div");
-  readonly #body = document.createElement("div");
-  readonly #stage = document.createElement("div");
-  readonly #sidebar = document.createElement("aside");
-  readonly #serviceList = document.createElement("div");
-  readonly #terminalList = document.createElement("div");
-  readonly #output = document.createElement("pre");
-  readonly #terminalPanels = document.createElement("div");
-  readonly #statusBanner = document.createElement("div");
+  readonly #header = el("div", "kabiro-console-header");
+  readonly #serviceList = el("div", {
+    class: "kabiro-runtime-processes",
+    role: "group",
+    "aria-label": "Workspace processes",
+  });
+  readonly #terminalList = el("div", {
+    class: "kabiro-console-terminals",
+    role: "group",
+    "aria-label": "Terminal sessions",
+  });
+  readonly #sidebar = el(
+    "aside",
+    { class: "kabiro-console-sidebar", "aria-label": "Terminal and service sessions" },
+    this.#serviceList,
+    this.#terminalList,
+  );
+  readonly #output = el(
+    "pre",
+    {
+      class: "kabiro-runtime-output wrap",
+      "aria-label": "Process output",
+      "aria-live": "off",
+      tabIndex: 0,
+      on: {
+        keydown: (e) => {
+          const k = e.key.toLowerCase();
+          if ((e.metaKey && k === "k") || (e.ctrlKey && k === "l")) {
+            e.preventDefault();
+            this.#clearActiveOutput();
+          }
+        },
+      },
+    },
+    "Connecting to Workspace services…",
+  );
+  readonly #terminalPanels = el("div", { class: "kabiro-terminal-panels", hidden: true });
+  readonly #statusBanner = el("div", {
+    class: "kabiro-compute-status",
+    role: "status",
+    hidden: true,
+  });
+  readonly #stage = el(
+    "div",
+    "kabiro-console-stage",
+    this.#statusBanner,
+    this.#output,
+    this.#terminalPanels,
+  );
+  readonly #body = el("div", "kabiro-console-body", this.#stage, this.#sidebar);
   readonly #clearedOutput = new Map<string, string>();
   readonly #views = new Map<string, TerminalView>();
   readonly #catalogue = new Map<string, StoredTerminal[]>();
@@ -276,8 +296,6 @@ export class KabiroRuntimeWidget extends BaseWidget {
     else this.#connect();
   };
   #busyProcess: string | undefined;
-  readonly #follow = true;
-  readonly #wrap = true;
   #renderedService: string | undefined;
   #actionError: string | undefined;
   #runtime: KabiroRuntimeReference | undefined;
@@ -295,46 +313,6 @@ export class KabiroRuntimeWidget extends BaseWidget {
     this.node.classList.add("kabiro-runtime-widget", "kabiro-console-widget");
     this.node.setAttribute("role", "region");
     this.node.setAttribute("aria-label", "Workspace terminal and services");
-
-    this.#header.className = "kabiro-console-header";
-    this.#body.className = "kabiro-console-body";
-    this.#stage.className = "kabiro-console-stage";
-
-    this.#output.className = "kabiro-runtime-output wrap";
-    this.#output.setAttribute("aria-label", "Process output");
-    this.#output.setAttribute("aria-live", "off");
-    this.#output.tabIndex = 0;
-    this.#output.textContent = "Connecting to Workspace services…";
-    this.#output.addEventListener("keydown", (event) => {
-      if (
-        (event.metaKey && event.key.toLowerCase() === "k") ||
-        (event.ctrlKey && event.key.toLowerCase() === "l")
-      ) {
-        event.preventDefault();
-        this.#clearActiveOutput();
-      }
-    });
-
-    this.#terminalPanels.className = "kabiro-terminal-panels";
-    this.#terminalPanels.hidden = true;
-
-    this.#statusBanner.className = "kabiro-compute-status";
-    this.#statusBanner.setAttribute("role", "status");
-    this.#statusBanner.hidden = true;
-
-    this.#stage.append(this.#statusBanner, this.#output, this.#terminalPanels);
-
-    this.#sidebar.className = "kabiro-console-sidebar";
-    this.#sidebar.setAttribute("aria-label", "Terminal and service sessions");
-    this.#serviceList.className = "kabiro-runtime-processes";
-    this.#serviceList.setAttribute("role", "group");
-    this.#serviceList.setAttribute("aria-label", "Workspace processes");
-    this.#terminalList.className = "kabiro-console-terminals";
-    this.#terminalList.setAttribute("role", "group");
-    this.#terminalList.setAttribute("aria-label", "Terminal sessions");
-    this.#sidebar.append(this.#serviceList, this.#terminalList);
-
-    this.#body.append(this.#stage, this.#sidebar);
     this.node.append(this.#header, this.#body);
 
     kabiroProcessHub.attach(this);
@@ -618,9 +596,9 @@ export class KabiroRuntimeWidget extends BaseWidget {
     const focused = this.node.contains(document.activeElement)
       ? (document.activeElement as HTMLElement)
       : undefined;
-    const focusControl = focused?.dataset.control;
-    const focusProcess = focused?.dataset.process;
-    const focusTerminal = focused?.dataset.terminal;
+    const focusTarget = (["control", "process", "terminal"] as const)
+      .map((attr) => [attr, focused?.dataset[attr]] as const)
+      .find(([, value]) => Boolean(value));
 
     if (!this.#runtime) {
       this.#renderUnavailable();
@@ -634,15 +612,9 @@ export class KabiroRuntimeWidget extends BaseWidget {
     this.#renderSidebar();
     this.#renderStage();
 
-    if (focusControl)
-      this.node.querySelector<HTMLElement>(`[data-control="${CSS.escape(focusControl)}"]`)?.focus();
-    else if (focusProcess)
+    if (focusTarget?.[1])
       this.node
-        .querySelector<HTMLButtonElement>(`[data-process="${CSS.escape(focusProcess)}"]`)
-        ?.focus();
-    else if (focusTerminal)
-      this.node
-        .querySelector<HTMLButtonElement>(`[data-terminal="${CSS.escape(focusTerminal)}"]`)
+        .querySelector<HTMLElement>(`[data-${focusTarget[0]}="${CSS.escape(focusTarget[1])}"]`)
         ?.focus();
   }
 
@@ -666,12 +638,60 @@ export class KabiroRuntimeWidget extends BaseWidget {
       )
     ) {
       const action = computeLifecycleAction(state, kabiroWriteContext.allows(state.workspaceID));
-      const start = textButton(action.label, action.run, "compute-lifecycle");
-      start.disabled = action.disabled;
-      start.setAttribute("aria-busy", String(action.pending));
-      this.#statusBanner.append(start);
+      this.#statusBanner.append(
+        el(
+          "button",
+          {
+            type: "button",
+            disabled: action.disabled,
+            dataset: { control: "compute-lifecycle" },
+            "aria-busy": String(action.pending),
+            on: { click: action.run },
+          },
+          action.label,
+        ),
+      );
       this.#statusBanner.hidden = false;
     }
+  }
+
+  #serviceActions(process: RuntimeProcess, runtime: KabiroRuntimeReference, canWrite: boolean) {
+    const name = processLabel(process);
+    const busy = this.#busyProcess === process.name;
+    const canStart = process.state === "stopped" || process.state === "failed";
+    const tip = (action: string) =>
+      canWrite ? `${action} ${name}` : "Observation mode. Request editing to control services.";
+    const life = canStart ? "Start" : "Stop";
+    return {
+      restart: {
+        icon: "debug-restart",
+        label: "Restart",
+        menuLabel: `Restart ${name}`,
+        title: tip("Restart"),
+        control: "process-restart",
+        disabled: !canWrite || busy || process.state === "starting" || process.state === "stopping",
+        run: () => void this.#runAction(process, "restart"),
+      },
+      lifecycle: {
+        icon: canStart ? "play" : "debug-stop",
+        label: life,
+        menuLabel: `${life} ${name}`,
+        title: tip(life),
+        control: "process-lifecycle",
+        disabled: !canWrite || busy || process.state === "stopping",
+        busy,
+        run: () => void this.#runAction(process, canStart ? "start" : "stop"),
+      },
+      preview: {
+        icon: "link-external",
+        label: "Preview",
+        menuLabel: "Open in Preview",
+        title: `Open ${name} in Preview`,
+        control: "process-preview",
+        disabled: process.state !== "running",
+        run: () => void openKabiroPreview(runtime, process.name, name),
+      },
+    };
   }
 
   #renderHeader() {
@@ -680,125 +700,62 @@ export class KabiroRuntimeWidget extends BaseWidget {
     if (!runtime) return;
     const canWrite = kabiroWriteContext.allows(runtime.workspaceID);
 
-    const left = document.createElement("div");
-    left.className = "kabiro-console-header-left";
-
+    const left = el("div", "kabiro-console-header-left");
     if (this.#selection.kind === "terminal") {
-      const activeTerminal = this.#terminals.find(
-        (t) => t.id === (this.#selection as { kind: "terminal"; id: string }).id,
+      const terminalID = this.#selection.id;
+      const name = this.#terminals.find((t) => t.id === terminalID)?.name ?? "Terminal";
+      left.append(
+        codicon("terminal", "kabiro-console-kind-icon"),
+        el("strong", "kabiro-console-active-title", name),
+        el("span", "kabiro-console-active-meta", "Interactive shell"),
       );
-      const icon = consoleIcon("terminal", "kabiro-console-kind-icon");
-      const title = document.createElement("strong");
-      title.className = "kabiro-console-active-title";
-      title.textContent = activeTerminal?.name ?? "Terminal";
-      const meta = document.createElement("span");
-      meta.className = "kabiro-console-active-meta";
-      meta.textContent = "Interactive shell";
-      left.append(icon, title, meta);
     } else {
       const selected = this.#selectedService();
       if (selected) {
-        const dot = document.createElement("span");
-        dot.className = `kabiro-runtime-state ${selected.state}`;
-        const title = document.createElement("strong");
-        title.className = "kabiro-console-active-title";
-        title.textContent = processLabel(selected);
-        const meta = document.createElement("span");
-        meta.className = "kabiro-console-active-meta";
-        meta.textContent = stateLabel(selected);
-        left.append(dot, title, meta);
+        left.append(
+          el("span", `kabiro-runtime-state ${selected.state}`),
+          el("strong", "kabiro-console-active-title", processLabel(selected)),
+          el("span", "kabiro-console-active-meta", stateLabel(selected)),
+        );
       } else {
-        const title = document.createElement("strong");
-        title.className = "kabiro-console-active-title";
-        title.textContent = "Workspace";
-        left.append(title);
+        left.append(el("strong", "kabiro-console-active-title", "Workspace"));
       }
     }
 
-    const actions = document.createElement("div");
-    actions.className = "kabiro-console-header-actions";
-
-    if (this.#selection.kind === "service") {
+    const actions = el("div", "kabiro-console-header-actions");
+    const isService = this.#selection.kind === "service";
+    if (isService) {
       const selected = this.#selectedService();
       if (selected && selected.name !== "setup") {
-        const canStart = selected.state === "stopped" || selected.state === "failed";
-        const restart = codiconButton({
-          icon: "debug-restart",
-          label: "Restart",
-          title: canWrite
-            ? `Restart ${processLabel(selected)}`
-            : "Observation mode. Request editing to control services.",
-          control: "process-restart",
-          action: () => void this.#runAction(selected, "restart"),
-        });
-        restart.disabled =
-          !canWrite ||
-          this.#busyProcess === selected.name ||
-          selected.state === "starting" ||
-          selected.state === "stopping";
-
-        const lifecycle = codiconButton({
-          icon: canStart ? "play" : "debug-stop",
-          label: canStart ? "Start" : "Stop",
-          title: canWrite
-            ? `${canStart ? "Start" : "Stop"} ${processLabel(selected)}`
-            : "Observation mode. Request editing to control services.",
-          control: "process-lifecycle",
-          action: () => void this.#runAction(selected, canStart ? "start" : "stop"),
-        });
-        lifecycle.disabled =
-          !canWrite || this.#busyProcess === selected.name || selected.state === "stopping";
-        lifecycle.setAttribute("aria-busy", String(this.#busyProcess === selected.name));
-
-        const preview = codiconButton({
-          icon: "link-external",
-          label: "Preview",
-          title: `Open ${processLabel(selected)} in Preview`,
-          control: "process-preview",
-          action: () => void openKabiroPreview(runtime, selected.name, processLabel(selected)),
-        });
-        preview.disabled = selected.state !== "running";
-
-        actions.append(restart, lifecycle, preview);
+        for (const a of Object.values(this.#serviceActions(selected, runtime, canWrite)))
+          actions.append(iconBtn(a.icon, a.label, a.run, a));
       }
-      const clear = codiconButton({
-        icon: "clear-all",
-        label: "Clear",
-        title: "Clear output (⌘K / Ctrl+L)",
+    }
+    actions.append(
+      iconBtn("clear-all", "Clear", () => this.#clearActiveOutput(), {
+        title: isService ? "Clear output (⌘K / Ctrl+L)" : "Clear terminal",
         control: "clear",
-        action: () => this.#clearActiveOutput(),
-      });
-      actions.append(clear);
-    } else {
+      }),
+    );
+    if (this.#selection.kind === "terminal") {
       const terminalID = this.#selection.id;
-      const clear = codiconButton({
-        icon: "clear-all",
-        label: "Clear",
-        title: "Clear terminal",
-        control: "clear",
-        action: () => this.#clearActiveOutput(),
-      });
-      const kill = codiconButton({
-        icon: "trash",
-        label: "Close terminal",
-        title: "Close active terminal session",
-        control: "terminal-close",
-        action: () => void this.#closeTerminal(terminalID),
-      });
-      actions.append(clear, kill);
+      actions.append(
+        iconBtn("trash", "Close terminal", () => void this.#closeTerminal(terminalID), {
+          title: "Close active terminal session",
+          control: "terminal-close",
+        }),
+      );
     }
 
-    const addTerminal = codiconButton({
-      icon: "add",
-      label: "New terminal",
-      title: canWrite
-        ? "New Linux terminal (bash)"
-        : "Observation mode. Take over editing to open a terminal.",
-      control: "new-terminal",
-      action: () => this.#createTerminal(),
-    });
-    addTerminal.disabled = !canWrite || this.#terminals.length >= 8;
-    actions.append(addTerminal);
+    actions.append(
+      iconBtn("add", "New terminal", () => this.#createTerminal(), {
+        title: canWrite
+          ? "New Linux terminal (bash)"
+          : "Observation mode. Take over editing to open a terminal.",
+        control: "new-terminal",
+        disabled: !canWrite || this.#terminals.length >= 8,
+      }),
+    );
 
     this.#header.append(left, actions);
   }
@@ -811,148 +768,145 @@ export class KabiroRuntimeWidget extends BaseWidget {
     const canWrite = kabiroWriteContext.allows(runtime.workspaceID);
 
     if (this.#processes.length > 0) {
-      const heading = document.createElement("div");
-      heading.className = "kabiro-console-section-title";
-      heading.textContent = "Services";
-      this.#serviceList.append(heading);
-
+      this.#serviceList.append(el("div", "kabiro-console-section-title", "Services"));
       for (const process of this.#processes) {
-        const isSelected =
-          this.#selection.kind === "service" && this.#selection.name === process.name;
-        const row = document.createElement("div");
-        row.className = "kabiro-console-row";
-        row.classList.toggle("active", isSelected);
-
-        const button = document.createElement("button");
-        button.type = "button";
-        button.className = "kabiro-runtime-process";
-        button.dataset.process = process.name;
-        button.classList.toggle("active", isSelected);
-        button.setAttribute("aria-pressed", String(isSelected));
-
-        const dot = document.createElement("span");
-        dot.className = `kabiro-runtime-state ${process.state}`;
-        const copy = document.createElement("span");
-        copy.className = "kabiro-console-row-copy";
-        const label = document.createElement("strong");
-        label.textContent = processLabel(process);
-        const state = document.createElement("small");
-        state.textContent = stateLabel(process);
-        copy.append(label, state);
-        button.append(dot, copy);
-        button.addEventListener("click", () => {
-          this.#selection = { kind: "service", name: process.name };
-          this.#render();
-        });
-        row.addEventListener("contextmenu", (event) => {
-          event.preventDefault();
-          this.#openServiceContextMenu(event.clientX, event.clientY, process, runtime, canWrite);
-        });
-        row.append(button);
-
-        if (process.name !== "setup") {
-          const quick = document.createElement("div");
-          quick.className = "kabiro-console-row-actions";
-          const restart = codiconButton({
-            icon: "debug-restart",
-            label: "Restart service",
-            title: `Restart ${processLabel(process)}`,
-            action: () => void this.#runAction(process, "restart"),
-          });
-          restart.disabled =
-            !canWrite ||
-            this.#busyProcess === process.name ||
-            process.state === "starting" ||
-            process.state === "stopping";
-          const preview = codiconButton({
-            icon: "link-external",
-            label: "Open service preview",
-            title: `Open ${processLabel(process)} preview`,
-            action: () => void openKabiroPreview(runtime, process.name, processLabel(process)),
-          });
-          preview.disabled = process.state !== "running";
-          quick.append(restart, preview);
-          row.append(quick);
-        }
-        this.#serviceList.append(row);
+        const active = this.#selection.kind === "service" && this.#selection.name === process.name;
+        const quick =
+          process.name !== "setup" &&
+          (() => {
+            const { restart, preview } = this.#serviceActions(process, runtime, canWrite);
+            return el(
+              "div",
+              "kabiro-console-row-actions",
+              iconBtn(restart.icon, "Restart service", restart.run, {
+                title: restart.title,
+                disabled: restart.disabled,
+              }),
+              iconBtn(preview.icon, "Open service preview", preview.run, {
+                title: `Open ${processLabel(process)} preview`,
+                disabled: preview.disabled,
+              }),
+            );
+          })();
+        this.#serviceList.append(
+          el(
+            "div",
+            {
+              class: active ? "kabiro-console-row active" : "kabiro-console-row",
+              on: {
+                contextmenu: (event) => {
+                  event.preventDefault();
+                  this.#openServiceContextMenu(
+                    event.clientX,
+                    event.clientY,
+                    process,
+                    runtime,
+                    canWrite,
+                  );
+                },
+              },
+            },
+            el(
+              "button",
+              {
+                type: "button",
+                class: active ? "kabiro-runtime-process active" : "kabiro-runtime-process",
+                dataset: { process: process.name },
+                "aria-pressed": String(active),
+                on: {
+                  click: () => {
+                    this.#selection = { kind: "service", name: process.name };
+                    this.#render();
+                  },
+                },
+              },
+              el("span", `kabiro-runtime-state ${process.state}`),
+              el(
+                "span",
+                "kabiro-console-row-copy",
+                el("strong", null, processLabel(process)),
+                el("small", null, stateLabel(process)),
+              ),
+            ),
+            quick,
+          ),
+        );
       }
     }
 
-    const termHeader = document.createElement("div");
-    termHeader.className = "kabiro-console-section-title";
-    const termLabel = document.createElement("span");
-    termLabel.textContent = "Terminals";
-    const termAdd = codiconButton({
-      icon: "add",
-      label: "New terminal session",
-      title: "New Linux terminal",
-      className: "kabiro-console-section-add",
-      action: () => this.#createTerminal(),
-    });
-    termAdd.disabled = !canWrite || this.#terminals.length >= 8;
-    termHeader.append(termLabel, termAdd);
-    this.#terminalList.append(termHeader);
+    this.#terminalList.append(
+      el(
+        "div",
+        "kabiro-console-section-title",
+        el("span", null, "Terminals"),
+        iconBtn("add", "New terminal session", () => this.#createTerminal(), {
+          title: "New Linux terminal",
+          className: "kabiro-console-section-add",
+          disabled: !canWrite || this.#terminals.length >= 8,
+        }),
+      ),
+    );
 
     if (this.#terminals.length === 0) {
-      const spawn = document.createElement("button");
-      spawn.type = "button";
-      spawn.className = "kabiro-console-spawn";
-      spawn.disabled = !canWrite;
-      const icon = consoleIcon("terminal", "kabiro-console-kind-icon");
-      const label = document.createElement("span");
-      label.textContent = canWrite ? "New terminal" : "Read-only";
-      spawn.append(icon, label);
-      spawn.addEventListener("click", () => this.#createTerminal());
-      this.#terminalList.append(spawn);
-    } else {
-      for (const terminal of this.#terminals) {
-        const isSelected =
-          this.#selection.kind === "terminal" && this.#selection.id === terminal.id;
-        const row = document.createElement("div");
-        row.className = "kabiro-console-row";
-        row.classList.toggle("active", isSelected);
+      this.#terminalList.append(
+        el(
+          "button",
+          {
+            type: "button",
+            class: "kabiro-console-spawn",
+            disabled: !canWrite,
+            on: { click: () => this.#createTerminal() },
+          },
+          codicon("terminal", "kabiro-console-kind-icon"),
+          el("span", null, canWrite ? "New terminal" : "Read-only"),
+        ),
+      );
+      return;
+    }
 
-        const select = document.createElement("button");
-        select.type = "button";
-        select.className = "kabiro-runtime-process kabiro-console-terminal-btn";
-        select.dataset.terminal = terminal.id;
-        select.classList.toggle("active", isSelected);
-        select.setAttribute("aria-pressed", String(isSelected));
-        select.title = `${terminal.name} · Double-click or press F2 to rename`;
-
-        const icon = consoleIcon("terminal", "kabiro-console-kind-icon");
-        const name = document.createElement("strong");
-        name.textContent = terminal.name;
-        select.append(icon, name);
-
-        select.addEventListener("click", () => {
-          this.#selection = { kind: "terminal", id: terminal.id };
-          this.#saveTerminals();
-          this.#render();
-          const view = this.#views.get(terminal.id);
-          view?.reconnect();
-          view?.focus();
-        });
-        select.addEventListener("dblclick", () => this.#renameTerminal(terminal, select));
-        select.addEventListener("keydown", (event) => {
-          if (event.key === "F2") {
-            event.preventDefault();
-            this.#renameTerminal(terminal, select);
-          }
-        });
-
-        const quick = document.createElement("div");
-        quick.className = "kabiro-console-row-actions";
-        const close = codiconButton({
-          icon: "close",
-          label: `Close ${terminal.name}`,
-          action: () => void this.#closeTerminal(terminal.id),
-        });
-        quick.append(close);
-
-        row.append(select, quick);
-        this.#terminalList.append(row);
-      }
+    for (const terminal of this.#terminals) {
+      const active = this.#selection.kind === "terminal" && this.#selection.id === terminal.id;
+      const select = el(
+        "button",
+        {
+          type: "button",
+          class: `kabiro-runtime-process kabiro-console-terminal-btn${active ? " active" : ""}`,
+          title: `${terminal.name} · Double-click or press F2 to rename`,
+          dataset: { terminal: terminal.id },
+          "aria-pressed": String(active),
+          on: {
+            click: () => {
+              this.#selection = { kind: "terminal", id: terminal.id };
+              this.#saveTerminals();
+              this.#render();
+              const view = this.#views.get(terminal.id);
+              view?.reconnect();
+              view?.focus();
+            },
+            dblclick: () => this.#renameTerminal(terminal, select),
+            keydown: (e) => {
+              if (e.key === "F2") {
+                e.preventDefault();
+                this.#renameTerminal(terminal, select);
+              }
+            },
+          },
+        },
+        codicon("terminal", "kabiro-console-kind-icon"),
+        el("strong", null, terminal.name),
+      );
+      this.#terminalList.append(
+        el(
+          "div",
+          active ? "kabiro-console-row active" : "kabiro-console-row",
+          select,
+          el(
+            "div",
+            "kabiro-console-row-actions",
+            iconBtn("close", `Close ${terminal.name}`, () => void this.#closeTerminal(terminal.id)),
+          ),
+        ),
+      );
     }
   }
 
@@ -997,11 +951,12 @@ export class KabiroRuntimeWidget extends BaseWidget {
 
     const existingAlert = this.#stage.querySelector<HTMLElement>(".kabiro-runtime-error");
     if (this.#actionError && !showingTerminal) {
-      const alert = existingAlert ?? document.createElement("p");
-      alert.setAttribute("role", "alert");
-      alert.className = "kabiro-runtime-error";
-      alert.textContent = this.#actionError;
-      if (!existingAlert) this.#stage.insertBefore(alert, this.#output);
+      if (existingAlert) existingAlert.textContent = this.#actionError;
+      else
+        this.#stage.insertBefore(
+          el("p", { class: "kabiro-runtime-error", role: "alert" }, this.#actionError),
+          this.#output,
+        );
     } else {
       existingAlert?.remove();
     }
@@ -1014,7 +969,6 @@ export class KabiroRuntimeWidget extends BaseWidget {
     const wasAtBottom =
       this.#output.scrollHeight - this.#output.scrollTop - this.#output.clientHeight < 8;
     this.#renderedService = selected?.name;
-    this.#output.classList.toggle("wrap", this.#wrap);
     this.#output.setAttribute("aria-live", "off");
     const output = selected?.output ?? "";
     const cleared = selected ? this.#clearedOutput.get(selected.name) : undefined;
@@ -1022,11 +976,8 @@ export class KabiroRuntimeWidget extends BaseWidget {
       cleared !== undefined && output.startsWith(cleared)
         ? output.slice(cleared.length)
         : output || `${selected ? processLabel(selected) : "Workspace"} has no output yet.`;
-    if (this.#follow && (switchedService || wasAtBottom)) {
-      this.#output.scrollTop = this.#output.scrollHeight;
-    } else {
-      this.#output.scrollTop = previousScrollTop;
-    }
+    this.#output.scrollTop =
+      switchedService || wasAtBottom ? this.#output.scrollHeight : previousScrollTop;
   }
 
   #openServiceContextMenu(
@@ -1037,51 +988,24 @@ export class KabiroRuntimeWidget extends BaseWidget {
     canWrite: boolean,
   ) {
     this.#closeContextMenu();
-    const menu = document.createElement("div");
-    menu.className = "kabiro-console-menu";
-    menu.setAttribute("role", "menu");
-
-    const addItem = (label: string, icon: string, disabled: boolean, action: () => void) => {
-      const item = document.createElement("button");
-      item.type = "button";
-      item.setAttribute("role", "menuitem");
-      item.disabled = disabled;
-      const text = document.createElement("span");
-      text.textContent = label;
-      item.append(consoleIcon(icon), text);
-      item.addEventListener("click", () => {
+    const item = (label: string, icon: string, disabled: boolean, action: () => void) =>
+      menuItem(label, icon, disabled, () => {
         this.#closeContextMenu();
         action();
       });
-      menu.append(item);
-    };
-
-    if (process.name !== "setup") {
-      const canStart = process.state === "stopped" || process.state === "failed";
-      addItem(
-        `Restart ${processLabel(process)}`,
-        "debug-restart",
-        !canWrite || process.state === "starting" || process.state === "stopping",
-        () => void this.#runAction(process, "restart"),
-      );
-      addItem(
-        canStart ? `Start ${processLabel(process)}` : `Stop ${processLabel(process)}`,
-        canStart ? "play" : "debug-stop",
-        !canWrite || process.state === "stopping",
-        () => void this.#runAction(process, canStart ? "start" : "stop"),
-      );
-      addItem(
-        "Open in Preview",
-        "link-external",
-        process.state !== "running",
-        () => void openKabiroPreview(runtime, process.name, processLabel(process)),
-      );
-    }
-    addItem("Clear output", "clear-all", false, () => {
-      this.#clearedOutput.set(process.name, process.output);
-      this.#render();
-    });
-
+    const items =
+      process.name !== "setup"
+        ? Object.values(this.#serviceActions(process, runtime, canWrite)).map((a) =>
+            item(a.menuLabel, a.icon, a.disabled, a.run),
+          )
+        : [];
+    items.push(
+      item("Clear output", "clear-all", false, () => {
+        this.#clearedOutput.set(process.name, process.output);
+        this.#render();
+      }),
+    );
+    const menu = el("div", { class: "kabiro-console-menu", role: "menu" }, ...items);
     this.#contextMenu = mountFloatingMenu(menu, { x, y }, () => this.#closeContextMenu());
   }
 
@@ -1091,10 +1015,6 @@ export class KabiroRuntimeWidget extends BaseWidget {
   }
 
   #renameTerminal(terminal: StoredTerminal, button: HTMLButtonElement) {
-    const input = document.createElement("input");
-    input.className = "kabiro-console-rename";
-    input.value = terminal.name;
-    input.setAttribute("aria-label", "Terminal name");
     let finished = false;
     const commit = () => {
       if (finished) return;
@@ -1106,14 +1026,21 @@ export class KabiroRuntimeWidget extends BaseWidget {
       this.#saveTerminals();
       this.#render();
     };
-    input.addEventListener("blur", commit, { once: true });
-    input.addEventListener("keydown", (event) => {
-      if (event.key !== "Enter" && event.key !== "Escape") return;
-      event.preventDefault();
-      event.stopPropagation();
-      if (event.key === "Escape") input.value = terminal.name;
-      commit();
+    const input = el("input", {
+      class: "kabiro-console-rename",
+      value: terminal.name,
+      "aria-label": "Terminal name",
+      on: {
+        keydown: (event) => {
+          if (event.key !== "Enter" && event.key !== "Escape") return;
+          event.preventDefault();
+          event.stopPropagation();
+          if (event.key === "Escape") input.value = terminal.name;
+          commit();
+        },
+      },
     });
+    input.addEventListener("blur", commit, { once: true });
     button.replaceWith(input);
     input.select();
   }

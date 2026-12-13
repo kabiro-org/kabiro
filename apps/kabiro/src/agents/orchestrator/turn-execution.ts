@@ -174,81 +174,51 @@ async function prepareTurnExecutionContext(
         )
       : Promise.resolve(undefined);
   try {
-    if (command.kind === "project-answer") {
-      const [rawHistory, canDevelop] = await Promise.all([
-        readConversationEntries(database, conversationID, command.contextId),
-        access.canDevelop(command.createdBy, command.projectId),
-      ]);
-      const history = filterVisibleEntries(rawHistory, canDevelop);
-      if (
-        await tryAdvanceInterviewRound(
-          turns,
-          deps.onDispatchStarted,
-          owner,
-          token,
-          command,
-          conversationID,
-          history,
-        )
-      )
-        return null;
-      const request = planningRequest(command, history);
-      const technicalPlanning =
-        request?.payload["intent"] === "technical-planning" || request?.payload["technicalBase"]
-          ? technicalPlanningBaseInput.parse(request?.payload["technicalBase"])
-          : undefined;
-      const [resolvedConnection, loadedSkills, previousTechnicalDesign] = await Promise.all([
-        resolveConfiguredConnection(),
-        skills.load(authority.skillRevisionIds),
-        technicalPlanning?.previousDesignId && command.ticketId
-          ? readPreviousTechnicalDesign(
-              database,
-              command.ticketId,
-              technicalPlanning.previousDesignId,
-            )
-          : Promise.resolve(undefined),
-      ]);
-      const connection =
-        resolvedConnection ??
-        (technicalPlanning
-          ? resolveEnvTechnicalConnection(authority.modelId)
-          : installationPlanningConnection());
-      return {
-        canDevelop,
-        history,
-        connection,
-        loadedSkills,
-        request,
-        technicalPlanning,
-        previousTechnicalDesign,
-      };
-    }
-
-    const [rawHistory, canDevelop, resolvedConnection, loadedSkills] = await Promise.all([
+    const isAnswer = command.kind === "project-answer";
+    const [rawHistory, canDevelop, prefetched] = await Promise.all([
       readConversationEntries(database, conversationID, command.contextId),
       access.canDevelop(command.createdBy, command.projectId),
-      resolveConfiguredConnection(),
-      skills.load(authority.skillRevisionIds),
+      isAnswer
+        ? Promise.resolve(undefined)
+        : Promise.all([resolveConfiguredConnection(), skills.load(authority.skillRevisionIds)]),
     ]);
     const history = filterVisibleEntries(rawHistory, canDevelop);
+    if (
+      isAnswer &&
+      (await tryAdvanceInterviewRound(
+        turns,
+        deps.onDispatchStarted,
+        owner,
+        token,
+        command,
+        conversationID,
+        history,
+      ))
+    ) {
+      return null;
+    }
     const request = planningRequest(command, history);
     const technicalPlanning =
       request?.payload["intent"] === "technical-planning" || request?.payload["technicalBase"]
         ? technicalPlanningBaseInput.parse(request?.payload["technicalBase"])
         : undefined;
+    const [[resolvedConnection, loadedSkills], previousTechnicalDesign] = await Promise.all([
+      prefetched
+        ? Promise.resolve(prefetched)
+        : Promise.all([resolveConfiguredConnection(), skills.load(authority.skillRevisionIds)]),
+      technicalPlanning?.previousDesignId && command.ticketId
+        ? readPreviousTechnicalDesign(
+            database,
+            command.ticketId,
+            technicalPlanning.previousDesignId,
+          )
+        : Promise.resolve(undefined),
+    ]);
     const connection =
       resolvedConnection ??
       (technicalPlanning
         ? resolveEnvTechnicalConnection(authority.modelId)
         : installationPlanningConnection());
-    const previousTechnicalDesign =
-      technicalPlanning?.previousDesignId && command.ticketId
-        ? await readPreviousTechnicalDesign(
-            database,
-            command.ticketId,
-            technicalPlanning.previousDesignId,
-          )
-        : undefined;
     return {
       canDevelop,
       history,

@@ -22,16 +22,6 @@ SET check_function_bodies = false;
 -- Native 03-access-functions.sql.
 -- Access routines. Run before Drizzle tables, with check_function_bodies disabled.
 
-CREATE FUNCTION kabiro.check_session_access() RETURNS trigger LANGUAGE plpgsql AS $$
-DECLARE access kabiro.account_access;
-BEGIN
-  SELECT * INTO access FROM kabiro.account_access WHERE user_id = NEW.user_id FOR SHARE;
-  IF NOT FOUND OR access.disabled_at IS NOT NULL OR access.directory_disabled_at IS NOT NULL THEN
-    RAISE EXCEPTION 'Account access is disabled' USING ERRCODE = '42501';
-  END IF;
-  RETURN NEW;
-END $$;
-
 CREATE FUNCTION kabiro.initialize_account_access() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN INSERT INTO kabiro.account_access(user_id) VALUES (NEW.id); RETURN NEW; END $$;
 
@@ -1368,7 +1358,6 @@ CREATE INDEX "workspace_coding_session_workspace_space_idx" ON "kabiro"."workspa
 -- Native 08-access-triggers.sql.
 -- Access triggers. Run after all Drizzle tables, indexes and foreign keys.
 
-CREATE TRIGGER check_session_access BEFORE INSERT OR UPDATE ON auth.session FOR EACH ROW EXECUTE FUNCTION kabiro.check_session_access();
 CREATE TRIGGER initialize_account_access AFTER INSERT ON auth."user" FOR EACH ROW EXECUTE FUNCTION kabiro.initialize_account_access();
 
 -- Native 11-installation-seeds.sql.
@@ -1380,5 +1369,5 @@ INSERT INTO kabiro.installation_setting(key,state,payload) VALUES
   ('attachment_storage','ready',jsonb_build_object('id',gen_random_uuid()));
 
 -- Baseline registration.
-INSERT INTO kabiro.schema_migration(version,source_digest) VALUES(1,'df6e5d54cfc3817be84e39602593674398b5dc4eb3f12febe35fbbea5d5b747c');
+INSERT INTO kabiro.schema_migration(version,source_digest) VALUES(1,'e404704986792f4a0657f4576e8fdfd4723f1cff96f6630abeb548d20579c3dc');
 COMMIT;

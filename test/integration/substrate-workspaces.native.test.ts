@@ -970,14 +970,9 @@ process.exit(exit);
         .string()
         .regex(/^[a-f0-9]{40}$/)
         .parse((await app.runtimeHub.parentOperation(started.id, integration)).commitSHA);
-      expect(
-        (
-          await app.runtimeHub.parentOperation(started.id, {
-            ...integration,
-            action: "git-observe-commit",
-          })
-        ).commitSHA,
-      ).toBe(integratedSHA);
+      expect((await app.runtimeHub.parentOperation(started.id, integration)).commitSHA).toBe(
+        integratedSHA,
+      );
       const push = {
         ...integration,
         operationId: uid(),
@@ -1181,13 +1176,9 @@ process.exit(exit);
         if (!savedTemplate && scope["template_attempted_at"])
           throw new Error("Unconfirmed template create retains the owned qualification database");
         const bindings =
-          await sql`SELECT meta->>'actorName' AS actor,actor_uid,meta->>'createAttemptedAt' AS attempted_at FROM kabiro.runtime_attempt WHERE atespace=${savedSpace.metadata.name}`;
+          await sql`SELECT meta->>'actorName' AS actor,actor_uid FROM kabiro.runtime_attempt WHERE atespace=${savedSpace.metadata.name}`;
         for (const binding of bindings) {
-          if (!binding["actor_uid"]) {
-            if (binding["attempted_at"])
-              throw new Error("Unconfirmed Actor create retains the qualification data");
-            continue;
-          }
+          if (!binding["actor_uid"]) continue;
           const ref = { atespace: savedSpace.metadata.name, name: String(binding["actor"]) };
           let actor: z.output<typeof nativeActor>;
           try {

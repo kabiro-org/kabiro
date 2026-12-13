@@ -1,7 +1,7 @@
-import { and, eq, exists, sql as expression, inArray } from "drizzle-orm";
+import { and, eq, sql as expression, inArray } from "drizzle-orm";
 import { drizzleTransaction } from "#db/client";
 import { notifyChangeById } from "#db/invalidation";
-import { agentTurn, candidateReview, change } from "#db/schema";
+import { candidateReview, change } from "#db/schema";
 import { candidateReviewResultInput } from "#domain/review";
 import { nativeLifecycleWindowMS } from "#domain/runtime";
 import type { RuntimeHub } from "../../coding/runtime/api";
@@ -18,7 +18,7 @@ import {
   type AgentUsageJournal,
   type Database,
   type MonitorTurn,
-  markSessionFailed,
+  markSessionFailedIn,
   type ReconcileStop,
   type RenewExecution,
   readAgentRow,
@@ -26,21 +26,14 @@ import {
 } from "./controller-types";
 import { bounded, readableError } from "./native-errors";
 import {
-  confirmSettledOpenCodeInput,
   createOpenCodeClient,
-  interruptOpenCodeSession,
   isOpenCodeObservationTransportError,
   observeOpenCodeWork,
   readOpenCodeInputMessages,
 } from "./opencode-adapter";
 import { createActivityWake } from "./opencode-events";
-import { checkTerminalOpenCodeInbox } from "./opencode-helpers";
 import { createChangeAgentTransport } from "./transport";
-import {
-  captureTerminalOutcome,
-  type classifyAgentTurn,
-  validateTerminalMessages,
-} from "./turn-lifecycle";
+import { classifyAgentTurn } from "./turn-lifecycle";
 
 export type AgentMonitorDeps = {
   database: Database;
@@ -58,10 +51,6 @@ export type AgentMonitorDeps = {
 };
 
 type AgentIntent = Awaited<ReturnType<AgentAdmission["intent"]>>;
-type TerminalCheckpoint = NonNullable<
-  Awaited<ReturnType<AgentAdmission["terminalObservation"]>>["terminal"]
->;
-type ObservedWork = Awaited<ReturnType<typeof observeOpenCodeWork>>;
 type OpenCodeClient = ReturnType<typeof createOpenCodeClient>;
 type TurnOutcome = ReturnType<typeof classifyAgentTurn>;
 
@@ -110,49 +99,6 @@ export function createAgentMonitor(deps: AgentMonitorDeps): {
     }
   }
 
-  async function verifyTerminalCheckpoint(
-    ctx: StepContext,
-    checkpoint: TerminalCheckpoint,
-    work: ObservedWork,
-    messagesData: Awaited<ReturnType<typeof readOpenCodeInputMessages>>["data"],
-  ): Promise<
-    { status: "continue" } | { status: "return" } | { status: "outcome"; outcome: TurnOutcome }
-  > {
-    const { client, intent, sessionID, turnID, ownerToken } = ctx;
-    validateTerminalMessages(checkpoint, intent, messagesData);
-    const recordedShells = new Set(checkpoint.shells.map((s) => `${s.id}\0${s.sessionID}`));
-    if (
-      work.unknownShell ||
-      work.shells.some((shell) => !recordedShells.has(`${shell.id}\0${shell.metadata.sessionID}`))
-    ) {
-      throw new Error("Terminal cleanup found an unknown or newly created native shell");
-    }
-    await checkTerminalOpenCodeInbox(client, sessionID, checkpoint.shells);
-    if (work.running) {
-      // Only the checkpoint phase may interrupt post-terminal native
-      // wakeups: its relay fence prevents further provider admission.
-      if (!(await renewExecution(turnID, ownerToken))) return { status: "continue" };
-      if ((await interruptOpenCodeSession(client, sessionID)) === "unconfirmed")
-        throw new Error("OpenCode finished but its background shell cleanup is unconfirmed");
-      await checkTerminalOpenCodeInbox(client, sessionID, checkpoint.shells, true);
-      // Confirm through fresh execution/history reads on the next loop.
-      return { status: "continue" };
-    }
-    await checkTerminalOpenCodeInbox(client, sessionID, checkpoint.shells, true);
-    // A new input can have been promoted during cleanup. Quiescence
-    // alone does not establish that the exact input still owns history.
-    const settledMessages = await readOpenCodeInputMessages(
-      client,
-      sessionID,
-      intent.promptID,
-      AbortSignal.any([activity.signal, AbortSignal.timeout(5_000)]),
-    );
-    const outcome = validateTerminalMessages(checkpoint, intent, settledMessages.data);
-    if (!(await confirmSettledOpenCodeInput(client, sessionID, intent.promptID)))
-      throw new Error("OpenCode work changed during the terminal history confirmation");
-    return activity.isClosed() ? { status: "return" } : { status: "outcome", outcome };
-  }
-
   const workingSessionWhere = (changeID: string, turnID: string, activeInboxID: string | null) =>
     and(
       eq(change.id, changeID),
@@ -181,21 +127,14 @@ export function createAgentMonitor(deps: AgentMonitorDeps): {
   ) {
     await usageJournal.settle(turnID, "failed");
     const summary = bounded(readableError(error), 2_000);
-    await turns.settle(turnID, ownerToken, "failed", summary);
-    await markSessionFailed(
-      database,
-      changeID,
-      summary,
-      and(
+    await turns.settle(turnID, ownerToken, "failed", summary, undefined, async (sql) => {
+      await markSessionFailedIn(
+        sql,
+        changeID,
+        summary,
         workingSessionWhere(changeID, turnID, activeInboxID),
-        exists(
-          database.db
-            .select({ id: agentTurn.id })
-            .from(agentTurn)
-            .where(and(eq(agentTurn.id, turnID), eq(agentTurn.state, "failed"))),
-        ),
-      ),
-    );
+      );
+    });
   }
 
   async function settleSucceededTurn(ctx: StepContext, summaryText?: string) {
@@ -347,9 +286,6 @@ export function createAgentMonitor(deps: AgentMonitorDeps): {
     state: { inactiveObservations: number; lastObservedAt: number },
   ): Promise<"continue" | "return" | "sleep"> {
     const { client, intent, turnID, ownerToken, session, sessionID } = ctx;
-    // Sample before native work/history. Relay dispatch advances this
-    // epoch under the same Turn lock used to persist the checkpoint.
-    const terminalObservation = await admission.terminalObservation(intent);
     const work = await observeOpenCodeWork(client, sessionID);
     const [, messages] = await Promise.all([
       usageJournal.drain(turnID, client, sessionID, work.sessionIDs),
@@ -371,25 +307,20 @@ export function createAgentMonitor(deps: AgentMonitorDeps): {
       session.activeInboxID,
       messages.data,
     );
-    const checkpoint = terminalObservation.terminal;
-    if (!checkpoint) {
-      const captured = captureTerminalOutcome(
-        intent,
-        messages.data,
-        work,
-        terminalObservation.epoch,
-      );
-      if (captured) {
-        // Persist before any interrupt/removal. A concurrent inference
-        // admission makes the observation stale and requires a new read.
-        await admission.checkpointTerminal(intent, ownerToken, captured);
+    if (!work.running) {
+      const outcome = classifyAgentTurn(messages.data, intent.promptID, false);
+      if (activity.isClosed()) return "return";
+      if (await settleObservedOutcome(outcome, ctx)) return "return";
+    } else if (!work.sessionsRunning && !work.unknownShell && work.shells.length > 0) {
+      const outcome = classifyAgentTurn(messages.data, intent.promptID, false);
+      if (outcome.state !== "pending") {
+        for (const shell of work.shells) {
+          await client.shell.remove(
+            { id: shell.id, location: work.location },
+            { signal: AbortSignal.timeout(5_000) },
+          );
+        }
         return "continue";
-      }
-    } else {
-      const verified = await verifyTerminalCheckpoint(ctx, checkpoint, work, messages.data);
-      if (verified.status !== "outcome") return verified.status;
-      if (activity.isClosed() || (await settleObservedOutcome(verified.outcome, ctx))) {
-        return "return";
       }
     }
     if (activity.isClosed()) return "return";

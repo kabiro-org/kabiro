@@ -51,6 +51,7 @@ export {
 };
 
 type Database = ReturnType<typeof createDatabase>;
+type SessionRow = Awaited<ReturnType<typeof loadPersonalSessions>>[number];
 
 type PersonalCodingContext = {
   database: Database;
@@ -65,7 +66,7 @@ type PersonalCodingContext = {
     database: Database,
     workspaceID: string,
     space: PersonalCodingSpace,
-  ) => Promise<Awaited<ReturnType<typeof loadPersonalSessions>>>;
+  ) => Promise<SessionRow[]>;
   loadAllSessions: (
     database: Database,
     workspaceID: string,
@@ -98,14 +99,70 @@ export function selectWorkspaceState(
     attemptState === "ready"
   )
     return "waking";
-  if (attemptState === "failed") return "failed";
-  return "stopped";
+  return attemptState === "failed" ? "failed" : "stopped";
+}
+
+function isWorkspaceReady(
+  hub: PersonalCodingContext["hub"],
+  target: { attemptID: string | null; attemptState: string | null },
+  requireReadyState = true,
+): target is { attemptID: string; attemptState: string | null } {
+  return Boolean(
+    target.attemptID &&
+      (!requireReadyState || target.attemptState === "ready") &&
+      hub.connected(target.attemptID),
+  );
+}
+
+function mapSessionSummaries(
+  rows: ReadonlyArray<{
+    id: string;
+    space: PersonalCodingSpace;
+    title: string;
+    state: PersonalCodingSessionSummary["state"];
+    updatedAt: Date;
+  }>,
+): PersonalCodingSessionSummary[] {
+  return rows.map((s) => ({
+    id: s.id,
+    space: s.space,
+    title: s.title || "New session",
+    state: s.state,
+    updatedAt: s.updatedAt.toISOString(),
+  }));
+}
+
+function pickSession(
+  sessions: readonly SessionRow[],
+  sessionId: string | undefined,
+  matchOpenCode = false,
+): SessionRow | undefined {
+  if (!sessionId) return sessions[0];
+  return (
+    sessions.find(
+      (s) => s.id === sessionId || (matchOpenCode && s.opencodeSessionId === sessionId),
+    ) ?? sessions[0]
+  );
+}
+
+async function notifyPersonalCoding(
+  database: Database,
+  projectId: string,
+  workspaceId: string,
+  userId: string,
+) {
+  await notifyInvalidation(database.db, {
+    projectId,
+    scope: "personal-coding",
+    resourceId: workspaceId,
+    audience: userId,
+  });
 }
 
 async function resolveConnectedSession(
   ctx: PersonalCodingContext,
   attemptID: string,
-  activeRow: Awaited<ReturnType<typeof loadPersonalSessions>>[number] | undefined,
+  activeRow: SessionRow | undefined,
   forceSync: boolean,
 ) {
   const state: "idle" | "working" | "failed" = activeRow?.state ?? "idle";
@@ -143,34 +200,25 @@ async function readPersonalCodingView(
   const options = personalCodingViewInput.parse(rawOptions ?? {});
   const space: PersonalCodingSpace = options.space ?? "ide";
   const target = await ctx.resolveWorkspace(ctx.database, workspaceID, userID, false);
-  const connected = Boolean(
-    target.attemptID && target.attemptState === "ready" && ctx.hub.connected(target.attemptID),
-  );
-  const workspaceState = selectWorkspaceState(connected, target.attemptState);
+  const connected = isWorkspaceReady(ctx.hub, target, true);
   const sessions = await ctx.loadSessions(ctx.database, workspaceID, space);
-  const activeRow =
-    (options.sessionId ? sessions.find((s) => s.id === options.sessionId) : undefined) ??
-    sessions[0];
-  const sessionSummaries: PersonalCodingSessionSummary[] = sessions.map((s) => ({
-    id: s.id,
-    space: s.space,
-    title: s.title || "New session",
-    state: s.state,
-    updatedAt: s.updatedAt.toISOString(),
-  }));
+  const activeRow = pickSession(sessions, options.sessionId);
+  const base = {
+    workspaceID,
+    space,
+    sessionId: activeRow?.id ?? null,
+    sessionTitle: activeRow?.title || "",
+    sessions: mapSessionSummaries(sessions),
+    lastError: activeRow?.lastError ?? null,
+  };
 
   // 0ms Postgres cached history even while the workspace is asleep/waking!
   if (!connected || !target.attemptID) {
     return {
-      workspaceID,
-      space,
-      sessionId: activeRow?.id ?? null,
-      sessionTitle: activeRow?.title || "",
-      sessions: sessionSummaries,
+      ...base,
       available: false,
-      workspaceState,
+      workspaceState: selectWorkspaceState(false, target.attemptState),
       state: activeRow?.state ?? "idle",
-      lastError: activeRow?.lastError ?? null,
       messages: activeRow ? await loadSessionCachedMessages(ctx.database, activeRow) : [],
       pendingForm: null,
       dirtyFiles: [],
@@ -188,21 +236,37 @@ async function readPersonalCodingView(
   ]);
 
   return {
-    workspaceID,
-    space,
-    sessionId: activeRow?.id ?? null,
-    sessionTitle: activeRow?.title || "",
-    sessions: sessionSummaries,
+    ...base,
     available: true,
     workspaceState: "ready",
     state,
-    lastError: activeRow?.lastError ?? null,
     messages,
     pendingForm,
     dirtyFiles: gitStatus ? parseDirtyFiles(gitStatus.files) : [],
     branch: gitStatus?.branch ?? null,
     canUndoLast: Boolean(checkpoint),
   };
+}
+
+async function notifyAndReadView(
+  ctx: PersonalCodingContext,
+  params: {
+    userID: string;
+    workspaceID: string;
+    projectID: string;
+    space: PersonalCodingSpace;
+    sessionId?: string | undefined;
+    forceSync?: boolean;
+  },
+): Promise<PersonalCodingView> {
+  await notifyPersonalCoding(ctx.database, params.projectID, params.workspaceID, params.userID);
+  return readPersonalCodingView(
+    ctx,
+    params.userID,
+    params.workspaceID,
+    { space: params.space, ...(params.sessionId ? { sessionId: params.sessionId } : {}) },
+    params.forceSync ?? false,
+  );
 }
 
 async function ensureSessionReadyForPrompt(
@@ -260,11 +324,7 @@ async function promptPersonalCoding(
   const input = personalCodingPromptInput.parse(raw);
   const space: PersonalCodingSpace = input.space ?? "ide";
   const target = await ctx.resolveWorkspace(ctx.database, workspaceID, userID, true);
-  if (
-    !target.attemptID ||
-    target.attemptState !== "ready" ||
-    !ctx.hub.connected(target.attemptID)
-  ) {
+  if (!isWorkspaceReady(ctx.hub, target, true)) {
     throw new CommandError("unavailable", "Workspace is waking up — please retry in a moment.");
   }
 
@@ -274,33 +334,29 @@ async function promptPersonalCoding(
     target.projectID,
     userID,
   );
-  const existingList = await ctx.loadSessions(ctx.database, workspaceID, space);
-  const existing =
-    (input.sessionId ? existingList.find((s) => s.id === input.sessionId) : undefined) ??
-    existingList[0];
-
+  const existing = pickSession(
+    await ctx.loadSessions(ctx.database, workspaceID, space),
+    input.sessionId,
+  );
   const rowID = existing?.id ?? crypto.randomUUID();
   const sessionID = existing?.opencodeSessionId ?? newSessionID();
   const promptID = newPromptID();
   const client = ctx.clientFor(target.attemptID);
+  const promptText = `${buildFocusPrefix(input.studioFocus)}${input.text}`;
 
   // Mid-turn steer into an already-working session: inject without clobbering in-flight cached messages
   // or flipping the running session to "failed" on transient transport errors.
   if (existing?.state === "working" && input.delivery === "steer") {
     try {
       await client.session.prompt(
-        {
-          sessionID,
-          id: promptID,
-          text: `${buildFocusPrefix(input.studioFocus)}${input.text}`,
-          delivery: "steer",
-          resume: true,
-        },
+        { sessionID, id: promptID, text: promptText, delivery: "steer", resume: true },
         { signal: AbortSignal.timeout(10_000) },
       );
     } catch (cause) {
-      const message = cause instanceof Error ? cause.message : "Could not steer coding session";
-      throw new CommandError("unavailable", message);
+      throw new CommandError(
+        "unavailable",
+        cause instanceof Error ? cause.message : "Could not steer coding session",
+      );
     }
     return readPersonalCodingView(ctx, userID, workspaceID, { space, sessionId: rowID }, true);
   }
@@ -345,7 +401,7 @@ async function promptPersonalCoding(
       {
         sessionID,
         id: promptID,
-        text: `${buildFocusPrefix(input.studioFocus)}${input.text}`,
+        text: promptText,
         delivery: input.delivery ?? "queue",
         resume: true,
       },
@@ -355,19 +411,9 @@ async function promptPersonalCoding(
     const message = cause instanceof Error ? cause.message : "Could not send coding prompt";
     await ctx.database.db
       .update(workspaceCodingSession)
-      .set({
-        state: "failed",
-        activePromptId: null,
-        lastError: message,
-        updatedAt: query`now()`,
-      })
+      .set({ state: "failed", activePromptId: null, lastError: message, updatedAt: query`now()` })
       .where(eq(workspaceCodingSession.id, rowID));
-    await notifyInvalidation(ctx.database.db, {
-      projectId: target.projectID,
-      scope: "personal-coding",
-      resourceId: workspaceID,
-      audience: userID,
-    });
+    await notifyPersonalCoding(ctx.database, target.projectID, workspaceID, userID);
     throw new CommandError("unavailable", message);
   }
 
@@ -379,135 +425,69 @@ async function promptPersonalCoding(
   return readPersonalCodingView(ctx, userID, workspaceID, { space, sessionId: rowID });
 }
 
-async function resolveSessionForForm(
+async function submitPersonalCodingForm(
   ctx: PersonalCodingContext,
   userID: string,
   workspaceID: string,
-  space: PersonalCodingSpace,
-  sessionId: string | undefined,
-  unavailableMessage: string,
-) {
-  const target = await ctx.resolveWorkspace(ctx.database, workspaceID, userID, true);
-  if (
-    !target.attemptID ||
-    target.attemptState !== "ready" ||
-    !ctx.hub.connected(target.attemptID)
-  ) {
-    throw new CommandError("unavailable", unavailableMessage);
-  }
-  const sessions = await ctx.loadSessions(ctx.database, workspaceID, space);
-  const session =
-    (sessionId
-      ? sessions.find((s) => s.id === sessionId || s.opencodeSessionId === sessionId)
-      : undefined) ?? sessions[0];
-  if (!session) throw new CommandError("not-found", "Coding session not found.");
-  return { target, attemptID: target.attemptID, session };
-}
-
-async function resumeAfterFormInteraction(
-  ctx: PersonalCodingContext,
-  params: {
-    userID: string;
-    workspaceID: string;
-    projectID: string;
-    attemptID: string;
-    space: PersonalCodingSpace;
-    session: Awaited<ReturnType<typeof loadPersonalSessions>>[number];
-  },
+  action:
+    | { kind: "reply"; input: z.infer<typeof personalCodingFormReplyInput> }
+    | { kind: "cancel"; input: z.infer<typeof personalCodingFormCancelInput> },
 ): Promise<PersonalCodingView> {
-  const prevCached = await loadSessionCachedMessages(ctx.database, params.session);
+  const space: PersonalCodingSpace = action.input.space ?? "ide";
+  const target = await ctx.resolveWorkspace(ctx.database, workspaceID, userID, true);
+  if (!isWorkspaceReady(ctx.hub, target, true)) {
+    throw new CommandError(
+      "unavailable",
+      action.kind === "reply"
+        ? "Workspace must be awake to answer this question."
+        : "Workspace must be awake to dismiss this question.",
+    );
+  }
+  const session = pickSession(
+    await ctx.loadSessions(ctx.database, workspaceID, space),
+    action.input.sessionId,
+    true,
+  );
+  if (!session) throw new CommandError("not-found", "Coding session not found.");
+
+  const formClient = ctx.clientFor(target.attemptID).session.form;
+  const signal = AbortSignal.timeout(10_000);
+  if (action.kind === "reply") {
+    await formClient.reply(
+      {
+        sessionID: session.opencodeSessionId,
+        formID: action.input.formID,
+        answer: action.input.answer,
+      },
+      { signal },
+    );
+  } else {
+    await formClient.cancel(
+      {
+        sessionID: session.opencodeSessionId,
+        formID: action.input.formID,
+        ...(action.input.message !== undefined ? { message: action.input.message } : {}),
+      },
+      { signal },
+    );
+  }
+
+  const prevCached = await loadSessionCachedMessages(ctx.database, session);
   await ctx.database.db
     .update(workspaceCodingSession)
     .set({ state: "working", lastError: null, updatedAt: query`now()` })
-    .where(eq(workspaceCodingSession.id, params.session.id));
-  await notifyInvalidation(ctx.database.db, {
-    projectId: params.projectID,
-    scope: "personal-coding",
-    resourceId: params.workspaceID,
-    audience: params.userID,
-  });
-  ctx.stream.startWatcher(
-    params.session.id,
-    params.attemptID,
-    params.session.opencodeSessionId,
-    prevCached,
-    {
-      workspaceID: params.workspaceID,
-      projectID: params.projectID,
-      userID: params.userID,
-    },
-  );
-  return readPersonalCodingView(ctx, params.userID, params.workspaceID, {
-    space: params.space,
-    sessionId: params.session.id,
-  });
-}
-
-async function replyPersonalCodingForm(
-  ctx: PersonalCodingContext,
-  userID: string,
-  workspaceID: string,
-  raw: z.input<typeof personalCodingFormReplyInput>,
-): Promise<PersonalCodingView> {
-  const input = personalCodingFormReplyInput.parse(raw);
-  const space: PersonalCodingSpace = input.space ?? "ide";
-  const { target, attemptID, session } = await resolveSessionForForm(
-    ctx,
-    userID,
+    .where(eq(workspaceCodingSession.id, session.id));
+  ctx.stream.startWatcher(session.id, target.attemptID, session.opencodeSessionId, prevCached, {
     workspaceID,
-    space,
-    input.sessionId,
-    "Workspace must be awake to answer this question.",
-  );
-  await ctx.clientFor(attemptID).session.form.reply(
-    {
-      sessionID: session.opencodeSessionId,
-      formID: input.formID,
-      answer: input.answer,
-    },
-    { signal: AbortSignal.timeout(10_000) },
-  );
-  return resumeAfterFormInteraction(ctx, {
+    projectID: target.projectID,
+    userID,
+  });
+  return notifyAndReadView(ctx, {
     userID,
     workspaceID,
     projectID: target.projectID,
-    attemptID,
     space,
-    session,
-  });
-}
-
-async function cancelPersonalCodingForm(
-  ctx: PersonalCodingContext,
-  userID: string,
-  workspaceID: string,
-  raw: z.input<typeof personalCodingFormCancelInput>,
-): Promise<PersonalCodingView> {
-  const input = personalCodingFormCancelInput.parse(raw);
-  const space: PersonalCodingSpace = input.space ?? "ide";
-  const { target, attemptID, session } = await resolveSessionForForm(
-    ctx,
-    userID,
-    workspaceID,
-    space,
-    input.sessionId,
-    "Workspace must be awake to dismiss this question.",
-  );
-  await ctx.clientFor(attemptID).session.form.cancel(
-    {
-      sessionID: session.opencodeSessionId,
-      formID: input.formID,
-      ...(input.message !== undefined ? { message: input.message } : {}),
-    },
-    { signal: AbortSignal.timeout(10_000) },
-  );
-  return resumeAfterFormInteraction(ctx, {
-    userID,
-    workspaceID,
-    projectID: target.projectID,
-    attemptID,
-    space,
-    session,
+    sessionId: session.id,
   });
 }
 
@@ -520,13 +500,13 @@ async function stopPersonalCodingSession(
   const options = personalCodingViewInput.parse(rawOptions ?? {});
   const space: PersonalCodingSpace = options.space ?? "ide";
   const target = await ctx.resolveWorkspace(ctx.database, workspaceID, userID, true);
-  const sessions = await ctx.loadSessions(ctx.database, workspaceID, space);
-  const session =
-    (options.sessionId ? sessions.find((s) => s.id === options.sessionId) : undefined) ??
-    sessions[0];
+  const session = pickSession(
+    await ctx.loadSessions(ctx.database, workspaceID, space),
+    options.sessionId,
+  );
   if (session) {
     ctx.stream.stopWatcher(session.id);
-    if (target.attemptID && ctx.hub.connected(target.attemptID)) {
+    if (isWorkspaceReady(ctx.hub, target, false)) {
       try {
         await ctx
           .clientFor(target.attemptID)
@@ -551,11 +531,12 @@ async function stopPersonalCodingSession(
         .update(workspaceCodingSession)
         .set({ state: "idle", activePromptId: null, updatedAt: query`now()` })
         .where(eq(workspaceCodingSession.id, session.id));
-      await notifyInvalidation(ctx.database.db, {
-        projectId: target.projectID,
-        scope: "personal-coding",
-        resourceId: workspaceID,
-        audience: userID,
+      return notifyAndReadView(ctx, {
+        userID,
+        workspaceID,
+        projectID: target.projectID,
+        space,
+        sessionId: session.id,
       });
     }
   }
@@ -585,13 +566,13 @@ async function resetPersonalCodingSession(
     state: "idle",
     cachedMessages: [],
   });
-  await notifyInvalidation(ctx.database.db, {
-    projectId: target.projectID,
-    scope: "personal-coding",
-    resourceId: workspaceID,
-    audience: userID,
+  return notifyAndReadView(ctx, {
+    userID,
+    workspaceID,
+    projectID: target.projectID,
+    space,
+    sessionId: newRowID,
   });
-  return readPersonalCodingView(ctx, userID, workspaceID, { space, sessionId: newRowID });
 }
 
 async function undoLastPersonalTurn(
@@ -603,13 +584,13 @@ async function undoLastPersonalTurn(
   const options = personalCodingViewInput.parse(rawOptions ?? {});
   const space: PersonalCodingSpace = options.space ?? "ide";
   const target = await ctx.resolveWorkspace(ctx.database, workspaceID, userID, true);
-  if (!target.attemptID || !ctx.hub.connected(target.attemptID)) {
+  if (!isWorkspaceReady(ctx.hub, target, false)) {
     throw new CommandError("unavailable", "Workspace must be awake to undo the last turn.");
   }
-  const sessions = await ctx.loadSessions(ctx.database, workspaceID, space);
-  const session =
-    (options.sessionId ? sessions.find((s) => s.id === options.sessionId) : undefined) ??
-    sessions[0];
+  const session = pickSession(
+    await ctx.loadSessions(ctx.database, workspaceID, space),
+    options.sessionId,
+  );
   if (!session?.lastCheckpointTree) {
     throw new CommandError("conflict", "No previous turn checkpoint is available to undo.");
   }
@@ -626,13 +607,14 @@ async function undoLastPersonalTurn(
     .update(workspaceCodingSession)
     .set({ lastCheckpointTree: null, updatedAt: query`now()` })
     .where(eq(workspaceCodingSession.id, session.id));
-  await notifyInvalidation(ctx.database.db, {
-    projectId: target.projectID,
-    scope: "personal-coding",
-    resourceId: workspaceID,
-    audience: userID,
+  return notifyAndReadView(ctx, {
+    userID,
+    workspaceID,
+    projectID: target.projectID,
+    space,
+    sessionId: session.id,
+    forceSync: true,
   });
-  return readPersonalCodingView(ctx, userID, workspaceID, { space, sessionId: session.id }, true);
 }
 
 async function discardPersonalChanges(
@@ -645,19 +627,15 @@ async function discardPersonalChanges(
   const options = personalCodingViewInput.parse(rawOptions ?? {});
   const space: PersonalCodingSpace = options.space ?? "ide";
   await ctx.resolveWorkspace(ctx.database, workspaceID, userID, true);
-  if (path) {
+  const paths = path
+    ? [path]
+    : ((await ctx.readGitStatus(ctx.git, workspaceID, userID))?.files.map((item) => item.path) ??
+      []);
+  for (const targetPath of paths) {
     await ctx.git.mutate(workspaceID, userID, "discard", {
       commandID: crypto.randomUUID(),
-      path,
+      path: targetPath,
     });
-  } else {
-    const status = await ctx.readGitStatus(ctx.git, workspaceID, userID);
-    for (const item of status?.files ?? []) {
-      await ctx.git.mutate(workspaceID, userID, "discard", {
-        commandID: crypto.randomUUID(),
-        path: item.path,
-      });
-    }
   }
   return readPersonalCodingView(ctx, userID, workspaceID, {
     space,
@@ -694,14 +672,7 @@ export function createPersonalCoding(
       workspaceID: string,
     ): Promise<PersonalCodingSessionSummary[]> => {
       await ctx.resolveWorkspace(database, workspaceID, userID, false);
-      const rows = await ctx.loadAllSessions(database, workspaceID);
-      return rows.map((s) => ({
-        id: s.id,
-        space: s.space,
-        title: s.title || "New session",
-        state: s.state,
-        updatedAt: s.updatedAt.toISOString(),
-      }));
+      return mapSessionSummaries(await ctx.loadAllSessions(database, workspaceID));
     },
     view: (
       userID: string,
@@ -714,12 +685,20 @@ export function createPersonalCoding(
       userID: string,
       workspaceID: string,
       raw: z.input<typeof personalCodingFormReplyInput>,
-    ) => replyPersonalCodingForm(ctx, userID, workspaceID, raw),
+    ) =>
+      submitPersonalCodingForm(ctx, userID, workspaceID, {
+        kind: "reply",
+        input: personalCodingFormReplyInput.parse(raw),
+      }),
     cancelForm: (
       userID: string,
       workspaceID: string,
       raw: z.input<typeof personalCodingFormCancelInput>,
-    ) => cancelPersonalCodingForm(ctx, userID, workspaceID, raw),
+    ) =>
+      submitPersonalCodingForm(ctx, userID, workspaceID, {
+        kind: "cancel",
+        input: personalCodingFormCancelInput.parse(raw),
+      }),
     stop: (
       userID: string,
       workspaceID: string,
@@ -756,16 +735,15 @@ export function createPersonalCoding(
       rawInput?: z.input<typeof personalCodingShipInput>,
     ): Promise<{ ticketId: string; changeId: string; branch: string; commitSha: string }> => {
       const input = personalCodingShipInput.parse(rawInput ?? {});
-      const space: PersonalCodingSpace = input.space ?? "system";
       const target = await ctx.resolveWorkspace(database, workspaceID, userID, true);
-      if (!target.attemptID || !hub.connected(target.attemptID)) {
+      if (!isWorkspaceReady(hub, target, false)) {
         throw new CommandError("unavailable", "Workspace must be awake to ship changes.");
       }
       return shipWorkspaceToReview(database, ctx.git, {
         userID,
         workspaceID,
         projectID: target.projectID,
-        space,
+        space: input.space ?? "system",
         requestedTitle: input.title,
       });
     },

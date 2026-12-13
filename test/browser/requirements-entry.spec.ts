@@ -1,18 +1,17 @@
 import { mkdir } from "node:fs/promises";
 import { expect, type Page } from "@playwright/test";
-import { createDatabase } from "#db/client";
 import { serverCall } from "../../apps/kabiro/src/platform/server-functions/result";
-import { test as browserTest, openProjectMenu } from "../fixtures/browser-test";
+import { test as browserTest } from "../fixtures/browser-test";
 import {
   browserBootstrap,
   browserFunction,
   mockKabiroFunctions,
 } from "../fixtures/server-functions";
 import { fixtureValue } from "../fixtures/value";
-import { deleteKabiroProject, signIn } from "../support/kabiro-fixture";
 import {
-  mockUnavailableWorkspaceRuntime,
-  seedBrowserProject,
+  createBrowserSession,
+  expectNoHorizontalOverflow,
+  selectProjectFromMenu,
   signInAs,
 } from "./support/browser-seed";
 
@@ -23,30 +22,25 @@ const test = browserTest.extend<{
 }>({
   requirementsRole: ["developer", { option: true }],
 });
-let database: ReturnType<typeof createDatabase>;
+let session: Awaited<ReturnType<typeof createBrowserSession>>;
 let projectID: string;
-let slug: string;
 test.use({ viewport: { width: 1440, height: 960 }, contextOptions: { reducedMotion: "reduce" } });
 test.setTimeout(60_000);
 test.beforeEach(async ({ page, requirementsRole }) => {
   test.skip(!observer, "Requires an isolated Kabiro and its controlled planning-model observer");
-  await signIn(page);
+  session = await createBrowserSession(page, {
+    maxConnections: 2,
+    mockNoRuntime: "This planning fixture starts no runtime",
+  });
   await expect(page.locator(".dock-avatar-trigger")).toBeVisible();
-  const { session } = await browserBootstrap(page);
-  database = createDatabase(2);
-  ({ projectId: projectID, projectSlug: slug } = await seedBrowserProject(
-    database.client,
-    session.user.id,
-    {
-      name: "Explicit Requirements",
-      slugPrefix: "explicit-requirements",
-      repositoryUrl: "https://example.invalid/owned/requirements.git",
-    },
-  ));
-  let memberID = session.user.id;
+  const { projectId, projectSlug: slug } = await session.addProject({
+    name: "Explicit Requirements",
+    slugPrefix: "explicit-requirements",
+    repositoryUrl: "https://example.invalid/owned/requirements.git",
+  });
+  projectID = projectId;
+  let memberID = session.userID;
   if (requirementsRole === "product-contributor") {
-    // Installation administrators can develop regardless of Project membership.
-    // A real Contributor account is needed to exercise product-only Interview.
     const email = `${slug}@kabiro.local`;
     const password = "owned-requirements-password-not-a-secret";
     const member = await serverCall(
@@ -55,6 +49,7 @@ test.beforeEach(async ({ page, requirementsRole }) => {
       ]),
     );
     memberID = member.id;
+    session.trackUser(memberID);
     const signedOut = await page.request.post("/api/auth/sign-out", {
       data: {},
       headers: { origin: new URL(page.url()).origin },
@@ -63,16 +58,12 @@ test.beforeEach(async ({ page, requirementsRole }) => {
     await signInAs(page, { email, password, waitFor: "dock" });
     expect((await browserBootstrap(page)).session.systemManager).toBe(false);
   }
-  await database.client`INSERT INTO kabiro.project_membership(project_id,user_id,role,manage_project,updated_by)
-    VALUES(${projectID},${memberID},${requirementsRole},false,${session.user.id})`;
-  await mockUnavailableWorkspaceRuntime(page, "This planning fixture starts no runtime");
+  await session.addMember(projectID, memberID, requirementsRole, false);
   await mkdir(captures, { recursive: true });
-  await openProjectMenu(page);
-  await page.getByRole("button").filter({ hasText: slug }).click();
+  await selectProjectFromMenu(page, slug);
 });
 test.afterEach(async () => {
-  if (projectID) await deleteKabiroProject(projectID);
-  if (database) await database.client.end({ timeout: 0 });
+  await session?.dispose();
   projectID = "";
 });
 
@@ -91,7 +82,7 @@ async function create(page: Page, title: string, idea = false) {
     .getByRole("button", { name: idea ? "Park in Ideas" : "Create as spec", exact: true })
     .click();
   await expect(page.getByRole("article", { name: "Ticket document", exact: true })).toBeVisible();
-  const [ticket] = await database.client<
+  const [ticket] = await session.database.client<
     { id: string }[]
   >`SELECT id FROM kabiro.ticket WHERE project_id=${projectID}`;
   if (!ticket) throw new Error("Owned Ticket missing");
@@ -124,7 +115,8 @@ for (const idea of [false, true])
       .poll(
         async () =>
           (
-            await database.client`SELECT id FROM kabiro.ticket_revision WHERE ticket_id=${ticketID} AND kind='requirement'`
+            await session.database
+              .client`SELECT id FROM kabiro.ticket_revision WHERE ticket_id=${ticketID} AND kind='requirement'`
           ).length,
       )
       .toBe(1);
@@ -133,7 +125,8 @@ for (const idea of [false, true])
       .poll(
         async () =>
           (
-            await database.client`SELECT id FROM kabiro.ticket_revision WHERE ticket_id=${ticketID} AND kind='document' AND author_kind='human'`
+            await session.database
+              .client`SELECT id FROM kabiro.ticket_revision WHERE ticket_id=${ticketID} AND kind='document' AND author_kind='human'`
           ).length,
       )
       .toBeGreaterThan(0);
@@ -147,14 +140,13 @@ for (const idea of [false, true])
     await expect(page.getByRole("button", { name: "Build", exact: true })).toBeEnabled();
     await page.setViewportSize({ width: 430, height: 960 });
     await page.screenshot({ path: `${capture}-ready-narrow.png` });
-    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(
-      430,
-    );
+    await expectNoHorizontalOverflow(page, 430);
     expect(
-      await database.client`SELECT id FROM kabiro.agent_turn WHERE ticket_id=${ticketID}`,
+      await session.database.client`SELECT id FROM kabiro.agent_turn WHERE ticket_id=${ticketID}`,
     ).toHaveLength(0);
     expect(
-      await database.client`SELECT id FROM kabiro.ticket_conversation WHERE ticket_id=${ticketID}`,
+      await session.database
+        .client`SELECT id FROM kabiro.ticket_conversation WHERE ticket_id=${ticketID}`,
     ).toHaveLength(0);
     expect(await calls(page)).toBe(baseline);
     let input: { commandId: string; revisionId: string } | undefined;
@@ -168,7 +160,7 @@ for (const idea of [false, true])
     });
     await page.getByRole("button", { name: "Build", exact: true }).click();
     await expect.poll(() => input?.revisionId).toBeTruthy();
-    const [revision] = await database.client<
+    const [revision] = await session.database.client<
       { id: string }[]
     >`SELECT id FROM kabiro.ticket_revision WHERE ticket_id=${ticketID} AND kind='requirement'`;
     expect(input?.revisionId).toBe(revision?.id);
@@ -190,7 +182,7 @@ test.describe("Contributor Interview", () => {
       );
       expect(await calls(page)).toBe(baseline);
       expect(
-        await database.client`SELECT id FROM kabiro.agent_turn WHERE ticket_id=${ticketID}`,
+        await session.database.client`SELECT id FROM kabiro.agent_turn WHERE ticket_id=${ticketID}`,
       ).toHaveLength(0);
       await page.getByRole("button", { name: "Refine with AI", exact: true }).click();
       const question = page
@@ -198,7 +190,7 @@ test.describe("Contributor Interview", () => {
         .getByText("Who should use the result?", { exact: true });
       await expect(question).toBeVisible();
       await expect.poll(() => calls(page)).toBe(baseline + 1);
-      const rows = await database.client<{ intent: string; mode: string; state: string }[]>`
+      const rows = await session.database.client<{ intent: string; mode: string; state: string }[]>`
     SELECT turn.input->>'intent' AS intent,turn.authority->>'mode' AS mode,ticket.state
     FROM kabiro.agent_turn turn JOIN kabiro.ticket ticket ON ticket.id=turn.ticket_id
     WHERE turn.ticket_id=${ticketID}`;
@@ -218,8 +210,6 @@ test.describe("Contributor Interview", () => {
       await page.screenshot({
         path: `${captures}/interview-${idea ? "idea" : "requirements"}-narrow.png`,
       });
-      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(
-        430,
-      );
+      await expectNoHorizontalOverflow(page, 430);
     });
 });

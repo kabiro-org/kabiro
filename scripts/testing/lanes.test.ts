@@ -262,7 +262,6 @@ test("lane classification, database/build requirements, sharding, workers, batch
     ["session-archive-store", "controllers"],
     ["substrate-browser", "controllers", true, false],
     ["runtime-declared-apps", "controllers", false],
-    ["usage-cleanup", "controllers", false],
     ["example-feature.native", "native"],
   ];
   for (const [name, lane, db, build] of laneMap) {
@@ -284,24 +283,24 @@ test("lane classification, database/build requirements, sharding, workers, batch
   expect((filter as RegExp).test("ticket journey personal rich draft")).toBe(false);
 
   const noDbNames = (
-    "attachments-store conversation-persistence review-media native-project-releases schema-baseline " +
+    "attachments-store conversation-persistence native-project-releases schema-baseline " +
     "native-project-entry server-function-knowledge " +
     "server-function-workspaces server-function-attachments server-function-writer-review " +
     "server-function-mcp-inputs server-function-setup server-function-skills server-function-settings " +
-    "server-function-authority example-baseline server-function-example"
+    "example-baseline server-function-example"
   ).split(" ");
   for (const n of noDbNames) expect(controllerNeedsDatabase(intPath(n)), n).toBe(false);
-  for (const n of "server-functions bootstrap project-setup project-registration-authority server-function-mcp-authority".split(
+  for (const n of "server-functions bootstrap project-setup project-registration-authority server-function-authority".split(
     " ",
   ))
     expect(controllerNeedsDatabase(intPath(n)), n).toBe(true);
 
   const noBuildNames = (
-    "attachments-store conversation-persistence review-media schema-baseline " +
+    "attachments-store conversation-persistence schema-baseline " +
     "project-registration-authority example-baseline " +
-    "project-release-store mcp-library agent-turn-store " +
-    "retained-stop-maintenance inbox usage-policy " +
-    "workspace-commands developer-ide"
+    "mcp-library agent-turn-store " +
+    "inbox usage-policy " +
+    "workspace-commands"
   ).split(" ");
   for (const n of noBuildNames) expect(integrationNeedsApplicationBuild(intPath(n)), n).toBe(false);
   for (const n of ["server-function-runtime", "server-function-example"])

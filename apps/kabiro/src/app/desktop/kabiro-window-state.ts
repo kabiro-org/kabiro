@@ -1,6 +1,6 @@
 import type { Accessor, Setter, SourceAccessor } from "solid-js";
 import { createMemo, createSignal, onSettled, untrack } from "solid-js";
-import type { DesktopBackgroundKey } from "#domain/interface";
+import { type DesktopBackgroundKey, defaultDesktopBackgroundKey } from "#domain/interface";
 import { plainErrorMessage } from "../../shared/command-error";
 import {
   type ProjectWorkspaceState,
@@ -21,9 +21,9 @@ import {
   closePane as closeLayoutPane,
   createInitialDesktopLayout,
   type DesktopLayoutState,
+  type DesktopSpaceKind,
   defaultStageSlot,
   dockChat as dockLayoutChat,
-  dockChatIfExpanded as dockLayoutChatIfExpanded,
   openBeside as openLayoutBeside,
   openSolo as openLayoutSolo,
   openStageSpace as openLayoutStageSpace,
@@ -140,7 +140,6 @@ export interface KabiroWindowStateDependencies {
   selectedProject: Accessor<DesktopProject | undefined>;
   setProjectMenuOpen: Setter<boolean>;
   canManageProject: () => boolean;
-  defaultBackgroundKey: () => DesktopBackgroundKey;
   planningStore: PlanningClient;
   setError: Setter<string>;
 }
@@ -244,10 +243,6 @@ export function createKabiroWindowState(dependencies: KabiroWindowStateDependenc
     updateLayout(swapLayoutPanes);
   }
 
-  function closePane(slot: SplitPaneSlot) {
-    updateLayout((current) => closeLayoutPane(current, slot, currentStageSlot()));
-  }
-
   function dockChat(options?: { openOnlyIfClosed?: boolean | undefined }) {
     updateLayout((current) =>
       dockLayoutChat(current, currentStageSlot(), {
@@ -255,10 +250,6 @@ export function createKabiroWindowState(dependencies: KabiroWindowStateDependenc
         openOnlyIfClosed: options?.openOnlyIfClosed,
       }),
     );
-  }
-
-  function dockChatIfExpanded() {
-    updateLayout((current) => dockLayoutChatIfExpanded(current, currentStageSlot()));
   }
 
   function closeChat() {
@@ -296,6 +287,52 @@ export function createKabiroWindowState(dependencies: KabiroWindowStateDependenc
     }
     if (leftSlot === companion) openBeside(companion, ownSlot);
     else openBeside(ownSlot, companion);
+  }
+
+  function openDocumentPane(
+    openTab: () => void,
+    options?: {
+      beside?: boolean | undefined;
+      space?: DesktopSpaceKind | undefined;
+      companion?: SplitPaneSlot | null | undefined;
+      leftSlot?: SplitPaneSlot | undefined;
+    },
+  ): void;
+  function openDocumentPane(
+    openTab: () => Promise<void>,
+    options?: {
+      beside?: boolean | undefined;
+      space?: DesktopSpaceKind | undefined;
+      companion?: SplitPaneSlot | null | undefined;
+      leftSlot?: SplitPaneSlot | undefined;
+    },
+  ): Promise<void>;
+  function openDocumentPane(
+    openTab: () => void | Promise<void>,
+    options?: {
+      beside?: boolean | undefined;
+      space?: DesktopSpaceKind | undefined;
+      companion?: SplitPaneSlot | null | undefined;
+      leftSlot?: SplitPaneSlot | undefined;
+    },
+  ): void | Promise<void> {
+    const beside = options?.beside ?? false;
+    const nextCompanion = !beside
+      ? undefined
+      : options?.companion !== undefined
+        ? options.companion
+        : !options?.space || desktopSpace() !== options.space
+          ? resolveBesideCompanion(layoutState())
+          : undefined;
+    if (nextCompanion === undefined) {
+      clearStageSplit();
+      return openTab();
+    }
+    const result = openTab();
+    if (result && typeof result.then === "function") {
+      return result.then(() => applySplitCompanion(nextCompanion, "document", options?.leftSlot));
+    }
+    applySplitCompanion(nextCompanion, "document", options?.leftSlot);
   }
 
   function setActiveMenu(menu: DesktopMenuOverlay) {
@@ -406,7 +443,7 @@ export function createKabiroWindowState(dependencies: KabiroWindowStateDependenc
           ? projectIDFromPathname(window.location.pathname)
           : undefined),
     ) ??
-    dependencies.defaultBackgroundKey();
+    defaultDesktopBackgroundKey;
 
   createChangeEffect(
     () =>
@@ -420,9 +457,8 @@ export function createKabiroWindowState(dependencies: KabiroWindowStateDependenc
   );
 
   const [backgroundSaves, setBackgroundSaves] = createSignal<Record<string, boolean>>({});
-  const [backgroundPickerFirstKey, setBackgroundPickerFirstKey] = createSignal(
-    untrack(dependencies.defaultBackgroundKey),
-  );
+  const [backgroundPickerFirstKey, setBackgroundPickerFirstKey] =
+    createSignal<DesktopBackgroundKey>(defaultDesktopBackgroundKey);
   const [backgroundPickerExpanded, setBackgroundPickerExpanded] = createSignal(false);
   const backgroundChoices = createMemo(() => orderedDesktopBackgrounds(backgroundPickerFirstKey()));
 
@@ -478,12 +514,11 @@ export function createKabiroWindowState(dependencies: KabiroWindowStateDependenc
     openSolo,
     openBeside,
     swapPanes,
-    closePane,
     dockChat,
-    dockChatIfExpanded,
     closeChat,
     clearStageSplit,
     applySplitCompanion,
+    openDocumentPane,
     narrowSplitPane,
     setNarrowSplitPane,
     narrowViewport,

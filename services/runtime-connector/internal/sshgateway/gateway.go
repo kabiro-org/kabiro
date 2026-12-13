@@ -41,7 +41,6 @@ type Config struct {
 	HTTPClient              *http.Client
 	MaxConcurrentHandshakes int
 	MaxActiveConnections    int
-	MaxConnectionsPerIP     int
 }
 
 type authorizeRequest struct {
@@ -64,10 +63,8 @@ type Gateway struct {
 	mu           sync.Mutex
 	closed       bool
 	closedCh     chan struct{}
-	conns        map[net.Conn]string
-	connsByIP    map[string]int
+	conns        map[net.Conn]struct{}
 	maxActive    int
-	maxPerIP     int
 	handshakeSem chan struct{}
 	wg           sync.WaitGroup
 }
@@ -114,18 +111,13 @@ func New(cfg Config) (*Gateway, error) {
 	if activeLimit <= 0 {
 		activeLimit = maxActiveConnections
 	}
-	// Per-IP capping is disabled by default (0): behind TCP passthrough proxies
-	// such as Traefik without PROXY protocol, RemoteAddr is always the proxy IP.
-	perIPLimit := max(cfg.MaxConnectionsPerIP, 0)
 	return &Gateway{
 		cfg:          cfg,
 		hostSigner:   signer,
 		httpClient:   httpClient,
 		closedCh:     make(chan struct{}),
-		conns:        make(map[net.Conn]string),
-		connsByIP:    make(map[string]int),
+		conns:        make(map[net.Conn]struct{}),
 		maxActive:    activeLimit,
-		maxPerIP:     perIPLimit,
 		handshakeSem: make(chan struct{}, handshakeLimit),
 	}, nil
 }
@@ -186,32 +178,19 @@ func (g *Gateway) Close() error {
 	return err
 }
 
-func remoteIP(conn net.Conn) string {
-	addr := conn.RemoteAddr()
-	if addr == nil {
-		return ""
-	}
-	host, _, err := net.SplitHostPort(addr.String())
-	if err != nil {
-		return addr.String()
-	}
-	return host
-}
-
 func (g *Gateway) acceptLoop(ctx context.Context, ln net.Listener) {
 	for {
 		conn, err := ln.Accept()
 		if err != nil {
 			return
 		}
-		ip := remoteIP(conn)
 		g.mu.Lock()
 		if g.closed {
 			g.mu.Unlock()
 			_ = conn.Close()
 			return
 		}
-		if len(g.conns) >= g.maxActive || (g.maxPerIP > 0 && ip != "" && g.connsByIP[ip] >= g.maxPerIP) {
+		if len(g.conns) >= g.maxActive {
 			g.mu.Unlock()
 			_ = conn.Close()
 			continue
@@ -223,14 +202,11 @@ func (g *Gateway) acceptLoop(ctx context.Context, ln net.Listener) {
 			_ = conn.Close()
 			continue
 		}
-		g.conns[conn] = ip
-		if g.maxPerIP > 0 && ip != "" {
-			g.connsByIP[ip]++
-		}
+		g.conns[conn] = struct{}{}
 		g.mu.Unlock()
 
 		g.wg.Add(1)
-		go func(raw net.Conn, connIP string) {
+		go func(raw net.Conn) {
 			defer g.wg.Done()
 			handshakeReleased := false
 			releaseHandshake := func() {
@@ -243,18 +219,11 @@ func (g *Gateway) acceptLoop(ctx context.Context, ln net.Listener) {
 			defer func() {
 				g.mu.Lock()
 				delete(g.conns, raw)
-				if g.maxPerIP > 0 && connIP != "" {
-					if n := g.connsByIP[connIP] - 1; n <= 0 {
-						delete(g.connsByIP, connIP)
-					} else {
-						g.connsByIP[connIP] = n
-					}
-				}
 				g.mu.Unlock()
 				_ = raw.Close()
 			}()
 			g.handleConn(ctx, raw, releaseHandshake)
-		}(conn, ip)
+		}(conn)
 	}
 }
 

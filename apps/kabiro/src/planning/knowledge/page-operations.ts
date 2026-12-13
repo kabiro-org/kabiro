@@ -6,13 +6,8 @@ import type { knowledgeEditInput } from "#domain/knowledge";
 import { createAccessController } from "../../platform/access/api";
 import { projectAuthorityIn } from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";
-import {
-  appendKnowledgeRevision,
-  editKnowledge,
-  editKnowledgeIn,
-  readKnowledgeRevisions,
-  storeKnowledgeRevisions,
-} from "./edit";
+import { runBounded } from "../../shared/run-bounded";
+import { editKnowledge, readKnowledgeRevisions } from "./edit";
 import {
   createBoundedAsyncCache,
   isMarkdownDocument,
@@ -102,18 +97,10 @@ export function createKnowledgePages(
       async () => {
         const read: Array<{ path: string; sha: string; title: string; body: string }> = [];
         // Coalesce full-text indexing, bound concurrent reads and reuse unchanged blobs across commits.
-        let cursor = 0;
-        await Promise.all(
-          Array.from({ length: Math.min(4, files.length) }, async () => {
-            while (cursor < files.length) {
-              const file = files[cursor++];
-              if (!file) break;
-              const { body } = await repository.documentContent(current, file.path);
-              const title = repositoryTitle(file.path);
-              read.push({ path: file.path, sha: file.sha, title, body });
-            }
-          }),
-        );
+        await runBounded(files, 4, async (file) => {
+          const { body } = await repository.documentContent(current, file.path);
+          read.push({ path: file.path, sha: file.sha, title: repositoryTitle(file.path), body });
+        });
         return read.sort((left, right) => left.path.localeCompare(right.path));
       },
     );
@@ -203,43 +190,18 @@ export function createKnowledgePages(
     },
     async restore(pageID: string, revisionID: string, expectedVersion: number, userID: string) {
       const [page] = await database.db
-        .select({
-          projectId: knowledgePage.projectId,
-          state: knowledgePage.state,
-          version: knowledgePage.version,
-          revisionId: knowledgePage.currentRevisionId,
-          commitSha: knowledgePage.sourceCommitSha,
-          citations: knowledgePage.citations,
-          revisions: knowledgePage.revisions,
-        })
+        .select({ revisions: knowledgePage.revisions })
         .from(knowledgePage)
         .where(eq(knowledgePage.id, pageID));
-      const revisions = await readKnowledgeRevisions(page?.revisions);
-      const revision = revisions.find((entry) => entry.id === revisionID);
+      const revision = (await readKnowledgeRevisions(page?.revisions)).find(
+        (entry) => entry.id === revisionID,
+      );
       if (!page || !revision) throw new CommandError("not-found", "Revision not found");
-      const restoreInput = { expectedVersion, title: revision.title, body: revision.body };
-      if (page.state !== "active" || page.version !== expectedVersion) {
-        return edit(pageID, restoreInput, userID, true);
-      }
-      await database.client.begin((sql) => projectAuthorityIn(sql, userID, page.projectId));
-      const nextRevisionID = crypto.randomUUID();
-      const { revisions: nextRevisions } = appendKnowledgeRevision(revisions, {
-        id: nextRevisionID,
-        kind: "human",
-        title: revision.title,
-        body: revision.body,
-        sourceCommitSha: page.commitSha,
-        citations: page.citations,
-        generationId: null,
-        createdBy: userID,
-      });
-      const stored = await storeKnowledgeRevisions(nextRevisions);
-      return database.client.begin((sql) =>
-        editKnowledgeIn(sql, pageID, restoreInput, userID, true, nextRevisionID, {
-          expectedVersion: page.version,
-          expectedRevisionId: page.revisionId,
-          stored,
-        }),
+      return edit(
+        pageID,
+        { expectedVersion, title: revision.title, body: revision.body },
+        userID,
+        true,
       );
     },
     async sources(pageID: string, userID: string) {

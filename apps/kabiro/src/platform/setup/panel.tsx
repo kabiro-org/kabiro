@@ -36,31 +36,9 @@ export function createProjectSetupInteraction(userID: string) {
   const [visible, setVisible] = createSignal(false);
   const [pending, setPending] = createSignal(false);
   const [error, setError] = createSignal("");
-  const visibilityKey = `project-setup:${userID}:visible`;
-  let navigation = 0;
-  let initialVisibilityApplied = false;
-
-  function hasStoredVisibility() {
-    try {
-      return (
-        typeof sessionStorage !== "undefined" && sessionStorage.getItem(visibilityKey) === "true"
-      );
-    } catch {
-      return false;
-    }
-  }
-
-  function show(value: boolean) {
-    setVisible(value);
-    try {
-      sessionStorage.setItem(visibilityKey, String(value));
-    } catch {
-      /* Server setup state remains retained. */
-    }
-  }
 
   const draftQuery = createLiveQuery<ProjectSetupView | null, string>({
-    scope: () => (visible() || hasStoredVisibility() ? userID : undefined),
+    scope: () => (visible() ? userID : undefined),
     readSource: (id) => ({
       projectId: SYSTEM_SCOPE_PROJECT_ID,
       scope: "projects",
@@ -69,11 +47,6 @@ export function createProjectSetupInteraction(userID: string) {
     staleCacheKey: (id) => `setup:draft:${id}`,
     fetch: (_id, signal) => serverCall(getSetupDraft({ data: [], ...(signal ? { signal } : {}) })),
     fallbackError: "",
-    onSuccess: (value) => {
-      if (initialVisibilityApplied || navigation !== 0) return;
-      initialVisibilityApplied = true;
-      if (value && hasStoredVisibility()) show(true);
-    },
   });
   const draft = () => draftQuery.data() ?? undefined;
   const loaded = () => draftQuery.data() !== undefined || !draftQuery.loading();
@@ -82,11 +55,8 @@ export function createProjectSetupInteraction(userID: string) {
     if (pending()) return false;
     setPending(true);
     setError("");
-    const nav = navigation;
-    draftQuery.reset();
     try {
-      const value = await work();
-      if (navigation === nav) draftQuery.mutate(value);
+      draftQuery.mutate(await work());
       return true;
     } catch (cause) {
       setError(
@@ -105,15 +75,13 @@ export function createProjectSetupInteraction(userID: string) {
     () => [visible(), draft()?.id, draft()?.state] as const,
     ([shown, setupID, state]) => {
       if (!shown || !setupID || (state !== "creating" && state !== "checking")) return;
-      const nav = navigation;
       let disposed = false;
       let timer: ReturnType<typeof setTimeout>;
       const observe = async () => {
         try {
-          if (!untrack(pending) && navigation === nav && untrack(draft)?.id === setupID)
-            await draftQuery.reload();
+          if (!untrack(pending) && untrack(draft)?.id === setupID) await draftQuery.reload();
         } finally {
-          if (!disposed && navigation === nav && untrack(draft)?.id === setupID)
+          if (!disposed && untrack(draft)?.id === setupID)
             timer = setTimeout(() => void observe(), 3_000);
         }
       };
@@ -121,7 +89,6 @@ export function createProjectSetupInteraction(userID: string) {
       return () => {
         disposed = true;
         clearTimeout(timer);
-        draftQuery.reset();
       };
     },
   );
@@ -133,12 +100,10 @@ export function createProjectSetupInteraction(userID: string) {
     pending,
     error,
     setError,
-    show,
-    draftStorageKey: `project-setup:${userID}:draft`,
+    show: setVisible,
     async open() {
-      show(true);
+      setVisible(true);
       if (pending()) return;
-      navigation++;
       setError("");
       await draftQuery.reload();
     },
@@ -385,10 +350,7 @@ export function ProjectSetupPanel(props: {
                 {(id) => (
                   <>
                     <Show when={draft().kind === "import"}>
-                      <SetupInspection
-                        projectID={id()}
-                        storageKey={`${props.setup.draftStorageKey}:answers:${id()}`}
-                      />
+                      <SetupInspection projectID={id()} />
                     </Show>
                     <SetupReadiness projectID={id()} />
                   </>

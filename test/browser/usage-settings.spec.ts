@@ -3,11 +3,17 @@ import { expect } from "@playwright/test";
 import { createDatabase } from "#db/client";
 import { defaultExecutionPolicy } from "#domain/usage";
 import type { KabiroFunctionContext } from "../../apps/kabiro/src/platform/server-functions/context";
-import { chooseSettingsPage, openProjectMenu, test } from "../fixtures/browser-test";
+import { chooseSettingsPage, test } from "../fixtures/browser-test";
 import { mockUsageFunctions } from "../fixtures/server-functions";
 import { fixtureValue } from "../fixtures/value";
 import { deleteKabiroProject, signIn } from "../support/kabiro-fixture";
-import { mockUnavailableWorkspaceRuntime, seedBrowserProject } from "./support/browser-seed";
+import {
+  expectNoHorizontalOverflow,
+  mockUnavailableWorkspaceRuntime,
+  openSettingsFromDock,
+  seedBrowserProject,
+  selectProjectFromMenu,
+} from "./support/browser-seed";
 
 test.use({ trace: "off" });
 
@@ -65,26 +71,30 @@ test("Usage settings retain exact saves and show truthful totals, prices and mea
       version++;
     },
     async get(_actor, scopeID) {
+      const base = {
+        project: null,
+        timezone: "UTC",
+        allowed: true,
+        reason: null,
+        projectAgentTotal: { knownNanoUSD: "10000000", incomplete: false },
+      };
       if (scopeID) {
         expect(scopeID).toBe(projectID);
+        const scopedPolicy = { ...policy, codingUSD: 5 };
         return {
-          kabiro: { ...policy, codingUSD: 5 },
-          project: null,
-          effective: { ...policy, codingUSD: 5 },
+          ...base,
+          kabiro: scopedPolicy,
+          effective: scopedPolicy,
           version: 0,
-          timezone: "UTC",
           canEdit: false,
-          allowed: true,
-          reason: null,
-          detailScope: "own",
+          detailScope: "own" as const,
           scopes: [],
           allocation: { sandboxes: 0, cpuMilli: 0, memoryMiB: 0 },
-          projectAgentTotal: { knownNanoUSD: "10000000", incomplete: false },
           summary: [
             {
               provider: "openai",
               model: "your-exact-model",
-              purpose: "research",
+              purpose: "research" as const,
               knownNanoUSD: "10000000",
               incomplete: false,
               steps: 1,
@@ -97,14 +107,12 @@ test("Usage settings retain exact saves and show truthful totals, prices and mea
         };
       }
       return {
+        ...base,
         kabiro: saved,
-        project: null,
         effective: saved,
         version,
-        timezone: "UTC",
         canEdit: true,
-        allowed: true,
-        reason: null,
+        detailScope: "kabiro" as const,
         scopes: [
           {
             scope: null,
@@ -116,14 +124,12 @@ test("Usage settings retain exact saves and show truthful totals, prices and mea
             reset: "2026-11-01T00:00:00.000Z",
           },
         ],
-        projectAgentTotal: { knownNanoUSD: "10000000", incomplete: false },
-        detailScope: "kabiro",
         allocation: { sandboxes: 1, cpuMilli: 500, memoryMiB: 1024 },
         summary: [
           {
             provider: "openai",
             model: "exact-coding",
-            purpose: "coding",
+            purpose: "coding" as const,
             knownNanoUSD: "800000000",
             incomplete: true,
             steps: 2,
@@ -174,11 +180,7 @@ test("Usage settings retain exact saves and show truthful totals, prices and mea
   page.on("framenavigated", (frame) => {
     if (frame === page.mainFrame()) navigations.push(frame.url());
   });
-  await page.locator(".dock-avatar-trigger").click();
-  await page
-    .locator("#profile-popover")
-    .getByRole("button", { name: /Settings/ })
-    .click();
+  await openSettingsFromDock(page);
   await chooseSettingsPage(page, "Usage & limits", "AI & Agents");
   const usage = page.getByRole("region", { name: "Usage & limits" });
   await expect(usage).toBeVisible();
@@ -241,7 +243,7 @@ test("Usage settings retain exact saves and show truthful totals, prices and mea
       return box ? box.x + box.width : Infinity;
     })
     .toBeLessThanOrEqual(390);
-  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+  await expectNoHorizontalOverflow(page, 390);
   for (const control of await usage.locator("dialog[open] input, dialog[open] button").all()) {
     const box = await control.boundingBox();
     if (!box) continue;
@@ -253,17 +255,8 @@ test("Usage settings retain exact saves and show truthful totals, prices and mea
   ).toBeVisible();
   await page.screenshot({ path: ".kabiro/test-results/usage-limits/narrow.png" });
   await usage.getByRole("button", { name: "Close Contract prices", exact: true }).click();
-  await openProjectMenu(page);
-  await page
-    .getByRole("region", { name: "Projects", exact: true })
-    .getByRole("button")
-    .filter({ hasText: projectSlug })
-    .click();
-  await page.locator(".dock-avatar-trigger").click();
-  await page
-    .locator("#profile-popover")
-    .getByRole("button", { name: /Settings/ })
-    .click();
+  await selectProjectFromMenu(page, projectSlug);
+  await openSettingsFromDock(page);
   await chooseSettingsPage(page, "Usage & limits", "AI & Agents");
   const projectScope = usage
     .getByRole("group", { name: "Usage scope", exact: true })

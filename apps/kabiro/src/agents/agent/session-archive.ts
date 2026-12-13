@@ -75,16 +75,18 @@ export type ArchivedSessionFields = {
 
 export function parseArchivedSessionFields(raw: unknown): ArchivedSessionFields {
   const archived = asRecord(raw);
+  const str = (key: string, legacy: string) =>
+    typeof archived?.[key] === "string"
+      ? archived[key]
+      : typeof archived?.[legacy] === "string"
+        ? archived[legacy]
+        : null;
   return {
-    opencodeSessionID:
-      typeof archived?.["opencode_session_id"] === "string"
-        ? archived["opencode_session_id"]
-        : null,
-    runtimeAttemptID:
-      typeof archived?.["runtime_attempt_id"] === "string" ? archived["runtime_attempt_id"] : null,
-    activeTurnID:
-      typeof archived?.["active_turn_id"] === "string" ? archived["active_turn_id"] : null,
+    opencodeSessionID: str("opencodeSessionID", "opencode_session_id"),
+    runtimeAttemptID: str("runtimeAttemptID", "runtime_attempt_id"),
+    activeTurnID: str("activeTurnID", "active_turn_id"),
     confirmed:
+      archived?.["confirmed"] === true ||
       archived?.["native_session_confirmed_at"] != null ||
       archived?.["implementation_session_confirmed_at"] != null,
   };

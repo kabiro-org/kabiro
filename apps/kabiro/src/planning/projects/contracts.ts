@@ -1,6 +1,10 @@
 import { z } from "zod";
 import { desktopBackgroundKeys } from "#domain/interface";
-import { type RequirementContent, requirementContentInput } from "#domain/requirement";
+import {
+  type RequirementContent,
+  requirementContentInput,
+  ticketDocumentInput,
+} from "#domain/requirement";
 import type { RequirementRevision } from "../../coding/change/contracts";
 import type { PlanningEpic } from "../board/contracts";
 
@@ -22,11 +26,15 @@ export const projectSchema = z.object({
 
 export type ProjectSummary = z.infer<typeof projectSchema>;
 
-export function requirementContent(revision?: RequirementRevision): RequirementContent | undefined {
+export function requirementContent(
+  revision?: Pick<RequirementRevision, "canonicalContent">,
+  allowDraft = false,
+): RequirementContent | undefined {
   if (!revision) return undefined;
   try {
-    const parsed = requirementContentInput.safeParse(JSON.parse(revision.canonicalContent));
-    return parsed.success ? parsed.data : undefined;
+    const schema = allowDraft ? ticketDocumentInput.shape.requirement : requirementContentInput;
+    const parsed = schema.safeParse(JSON.parse(revision.canonicalContent));
+    return parsed.success ? (parsed.data ?? undefined) : undefined;
   } catch {
     return undefined;
   }

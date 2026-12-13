@@ -22,8 +22,6 @@ type ToolCall struct {
 	Arguments json.RawMessage `json:"arguments"`
 }
 
-type browserToolCall = ToolCall
-
 type browserMCPReply struct {
 	ID     int             `json:"id"`
 	Result json.RawMessage `json:"result"`
@@ -39,7 +37,7 @@ type browserToolDispatch struct {
 
 // This is Kabiro's tool allowlist, not an upstream MCP registry. Agents choose
 // an assigned App name and relative path, never an origin, port or filesystem.
-func resolveBrowserTool(channels []protocol.Channel, pageID int, call browserToolCall) (browserToolDispatch, error) {
+func resolveBrowserTool(channels []protocol.Channel, pageID int, call ToolCall) (browserToolDispatch, error) {
 	denied := errors.New("unsupported browser tool or arguments")
 	decode := func(value any) error {
 		if len(call.Arguments) > 8192 || !bytes.HasPrefix(bytes.TrimSpace(call.Arguments), []byte("{")) {
@@ -195,8 +193,8 @@ func resolveBrowserTool(channels []protocol.Channel, pageID int, call browserToo
 }
 
 type browserMCPContent struct {
-	IsError           bool                      `json:"isError,omitempty"`
-	StructuredContent *browserInspectionContext `json:"structuredContent,omitempty"`
+	IsError           bool               `json:"isError,omitempty"`
+	StructuredContent *InspectionContext `json:"structuredContent,omitempty"`
 	Content           []struct {
 		Type     string `json:"type"`
 		Text     string `json:"text,omitempty"`
@@ -217,9 +215,9 @@ func (result browserMCPContent) MarshalJSON() ([]byte, error) {
 		}
 	}
 	return json.Marshal(struct {
-		IsError           bool                      `json:"isError,omitempty"`
-		Content           []map[string]string       `json:"content"`
-		StructuredContent *browserInspectionContext `json:"structuredContent,omitempty"`
+		IsError           bool                `json:"isError,omitempty"`
+		Content           []map[string]string `json:"content"`
+		StructuredContent *InspectionContext  `json:"structuredContent,omitempty"`
 	}{result.IsError, content, result.StructuredContent})
 }
 

@@ -29,12 +29,12 @@ export const projectFields = {
   id: projectTable.id,
   slug: projectTable.slug,
   name: projectTable.name,
+  desktopBackgroundKey: projectTable.desktopBackgroundKey,
   repositoryUrl: projectTable.repositoryUrl,
   defaultBranch: projectTable.defaultBranch,
   actorTemplatePath: projectTable.actorTemplatePath,
   createdAt: projectTable.createdAt,
   updatedAt: projectTable.updatedAt,
-  desktopBackgroundKey: projectTable.desktopBackgroundKey,
 };
 
 export const membershipFields = {

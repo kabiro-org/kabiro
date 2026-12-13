@@ -1,9 +1,5 @@
 import type { z } from "zod";
-import type {
-  changeAgentPromptInput,
-  changeAgentStartInput,
-  changeAgentStopConfirmationInput,
-} from "#domain/agent-execution";
+import type { changeAgentPromptInput, changeAgentStartInput } from "#domain/agent-execution";
 import type { createAccessController } from "../../platform/access/api";
 import { agentActivityStream } from "./activity-stream";
 import type { newCodingConversationInput } from "./commands";
@@ -20,7 +16,7 @@ export function createAgentService(options: {
   >;
   controller: Pick<
     ReturnType<typeof createAgentController>,
-    "get" | "start" | "stop" | "recheckStop" | "newConversation" | "prompt" | "subscribeActivity"
+    "get" | "start" | "stop" | "newConversation" | "prompt" | "subscribeActivity"
   >;
 }) {
   const { access, controller } = options;
@@ -120,14 +116,6 @@ export function createAgentService(options: {
     async stop(userID: string, changeID: string) {
       const projectID = await access.requireChange(userID, changeID);
       return navigation(userID, projectID, await controller.stop(changeID));
-    },
-    async checkStop(
-      userID: string,
-      changeID: string,
-      input: z.output<typeof changeAgentStopConfirmationInput>,
-    ) {
-      const projectID = await access.requireChange(userID, changeID);
-      return navigation(userID, projectID, await controller.recheckStop(changeID, input.stopId));
     },
     async newConversation(
       userID: string,

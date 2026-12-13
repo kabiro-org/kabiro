@@ -1,6 +1,6 @@
 import type { JSX } from "@solidjs/web";
 import { createMemo, createSignal, For, Show } from "solid-js";
-import type { Change, Ticket } from "../../coding/change/contracts";
+import type { Ticket } from "../../coding/change/contracts";
 import type { PersonalCodingSpace } from "../../coding/workspace/contracts";
 import type { InboxItem } from "../../planning/inbox/contracts";
 import { ticketReference } from "../../planning/projects/contracts";
@@ -229,6 +229,27 @@ function useThreadListModel(
   };
 }
 
+type ThreadListModel = ReturnType<typeof useThreadListModel>;
+
+function ThreadFilterInput(props: {
+  value: string;
+  onValueChange: (value: string) => void;
+  roundedClass: string;
+  ref?: ((element: HTMLInputElement) => void) | undefined;
+}) {
+  return (
+    <Input
+      ref={props.ref}
+      type="search"
+      class={`w-full h-[30px] min-h-[30px] px-2.5 py-0 border border-line-subtle ${props.roundedClass} bg-input text-ink text-xs focus-visible:outline-2 focus-visible:outline-focus focus-visible:-outline-offset-1 focus-visible:border-line-accent`}
+      aria-label={t("desktop.filterThreadsAria")}
+      placeholder={t("desktop.filterThreadsPlaceholder")}
+      value={props.value}
+      onValueChange={props.onValueChange}
+    />
+  );
+}
+
 /**
  * Linear, flat in-panel Thread Switcher (Split View):
  * 1. Orchestrator anchor
@@ -308,16 +329,13 @@ export function OrchestratorThreadSwitcher(props: {
       >
         <Show when={model.showFilter()}>
           <div class="chat-thread-filter">
-            <Input
+            <ThreadFilterInput
               ref={(element) => {
                 filterRef = element;
               }}
-              type="search"
-              class="w-full h-[30px] min-h-[30px] px-2.5 py-0 border border-line-subtle rounded-sm bg-input text-ink text-xs focus-visible:outline-2 focus-visible:outline-focus focus-visible:-outline-offset-1 focus-visible:border-line-accent"
-              aria-label={t("desktop.filterThreadsAria")}
-              placeholder={t("desktop.filterThreadsPlaceholder")}
+              roundedClass="rounded-sm"
               value={model.filterQuery()}
-              onValueChange={(value) => model.setFilterQuery(value)}
+              onValueChange={model.setFilterQuery}
             />
           </div>
         </Show>
@@ -325,14 +343,7 @@ export function OrchestratorThreadSwitcher(props: {
         <OrchestratorThreadSections
           desktop={props.desktop}
           codingSessions={props.codingSessions}
-          normalizedFilter={model.normalizedFilter()}
-          readyToReview={model.filteredReadyToReview()}
-          needsYou={model.filteredNeedsYou()}
-          otherProjects={model.filteredOtherProjects()}
-          runningBuilds={model.filteredRunning()}
-          activeCodingThreads={model.activeCodingThreads()}
-          idleCodingThreads={model.idleCodingThreads()}
-          ticketThreads={model.ticketThreads()}
+          model={model}
           stayInFullChat={false}
           onClose={() => props.onOpenChange(false)}
         />
@@ -360,27 +371,17 @@ export function TelegramThreadsSidebar(props: {
       aria-label={t("desktop.threadsSidebarAria")}
     >
       <div class="flex flex-none items-center px-2.5 pt-2.5 pb-1.5">
-        <Input
-          type="search"
-          class="w-full h-[30px] min-h-[30px] px-2.5 py-0 border border-line-subtle rounded-pill bg-input text-ink text-xs focus-visible:outline-2 focus-visible:outline-focus focus-visible:-outline-offset-1 focus-visible:border-line-accent"
-          aria-label={t("desktop.filterThreadsAria")}
-          placeholder={t("desktop.filterThreadsPlaceholder")}
+        <ThreadFilterInput
+          roundedClass="rounded-pill"
           value={model.filterQuery()}
-          onValueChange={(value) => model.setFilterQuery(value)}
+          onValueChange={model.setFilterQuery}
         />
       </div>
       <div class="flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto px-1.5 pb-3 [scrollbar-width:thin] [scrollbar-color:var(--line-strong)_transparent] [&_.chat-thread-meta>small:empty]:hidden">
         <OrchestratorThreadSections
           desktop={props.desktop}
           codingSessions={props.codingSessions}
-          normalizedFilter={model.normalizedFilter()}
-          readyToReview={model.filteredReadyToReview()}
-          needsYou={model.filteredNeedsYou()}
-          otherProjects={model.filteredOtherProjects()}
-          runningBuilds={model.filteredRunning()}
-          activeCodingThreads={model.activeCodingThreads()}
-          idleCodingThreads={model.idleCodingThreads()}
-          ticketThreads={model.ticketThreads()}
+          model={model}
           stayInFullChat
           onClose={() => {}}
         />
@@ -398,11 +399,6 @@ function inboxKindTag(item: InboxItem): string {
   if (item.id.startsWith("turn:")) return t("common.actionNeeded");
   if (item.target === "conversation") return t("desktop.statusNeedsYourReply");
   return t("common.actionNeeded");
-}
-
-interface RunningBuildThread {
-  readonly change: Change;
-  readonly ticket: Ticket | undefined;
 }
 
 const THREAD_REF_CLASS =
@@ -518,14 +514,7 @@ function CodingSessionRow(props: { entry: FlatCodingThreadEntry; onSelect: () =>
 function OrchestratorThreadSections(props: {
   desktop: DesktopContext;
   codingSessions?: CodingSwitcherSessions | undefined;
-  normalizedFilter: string;
-  readyToReview: readonly InboxItem[];
-  needsYou: readonly InboxItem[];
-  otherProjects: readonly InboxItem[];
-  runningBuilds: readonly RunningBuildThread[];
-  activeCodingThreads: readonly FlatCodingThreadEntry[];
-  idleCodingThreads: readonly FlatCodingThreadEntry[];
-  ticketThreads: readonly Ticket[];
+  model: ThreadListModel;
   stayInFullChat: boolean;
   onClose: () => void;
 }) {
@@ -551,23 +540,26 @@ function OrchestratorThreadSections(props: {
 
   const showOrchestrator = () =>
     matchesSwitcherText(
-      props.normalizedFilter,
+      props.model.normalizedFilter(),
       t("desktop.orchestrator"),
       board.selectedProject()?.name,
       t("desktop.paletteKeywordsAssistant"),
     );
 
   const activeCount = () =>
-    props.readyToReview.length +
-    props.needsYou.length +
-    props.runningBuilds.length +
-    props.activeCodingThreads.length;
+    props.model.filteredReadyToReview().length +
+    props.model.filteredNeedsYou().length +
+    props.model.filteredRunning().length +
+    props.model.activeCodingThreads().length;
 
   const hasRecentThreads = () =>
-    props.idleCodingThreads.length > 0 || props.ticketThreads.length > 0;
+    props.model.idleCodingThreads().length > 0 || props.model.ticketThreads().length > 0;
 
   const hasAnyRows = () =>
-    showOrchestrator() || activeCount() > 0 || hasRecentThreads() || props.otherProjects.length > 0;
+    showOrchestrator() ||
+    activeCount() > 0 ||
+    hasRecentThreads() ||
+    props.model.filteredOtherProjects().length > 0;
 
   return (
     <>
@@ -585,7 +577,7 @@ function OrchestratorThreadSections(props: {
 
       <Show when={activeCount() > 0}>
         <ThreadGroup label={t("desktop.groupActiveAndAttention", { count: activeCount() })}>
-          <For each={props.readyToReview} keyed={(item) => item.id}>
+          <For each={props.model.filteredReadyToReview()} keyed={(item) => item.id}>
             {(item) => {
               const preview = () => cleanPreviewSnippet(item().preview);
               return (
@@ -605,14 +597,11 @@ function OrchestratorThreadSections(props: {
                     }
                     stamp={formatRelativeStamp(item().createdAt)}
                     onClick={() => {
-                      props.onClose();
                       if (props.stayInFullChat && item().ticketId) {
-                        void spaceActions.selectChatTarget(
-                          { kind: "ticket", ticketID: item().ticketId ?? "" },
-                          { openDock: false },
-                        );
+                        selectTarget({ kind: "ticket", ticketID: item().ticketId ?? "" });
                         return;
                       }
+                      props.onClose();
                       void derived.openInboxFromHome(item(), false);
                     }}
                   />
@@ -621,7 +610,7 @@ function OrchestratorThreadSections(props: {
             }}
           </For>
 
-          <For each={props.needsYou} keyed={(item) => item.id}>
+          <For each={props.model.filteredNeedsYou()} keyed={(item) => item.id}>
             {(item) => {
               const title = () => item().ticketTitle || item().title;
               const preview = () => cleanPreviewSnippet(item().preview);
@@ -638,19 +627,16 @@ function OrchestratorThreadSections(props: {
                     subtitle={preview() ?? inboxKindTag(item())}
                     stamp={formatRelativeStamp(item().createdAt)}
                     onClick={() => {
-                      props.onClose();
                       if (
                         item().ticketId &&
                         (props.stayInFullChat ||
                           item().target === "conversation" ||
                           item().target === "coding")
                       ) {
-                        void spaceActions.selectChatTarget(
-                          { kind: "ticket", ticketID: item().ticketId ?? "" },
-                          { openDock: !props.stayInFullChat },
-                        );
+                        selectTarget({ kind: "ticket", ticketID: item().ticketId ?? "" });
                         return;
                       }
+                      props.onClose();
                       void derived.openInboxFromHome(item(), false);
                     }}
                   />
@@ -675,7 +661,7 @@ function OrchestratorThreadSections(props: {
             }}
           </For>
 
-          <For each={props.runningBuilds} keyed={(entry) => entry.change.id}>
+          <For each={props.model.filteredRunning()} keyed={(entry) => entry.change.id}>
             {(entry) => (
               <ThreadRowButton
                 dotClass="is-running bg-river-deep shadow-[0_0_0_3px_var(--color-river-soft)]"
@@ -684,18 +670,12 @@ function OrchestratorThreadSections(props: {
                 title={entry().ticket?.title ?? t("desktop.activeBuild")}
                 subtitle={buildStatusSummary(entry().change)}
                 shimmerSubtitle
-                onClick={() => {
-                  void spaceActions.selectChatTarget(
-                    { kind: "ticket", ticketID: entry().change.ticketId },
-                    { openDock: !props.stayInFullChat },
-                  );
-                  props.onClose();
-                }}
+                onClick={() => selectTarget({ kind: "ticket", ticketID: entry().change.ticketId })}
               />
             )}
           </For>
 
-          <For each={props.activeCodingThreads} keyed={(entry) => entry.id}>
+          <For each={props.model.activeCodingThreads()} keyed={(entry) => entry.id}>
             {(entry) => (
               <CodingSessionRow entry={entry()} onSelect={() => selectCodingEntry(entry())} />
             )}
@@ -705,13 +685,13 @@ function OrchestratorThreadSections(props: {
 
       <Show when={hasRecentThreads()}>
         <ThreadGroup label={t("desktop.groupRecentThreads")}>
-          <For each={props.idleCodingThreads} keyed={(entry) => entry.id}>
+          <For each={props.model.idleCodingThreads()} keyed={(entry) => entry.id}>
             {(entry) => (
               <CodingSessionRow entry={entry()} onSelect={() => selectCodingEntry(entry())} />
             )}
           </For>
 
-          <For each={props.ticketThreads} keyed={(ticket) => ticket.id}>
+          <For each={props.model.ticketThreads()} keyed={(ticket) => ticket.id}>
             {(ticket) => (
               <ThreadRowButton
                 dotClass="bg-ink-faint"
@@ -719,22 +699,20 @@ function OrchestratorThreadSections(props: {
                 refCode={ticketReference(ticket().id)}
                 title={ticket().title}
                 subtitle={cleanPreviewSnippet(ticket().description)}
-                onClick={() => {
-                  void spaceActions.selectChatTarget(
-                    { kind: "ticket", ticketID: ticket().id },
-                    { openDock: !props.stayInFullChat },
-                  );
-                  props.onClose();
-                }}
+                onClick={() => selectTarget({ kind: "ticket", ticketID: ticket().id })}
               />
             )}
           </For>
         </ThreadGroup>
       </Show>
 
-      <Show when={props.otherProjects.length > 0}>
-        <ThreadGroup label={t("desktop.groupOtherProjects", { count: props.otherProjects.length })}>
-          <For each={props.otherProjects} keyed={(item) => item.id}>
+      <Show when={props.model.filteredOtherProjects().length > 0}>
+        <ThreadGroup
+          label={t("desktop.groupOtherProjects", {
+            count: props.model.filteredOtherProjects().length,
+          })}
+        >
+          <For each={props.model.filteredOtherProjects()} keyed={(item) => item.id}>
             {(item) => {
               const preview = () => cleanPreviewSnippet(item().preview);
               const isReview = () => item().target === "review";
@@ -762,9 +740,9 @@ function OrchestratorThreadSections(props: {
         </ThreadGroup>
       </Show>
 
-      <Show when={!hasAnyRows() && props.normalizedFilter}>
+      <Show when={!hasAnyRows() && props.model.normalizedFilter()}>
         <p class="m-0 px-2.5 py-3 text-center text-xs text-ink-muted">
-          {t("desktop.noThreadsMatching", { query: props.normalizedFilter })}
+          {t("desktop.noThreadsMatching", { query: props.model.normalizedFilter() })}
         </p>
       </Show>
     </>

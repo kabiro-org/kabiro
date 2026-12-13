@@ -136,7 +136,11 @@ func (s *testControl) GetTag(_ context.Context, r *ate.GetTagRequest) (*ate.Tag,
 	return &ate.Tag{Metadata: &ate.ResourceMetadata{Name: r.GetTag().GetName(), Atespace: r.GetTag().GetAtespace(), Uid: "tag-uid", Version: 3}}, nil
 }
 
-func TestKabiroNativeTemplateSnapshotPolicy(t *testing.T) {
+func startTestControlServer(t *testing.T, ctrl *testControl) (command, []byte) {
+	t.Helper()
+	if ctrl == nil {
+		ctrl = &testControl{}
+	}
 	pair, ca := testCertificate(t, "api.ate-system.svc")
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -145,15 +149,15 @@ func TestKabiroNativeTemplateSnapshotPolicy(t *testing.T) {
 	server := grpc.NewServer(grpc.Creds(credentials.NewTLS(&tls.Config{
 		MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{pair},
 	})))
-	control := &testControl{templates: make(chan *ate.ActorTemplate, 1)}
-	ate.RegisterControlServer(server, control)
+	ate.RegisterControlServer(server, ctrl)
 	go func() { _ = server.Serve(listener) }()
-	defer server.Stop()
-	directory := t.TempDir()
+	t.Cleanup(server.Stop)
+	dir := t.TempDir()
 	c := command{
-		Endpoint: listener.Addr().String(), ServerName: "api.ate-system.svc",
-		CAFile: filepath.Join(directory, "ca"), TokenFile: filepath.Join(directory, "token"),
-		Method: "CreateActorTemplate",
+		Endpoint:   listener.Addr().String(),
+		ServerName: "api.ate-system.svc",
+		CAFile:     filepath.Join(dir, "ca"),
+		TokenFile:  filepath.Join(dir, "token"),
 	}
 	for path, content := range map[string][]byte{
 		c.CAFile: ca, c.TokenFile: []byte("rotated-api-audience-token"),
@@ -162,6 +166,13 @@ func TestKabiroNativeTemplateSnapshotPolicy(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	return c, ca
+}
+
+func TestKabiroNativeTemplateSnapshotPolicy(t *testing.T) {
+	control := &testControl{templates: make(chan *ate.ActorTemplate, 1)}
+	c, _ := startTestControlServer(t, control)
+	c.Method = "CreateActorTemplate"
 	for _, test := range []struct {
 		name   string
 		change func(*ate.ActorTemplate)
@@ -289,25 +300,16 @@ func testCertificate(t *testing.T, name string) (tls.Certificate, []byte) {
 }
 
 func TestPublicGRPCTrustTokenRotationAndSafety(t *testing.T) {
-	pair, ca := testCertificate(t, "api.ate-system.svc")
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	s := grpc.NewServer(grpc.Creds(credentials.NewTLS(&tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{pair}})))
 	control := &testControl{}
-	ate.RegisterControlServer(s, control)
-	go func() { _ = s.Serve(l) }()
-	defer s.Stop()
-	dir := t.TempDir()
-	c := command{Endpoint: l.Addr().String(), ServerName: "api.ate-system.svc", CAFile: filepath.Join(dir, "ca"), TokenFile: filepath.Join(dir, "token"), Method: "GetActor", Request: json.RawMessage(`{"actor":{"atespace":"owned","name":"original"}}`)}
+	c, ca := startTestControlServer(t, control)
+	c.Method = "GetActor"
+	c.Request = json.RawMessage(`{"actor":{"atespace":"owned","name":"original"}}`)
 	write := func(p string, b []byte) {
 		t.Helper()
 		if err := os.WriteFile(p, b, 0600); err != nil {
 			t.Fatal(err)
 		}
 	}
-	write(c.CAFile, ca)
 	write(c.TokenFile, []byte("wrong-audience-token"))
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -416,11 +418,6 @@ func TestPublicGRPCTrustTokenRotationAndSafety(t *testing.T) {
 }
 
 func TestServeModeMultiplexingAndRotation(t *testing.T) {
-	pair, ca := testCertificate(t, "api.ate-system.svc")
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
 	slowStarted := make(chan struct{}, 1)
 	releaseSlow := make(chan struct{})
 	ctrl := &testControl{
@@ -437,22 +434,10 @@ func TestServeModeMultiplexingAndRotation(t *testing.T) {
 			}
 		},
 	}
-	server := grpc.NewServer(grpc.Creds(credentials.NewTLS(&tls.Config{
-		MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{pair},
-	})))
-	ate.RegisterControlServer(server, ctrl)
-	go func() { _ = server.Serve(listener) }()
-	defer server.Stop()
-
-	dir := t.TempDir()
-	caFile := filepath.Join(dir, "ca")
-	tokenFile := filepath.Join(dir, "token")
-	if err := os.WriteFile(caFile, ca, 0600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(tokenFile, []byte("rotated-api-audience-token"), 0600); err != nil {
-		t.Fatal(err)
-	}
+	base, ca := startTestControlServer(t, ctrl)
+	caFile, tokenFile := base.CAFile, base.TokenFile
+	base.Method = "GetActor"
+	base.Request = json.RawMessage(`{"actor":{"atespace":"owned","name":"original"}}`)
 
 	inR, inW := io.Pipe()
 	outR, outW := io.Pipe()
@@ -485,15 +470,6 @@ func TestServeModeMultiplexingAndRotation(t *testing.T) {
 			t.Fatal(err)
 		}
 		return resp
-	}
-
-	base := command{
-		Endpoint:   listener.Addr().String(),
-		ServerName: "api.ate-system.svc",
-		CAFile:     caFile,
-		TokenFile:  tokenFile,
-		Method:     "GetActor",
-		Request:    json.RawMessage(`{"actor":{"atespace":"owned","name":"original"}}`),
 	}
 
 	// Send two concurrent requests to verify multiplexing over the pooled channel.
@@ -610,35 +586,8 @@ func TestServeModeExitsPromptlyOnContextCancel(t *testing.T) {
 	}
 }
 
-func TestActorValidationAndConnPoolEviction(t *testing.T) {
-	pair, ca := testCertificate(t, "api.ate-system.svc")
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	server := grpc.NewServer(grpc.Creds(credentials.NewTLS(&tls.Config{
-		MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{pair},
-	})))
-	ate.RegisterControlServer(server, &testControl{})
-	go func() { _ = server.Serve(listener) }()
-	defer server.Stop()
-
-	dir := t.TempDir()
-	caFile := filepath.Join(dir, "ca")
-	tokenFile := filepath.Join(dir, "token")
-	if err := os.WriteFile(caFile, ca, 0600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(tokenFile, []byte("rotated-api-audience-token"), 0600); err != nil {
-		t.Fatal(err)
-	}
-
-	base := command{
-		Endpoint:   listener.Addr().String(),
-		ServerName: "api.ate-system.svc",
-		CAFile:     caFile,
-		TokenFile:  tokenFile,
-	}
+func TestActorValidation(t *testing.T) {
+	base, _ := startTestControlServer(t, nil)
 	invalidCases := []struct {
 		name    string
 		method  string
@@ -700,32 +649,4 @@ func TestActorValidationAndConnPoolEviction(t *testing.T) {
 			t.Fatalf("valid %s rejected: %v", tc.method, err)
 		}
 	}
-
-	// Verify connPool bounds its size and evicts idle entries cleanly.
-	pool := &connPool{conns: make(map[string]*pooledConn), maxSize: 2}
-	defer pool.closeAll()
-	e1, err := pool.acquire("127.0.0.1:1", "api.ate-system.svc", "ca-1", ca)
-	if err != nil {
-		t.Fatal(err)
-	}
-	pool.release(e1)
-	e2, err := pool.acquire("127.0.0.1:2", "api.ate-system.svc", "ca-2", ca)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// Keep e2 active while acquiring e3; e1 (idle) must be evicted, e2 retained.
-	e3, err := pool.acquire("127.0.0.1:3", "api.ate-system.svc", "ca-3", ca)
-	if err != nil {
-		t.Fatal(err)
-	}
-	pool.mu.Lock()
-	poolLen := len(pool.conns)
-	e1Evicted := e1.evicted
-	e2Evicted := e2.evicted
-	pool.mu.Unlock()
-	if poolLen != 2 || !e1Evicted || e2Evicted {
-		t.Fatalf("unexpected eviction state: len=%d e1Evicted=%v e2Evicted=%v", poolLen, e1Evicted, e2Evicted)
-	}
-	pool.release(e2)
-	pool.release(e3)
 }

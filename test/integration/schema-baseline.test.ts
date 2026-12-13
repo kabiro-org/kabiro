@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { afterAll, beforeAll, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { eq, is, sql } from "drizzle-orm";
 import { getTableConfig, PgTable } from "drizzle-orm/pg-core";
@@ -6,51 +6,30 @@ import postgres from "postgres";
 import { createDatabase, drizzleTransaction } from "#db/client";
 import { baselineDigest, readMigration, shippedMigrations } from "#db/migrations";
 import * as schema from "#db/schema";
-import { desktopBackgroundKeys } from "#domain/interface";
 import { runtimeIdentity } from "#domain/runtime";
-import { defaultExecutionPolicy } from "#domain/usage";
-import { createUIPreferenceController } from "../../apps/kabiro/src/app/preferences/controller";
 import { verificationEnvironment } from "../../scripts/testing/test-prerequisites";
 import { ownedPostgresServer, ownedTestDatabase } from "../fixtures/postgres-server";
 
-test("personal backgrounds save every catalog choice and reject unknown keys in PostgreSQL", async () => {
-  const server = await ownedPostgresServer();
-  const original = process.env["DATABASE_URL"];
-  process.env["DATABASE_URL"] = server.identity.url;
-  const database = createDatabase(1);
-  if (original === undefined) delete process.env["DATABASE_URL"];
-  else process.env["DATABASE_URL"] = original;
-  const preferences = createUIPreferenceController(database);
-  const userID = crypto.randomUUID();
-  try {
-    await database.db.insert(schema.authUser).values({
-      id: userID,
-      name: "Owned artwork catalog",
-      email: `${userID}@artwork.test`,
-    });
-    const projectID = crypto.randomUUID();
-    await database.db.insert(schema.project).values({
-      id: projectID,
-      slug: `artwork-${projectID.slice(0, 8)}`,
-      name: "Owned artwork project",
-      repositoryUrl: "https://example.invalid/artwork.git",
-      defaultBranch: "main",
-      actorTemplatePath: ".kabiro/actor-template.json",
-      createdBy: userID,
-    });
-    for (const key of desktopBackgroundKeys) {
-      await preferences.set(userID, key);
-      expect(await preferences.get(userID)).toEqual({ desktopBackgroundKey: key });
-    }
-  } finally {
-    await database.client.end({ timeout: 2 });
-    await server.dispose();
-  }
+let sharedServer: Awaited<ReturnType<typeof ownedPostgresServer>> | undefined;
+
+beforeAll(async () => {
+  sharedServer = await ownedPostgresServer();
 }, 60_000);
 
+afterAll(async () => {
+  const server = sharedServer;
+  sharedServer = undefined;
+  await server?.dispose();
+}, 60_000);
+
+function postgresServer() {
+  if (!sharedServer) throw new Error("Owned test PostgreSQL server is not initialized");
+  return sharedServer;
+}
+
 test("Runtime Attempt ownership keeps all thirty-two surviving NULL/value combinations equivalent", async () => {
-  const server = await ownedPostgresServer();
-  const client = postgres(server.identity.url, { max: 1 });
+  const target = await ownedTestDatabase(postgresServer().identity, crypto.randomUUID());
+  const client = postgres(target.url, { max: 1 });
   let accepted = 0;
   try {
     // Copy the installed checks without foreign keys or lifecycle triggers so every
@@ -107,187 +86,13 @@ test("Runtime Attempt ownership keeps all thirty-two surviving NULL/value combin
     expect(await client`SELECT id FROM runtime_attempt_owner_cases`).toHaveLength(5);
   } finally {
     await client.end({ timeout: 2 });
-    await server.dispose();
+    await target.dispose();
   }
 }, 60_000);
 
-for (const kind of ["staging", "publication", "verification"] as const)
-  test(`native ${kind} keeps exact authority, binding dispatch and environment protections without producers`, async () => {
-    const server = await ownedPostgresServer();
-    const client = postgres(server.identity.url, { max: 1 });
-    const actorID = crypto.randomUUID();
-    const projectID = crypto.randomUUID();
-    const revision = "a".repeat(40);
-    const ownerID =
-      kind === "staging"
-        ? runtimeIdentity(`staging:${projectID}`, 1).attemptID
-        : crypto.randomUUID();
-    const attemptID = runtimeIdentity(ownerID, 1).attemptID;
-    const environment = kind === "staging" ? "main-preview" : "development";
-    const secretKey = `owned/${projectID}/${environment}`;
-    const frozenEnvironment = {
-      environment,
-      version: kind === "publication" ? 0 : 7,
-      secretKey: kind === "publication" ? null : secretKey,
-    };
-    const intent = {
-      configuration: { projectID, database: "kabiro" },
-      repository: "https://example.invalid/baseline.git",
-      actorTemplatePath: ".kabiro/actor-template.json",
-      createdBy: actorID,
-      revision,
-      environment: frozenEnvironment,
-      templateSHA256: "d".repeat(64),
-      ...(kind === "staging" ? { declaration: { apps: [] } } : {}),
-      ...(kind !== "staging"
-        ? { jobHandle: "owned_exact_job", runnerUUID: crypto.randomUUID() }
-        : {}),
-      ...(kind === "publication" ? { version: "1.0.0" } : {}),
-    };
-    const space = { metadata: { uid: crypto.randomUUID() } };
-    const template = { metadata: { uid: crypto.randomUUID(), version: "1" } };
-    const binding = {
-      projectID,
-      generation: 1,
-      atespaceUID: space.metadata.uid,
-      templateUID: template.metadata.uid,
-      templateVersion: template.metadata.version,
-      templateSHA256: intent.templateSHA256,
-      environment: frozenEnvironment,
-      ...(kind === "verification"
-        ? { verificationID: ownerID }
-        : { isolatedID: ownerID, isolatedKind: kind }),
-    };
-    try {
-      await client.begin(async (tx) => {
-        await tx`INSERT INTO auth."user"(id,name,email)
-          VALUES(${actorID},'Owned schema authority',${`${actorID}@baseline.test`})`;
-        await tx`INSERT INTO kabiro.project(id,slug,name,repository_url,default_branch,actor_template_path,created_by)
-          VALUES(${projectID},${`baseline-${projectID}`},'Owned schema authority',
-            ${intent.repository},'main',${intent.actorTemplatePath},${actorID})`;
-        await tx`INSERT INTO kabiro.project_membership(project_id,user_id,role,updated_by)
-          VALUES(${projectID},${actorID},'developer',${actorID})`;
-        // Logical grants only: the fixture never reads secrets or creates native resources.
-        const manifest = {
-          variables: [{ name: "PRIVATE_VALUE", runtime: true, verification: false }],
-        };
-        await tx`UPDATE kabiro.project
-          SET environments = jsonb_set(
-            environments,
-            ARRAY[${environment}::text],
-            ${tx.json({ version: 7, manifest, secretKey, updatedBy: actorID, updatedAt: new Date().toISOString() })}::jsonb,
-            true
-          )
-          WHERE id=${projectID}`;
-        if (kind === "staging") {
-          await tx`UPDATE kabiro.project
-            SET staging_preview=${tx.json({ state: "pending", revision, runtimeAttemptId: null })}
-            WHERE id=${projectID}`;
-        } else if (kind === "publication") {
-          const releaseID = crypto.randomUUID();
-          const attemptCommandID = crypto.randomUUID();
-          const nowIso = new Date().toISOString();
-          await tx`INSERT INTO kabiro.project_release
-            (id,project_id,command_id,version,commit_sha,notes,state,attempt,created_by)
-            VALUES(${releaseID},${projectID},${crypto.randomUUID()},'1.0.0',${revision},'','running',
-              ${tx.json({
-                id: ownerID,
-                releaseId: releaseID,
-                commandId: attemptCommandID,
-                ordinal: 1,
-                state: "running",
-                dispatchIntendedAt: nowIso,
-                runId: 1,
-                runnerId: null,
-                runnerUuid: intent.runnerUUID ?? null,
-                runnerToken: "owned-token",
-                jobHandle: intent.jobHandle ?? null,
-                runtimeAttemptId: null,
-                cleanedAt: null,
-                completedAt: null,
-                updatedAt: nowIso,
-              })},${actorID})`;
-        } else {
-          const ticketID = crypto.randomUUID();
-          const changeID = crypto.randomUUID();
-          const requirementID = crypto.randomUUID();
-          const content = '{"summary":"Owned schema Verification"}';
-          await tx`INSERT INTO kabiro.ticket(id,project_id,title,created_by)
-            VALUES(${ticketID},${projectID},'Owned schema Verification',${actorID})`;
-          await tx`INSERT INTO kabiro.ticket_revision
-            (id,ticket_id,kind,ordinal,canonical_content,content_digest,created_by)
-            VALUES(${requirementID},${ticketID},'requirement',1,${content},
-              ${createHash("sha256").update(content).digest("hex")},${actorID})`;
-          await tx`UPDATE kabiro.ticket
-            SET approved_requirement_revision_id=${requirementID},requirement_approved_by=${actorID},requirement_approved_at=now()
-            WHERE id=${ticketID}`;
-          await tx`INSERT INTO kabiro.change
-            (id,project_id,ticket_id,approved_requirement_revision_id,branch_name,base_sha,state,created_by)
-            VALUES(${changeID},${projectID},${ticketID},${requirementID},
-              ${`kabiro/change-${changeID.replaceAll("-", "").slice(0, 12)}`},${revision},'active',${actorID})`;
-          await tx`INSERT INTO kabiro.verification
-            (id,change_id,commit_sha,pull_request_number,action_run_id,created_by,meta)
-            VALUES(${ownerID},${changeID},${revision},1,1,${actorID},
-              ${tx.json({ runnerUuid: intent.runnerUUID ?? null, runnerToken: "owned-token", runnerJobHandle: intent.jobHandle ?? null })})`;
-        }
-        const provision = async (
-          connection: postgres.TransactionSql,
-          proposed: object = intent,
-          id = attemptID,
-        ) => {
-          await connection`INSERT INTO kabiro.runtime_attempt
-            (id,project_id,generation,revision,state,isolated_kind,isolated_owner_id,verification_id,
-              created_by,provision_intent)
-            VALUES(${id},${projectID},1,${revision},'provisioning',${kind},
-              ${kind === "verification" ? null : ownerID},
-              ${kind === "verification" ? ownerID : null},
-              ${actorID},${connection.json(proposed)})`;
-        };
-        await provision(tx);
-        const now = new Date().toISOString();
-        await tx`UPDATE kabiro.runtime_attempt
-          SET provision_resources=${tx.json({
-            atespace: { attemptedAt: now, value: space },
-            policy: { attemptedAt: now, value: {} },
-            template: { attemptedAt: now, value: template },
-          })}
-          WHERE id=${attemptID}`;
-        const bind = async (connection: postgres.TransactionSql, proposed: object = binding) => {
-          await connection`UPDATE kabiro.runtime_attempt
-            SET state='create-intended',
-              atespace=${`fa-${attemptID.replaceAll("-", "")}`},
-              meta=jsonb_build_object(
-                'parentConnectorTokenHash',${"b".repeat(64)}::text,
-                'createIntendedAt',now()::text,
-                'actorName',${`runtime-${attemptID.replaceAll("-", "")}`}::text,
-                'bindingIntent',${connection.json(proposed)}
-              )
-            WHERE id=${attemptID}`;
-        };
-        await bind(tx);
-        await tx`SET CONSTRAINTS ALL IMMEDIATE`;
-        const freeze = async (
-          connection: postgres.TransactionSql,
-          proposed = frozenEnvironment,
-        ) => {
-          await connection`UPDATE kabiro.runtime_attempt
-            SET meta = meta || jsonb_build_object('environmentIntent', ${connection.json(proposed)})
-            WHERE id = ${attemptID}`;
-        };
-        await freeze(tx);
-        await tx`UPDATE kabiro.runtime_attempt SET actor_uid=${crypto.randomUUID()},meta=meta || jsonb_build_object('createAttemptedAt',now()::text)
-          WHERE id=${attemptID}`;
-        await tx`UPDATE kabiro.runtime_attempt SET state='ready' WHERE id=${attemptID}`;
-      });
-    } finally {
-      await client.end({ timeout: 2 });
-      await server.dispose();
-    }
-  }, 60_000);
-
 test("typed and native queries share commit, rollback and nested savepoints on the same connection", async () => {
-  const server = await ownedPostgresServer();
-  const client = postgres(server.identity.url, { max: 2 });
+  const target = await ownedTestDatabase(postgresServer().identity, crypto.randomUUID());
+  const client = postgres(target.url, { max: 2 });
   const id = crypto.randomUUID();
   try {
     await expect(
@@ -337,13 +142,13 @@ test("typed and native queries share commit, rollback and nested savepoints on t
     ]);
   } finally {
     await client.end({ timeout: 2 });
-    await server.dispose();
+    await target.dispose();
   }
 });
 
 test("reserved connection queries retain the owning connection and manual rollback/commit", async () => {
-  const server = await ownedPostgresServer();
-  const client = postgres(server.identity.url, { max: 1 });
+  const target = await ownedTestDatabase(postgresServer().identity, crypto.randomUUID());
+  const client = postgres(target.url, { max: 1 });
   drizzleTransaction(client);
   const reserved = await client.reserve();
   const id = crypto.randomUUID();
@@ -372,56 +177,7 @@ test("reserved connection queries retain the owning connection and manual rollba
     await reserved`ROLLBACK`.catch(() => {});
     reserved.release();
     await client.end({ timeout: 2 });
-    await server.dispose();
-  }
-});
-
-test("a fresh coordination pool retains native JSON objects in its first typed transaction", async () => {
-  const server = await ownedPostgresServer();
-  const original = process.env["DATABASE_URL"];
-  process.env["DATABASE_URL"] = server.identity.url;
-  const database = createDatabase(1);
-  if (original === undefined) delete process.env["DATABASE_URL"];
-  else process.env["DATABASE_URL"] = original;
-  const connection = database.coordination();
-  const id = crypto.randomUUID();
-  const policy = { ...defaultExecutionPolicy(), codingUSD: 2, values: ["α", "second"] };
-  try {
-    await connection.begin(async (transaction) => {
-      const db = drizzleTransaction(transaction);
-      await db
-        .insert(schema.authUser)
-        .values({ id, name: "Coordination", email: `${id}@test.invalid` });
-      await db
-        .insert(schema.installationSetting)
-        .values({
-          key: "execution_policy",
-          state: "ready",
-          payload: { version: 1, policy, timezone: "UTC", updatedBy: id },
-          updatedBy: id,
-        })
-        .onConflictDoUpdate({
-          target: schema.installationSetting.key,
-          set: {
-            state: "ready",
-            payload: { version: 1, policy, timezone: "UTC", updatedBy: id },
-            updatedBy: id,
-          },
-        });
-      const [native] = await transaction<{ kind: string; policy: unknown }[]>`
-        SELECT jsonb_typeof(payload->'policy') AS kind, payload->'policy' AS policy
-        FROM kabiro.installation_setting WHERE key = 'execution_policy'`;
-      expect(native).toEqual({ kind: "object", policy });
-      const [typed] = await db
-        .select({ payload: schema.installationSetting.payload })
-        .from(schema.installationSetting)
-        .where(eq(schema.installationSetting.key, "execution_policy"));
-      expect(typed?.payload["policy"]).toEqual(policy);
-    });
-  } finally {
-    await connection.end({ timeout: 2 });
-    await database.client.end({ timeout: 2 });
-    await server.dispose();
+    await target.dispose();
   }
 });
 
@@ -479,7 +235,7 @@ async function fingerprint() {
 }
 
 test("fresh concurrent initialization and repeated startup preserve the native schema, Source and approvals", async () => {
-  const server = await ownedPostgresServer();
+  const server = postgresServer();
   const target = await ownedTestDatabase(server.identity, crypto.randomUUID(), false, "template0");
   const sql = postgres(target.url, { max: 1 });
   const container = `kabiro-test-postgres-${server.identity.owner}`;
@@ -499,16 +255,6 @@ test("fresh concurrent initialization and repeated startup preserve the native s
       { version: 1, source_digest: await fingerprint() },
     ]);
     expect(await sql`SELECT pubname FROM pg_publication`).toHaveLength(0);
-    const retiredProjectionTriggers = await sql<{ table: string; name: string }[]>`
-      SELECT n.nspname || '.' || c.relname AS "table", t.tgname AS name
-      FROM pg_trigger t
-      JOIN pg_class c ON c.oid = t.tgrelid
-      JOIN pg_namespace n ON n.oid = c.relnamespace
-      WHERE NOT t.tgisinternal
-        AND t.tgname IN ('read_version', 'settings_read_version')
-        AND n.nspname = 'kabiro'
-      ORDER BY n.nspname, c.relname, t.tgname`;
-    expect([...retiredProjectionTriggers]).toEqual([]);
     const modeledColumns: string[] = [];
     const modeledForeignKeys: string[] = [];
     for (const table of Object.values(schema)) {
@@ -624,8 +370,7 @@ test("fresh concurrent initialization and repeated startup preserve the native s
             'parentConnectorTokenHash',${"b".repeat(64)}::text,
             'createIntendedAt',now()::text,
             'actorName',${`runtime-${attemptID.replaceAll("-", "")}`}::text,
-            'bindingIntent','{}'::jsonb,
-            'createAttemptedAt',now()::text
+            'bindingIntent','{}'::jsonb
           ),'{}'::jsonb)`;
       await tx`UPDATE kabiro.runtime_attempt SET state='ready' WHERE id=${attemptID}`;
       await tx`INSERT INTO kabiro.ticket(id,project_id,title,created_by)
@@ -657,72 +402,67 @@ test("fresh concurrent initialization and repeated startup preserve the native s
   } finally {
     await sql.end({ timeout: 2 });
     await target.dispose();
-    await server.dispose();
   }
 }, 60_000);
 
 test("unknown history, missing registration and mismatched fingerprints refuse startup without modifying retained data", async () => {
-  const server = await ownedPostgresServer();
-  try {
-    for (const state of [
-      "historical versions",
-      "missing fingerprint",
-      "partial schema",
-      "mismatched fingerprint",
-    ]) {
-      const target = await ownedTestDatabase(
-        server.identity,
-        crypto.randomUUID(),
-        false,
-        "template0",
-      );
-      const sql = postgres(target.url, { max: 1 });
-      const container = `kabiro-test-postgres-${server.identity.owner}`;
-      const name = new URL(target.url).pathname.slice(1);
-      try {
-        if (state === "mismatched fingerprint") {
-          expect((await initialize(target.url)).status).toBe(0);
-          await sql`UPDATE kabiro.schema_migration SET source_digest=${"0".repeat(64)} WHERE version=1`;
-          await sql`INSERT INTO auth."user"(id,name,email)
-            VALUES(${crypto.randomUUID()},'Retained owner','retained@baseline.test')`;
-        } else {
-          // A stand-in for unknown history, not a supported upgrade fixture.
-          await sql.unsafe(`CREATE SCHEMA auth; CREATE SCHEMA kabiro;
-            CREATE TABLE auth."user"(id text PRIMARY KEY,name text);
-            INSERT INTO auth."user" VALUES('retained','Retained owner');`);
-          if (state === "historical versions") {
-            await sql.unsafe(
-              "CREATE TABLE kabiro.schema_migration(version integer,source_digest text)",
-            );
-            await sql`INSERT INTO kabiro.schema_migration(version,source_digest) VALUES(1,${await fingerprint()}),(37,'unknown')`;
-          } else if (state === "missing fingerprint") {
-            await sql.unsafe(
-              "CREATE TABLE kabiro.schema_migration(version integer); INSERT INTO kabiro.schema_migration VALUES(1)",
-            );
-          }
-        }
-        const before = await dump(container, name);
-        const account = await sql`SELECT * FROM auth."user"`;
-        const registered =
-          state === "partial schema" ? [] : [...(await sql`SELECT * FROM kabiro.schema_migration`)];
-        for (let run = 0; run < 2; run++) {
-          const result = await initialize(target.url);
-          expect(result.status).not.toBe(0);
-          expect(result.stderr).toContain(
-            state === "mismatched fingerprint" ? "baseline differs" : "Greenfield baseline",
+  const server = postgresServer();
+  for (const state of [
+    "historical versions",
+    "missing fingerprint",
+    "partial schema",
+    "mismatched fingerprint",
+  ]) {
+    const target = await ownedTestDatabase(
+      server.identity,
+      crypto.randomUUID(),
+      false,
+      "template0",
+    );
+    const sql = postgres(target.url, { max: 1 });
+    const container = `kabiro-test-postgres-${server.identity.owner}`;
+    const name = new URL(target.url).pathname.slice(1);
+    try {
+      if (state === "mismatched fingerprint") {
+        expect((await initialize(target.url)).status).toBe(0);
+        await sql`UPDATE kabiro.schema_migration SET source_digest=${"0".repeat(64)} WHERE version=1`;
+        await sql`INSERT INTO auth."user"(id,name,email)
+          VALUES(${crypto.randomUUID()},'Retained owner','retained@baseline.test')`;
+      } else {
+        // A stand-in for unknown history, not a supported upgrade fixture.
+        await sql.unsafe(`CREATE SCHEMA auth; CREATE SCHEMA kabiro;
+          CREATE TABLE auth."user"(id text PRIMARY KEY,name text);
+          INSERT INTO auth."user" VALUES('retained','Retained owner');`);
+        if (state === "historical versions") {
+          await sql.unsafe(
+            "CREATE TABLE kabiro.schema_migration(version integer,source_digest text)",
           );
-          expect(await sql`SELECT * FROM auth."user"`).toEqual(account);
-          expect(await dump(container, name)).toBe(before);
-          if (state !== "partial schema")
-            expect([...(await sql`SELECT * FROM kabiro.schema_migration`)]).toEqual(registered);
+          await sql`INSERT INTO kabiro.schema_migration(version,source_digest) VALUES(1,${await fingerprint()}),(37,'unknown')`;
+        } else if (state === "missing fingerprint") {
+          await sql.unsafe(
+            "CREATE TABLE kabiro.schema_migration(version integer); INSERT INTO kabiro.schema_migration VALUES(1)",
+          );
         }
-      } finally {
-        await sql.end({ timeout: 2 });
-        await target.dispose();
       }
+      const before = await dump(container, name);
+      const account = await sql`SELECT * FROM auth."user"`;
+      const registered =
+        state === "partial schema" ? [] : [...(await sql`SELECT * FROM kabiro.schema_migration`)];
+      for (let run = 0; run < 2; run++) {
+        const result = await initialize(target.url);
+        expect(result.status).not.toBe(0);
+        expect(result.stderr).toContain(
+          state === "mismatched fingerprint" ? "baseline differs" : "Greenfield baseline",
+        );
+        expect(await sql`SELECT * FROM auth."user"`).toEqual(account);
+        expect(await dump(container, name)).toBe(before);
+        if (state !== "partial schema")
+          expect([...(await sql`SELECT * FROM kabiro.schema_migration`)]).toEqual(registered);
+      }
+    } finally {
+      await sql.end({ timeout: 2 });
+      await target.dispose();
     }
-  } finally {
-    await server.dispose();
   }
 }, 60_000);
 
@@ -742,14 +482,14 @@ async function expectSavepointRejected(
 }
 
 test("PostgreSQL enforces relational constraints, unique active scopes, JSONB checks, cascades and concurrent Ticket CAS", async () => {
-  const owned = await ownedPostgresServer();
+  const target = await ownedTestDatabase(postgresServer().identity, crypto.randomUUID());
   const previousURL = process.env["DATABASE_URL"];
   let database: ReturnType<typeof createDatabase>;
   try {
-    process.env["DATABASE_URL"] = owned.identity.url;
+    process.env["DATABASE_URL"] = target.url;
     database = createDatabase(2);
   } catch (cause) {
-    await owned.dispose();
+    await target.dispose();
     throw cause;
   } finally {
     if (previousURL === undefined) delete process.env["DATABASE_URL"];
@@ -1237,7 +977,7 @@ test("PostgreSQL enforces relational constraints, unique active scopes, JSONB ch
         `;
       });
       const secondPID = await secondEntered.promise;
-      const observer = database.coordination();
+      const observer = postgres(target.url, { max: 1 });
       try {
         const deadline = Date.now() + 3_000;
         let contended = false;
@@ -1266,7 +1006,7 @@ test("PostgreSQL enforces relational constraints, unique active scopes, JSONB ch
     try {
       await client.end({ timeout: 2 });
     } finally {
-      await owned.dispose();
+      await target.dispose();
     }
   }
 }, 60_000);

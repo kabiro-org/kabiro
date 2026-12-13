@@ -21,8 +21,16 @@ import {
   MCPLibraryScopeContext,
   MCPMonitoringSetupBanner,
 } from "./library-gallery";
-import * as state from "./library-state";
-import { createMCPNavigation, type MCPEntry, type MCPMonitoringSetup } from "./library-state";
+import {
+  createMCPNavigation,
+  filterMCPEntries,
+  initialMCPDetailState,
+  type MCPDraftState,
+  type MCPEntry,
+  type MCPMonitoringSetup,
+  openMCPDraft,
+  syncMCPDetailAfterLoad,
+} from "./library-state";
 
 export function MCPLibrary(props: {
   active?: boolean | undefined;
@@ -52,11 +60,9 @@ export function MCPLibrary(props: {
     setSelected,
     setEditor,
   } = navigation;
-  const [draftState, setDraftState] = createSignal(state.initialMCPDraftState());
+  const [draftState, setDraftState] = createSignal<MCPDraftState>(null);
   const action = createSettingsAction({ fallbackError: "The MCP action failed. Try again." });
-  const [refreshing, setRefreshing] = createSignal(false);
-  const [commandReadError, setCommandReadError] = createSignal("");
-  const [detail, setDetail] = createSignal(state.initialMCPDetailInteraction());
+  const [detail, setDetail] = createSignal(initialMCPDetailState());
 
   let lastSyncedView: MCPLibraryView | undefined;
   function syncLoadedView(result: MCPLibraryView) {
@@ -64,7 +70,7 @@ export function MCPLibrary(props: {
     const previousEntry = lastSyncedView?.entries.find((item) => item.id === selectedId);
     const nextEntry = result.entries.find((item) => item.id === selectedId);
     lastSyncedView = result;
-    setDetail((prev) => state.syncMCPDetailAfterLoad(prev, previousEntry, nextEntry));
+    setDetail((prev) => syncMCPDetailAfterLoad(prev, previousEntry, nextEntry));
     const currentScope = untrack(scope);
     if (
       (currentScope === "system" && !result.canManageSystem) ||
@@ -90,28 +96,27 @@ export function MCPLibrary(props: {
     fallbackError: "Could not load connections.",
     staleCacheKey: (projectId) => `mcp:library:${projectId ?? "system"}`,
     shouldRefresh: () => !untrack(() => action.busy() || Boolean(action.error())),
-    onSuccess: (value) => {
-      setCommandReadError("");
-      syncLoadedView(value);
-    },
+    onSuccess: syncLoadedView,
   });
   const view = libraryQuery.data;
   lastSyncedView = untrack(view);
 
-  const draft = () => state.activeMCPDraft(draftState());
+  const draft = () => draftState()?.draft;
   const editor = () => navigation.editor() && Boolean(draft());
   const busy = action.busy;
-  const loading = () => libraryQuery.loading() || refreshing();
-  const readError = () => commandReadError() || libraryQuery.error();
-  const activeFilters = () => state.activeMCPFilterCount(owner(), workType());
-  const setupHere = () => state.isMonitoringSetupHere(props.monitoringSetup, props.projectId);
+  const loading = libraryQuery.loading;
+  const readError = libraryQuery.error;
+  const activeFilters = () => (owner() !== "all" ? 1 : 0) + (workType() !== "all" ? 1 : 0);
+  const setupHere = () => Boolean(props.monitoringSetup?.projectId === props.projectId);
   const setupBlocked = () =>
-    state.isMonitoringSetupBlocked(props.monitoringSetup, props.projectId, view());
-  const draftForMonitoring = () =>
-    state.isMCPDraftForMonitoring(draftState(), props.monitoringSetup);
+    Boolean(props.monitoringSetup && (!setupHere() || !view()?.canManageProject));
+  const draftForMonitoring = () => {
+    const current = draft();
+    return current?.scope === "project" && current.projectId === props.monitoringSetup?.projectId;
+  };
   const entry = () => view()?.entries.find((item) => item.id === selected());
   const entries = () =>
-    state.filterMCPEntries(view(), {
+    filterMCPEntries(view(), {
       query: query(),
       owner: owner(),
       workType: workType(),
@@ -132,16 +137,10 @@ export function MCPLibrary(props: {
     setupBlocked,
     draftForMonitoring,
     view,
-    setView: (next) => {
-      lastSyncedView = next;
-      libraryQuery.mutate(next);
-    },
+    reload: () => libraryQuery.reload(),
     scope,
-    selected,
     entry,
     action,
-    setRefreshing,
-    setReadError: setCommandReadError,
     draftState,
     detailState: detail,
     setDraftState,
@@ -159,22 +158,14 @@ export function MCPLibrary(props: {
   }
 
   createChangeEffect(
-    () => ({ active: props.active, projectId: props.projectId }),
-    () => {
-      setCommandReadError("");
-      return commands.invalidateLoads;
-    },
-  );
-  createChangeEffect(
     () => props.monitoringSetup?.id,
     (id) => {
       action.reset();
       if (!id) {
-        const currentAllowed = untrack(() => entry()?.connection?.allowedTools ?? []);
-        setDetail((prev) => state.resetMCPDetailInteraction(prev, currentAllowed));
+        setDetail(initialMCPDetailState(untrack(() => entry()?.connection?.allowedTools ?? [])));
         return;
       }
-      setDetail(state.resetMCPDetailOnMonitoringEnter);
+      setDetail((prev) => ({ token: "", allowed: prev.allowed }));
       requestAnimationFrame(() => setupHeading?.focus({ preventScroll: true }));
     },
   );
@@ -202,14 +193,14 @@ export function MCPLibrary(props: {
     scroll = gallery?.scrollTop ?? 0;
     setFilters(false);
     setSelected(item.id);
-    setDetail((prev) => state.resetMCPDetailInteraction(prev, item.connection?.allowedTools ?? []));
+    setDetail(initialMCPDetailState(item.connection?.allowedTools ?? []));
     action.clearError();
     requestAnimationFrame(() => detailHeading?.focus({ preventScroll: true }));
   }
   function close() {
     const id = selected();
     setSelected(undefined);
-    setDetail((prev) => state.clearMCPAuthorization({ ...prev, token: "" }));
+    setDetail((prev) => ({ token: "", allowed: prev.allowed }));
     requestAnimationFrame(() => {
       gallery?.scrollTo(0, scroll);
       document.getElementById(`mcp-open-${id}`)?.focus({ preventScroll: true });
@@ -218,7 +209,7 @@ export function MCPLibrary(props: {
   function edit(content?: MCPDefinition, item?: MCPEntry) {
     if (setupBlocked()) return;
     setDraftState((prev) =>
-      state.openMCPDraft(prev, {
+      openMCPDraft(prev, {
         content,
         item,
         defaultScope: scope(),
@@ -277,10 +268,7 @@ export function MCPLibrary(props: {
         error={action.error()}
         statusText={loading() ? t("common.loadingConnections") : action.notice()}
         disabled={loading() || busy()}
-        onRetry={() => {
-          setCommandReadError("");
-          void libraryQuery.reload();
-        }}
+        onRetry={() => void libraryQuery.reload()}
       />
       <MCPLibraryEditor
         open={editor()}
@@ -300,14 +288,20 @@ export function MCPLibrary(props: {
           editorHeading = element;
         }}
         onUpdateContent={(value) =>
-          setDraftState((prev) => state.patchMCPDraftContent(prev, value))
+          setDraftState((prev) =>
+            prev
+              ? { ...prev, draft: { ...prev.draft, content: { ...prev.draft.content, ...value } } }
+              : prev,
+          )
         }
         onChangeScope={(nextScope) =>
-          setDraftState((prev) => state.patchMCPDraftScope(prev, nextScope))
+          setDraftState((prev) =>
+            prev ? { ...prev, draft: { ...prev.draft, scope: nextScope } } : prev,
+          )
         }
         onSubmit={commands.saveDraft}
         onDiscard={() => {
-          setDraftState(state.initialMCPDraftState());
+          setDraftState(null);
           setEditor(false);
           action.clearError();
         }}
@@ -366,7 +360,7 @@ export function MCPLibrary(props: {
                 hasDraft={Boolean(draft())}
                 token={detail().token}
                 allowed={detail().allowed}
-                authorization={state.mcpAuthorizationUrl(detail())}
+                authorization={detail().authorizationUrl}
                 onHeadingRef={(element) => {
                   detailHeading = element;
                 }}
@@ -378,7 +372,12 @@ export function MCPLibrary(props: {
                 onDisconnect={commands.disconnect}
                 onRefreshStatus={commands.refreshStatus}
                 onToggleTool={(toolName, checked) =>
-                  setDetail((prev) => state.toggleMCPToolSelection(prev, toolName, checked))
+                  setDetail((prev) => ({
+                    ...prev,
+                    allowed: checked
+                      ? [...prev.allowed, toolName]
+                      : prev.allowed.filter((name) => name !== toolName),
+                  }))
                 }
                 onApproveTools={commands.approveTools}
                 onToggleProjectGrant={commands.toggleProjectGrant}

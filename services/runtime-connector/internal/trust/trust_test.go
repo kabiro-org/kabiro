@@ -2,20 +2,12 @@ package trust
 
 import (
 	"bytes"
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
 	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
-	"crypto/x509/pkix"
 	"encoding/hex"
-	"encoding/pem"
-	"errors"
 	"fmt"
 	"io"
-	"math/big"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -23,33 +15,14 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"kabiro.dev/services/runtime-connector/internal/testutil"
 )
 
-func must(t testing.TB, err error) {
-	t.Helper()
-	if err != nil {
-		t.Fatal(err)
-	}
-}
-
-func testCert(t *testing.T, name string, forServer bool) ([]byte, *ecdsa.PrivateKey, []byte) {
-	t.Helper()
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	must(t, err)
-	cert := &x509.Certificate{
-		SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: name},
-		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour),
-		IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign,
-	}
-	if forServer {
-		cert.KeyUsage |= x509.KeyUsageDigitalSignature
-		cert.ExtKeyUsage = []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}
-		cert.IPAddresses = []net.IP{net.ParseIP("127.0.0.1")}
-	}
-	der, err := x509.CreateCertificate(rand.Reader, cert, cert, &key.PublicKey, key)
-	must(t, err)
-	return der, key, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
-}
+var (
+	must     = testutil.Must
+	testCert = testutil.SelfSignedCert
+)
 
 func bootstrapTrustServer(t *testing.T, name string) (*httptest.Server, []byte) {
 	t.Helper()
@@ -74,16 +47,13 @@ func bootstrapTrustClient(path string) (*http.Client, error) {
 	return &http.Client{Timeout: 3 * time.Second, Transport: &http.Transport{TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: roots}}}, nil
 }
 
-func TestNativeBootstrapTrustPublishesBothPublicRootsAndParentOnlyReusesExactBundle(t *testing.T) {
+func TestNativeBootstrapTrustPublishesBothPublicRootsAndReusesExactBundle(t *testing.T) {
 	native, nativeCA := bootstrapTrustServer(t, "native roots")
 	kabiro, kabiroCA := bootstrapTrustServer(t, "Kabiro")
 	unrelated, _ := bootstrapTrustServer(t, "unrelated")
 	dir := filepath.Join(t.TempDir(), "connector")
 	beforeNative, beforeKabiro := bytes.Clone(nativeCA), bytes.Clone(kabiroCA)
-	if _, err := PrepareBootstrapTrust(dir, nativeCA, string(kabiroCA), false); err == nil {
-		t.Fatal("readiness/Parent created missing cold trust")
-	}
-	path, err := PrepareBootstrapTrust(dir, nativeCA, string(kabiroCA), true)
+	path, err := PrepareBootstrapTrust(dir, nativeCA, string(kabiroCA))
 	must(t, err)
 	if path != filepath.Join(dir, "trust.pem") || BootstrapTrustProjection != "/run/ate/egress-trust-bundle/trust-bundle.pem" || BootstrapStateDirectory != "/var/lib/kabiro/control" {
 		t.Fatal("native bootstrap trust changed its fixed paths")
@@ -111,31 +81,26 @@ func TestNativeBootstrapTrustPublishesBothPublicRootsAndParentOnlyReusesExactBun
 	}
 	orig, err := os.Stat(path)
 	must(t, err)
-	for _, prep := range []bool{false, true, false} {
-		if sel, err := PrepareBootstrapTrust(dir, nativeCA, string(kabiroCA), prep); err != nil || sel != path {
-			t.Fatalf("same cold trust could not be reused: %q %v", sel, err)
-		}
+	if sel, err := PrepareBootstrapTrust(dir, nativeCA, string(kabiroCA)); err != nil || sel != path {
+		t.Fatalf("same cold trust could not be reused: %q %v", sel, err)
 	}
 	if ret, err := os.Stat(path); err != nil || !os.SameFile(orig, ret) || orig.ModTime() != ret.ModTime() {
-		t.Fatal("readiness/Parent rewrote the daemon's selected bundle")
+		t.Fatal("reusing identical trust rewrote the selected bundle")
 	}
 	_, nextCA := bootstrapTrustServer(t, "next frozen Kabiro CA")
-	if _, err := PrepareBootstrapTrust(dir, nativeCA, string(nextCA), false); err == nil {
-		t.Fatal("Parent adopted another frozen Kabiro CA")
-	}
-	_, err = PrepareBootstrapTrust(dir, nativeCA, string(nextCA), true)
+	_, err = PrepareBootstrapTrust(dir, nativeCA, string(nextCA))
 	must(t, err)
 	if rot, err := os.ReadFile(path); err != nil || bytes.Contains(rot, kabiroCA) || !bytes.Contains(rot, nativeCA) || !bytes.Contains(rot, nextCA) {
 		t.Fatal("cold trust accumulated a previous Kabiro CA or lost native roots")
 	}
 	// Public WebPKI mode (empty Kabiro CA) publishes only Substrate's native trust projection.
 	pubDir := filepath.Join(t.TempDir(), "connector-public")
-	pubPath, err := PrepareBootstrapTrust(pubDir, nativeCA, "", true)
+	pubPath, err := PrepareBootstrapTrust(pubDir, nativeCA, "")
 	must(t, err)
 	if pubBytes, err := os.ReadFile(pubPath); err != nil || !bytes.Equal(pubBytes, nativeCA) {
 		t.Fatal("public WebPKI mode did not publish exact native roots")
 	}
-	if sel, err := PrepareBootstrapTrust(pubDir, nativeCA, "", false); err != nil || sel != pubPath {
+	if sel, err := PrepareBootstrapTrust(pubDir, nativeCA, ""); err != nil || sel != pubPath {
 		t.Fatalf("public WebPKI trust could not be reused: %q %v", sel, err)
 	}
 }
@@ -162,7 +127,7 @@ func TestNativeBootstrapTrustRejectsInvalidOrPrivateInputsBeforeWriting(t *testi
 				} else {
 					k = invalid
 				}
-				if _, err := PrepareBootstrapTrust(dir, n, string(k), true); err == nil {
+				if _, err := PrepareBootstrapTrust(dir, n, string(k)); err == nil {
 					t.Fatal("invalid/private trust was published")
 				}
 				if _, err := os.Lstat(dir); !os.IsNotExist(err) {
@@ -211,10 +176,8 @@ func TestNativeBootstrapTrustRefusesUnsafeRetainedPathsWithoutRepair(t *testing.
 			}
 			orig, err := os.Lstat(path)
 			must(t, err)
-			for _, prep := range []bool{false, true} {
-				if _, err := PrepareBootstrapTrust(dir, cert, string(cert), prep); err == nil {
-					t.Fatal("unsafe retained trust was accepted")
-				}
+			if _, err := PrepareBootstrapTrust(dir, cert, string(cert)); err == nil {
+				t.Fatal("unsafe retained trust was accepted")
 			}
 			if ret, err := os.Lstat(path); err != nil || !os.SameFile(orig, ret) || orig.Mode() != ret.Mode() {
 				t.Fatal("unsafe retained trust was changed instead of refused")
@@ -223,26 +186,6 @@ func TestNativeBootstrapTrustRefusesUnsafeRetainedPathsWithoutRepair(t *testing.
 				t.Fatal("unrelated trust target was changed")
 			}
 		})
-	}
-}
-
-func TestNativeBootstrapTrustParentRefusesMissingOrAlteredBundle(t *testing.T) {
-	_, _, cert := testCert(t, "public bootstrap CA", false)
-	dir := filepath.Join(t.TempDir(), "connector")
-	path, err := PrepareBootstrapTrust(dir, cert, string(cert), true)
-	must(t, err)
-	for _, content := range [][]byte{cert, []byte("invalid retained trust")} {
-		must(t, os.WriteFile(path, content, 0600))
-		if _, err := PrepareBootstrapTrust(dir, cert, string(cert), false); err == nil {
-			t.Fatal("Parent accepted a different bundle from dockerd")
-		}
-	}
-	must(t, os.Remove(path))
-	if _, err := PrepareBootstrapTrust(dir, cert, string(cert), false); err == nil {
-		t.Fatal("Parent recreated missing daemon trust")
-	}
-	if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
-		t.Fatal("read-only trust selection changed state")
 	}
 }
 

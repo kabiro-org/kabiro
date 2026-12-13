@@ -390,92 +390,21 @@ export function createCandidateReviewController(
     // Keep review evidence durable inline in PostgreSQL JSONB during the active
     // turn (0 S3 uploads per tool call, survives restart/recovery, no lost updates),
     // and compact/offload to S3 once inside review_report.
-    for (let attempt = 0; attempt < 8; attempt++) {
-      const outcome = await authorized(turnID, ownerToken, async (sql, scope) => {
-        if (scope.result) throw new CommandError("conflict", "Review report is already recorded");
-        const db = drizzleTransaction(sql);
-        const scenario = await readActiveReviewScenarioIn(db, scope.id);
-        if (scope.evidence != null && !Array.isArray(scope.evidence)) {
-          return {
-            done: false as const,
-            rawEvidence: scope.evidence,
-            rawSerialized: JSON.stringify(scope.evidence),
-            expectedScenarioId: scenario?.id ?? null,
-          };
-        }
-        const currentEvidence = Array.isArray(scope.evidence)
-          ? (scope.evidence as Array<Record<string, unknown>>)
-          : [];
-        const nextEvidence = appendReviewEvidence(
-          currentEvidence,
-          observation,
-          scenario?.id ?? null,
-        );
-        if (nextEvidence) {
-          await db
-            .update(candidateReview)
-            .set({ evidence: nextEvidence })
-            .where(eq(candidateReview.id, scope.id));
-        }
-        return { done: true as const };
-      });
-      if (outcome.done) return;
-      // Legacy/offloaded evidence on an active review: decode outside the lock
-      // and persist the updated list inline in PostgreSQL with CAS protection.
-      const nextEvidence = appendReviewEvidence(
-        await readCandidateReviewEvidence(outcome.rawEvidence),
-        observation,
-        outcome.expectedScenarioId,
-      );
-      if (!nextEvidence) return;
-      const committed = await authorized(turnID, ownerToken, async (sql, scope) => {
-        if (scope.result) throw new CommandError("conflict", "Review report is already recorded");
-        const db = drizzleTransaction(sql);
-        const scenario = await readActiveReviewScenarioIn(db, scope.id);
-        if (
-          JSON.stringify(scope.evidence) !== outcome.rawSerialized ||
-          (scenario?.id ?? null) !== outcome.expectedScenarioId
-        ) {
-          return false;
-        }
+    await authorized(turnID, ownerToken, async (sql, scope) => {
+      if (scope.result) throw new CommandError("conflict", "Review report is already recorded");
+      const db = drizzleTransaction(sql);
+      const scenario = await readActiveReviewScenarioIn(db, scope.id);
+      const currentEvidence = Array.isArray(scope.evidence)
+        ? (scope.evidence as Array<Record<string, unknown>>)
+        : [];
+      const nextEvidence = appendReviewEvidence(currentEvidence, observation, scenario?.id ?? null);
+      if (nextEvidence) {
         await db
           .update(candidateReview)
           .set({ evidence: nextEvidence })
           .where(eq(candidateReview.id, scope.id));
-        return true;
-      });
-      if (committed) return;
-    }
-    throw new CommandError("conflict", "Review evidence changed concurrently");
-  }
-
-  async function authorizedWithEvidence(
-    turnID: string,
-    ownerToken: string,
-    initialEvidence: unknown,
-    use: (
-      sql: DatabaseTransaction,
-      current: ReviewScope,
-      decodedEvidence: Array<Record<string, unknown>>,
-    ) => Promise<void>,
-  ) {
-    let expectedRaw = initialEvidence;
-    let expectedSerialized = JSON.stringify(expectedRaw);
-    for (let attempt = 0; attempt < 4; attempt++) {
-      const decodedEvidence = await readCandidateReviewEvidence(expectedRaw);
-      const outcome = await authorized(turnID, ownerToken, async (sql, current) => {
-        const currentSerialized = JSON.stringify(current.evidence);
-        if (currentSerialized !== expectedSerialized) {
-          return { retry: true as const, raw: current.evidence, serialized: currentSerialized };
-        }
-        await use(sql, current, decodedEvidence);
-        return { retry: false as const };
-      });
-      if (!outcome.retry) return;
-      expectedRaw = outcome.raw;
-      expectedSerialized = outcome.serialized;
-    }
-    throw new CommandError("conflict", "Review evidence changed concurrently");
+      }
+    });
   }
 
   async function completeScenarioResult(
@@ -483,31 +412,15 @@ export function createCandidateReviewController(
     ownerToken: string,
     args: Extract<ReviewCall, { name: "review_scenario_result" }>["arguments"],
   ) {
-    const fallback = await authorized(turnID, ownerToken, async (sql, current) => {
+    await authorized(turnID, ownerToken, async (sql, current) => {
       if (current.result) {
         throw new CommandError("conflict", "Review report is already recorded");
       }
-      if (current.evidence == null || Array.isArray(current.evidence)) {
-        const inlineEvidence = Array.isArray(current.evidence)
-          ? (current.evidence as Array<Record<string, unknown>>)
-          : [];
-        await completeReviewScenarioIn(sql, current, inlineEvidence, args);
-        return null;
-      }
-      return { evidence: current.evidence };
+      const inlineEvidence = Array.isArray(current.evidence)
+        ? (current.evidence as Array<Record<string, unknown>>)
+        : [];
+      await completeReviewScenarioIn(sql, current, inlineEvidence, args);
     });
-    if (!fallback) return;
-    await authorizedWithEvidence(
-      turnID,
-      ownerToken,
-      fallback.evidence,
-      async (sql, current, decodedEvidence) => {
-        if (current.result) {
-          throw new CommandError("conflict", "Review report is already recorded");
-        }
-        await completeReviewScenarioIn(sql, current, decodedEvidence, args);
-      },
-    );
   }
 
   async function submitReviewReport(

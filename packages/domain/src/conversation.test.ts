@@ -8,7 +8,6 @@ import {
   assertAgentTurnAuthority,
   changeAgentPromptInput,
   changeAgentStartInput,
-  changeAgentStopConfirmationInput,
 } from "./agent-execution";
 import * as A from "./conversation";
 import * as CL from "./conversation";
@@ -145,10 +144,6 @@ test("conversation, interviews, agent turns, clarification, epics, and attachmen
     ok(agentTurnCommandInput, { ...cmd, arbitraryProvider: "x" }),
   ]).toEqual([false, false]);
 
-  const stopId = uid();
-  expect(changeAgentStopConfirmationInput.parse({ stopId })).toEqual({ stopId });
-  for (const b of [{}, { stopId: "invalid" }, { stopId, restart: true }])
-    expect(ok(changeAgentStopConfirmationInput, b)).toBe(false);
   expect(() =>
     assertAgentTurnAuthority(cmd, {
       mode: "build",

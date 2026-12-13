@@ -94,22 +94,6 @@ export type StructuredFailure = {
   chars?: number;
 };
 
-function collectStructuredIssues(rec: Record<string, unknown>, kind: string, issues: string[]) {
-  if (issues.length) return false;
-  if (Array.isArray(rec["issues"])) {
-    for (const issue of rec["issues"].slice(0, 6) as Array<{ path?: unknown; code?: unknown }>) {
-      const path = Array.isArray(issue.path) ? issue.path.join(".") : "";
-      issues.push(`${path || "result"}:${String(issue.code ?? "invalid")}`);
-    }
-    return true;
-  }
-  if (kind === "invalid" && typeof rec["message"] === "string") {
-    for (const m of rec["message"].matchAll(/^- (\S+?): (\S+(?: \S+){0,3})/gm))
-      if (issues.length < 6) issues.push(`${m[1]}:${m[2]?.slice(0, 40)}`);
-  }
-  return false;
-}
-
 const FAILURE_KINDS: Record<string, StructuredFailure["kind"]> = {
   STRUCTURED_OUTPUT_TRUNCATED: "truncated",
   STRUCTURED_OUTPUT_OBJECT_UNDEFINED: "empty",
@@ -117,21 +101,32 @@ const FAILURE_KINDS: Record<string, StructuredFailure["kind"]> = {
 };
 
 export function structuredFailure(cause: unknown): StructuredFailure {
-  const issues: string[] = [];
+  let issues: string[] = [];
   let kind: StructuredFailure["kind"] = "malformed";
   let chars: number | undefined;
-  let current = cause;
-  for (let depth = 0; depth < 8 && current && typeof current === "object"; depth++) {
+  for (
+    let depth = 0, current = cause;
+    depth < 8 && current && typeof current === "object";
+    depth++, current = (current as Record<string, unknown>)["cause"]
+  ) {
     const rec = current as Record<string, unknown>;
     const val = (rec["details"] as Record<string, unknown> | undefined)?.["value"];
     if (chars === undefined && typeof val === "string") chars = val.length;
     const mapped = typeof rec["id"] === "string" ? FAILURE_KINDS[rec["id"]] : undefined;
     if (mapped === "truncated" || (mapped && kind === "malformed")) kind = mapped;
-    if (collectStructuredIssues(rec, kind, issues) && kind === "malformed") kind = "invalid";
-    current = rec["cause"];
+    if (!issues.length && Array.isArray(rec["issues"])) {
+      issues = (rec["issues"] as Array<{ path?: unknown; code?: unknown }>)
+        .slice(0, 6)
+        .map(
+          (issue) =>
+            `${(Array.isArray(issue.path) ? issue.path.join(".") : "") || "result"}:${String(issue.code ?? "invalid")}`,
+        );
+      if (kind === "malformed") kind = "invalid";
+    }
   }
-  if (kind === "invalid" && issues.length === 1 && issues[0] === "result:invalid_type")
+  if (kind === "invalid" && issues.length === 1 && issues[0] === "result:invalid_type") {
     kind = "empty";
+  }
   return { kind, issues, ...(chars === undefined ? {} : { chars }) };
 }
 

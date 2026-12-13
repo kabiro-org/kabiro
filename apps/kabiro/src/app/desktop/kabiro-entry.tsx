@@ -211,9 +211,7 @@ export function Kabiro() {
               companySignIn={bootstrap()?.identity.companySignIn ?? false}
               error={error()}
               setError={setError}
-              background={
-                bootstrap()?.uiPreference.desktopBackgroundKey ?? defaultDesktopBackgroundKey
-              }
+              background={defaultDesktopBackgroundKey}
             />
           </Match>
           <Match when={authenticated()}>

@@ -20,46 +20,7 @@ import URI from "../../deploy/theia-ide/node_modules/@theia/core/lib/common/uri"
 import { FileOperationError } from "../../deploy/theia-ide/node_modules/@theia/filesystem/lib/common/files";
 import type { SearchInWorkspaceResult } from "../../deploy/theia-ide/node_modules/@theia/search-in-workspace/lib/common/search-in-workspace-interface";
 
-test.each([401, 403, 404, 503])(
-  "source watch closes rejected access %s without a native watcher-capacity warning",
-  async (status) => {
-    const original = globalThis.EventSource;
-    let events: { onerror?: () => void; closed: boolean } | undefined;
-    class OwnedEvents {
-      onerror?: () => void;
-      onmessage?: (event: { data: string }) => void;
-      closed = false;
-      constructor() {
-        events = this;
-      }
-      close() {
-        this.closed = true;
-      }
-    }
-    Object.defineProperty(globalThis, "EventSource", { configurable: true, value: OwnedEvents });
-    const states: Array<boolean | undefined> = [];
-    let close: (() => void) | undefined;
-    try {
-      const client = new KabiroSourceClient(new URL("http://owned.invalid/editor/"), async () =>
-        Response.json({ error: "Owned unavailable access" }, { status }),
-      );
-      close = client.watch(
-        "workspace-a",
-        () => {},
-        (retrying) => states.push(retrying),
-      );
-      events?.onerror?.();
-      await Bun.sleep(0);
-      expect(states).toEqual(status === 503 ? [true] : [true, false]);
-      expect(events?.closed).toBe(status !== 503);
-    } finally {
-      close?.();
-      Object.defineProperty(globalThis, "EventSource", { configurable: true, value: original });
-    }
-  },
-);
-
-function closedSourceEvents(readyState = 2) {
+function stubSourceEvents(readyState = 2) {
   const original = globalThis.EventSource;
   const events: OwnedEvents[] = [];
   class OwnedEvents {
@@ -84,10 +45,36 @@ function closedSourceEvents(readyState = 2) {
   };
 }
 
+test.each([401, 403, 404, 503])(
+  "source watch closes rejected access %s without a native watcher-capacity warning",
+  async (status) => {
+    const owned = stubSourceEvents(0);
+    const states: Array<boolean | undefined> = [];
+    let close: (() => void) | undefined;
+    try {
+      const client = new KabiroSourceClient(new URL("http://owned.invalid/editor/"), async () =>
+        Response.json({ error: "Owned unavailable access" }, { status }),
+      );
+      close = client.watch(
+        "workspace-a",
+        () => {},
+        (retrying) => states.push(retrying),
+      );
+      owned.events[0]?.onerror?.();
+      await Bun.sleep(0);
+      expect(states).toEqual(status === 503 ? [true] : [true, false]);
+      expect(owned.events[0]?.closed).toBe(status !== 503);
+    } finally {
+      close?.();
+      owned.restore();
+    }
+  },
+);
+
 test.each([200, 503])(
   "a browser-closed Source stream checks passive access without waking files after status %s",
   async (status) => {
-    const owned = closedSourceEvents();
+    const owned = stubSourceEvents();
     const changed: SourceChange[] = [];
     const states: Array<boolean | undefined> = [];
     const requests: string[] = [];
@@ -131,7 +118,7 @@ test.each([200, 503])(
 );
 
 test("native reconnect remains owned by the browser and disposal cancels a closed-stream retry", async () => {
-  const owned = closedSourceEvents(0);
+  const owned = stubSourceEvents(0);
   let close: (() => void) | undefined;
   try {
     const client = new KabiroSourceClient(new URL("http://owned.invalid/editor/"), async () =>
@@ -147,7 +134,7 @@ test("native reconnect remains owned by the browser and disposal cancels a close
     expect(owned.events).toHaveLength(1);
     close();
     owned.restore();
-    const closed = closedSourceEvents();
+    const closed = stubSourceEvents();
     try {
       const stopped = client.watch(
         "workspace-a",
@@ -170,7 +157,7 @@ test("native reconnect remains owned by the browser and disposal cancels a close
 });
 
 test("disposal fences a late failed Source probe without publishing another status", async () => {
-  const owned = closedSourceEvents();
+  const owned = stubSourceEvents();
   const pending = Promise.withResolvers<Response>();
   const states: Array<boolean | undefined> = [];
   let signal: AbortSignal | undefined;
@@ -371,7 +358,7 @@ describe("pinned Theia Workspace provider", () => {
       throw new Error("stale save succeeded");
     } catch (error) {
       expect(error).toBeInstanceOf(FileOperationError);
-      expect((error as FileOperationError).fileOperationResult).toBe(3); // Theia 1.76 FILE_MODIFIED_SINCE.
+      expect((error as FileOperationError).fileOperationResult).toBe(3); // Theia FILE_MODIFIED_SINCE.
     }
     expect(fixture.documents.get("workspace-a/app.ts")).toBe("runtime edit");
     fixture.provider.dispose();

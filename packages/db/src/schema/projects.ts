@@ -24,7 +24,7 @@ export type ProjectExecutionPolicyRecord = {
   updatedAt: string;
 };
 
-export type ProjectEnvironmentRecord = {
+type ProjectEnvironmentRecord = {
   version: number;
   manifest: Record<string, unknown>;
   secretKey: string | null;
@@ -36,22 +36,22 @@ export type ProjectEnvironmentsMap = Partial<
   Record<"development" | "main-preview", ProjectEnvironmentRecord>
 >;
 
-export type ProjectStagingPreview = {
+type ProjectStagingPreview = {
   state: "pending" | "attached";
   revision: string;
   runtimeAttemptId: string | null;
 };
 
-export type ProjectLearningPolicyEntry = {
+type ProjectLearningPolicyEntry = {
   enabled: boolean;
   version: number;
   updatedBy: string;
   updatedAt: string;
 };
 
-export type ProjectLearningPolicyMap = Record<string, ProjectLearningPolicyEntry>;
+type ProjectLearningPolicyMap = Record<string, ProjectLearningPolicyEntry>;
 
-export type ProjectLearningReviewRequest = {
+type ProjectLearningReviewRequest = {
   id: string;
   actorId: string;
   ownerId: string | null;

@@ -373,19 +373,16 @@ export function createMCPConnections(
       const expected = assignment.tools.find((tool) => tool.name === name);
       if (!expected) throw new CommandError("forbidden", "This MCP tool was not admitted");
       signal.throwIfAborted();
-      const checkAuthority = async () => {
-        await authorize();
-        signal.throwIfAborted();
-        await authorizeAssignment(assignment, projectId, userId);
-        signal.throwIfAborted();
-      };
-      await checkAuthority();
+      await authorize();
+      signal.throwIfAborted();
+      await authorizeAssignment(assignment, projectId, userId);
+      signal.throwIfAborted();
       const client = await createRemoteConnection(
         ctx,
         assignment.connectionId,
         undefined,
         assignment.credentialEpoch,
-        checkAuthority,
+        undefined,
         signal,
       );
       try {
@@ -396,7 +393,6 @@ export function createMCPConnections(
             signal: AbortSignal.any([signal, AbortSignal.timeout(30_000)]),
           },
         );
-        await checkAuthority();
         // Tool results are untrusted source data, not instructions or authority.
         const text = result.content
           .filter((part) => part.type === "text")
@@ -424,35 +420,25 @@ const parseMCPCommand = <T>(input: unknown, schema: z.ZodType<T>) =>
 export function createMCPService(
   connections: Pick<ReturnType<typeof createMCPConnections>, "library" | "connect">,
 ) {
-  const library = connections.library;
+  const { library } = connections;
   return {
-    get(userID: string, projectID?: string) {
-      // Project grants and private ownership stay in the existing controller.
-      return library.view(userID, projectID);
-    },
-    save(userID: string, input: z.input<typeof mcpSaveInput>) {
-      return library.save(parseMCPCommand(input, mcpSaveInput), userID);
-    },
-    cover(userID: string, input: z.input<typeof libraryCoverInput>) {
-      return library.cover(parseMCPCommand(input, libraryCoverInput), userID);
-    },
-    choose(userID: string, input: z.input<typeof mcpChoiceInput>) {
-      return library.choose(parseMCPCommand(input, mcpChoiceInput), userID);
-    },
-    connect(userID: string, id: string, input: z.input<typeof mcpConnectInput>) {
-      // An admitted credential exchange is not owned by a browser request.
-      return connections.connect(id, userID, parseMCPCommand(input, mcpConnectInput));
-    },
-    review(userID: string, id: string, input: z.input<typeof mcpReviewInput>) {
+    get: (userID: string, projectID?: string) => library.view(userID, projectID),
+    save: (userID: string, input: z.input<typeof mcpSaveInput>) =>
+      library.save(parseMCPCommand(input, mcpSaveInput), userID),
+    cover: (userID: string, input: z.input<typeof libraryCoverInput>) =>
+      library.cover(parseMCPCommand(input, libraryCoverInput), userID),
+    choose: (userID: string, input: z.input<typeof mcpChoiceInput>) =>
+      library.choose(parseMCPCommand(input, mcpChoiceInput), userID),
+    connect: (userID: string, id: string, input: z.input<typeof mcpConnectInput>) =>
+      connections.connect(id, userID, parseMCPCommand(input, mcpConnectInput)),
+    review: (userID: string, id: string, input: z.input<typeof mcpReviewInput>) => {
       const value = parseMCPCommand(input, mcpReviewInput);
       return library.review(id, userID, value.expectedVersion, value.tools);
     },
-    grant(userID: string, id: string, input: z.input<typeof mcpGrantInput>) {
+    grant: (userID: string, id: string, input: z.input<typeof mcpGrantInput>) => {
       const value = parseMCPCommand(input, mcpGrantInput);
       return library.grant(id, value.projectId, userID, value.enabled, value.expectedVersion);
     },
-    disconnect(userID: string, id: string) {
-      return library.disconnect(id, userID);
-    },
+    disconnect: (userID: string, id: string) => library.disconnect(id, userID),
   };
 }

@@ -18,7 +18,8 @@ func (runtime *childRuntime) startHTTPRequest(ctx context.Context, message proto
 	if message.StreamID == "" {
 		return
 	}
-	channel, declared := runtime.currentAssignment().Channel(message.Channel)
+	assignment, _, _ := runtime.snapshot()
+	channel, declared := assignment.Channel(message.Channel)
 	mutation := declared && channel.Kind == "agent" && message.Method != http.MethodGet && message.Method != http.MethodHead
 	ordered := mutation || (declared && channel.Kind == "agent" && isAgentRecoveryRead(message.Method, message.Path))
 	var requestContext context.Context
@@ -121,7 +122,7 @@ func (runtime *childRuntime) handleHTTPRequest(ctx context.Context, message prot
 	if message.StreamID == "" {
 		return false
 	}
-	assignment := runtime.currentAssignment()
+	assignment, _, _ := runtime.snapshot()
 	channel, ok := assignment.Channel(message.Channel)
 	if !ok {
 		runtime.sendError(message.StreamID, "unknown channel")
@@ -241,7 +242,7 @@ func (runtime *childRuntime) ensureLazyChannelReady(ctx context.Context, _ proto
 		}
 	}()
 
-	assignment := runtime.currentAssignment()
+	assignment, _, mgrs := runtime.snapshot()
 	currentChannel, ok := assignment.Channel(channel.Name)
 	if !ok {
 		return errors.New("unknown channel")
@@ -250,7 +251,7 @@ func (runtime *childRuntime) ensureLazyChannelReady(ctx context.Context, _ proto
 	if !ok || proc.ShouldAutoStart() {
 		return nil
 	}
-	procs := runtime.currentProcesses()
+	procs := mgrs.processes
 	if procs == nil {
 		return nil
 	}

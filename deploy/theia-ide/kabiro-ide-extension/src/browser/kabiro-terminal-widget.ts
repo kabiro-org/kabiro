@@ -3,6 +3,7 @@ import { SearchAddon } from "@xterm/addon-search";
 import { WebLinksAddon } from "@xterm/addon-web-links";
 import { Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
+import { el } from "./kabiro-dom";
 import {
   type KabiroRuntimeReference,
   kabiroRuntimeContext,
@@ -67,14 +68,67 @@ const TERMINAL_RECONNECT_BASE_MS = 1_000;
 const TERMINAL_RECONNECT_MAX_MS = 15_000;
 const TERMINAL_RECONNECT_MAX_ATTEMPTS = 20;
 
+function isTerminalShortcut(event: KeyboardEvent, targetKey: string) {
+  if (event.altKey || event.key.toLowerCase() !== targetKey) return false;
+  return (
+    (event.metaKey && !event.ctrlKey && !event.shiftKey) ||
+    (event.ctrlKey && event.shiftKey && !event.metaKey)
+  );
+}
+
 export class TerminalView {
-  readonly host = document.createElement("div");
   readonly terminal: Terminal;
   readonly fit = new FitAddon();
   readonly search = new SearchAddon();
-  readonly #screen = document.createElement("div");
-  readonly #searchBar = document.createElement("div");
-  readonly #searchInput = document.createElement("input");
+  readonly #screen = el("div", "kabiro-terminal-screen");
+  readonly #searchInput = el("input", {
+    type: "search",
+    class: "kabiro-terminal-search-input",
+    placeholder: "Find in terminal…",
+    "aria-label": "Find in terminal",
+    on: {
+      input: () =>
+        this.#searchInput.value
+          ? this.search.findNext(this.#searchInput.value, { incremental: true })
+          : this.search.clearDecorations(),
+      keydown: (event) => {
+        if (isTerminalShortcut(event, "f")) {
+          event.preventDefault();
+          event.stopPropagation();
+          this.#searchInput.select();
+        } else if (event.key === "Escape") {
+          event.preventDefault();
+          event.stopPropagation();
+          this.closeSearch();
+        } else if (event.key === "Enter") {
+          event.preventDefault();
+          event.stopPropagation();
+          this.#find(event.shiftKey ? "prev" : "next");
+        }
+      },
+    },
+  });
+  readonly #searchBar = el(
+    "div",
+    {
+      class: "kabiro-terminal-search",
+      hidden: true,
+      role: "search",
+      "aria-label": "Find in terminal",
+    },
+    this.#searchInput,
+    this.#searchBtn("↑", "Previous match (Shift+Enter)", "Previous match", () =>
+      this.#find("prev"),
+    ),
+    this.#searchBtn("↓", "Next match (Enter)", "Next match", () => this.#find("next")),
+    this.#searchBtn("×", "Close search (Esc)", "Close search", () => this.closeSearch()),
+  );
+  readonly host = el(
+    "div",
+    { class: "kabiro-terminal-host", hidden: true },
+    this.#searchBar,
+    this.#screen,
+  );
   #socket: WebSocket | undefined;
   #resizeObserver: ResizeObserver;
   #inputDisposable: { dispose(): void };
@@ -91,12 +145,6 @@ export class TerminalView {
     themeMode: KabiroThemeMode,
     themeOptions?: { accent?: string; transparent?: boolean },
   ) {
-    this.host.className = "kabiro-terminal-host";
-    this.host.hidden = true;
-    this.#screen.className = "kabiro-terminal-screen";
-    this.#buildSearchBar();
-    this.host.append(this.#searchBar, this.#screen);
-
     this.terminal = new Terminal({
       allowTransparency: Boolean(themeOptions?.transparent),
       disableStdin: true,
@@ -131,20 +179,18 @@ export class TerminalView {
     );
     this.terminal.attachCustomKeyEventHandler((event) => {
       if (event.type !== "keydown" || event.altKey) return true;
-      const key = event.key.toLowerCase();
-      const isCmdOnly = event.metaKey && !event.ctrlKey && !event.shiftKey;
-      const isCtrlShift = event.ctrlKey && event.shiftKey && !event.metaKey;
-      if ((isCmdOnly || isCtrlShift) && key === "f") {
+      if (isTerminalShortcut(event, "f")) {
         event.preventDefault();
         this.openSearch();
         return false;
       }
-      if ((isCmdOnly || isCtrlShift) && key === "k") {
+      if (isTerminalShortcut(event, "k")) {
         event.preventDefault();
         this.clear();
         return false;
       }
-      if (isCtrlShift && key === "c") {
+      const key = event.key.toLowerCase();
+      if (event.ctrlKey && event.shiftKey && !event.metaKey && key === "c") {
         // Never fall through to SIGINT (\x03) on Ctrl+Shift+C.
         event.preventDefault();
         if (this.terminal.hasSelection()) {
@@ -155,7 +201,13 @@ export class TerminalView {
         }
         return false;
       }
-      if (isCmdOnly && key === "c" && this.terminal.hasSelection()) {
+      if (
+        event.metaKey &&
+        !event.ctrlKey &&
+        !event.shiftKey &&
+        key === "c" &&
+        this.terminal.hasSelection()
+      ) {
         // Let the browser's native copy handle selection (works in non-secure/iframe contexts).
         return false;
       }
@@ -164,22 +216,18 @@ export class TerminalView {
     this.terminal.open(this.#screen);
     this.terminal.write("Connecting to the workspace terminal...\r\n");
     const encoder = new TextEncoder();
-    this.#inputDisposable = this.terminal.onData((data) => {
+    const sendIfConnected = (payload: string | BufferSource) => {
       if (
         this.host.dataset.connectionState === "connected" &&
         this.#socket?.readyState === WebSocket.OPEN
       ) {
-        this.#socket.send(encoder.encode(data));
+        this.#socket.send(payload);
       }
-    });
-    this.#resizeDisposable = this.terminal.onResize(({ cols, rows }) => {
-      if (
-        this.host.dataset.connectionState === "connected" &&
-        this.#socket?.readyState === WebSocket.OPEN
-      ) {
-        this.#socket.send(JSON.stringify({ type: "resize", columns: cols, rows }));
-      }
-    });
+    };
+    this.#inputDisposable = this.terminal.onData((data) => sendIfConnected(encoder.encode(data)));
+    this.#resizeDisposable = this.terminal.onResize(({ cols, rows }) =>
+      sendIfConnected(JSON.stringify({ type: "resize", columns: cols, rows })),
+    );
     this.#resizeObserver = new ResizeObserver(() => {
       if (!this.host.hidden && this.#screen.clientWidth > 0 && this.#screen.clientHeight > 0)
         this.fit.fit();
@@ -188,79 +236,32 @@ export class TerminalView {
     this.#connect();
   }
 
-  #buildSearchBar() {
-    this.#searchBar.className = "kabiro-terminal-search";
-    this.#searchBar.hidden = true;
-    this.#searchBar.setAttribute("role", "search");
-    this.#searchBar.setAttribute("aria-label", "Find in terminal");
+  #searchBtn(glyph: string, title: string, label: string, click: () => void) {
+    return el(
+      "button",
+      {
+        type: "button",
+        class: "kabiro-terminal-search-btn",
+        title,
+        "aria-label": label,
+        on: { click },
+      },
+      glyph,
+    );
+  }
 
-    this.#searchInput.type = "search";
-    this.#searchInput.className = "kabiro-terminal-search-input";
-    this.#searchInput.placeholder = "Find in terminal…";
-    this.#searchInput.setAttribute("aria-label", "Find in terminal");
-    this.#searchInput.addEventListener("input", () => {
-      const term = this.#searchInput.value;
-      if (term) this.search.findNext(term, { incremental: true });
-      else this.search.clearDecorations();
-    });
-    this.#searchInput.addEventListener("keydown", (event) => {
-      const key = event.key.toLowerCase();
-      if (
-        !event.altKey &&
-        key === "f" &&
-        ((event.metaKey && !event.ctrlKey && !event.shiftKey) ||
-          (event.ctrlKey && event.shiftKey && !event.metaKey))
-      ) {
-        event.preventDefault();
-        event.stopPropagation();
-        this.#searchInput.select();
-        return;
-      }
-      if (event.key === "Escape") {
-        event.preventDefault();
-        event.stopPropagation();
-        this.closeSearch();
-        return;
-      }
-      if (event.key === "Enter") {
-        event.preventDefault();
-        event.stopPropagation();
-        const term = this.#searchInput.value;
-        if (!term) return;
-        if (event.shiftKey) this.search.findPrevious(term);
-        else this.search.findNext(term);
-      }
-    });
+  #find(direction: "prev" | "next") {
+    const term = this.#searchInput.value;
+    if (!term) return;
+    if (direction === "prev") this.search.findPrevious(term);
+    else this.search.findNext(term);
+  }
 
-    const prev = document.createElement("button");
-    prev.type = "button";
-    prev.className = "kabiro-terminal-search-btn";
-    prev.textContent = "↑";
-    prev.title = "Previous match (Shift+Enter)";
-    prev.setAttribute("aria-label", "Previous match");
-    prev.addEventListener("click", () => {
-      if (this.#searchInput.value) this.search.findPrevious(this.#searchInput.value);
-    });
-
-    const next = document.createElement("button");
-    next.type = "button";
-    next.className = "kabiro-terminal-search-btn";
-    next.textContent = "↓";
-    next.title = "Next match (Enter)";
-    next.setAttribute("aria-label", "Next match");
-    next.addEventListener("click", () => {
-      if (this.#searchInput.value) this.search.findNext(this.#searchInput.value);
-    });
-
-    const close = document.createElement("button");
-    close.type = "button";
-    close.className = "kabiro-terminal-search-btn";
-    close.textContent = "×";
-    close.title = "Close search (Esc)";
-    close.setAttribute("aria-label", "Close search");
-    close.addEventListener("click", () => this.closeSearch());
-
-    this.#searchBar.append(this.#searchInput, prev, next, close);
+  #clearReconnectTimer() {
+    if (this.#reconnectTimer !== undefined) {
+      window.clearTimeout(this.#reconnectTimer);
+      this.#reconnectTimer = undefined;
+    }
   }
 
   openSearch() {
@@ -314,10 +315,7 @@ export class TerminalView {
 
   dispose() {
     this.#disposed = true;
-    if (this.#reconnectTimer !== undefined) {
-      window.clearTimeout(this.#reconnectTimer);
-      this.#reconnectTimer = undefined;
-    }
+    this.#clearReconnectTimer();
     this.#inputDisposable.dispose();
     this.#resizeDisposable.dispose();
     this.#resizeObserver.disconnect();
@@ -332,10 +330,7 @@ export class TerminalView {
   reconnect() {
     if (this.#disposed || this.#closing) return;
     if (this.host.dataset.connectionState !== "disconnected") return;
-    if (this.#reconnectTimer !== undefined) {
-      window.clearTimeout(this.#reconnectTimer);
-      this.#reconnectTimer = undefined;
-    }
+    this.#clearReconnectTimer();
     this.#reconnectAttempt = 0;
     this.terminal.write("\r\nReconnecting to terminal...\r\n");
     this.#connect();
@@ -344,10 +339,7 @@ export class TerminalView {
   #connect() {
     const path = kabiroTerminalPath(this.runtime, this.id);
     if (!path || this.#disposed) return;
-    if (this.#reconnectTimer !== undefined) {
-      window.clearTimeout(this.#reconnectTimer);
-      this.#reconnectTimer = undefined;
-    }
+    this.#clearReconnectTimer();
     this.host.dataset.connectionState = "connecting";
     this.host.setAttribute("aria-busy", "true");
     this.terminal.options.disableStdin = true;
@@ -410,7 +402,7 @@ export class TerminalView {
       this.#reconnectAttempt += 1;
       const delaySec = Math.round(delayMs / 1_000);
       this.terminal.write(`\r\nReconnecting to terminal in ${delaySec}s...\r\n`);
-      if (this.#reconnectTimer !== undefined) window.clearTimeout(this.#reconnectTimer);
+      this.#clearReconnectTimer();
       this.#reconnectTimer = window.setTimeout(() => {
         this.#reconnectTimer = undefined;
         this.#connect();

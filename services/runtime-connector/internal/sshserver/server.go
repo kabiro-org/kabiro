@@ -153,12 +153,6 @@ func (manager *Manager) CloseAll() {
 	}
 }
 
-func (manager *Manager) ActiveCount() int {
-	manager.mutex.Lock()
-	defer manager.mutex.Unlock()
-	return len(manager.sessions)
-}
-
 func (manager *Manager) serve(ctx context.Context, session *sshSession) {
 	defer func() {
 		manager.Detach(session.streamID)

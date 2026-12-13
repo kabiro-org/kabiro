@@ -382,16 +382,32 @@ async function reclaimDeliveryQueueSlotIn(tx: ApprovalTx, projectID: string, cha
     throw new CommandError("conflict", "This candidate no longer owns the Project Delivery slot.");
 }
 
+class IneligibleCommitError extends Error {}
+
 async function verifyChangeReadyForDeliveryIn(
   transaction: DatabaseTransaction,
   tx: ApprovalTx,
   params: {
     changeID: string;
+    commitSHA: string;
     baseSHA: string;
-    verification: { id: string; commitSHA: string; reviewID: string };
   },
-) {
-  const { changeID, baseSHA, verification } = params;
+): Promise<{ id: string; commitSHA: string; reviewID: string }> {
+  const { changeID, commitSHA, baseSHA } = params;
+  const [verified] = await transaction<Array<{ id: string; commitSHA: string; reviewID: string }>>`
+    SELECT verification.id, verification.commit_sha AS "commitSHA", review.id AS "reviewID"
+    FROM kabiro.verification verification
+    JOIN kabiro.candidate_review review ON review.verification_id=verification.id
+    JOIN kabiro.agent_turn turn ON turn.id=review.turn_id
+    WHERE verification.change_id=${changeID} AND verification.commit_sha=${commitSHA}
+      AND verification.state='succeeded'
+      AND review.change_id=verification.change_id AND review.commit_sha=verification.commit_sha
+      AND review.base_sha=${baseSHA}
+      AND ${eligibleReviewPredicate(transaction)}
+      AND turn.state='completed'
+      AND review.ordinal=(SELECT MAX(ordinal) FROM kabiro.candidate_review WHERE verification_id=verification.id)
+    FOR SHARE OF review,verification,turn`;
+  if (!verified) throw new IneligibleCommitError();
   const [current] = await transaction<
     Array<{
       state: string;
@@ -414,27 +430,17 @@ async function verifyChangeReadyForDeliveryIn(
   if (await hasOpenReviewThread(tx, changeID))
     throw new CommandError("conflict", "Resolve the open review Threads before Delivery.");
   const work = await hasActiveAgentTurn(tx, changeID);
-  const [review] = await transaction`
-    SELECT review.id FROM kabiro.candidate_review review
-    JOIN kabiro.verification verification ON verification.id=review.verification_id
-    JOIN kabiro.agent_turn turn ON turn.id=review.turn_id
-    WHERE review.id=${verification.reviewID} AND review.change_id=${changeID}
-      AND review.commit_sha=${verification.commitSHA} AND review.base_sha=${baseSHA}
-      AND ${eligibleReviewPredicate(transaction)}
-      AND turn.state='completed' AND verification.state='succeeded'
-      AND review.ordinal=(SELECT MAX(ordinal) FROM kabiro.candidate_review WHERE verification_id=verification.id)
-    FOR SHARE OF review,verification,turn`;
   if (
     current?.state !== "active" ||
     work ||
     (current.sessionState !== null && current.sessionState !== "committed") ||
-    current.headSha !== verification.commitSHA ||
-    !review
+    current.headSha !== verified.commitSHA
   )
     throw new CommandError(
       "conflict",
       "Wait for the current implementation to finish before delivery.",
     );
+  return verified;
 }
 
 async function clearDeliveryWaitingSha(db: DrizzleDB, changeID: string, commitSHA?: string) {
@@ -476,125 +482,115 @@ export async function approveDelivery(
   await access.requireDevelopment(userID, change.projectID);
   if (!change.commitSHA)
     throw new CommandError("conflict", "Change has no delivered commit candidate");
+  const commitSHA = change.commitSHA;
   if (integration) {
-    await clearDeliveryWaitingSha(db, changeID, change.commitSHA);
+    await clearDeliveryWaitingSha(db, changeID, commitSHA);
   }
   if (integration && !(await coordination.claim(change.projectID, changeID)))
     throw new CommandError(
       "conflict",
       "Another Change or its Staging recovery owns Delivery. This candidate stays queued.",
     );
-  const repository = forgeRepositoryFromURL(change.repositoryURL);
-  const [pullRequest, base, verifications] = await Promise.all([
-    forge.getPullRequest(repository, change.defaultBranch, change.branchName),
-    forge.getDefaultBranch(repository),
-    database.client<
-      Array<{ id: string; actionRunID: string; commitSHA: string; reviewID: string }>
-    >`
-    SELECT verification.id,verification.action_run_id AS "actionRunID",verification.commit_sha AS "commitSHA",
-      review.id AS "reviewID"
-    FROM kabiro.verification verification
-    JOIN kabiro.candidate_review review ON review.verification_id=verification.id
-    JOIN kabiro.agent_turn turn ON turn.id=review.turn_id
-    WHERE verification.change_id = ${changeID} AND verification.commit_sha = ${change.commitSHA}
-      AND verification.state = 'succeeded'
-      AND ${eligibleReviewPredicate(database.client)}
-      AND turn.state='completed'
-      AND review.change_id=verification.change_id AND review.commit_sha=verification.commit_sha
-      AND review.base_sha=${change.baseSHA}
-      AND review.ordinal=(SELECT MAX(ordinal) FROM kabiro.candidate_review WHERE verification_id=verification.id)
-  `,
-  ]);
-  const verification = verifications[0];
-  if (
-    !verification ||
-    !pullRequest ||
-    pullRequest.headSha !== verification.commitSHA ||
-    base.headSha !== change.baseSHA
-  ) {
+  const rejectIneligible = async (): Promise<never> => {
     if (integration) {
       await clearDeliveryWaitingSha(db, changeID);
       void reconcile(changeID);
     }
     throw new CommandError("conflict", "Current commit is not eligible for delivery");
+  };
+  const repository = forgeRepositoryFromURL(change.repositoryURL);
+  const [pullRequest, base] = await Promise.all([
+    forge.getPullRequest(repository, change.defaultBranch, change.branchName),
+    forge.getDefaultBranch(repository),
+  ]);
+  if (!pullRequest || pullRequest.headSha !== commitSHA || base.headSha !== change.baseSHA) {
+    return rejectIneligible();
   }
   const approvalID = crypto.randomUUID();
   const mergeID = crypto.randomUUID();
-  await database.client.begin(async (transaction) => {
-    const tx = drizzleTransaction(transaction);
-    await projectDevelopmentAuthorityIn(transaction, userID, change.projectID);
-    if (integration) await reclaimDeliveryQueueSlotIn(tx, change.projectID, changeID);
-    // Read scope only after the lock wait. A joined statement's earlier
-    // snapshot cannot authorize Requirements committed while it waited.
-    const lockedChange = alias(changeTable, "change");
-    const lockedTicket = alias(ticket, "ticket");
-    const [lockedRow] = await tx
-      .select({
-        id: lockedChange.id,
-        deliveryApprovals: lockedChange.deliveryApprovals,
-        merge: query<{ state?: string; approvalId?: string } | null>`${lockedChange.meta}->'merge'`,
-      })
-      .from(lockedChange)
-      .innerJoin(lockedTicket, eq(lockedTicket.id, lockedChange.ticketId))
-      .where(eq(lockedChange.id, changeID))
-      .for("update", { of: [lockedChange, lockedTicket] });
-    await verifyChangeReadyForDeliveryIn(transaction, tx, {
-      changeID,
-      baseSHA: change.baseSHA,
-      verification,
+  try {
+    await database.client.begin(async (transaction) => {
+      const tx = drizzleTransaction(transaction);
+      await projectDevelopmentAuthorityIn(transaction, userID, change.projectID);
+      if (integration) await reclaimDeliveryQueueSlotIn(tx, change.projectID, changeID);
+      // Read scope only after the lock wait. A joined statement's earlier
+      // snapshot cannot authorize Requirements committed while it waited.
+      const lockedChange = alias(changeTable, "change");
+      const lockedTicket = alias(ticket, "ticket");
+      const [lockedRow] = await tx
+        .select({
+          id: lockedChange.id,
+          deliveryApprovals: lockedChange.deliveryApprovals,
+          merge: query<{
+            state?: string;
+            approvalId?: string;
+          } | null>`${lockedChange.meta}->'merge'`,
+        })
+        .from(lockedChange)
+        .innerJoin(lockedTicket, eq(lockedTicket.id, lockedChange.ticketId))
+        .where(eq(lockedChange.id, changeID))
+        .for("update", { of: [lockedChange, lockedTicket] });
+      const verification = await verifyChangeReadyForDeliveryIn(transaction, tx, {
+        changeID,
+        commitSHA,
+        baseSHA: change.baseSHA,
+      });
+      const currentApprovals = lockedRow?.deliveryApprovals ?? [];
+      const existingApproval = currentApprovals.find(
+        (a) =>
+          a.verificationId === verification.id &&
+          a.candidateReviewId === verification.reviewID &&
+          a.approvedBy === userID,
+      );
+      const effectiveApprovalID = existingApproval?.id ?? approvalID;
+      const currentMerge = lockedRow?.merge ?? null;
+      const nextApprovals = existingApproval
+        ? currentApprovals
+        : appendDeliveryApproval(
+            currentApprovals,
+            {
+              id: approvalID,
+              verificationId: verification.id,
+              commitSha: verification.commitSHA,
+              approvedBy: userID,
+              approvedAt: new Date().toISOString(),
+              candidateReviewId: verification.reviewID,
+            },
+            currentMerge?.approvalId,
+          );
+      const shouldCreateMerge =
+        !currentMerge ||
+        (currentMerge.state === "failed" && currentMerge.approvalId !== effectiveApprovalID);
+      await tx
+        .update(changeTable)
+        .set({
+          state: "delivering",
+          failure: null,
+          version: query`${changeTable.version}+1`,
+          ...(existingApproval ? {} : { deliveryApprovals: nextApprovals }),
+          ...(shouldCreateMerge
+            ? {
+                meta: query`${changeTable.meta} || jsonb_build_object(
+                  'merge',
+                  ${JSON.stringify({
+                    id: mergeID,
+                    approvalId: effectiveApprovalID,
+                    commitSha: verification.commitSHA,
+                    baseSha: change.baseSHA,
+                    pullRequestNumber: pullRequest.number,
+                    mergeSha: null,
+                    state: "pending",
+                  })}::jsonb
+                )`,
+              }
+            : {}),
+        })
+        .where(and(eq(changeTable.id, changeID), eq(changeTable.state, "active")));
+      await notifyChangeById(transaction, changeID);
     });
-    const currentApprovals = lockedRow?.deliveryApprovals ?? [];
-    const existingApproval = currentApprovals.find(
-      (a) =>
-        a.verificationId === verification.id &&
-        a.candidateReviewId === verification.reviewID &&
-        a.approvedBy === userID,
-    );
-    const effectiveApprovalID = existingApproval?.id ?? approvalID;
-    const currentMerge = lockedRow?.merge ?? null;
-    const nextApprovals = existingApproval
-      ? currentApprovals
-      : appendDeliveryApproval(
-          currentApprovals,
-          {
-            id: approvalID,
-            verificationId: verification.id,
-            commitSha: verification.commitSHA,
-            approvedBy: userID,
-            approvedAt: new Date().toISOString(),
-            candidateReviewId: verification.reviewID,
-          },
-          currentMerge?.approvalId,
-        );
-    const shouldCreateMerge =
-      !currentMerge ||
-      (currentMerge.state === "failed" && currentMerge.approvalId !== effectiveApprovalID);
-    await tx
-      .update(changeTable)
-      .set({
-        state: "delivering",
-        failure: null,
-        version: query`${changeTable.version}+1`,
-        ...(existingApproval ? {} : { deliveryApprovals: nextApprovals }),
-        ...(shouldCreateMerge
-          ? {
-              meta: query`${changeTable.meta} || jsonb_build_object(
-                'merge',
-                ${JSON.stringify({
-                  id: mergeID,
-                  approvalId: effectiveApprovalID,
-                  commitSha: verification.commitSHA,
-                  baseSha: change.baseSHA,
-                  pullRequestNumber: pullRequest.number,
-                  mergeSha: null,
-                  state: "pending",
-                })}::jsonb
-              )`,
-            }
-          : {}),
-      })
-      .where(and(eq(changeTable.id, changeID), eq(changeTable.state, "active")));
-    await notifyChangeById(transaction, changeID);
-  });
+  } catch (cause) {
+    if (cause instanceof IneligibleCommitError) return rejectIneligible();
+    throw cause;
+  }
   void reconcile(changeID);
 }

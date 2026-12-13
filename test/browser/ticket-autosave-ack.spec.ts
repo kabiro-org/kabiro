@@ -1,24 +1,23 @@
 import { mkdir } from "node:fs/promises";
 import { expect } from "@playwright/test";
-import { createDatabase } from "#db/client";
 import { serverCall } from "../../apps/kabiro/src/platform/server-functions/result";
-import { openProjectMenu, test } from "../fixtures/browser-test";
-import {
-  browserBootstrap,
-  browserFunction,
-  mockKabiroFunctions,
-} from "../fixtures/server-functions";
+import { test } from "../fixtures/browser-test";
+import { browserFunction, mockKabiroFunctions } from "../fixtures/server-functions";
 import { fixtureValue } from "../fixtures/value";
-import { deleteKabiroProject, signIn } from "../support/kabiro-fixture";
-import { seedBrowserProject } from "./support/browser-seed";
+import {
+  createBrowserSession,
+  selectProjectFromMenu,
+  unavailableWorkspaceMocks,
+} from "./support/browser-seed";
 import {
   HYDRATION_TICKET_STORAGE_KEY,
-  noRuntimeWorkspaceMocks,
   seedRetainedTicketDraft,
   startTicketHydrationServer,
 } from "./support/ticket-hydration-fixture";
 
 test.describe("local Ticket hydration", () => {
+  const FRESH_SUMMARY = "Fresh manual specification without fixture directives.";
+  const UNSAVED_SUMMARY = "My genuinely unsaved specification.";
   let hydrationServer: Awaited<ReturnType<typeof startTicketHydrationServer>>;
   test.beforeAll(async () => {
     hydrationServer = await startTicketHydrationServer();
@@ -31,28 +30,25 @@ test.describe("local Ticket hydration", () => {
   test("an unchanged editor survives outer reload and stale-to-fresh hydration without autosaving", async ({
     page,
   }) => {
+    const summary = page.getByRole("textbox", { name: "Summary", exact: true });
     await page.goto(`${hydrationServer.origin}/ticket-hydration.html`);
     await page.getByRole("button", { name: "Open Ticket", exact: true }).click();
-    const summary = page.getByRole("textbox", { name: "Summary", exact: true });
     await expect(summary).toContainText("Do not implement this fixture");
     await summary.focus();
     await page.getByRole("button", { name: "Close Ticket", exact: true }).click();
-    // An already-open installation can have retained this unchanged snapshot before
-    // the fix. Hydration must handle it too, not merely stop retaining on focus.
     await seedRetainedTicketDraft(page, false);
     await page.reload();
     await page.clock.install();
     await page.getByRole("button", { name: "Open Ticket", exact: true }).click();
     await expect(summary).toContainText("Do not implement this fixture");
     await page.getByRole("button", { name: "Receive authenticated v4", exact: true }).click();
-    await expect(summary).toContainText("Fresh manual specification without fixture directives.");
-    // Cross the 650ms autosave interval deterministically after the server revision settles.
+    await expect(summary).toContainText(FRESH_SUMMARY);
     await page.clock.runFor(800);
     const evidence = ".kabiro/test-results/ticket-hydration";
     await mkdir(evidence, { recursive: true });
     await page.screenshot({ path: `${evidence}/hydration-observed.png` });
     await expect(page.getByLabel("Hydration writes", { exact: true })).toHaveText("[]");
-    await expect(summary).toContainText("Fresh manual specification without fixture directives.");
+    await expect(summary).toContainText(FRESH_SUMMARY);
     await expect(page.getByLabel("Commissioned work", { exact: true })).toHaveText("0");
     await expect(page.getByRole("button", { name: "Discard my changes", exact: true })).toHaveCount(
       0,
@@ -61,7 +57,7 @@ test.describe("local Ticket hydration", () => {
     for (const width of [1440, 390]) {
       await page.setViewportSize({ width, height: 900 });
       await summary.scrollIntoViewIfNeeded();
-      await expect(summary).toContainText("Fresh manual specification without fixture directives.");
+      await expect(summary).toContainText(FRESH_SUMMARY);
       await page.screenshot({ path: `${evidence}/fresh-read-${width}.png` });
     }
     await page.getByRole("button", { name: "Close Ticket", exact: true }).click();
@@ -80,9 +76,7 @@ test.describe("local Ticket hydration", () => {
       await page.getByRole("button", { name: "Receive authenticated v4", exact: true }).click();
       await page.getByRole("button", { name: "Open Ticket", exact: true }).click();
       await expect(page.getByRole("textbox", { name: "Summary", exact: true })).toContainText(
-        edited
-          ? "My genuinely unsaved specification."
-          : "Fresh manual specification without fixture directives.",
+        edited ? UNSAVED_SUMMARY : FRESH_SUMMARY,
       );
       await page.clock.runFor(800);
       const writesOutput = page.getByLabel("Hydration writes", { exact: true });
@@ -94,7 +88,7 @@ test.describe("local Ticket hydration", () => {
         expect(writes[0]).toMatchObject({
           expectedVersion: 3,
           expectedDocumentId: "10000000-0000-4000-8000-000000000003",
-          requirement: { summary: "My genuinely unsaved specification." },
+          requirement: { summary: UNSAVED_SUMMARY },
         });
       await expect(page.getByLabel("Commissioned work", { exact: true })).toHaveText("0");
       await expect(
@@ -111,15 +105,11 @@ test.describe("local Ticket hydration", () => {
     await page.goto(`${hydrationServer.origin}/ticket-hydration.html`);
     await page.getByRole("button", { name: "Open Ticket", exact: true }).click();
     const summary = page.getByRole("textbox", { name: "Summary", exact: true });
-    await summary.fill("My genuinely unsaved specification.");
+    await summary.fill(UNSAVED_SUMMARY);
     await page.getByRole("button", { name: "Receive authenticated v4", exact: true }).click();
-    await expect(summary).toHaveText("My genuinely unsaved specification.");
-    await expect(
-      page.getByRole("button", { name: "Discard my changes", exact: true }),
-    ).toBeVisible();
-    await expect(
-      page.getByRole("button", { name: "Save as a new version", exact: true }),
-    ).toBeVisible();
+    await expect(summary).toHaveText(UNSAVED_SUMMARY);
+    for (const label of ["Discard my changes", "Save as a new version"])
+      await expect(page.getByRole("button", { name: label, exact: true })).toBeVisible();
     const writes = JSON.parse(
       (await page.getByLabel("Hydration writes", { exact: true }).textContent()) ?? "[]",
     );
@@ -128,7 +118,7 @@ test.describe("local Ticket hydration", () => {
       expectedVersion: 3,
       expectedDocumentId: "10000000-0000-4000-8000-000000000003",
       requirementRevisionId: "10000000-0000-4000-8000-000000000003",
-      requirement: { summary: "My genuinely unsaved specification." },
+      requirement: { summary: UNSAVED_SUMMARY },
     });
     await expect(page.getByLabel("Commissioned work", { exact: true })).toHaveText("0");
   });
@@ -137,10 +127,10 @@ test.describe("local Ticket hydration", () => {
 test("a newer background read cannot discard the exact autosave acknowledgement", async ({
   page,
 }) => {
-  const database = createDatabase(2);
-  const projectID = crypto.randomUUID();
-  const ticketID = crypto.randomUUID();
-  const slug = `autosave-ack-${projectID.slice(0, 8)}`;
+  const session = await createBrowserSession(page, {
+    maxConnections: 2,
+    mockNoRuntime: "This document fixture starts no runtime",
+  });
   const releaseAck = Promise.withResolvers<void>();
   const releasePoll = Promise.withResolvers<void>();
   const capturedAck = Promise.withResolvers<void>();
@@ -154,29 +144,20 @@ test("a newer background read cannot discard the exact autosave acknowledgement"
   }> = [];
   let saved = false;
   let reads = 0;
-  let projectCreated = false;
   try {
-    await signIn(page);
     await expect(page.locator(".dock-avatar-trigger")).toBeVisible();
-    const { session } = await browserBootstrap(page);
-    await seedBrowserProject(database.client, session.user.id, {
-      id: projectID,
-      slug,
+    const { projectSlug: slug, ticketId } = await session.addProject({
+      slugPrefix: "autosave-ack",
       name: "Autosave acknowledgement",
       repositoryUrl: "https://example.invalid/autosave.git",
       ticket: {
-        id: ticketID,
         title: "Retain my requirements",
         description: "A settled checklist.",
         state: "ready",
       },
     });
-    projectCreated = true;
-    await mockKabiroFunctions(page, {
-      workspaces: noRuntimeWorkspaceMocks("This document fixture starts no runtime"),
-    });
-    await openProjectMenu(page);
-    await page.getByRole("button").filter({ hasText: slug }).click();
+    const ticketID = fixtureValue(ticketId, "ticketId");
+    await selectProjectFromMenu(page, slug);
     await page.locator(".ticket-card-body").filter({ hasText: "Retain my requirements" }).click();
     const criterion = page.getByRole("textbox", { name: "Ticket description", exact: true });
     await expect(criterion).toBeVisible();
@@ -186,8 +167,6 @@ test("a newer background read cannot discard the exact autosave acknowledgement"
           writes.push(input);
           const value = await serverCall(browserFunction(page, "saveTicketDocument", [id, input]));
           if (writes.length === 1) {
-            // Allow the sub-ms SSE invalidation triggered by the write to
-            // complete before arming the write-refresh vs newer-read race.
             await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 50)));
             saved = true;
           }
@@ -195,8 +174,6 @@ test("a newer background read cannot discard the exact autosave acknowledgement"
           return value;
         },
         async detail(_actor, id) {
-          // The write refresh starts before the newer background read, but their
-          // real responses can arrive out of order. Own gates by request order.
           const number = saved && reads < 2 ? ++reads : 0;
           const value = await serverCall(browserFunction(page, "getTicketDetail", [id]));
           if (!number) return value;
@@ -215,8 +192,6 @@ test("a newer background read cannot discard the exact autosave acknowledgement"
     await page.locator(".dock-orchestrator-button").click();
     await criterion.fill("The checklist shows the exact checked count.");
     await capturedAck.promise;
-    // Trigger a newer background read while the write refresh is still in flight
-    // (SSE invalidation can arrive before the write HTTP response returns).
     await page.evaluate(() => window.dispatchEvent(new Event("focus")));
     await capturedPoll.promise;
     await criterion.fill("The checklist shows the exact checked count and Reset clears it.");
@@ -229,7 +204,7 @@ test("a newer background read cannot discard the exact autosave acknowledgement"
     releasePoll.resolve();
     await expect
       .poll(async () => {
-        const [row] = await database.client<{ description: string }[]>`
+        const [row] = await session.database.client<{ description: string }[]>`
           SELECT description FROM kabiro.ticket WHERE id=${ticketID}`;
         return row?.description;
       })
@@ -247,11 +222,7 @@ test("a newer background read cannot discard the exact autosave acknowledgement"
     try {
       if (!page.isClosed()) await page.unrouteAll({ behavior: "wait" });
     } finally {
-      try {
-        if (projectCreated) await deleteKabiroProject(projectID, database);
-      } finally {
-        await database.client.end();
-      }
+      await session.dispose();
     }
   }
 });
@@ -260,33 +231,35 @@ for (const switchProject of [false, true])
   test(`held autosave ACK keeps newer A text out of selected B across ${switchProject ? "Projects" : "Tickets"}`, async ({
     page,
   }) => {
-    const database = createDatabase(2);
-    const projectA = crypto.randomUUID();
-    const projectB = switchProject ? crypto.randomUUID() : projectA;
-    const ticketA = crypto.randomUUID();
-    const ticketB = crypto.randomUUID();
-    const projects: string[] = [];
+    await page.setViewportSize({ width: 1440, height: 900 });
+    const session = await createBrowserSession(page, {
+      maxConnections: 2,
+      projectDefaults: { repositoryUrl: "https://example.invalid/autosave.git" },
+    });
     const release = Promise.withResolvers<void>();
     const writes: Array<{ ticketID: string; description: string; expectedVersion: number }> = [];
     let acknowledgedVersion: number | undefined;
     try {
-      await page.setViewportSize({ width: 1440, height: 900 });
-      await signIn(page);
-      const { session } = await browserBootstrap(page);
-      for (const id of new Set([projectA, projectB])) {
-        await seedBrowserProject(database.client, session.user.id, {
-          id,
-          slug: `owned-save-${id}`,
-          name: "Owned autosave",
-          repositoryUrl: "https://example.invalid/autosave.git",
-        });
-        projects.push(id);
-      }
-      await database.client`INSERT INTO kabiro.ticket(id,project_id,title,description,state,created_by)
-        VALUES(${ticketA},${projectA},'Owned Ticket A','Original A','ready',${session.user.id}),
-          (${ticketB},${projectB},'Selected Ticket B','Original B','ready',${session.user.id})`;
+      const seededA = await session.addProject({
+        name: "Owned autosave",
+        slugPrefix: "owned-save",
+      });
+      const seededB = switchProject
+        ? await session.addProject({ name: "Owned autosave", slugPrefix: "owned-save" })
+        : seededA;
+      const projectB = seededB.projectId;
+      const ticketA = await session.addTicket(seededA.projectId, {
+        title: "Owned Ticket A",
+        description: "Original A",
+        state: "ready",
+      });
+      const ticketB = await session.addTicket(projectB, {
+        title: "Selected Ticket B",
+        description: "Original B",
+        state: "ready",
+      });
       await mockKabiroFunctions(page, {
-        workspaces: noRuntimeWorkspaceMocks("Owned autosave fixture starts no runtime"),
+        workspaces: unavailableWorkspaceMocks("Owned autosave fixture starts no runtime"),
         tickets: {
           async save(_actor, id, input) {
             writes.push({ ticketID: id, ...input });
@@ -301,22 +274,22 @@ for (const switchProject of [false, true])
           },
         },
       });
-      await openProjectMenu(page);
-      await page
-        .getByRole("button")
-        .filter({ hasText: `owned-save-${projectA}` })
-        .click();
-      if (!switchProject) {
-        await page.locator(".ticket-card-body").filter({ hasText: "Selected Ticket B" }).click();
-        await expect(
-          page.getByRole("textbox", { name: "Ticket description", exact: true }),
-        ).toHaveText("Original B");
-        await page
+      const openTicket = (title: string) =>
+        page.locator(".ticket-card-body").filter({ hasText: title }).click();
+      const goHome = () =>
+        page
           .getByRole("navigation", { name: "Workspace dock", exact: true })
           .getByRole("button", { name: "Home", exact: true })
           .click();
+      await selectProjectFromMenu(page, seededA.projectSlug);
+      if (!switchProject) {
+        await openTicket("Selected Ticket B");
+        await expect(
+          page.getByRole("textbox", { name: "Ticket description", exact: true }),
+        ).toHaveText("Original B");
+        await goHome();
       }
-      await page.locator(".ticket-card-body").filter({ hasText: "Owned Ticket A" }).click();
+      await openTicket("Owned Ticket A");
       const description = page.getByRole("textbox", { name: "Ticket description", exact: true });
       await expect(description).toHaveText("Original A");
       await page.clock.install();
@@ -325,18 +298,14 @@ for (const switchProject of [false, true])
       await expect.poll(() => acknowledgedVersion).toBeDefined();
       await description.fill("Newer A text retained while its ACK is held");
       if (switchProject) {
-        await openProjectMenu(page);
-        await page
-          .getByRole("button")
-          .filter({ hasText: `owned-save-${projectB}` })
-          .click();
-        await page.locator(".ticket-card-body").filter({ hasText: "Selected Ticket B" }).click();
+        await selectProjectFromMenu(page, seededB.projectSlug);
+        await openTicket("Selected Ticket B");
       } else {
         await page.locator('.dock-ticket-pill-open[data-tip*="Selected Ticket B"]').click();
       }
       await expect(description).toHaveText("Original B");
       release.resolve();
-      const storageKey = `ticket-edit:${session.user.id}:${ticketA}`;
+      const storageKey = `ticket-edit:${session.userID}:${ticketA}`;
       await expect
         .poll(() =>
           page.evaluate((key) => {
@@ -345,13 +314,12 @@ for (const switchProject of [false, true])
           }, storageKey),
         )
         .toBe(fixtureValue(acknowledgedVersion, "held autosave version"));
-      // Run past the debounce after the ACK has settled. The disposed A editor must stay quiet.
       await page.clock.runFor(1000);
       expect(writes).toHaveLength(1);
       expect(writes[0]?.ticketID).toBe(ticketA);
       await expect(page).toHaveURL(new RegExp(`/projects/${projectB}/tickets/${ticketB}$`));
       await expect(description).toHaveText("Original B");
-      const [other] = await database.client<{ description: string; version: string }[]>`
+      const [other] = await session.database.client<{ description: string; version: string }[]>`
         SELECT description,version FROM kabiro.ticket WHERE id=${ticketB}`;
       expect(other).toMatchObject({ description: "Original B", version: "1" });
       await mkdir(".kabiro/test-results/ticket-autosave-ack", { recursive: true });
@@ -361,19 +329,9 @@ for (const switchProject of [false, true])
       await expect(description).toHaveText("Original B");
       await page.screenshot({ path: `${capture}-b-narrow.png` });
       await page.setViewportSize({ width: 1440, height: 900 });
-      if (switchProject) {
-        await openProjectMenu(page);
-        await page
-          .getByRole("button")
-          .filter({ hasText: `owned-save-${projectA}` })
-          .click();
-      } else {
-        await page
-          .getByRole("navigation", { name: "Workspace dock", exact: true })
-          .getByRole("button", { name: "Home", exact: true })
-          .click();
-      }
-      await page.locator(".ticket-card-body").filter({ hasText: "Owned Ticket A" }).click();
+      if (switchProject) await selectProjectFromMenu(page, seededA.projectSlug);
+      else await goHome();
+      await openTicket("Owned Ticket A");
       await expect(description).toHaveText("Newer A text retained while its ACK is held");
       await page.clock.runFor(700);
       await expect.poll(() => writes.length).toBe(2);
@@ -386,7 +344,7 @@ for (const switchProject of [false, true])
         .poll(
           async () =>
             (
-              await database.client<{ description: string }[]>`
+              await session.database.client<{ description: string }[]>`
           SELECT description FROM kabiro.ticket WHERE id=${ticketA}`
             )[0]?.description,
         )
@@ -397,11 +355,7 @@ for (const switchProject of [false, true])
       try {
         if (!page.isClosed()) await page.unrouteAll({ behavior: "wait" });
       } finally {
-        try {
-          for (const id of projects) await deleteKabiroProject(id, database);
-        } finally {
-          await database.client.end();
-        }
+        await session.dispose();
       }
     }
   });

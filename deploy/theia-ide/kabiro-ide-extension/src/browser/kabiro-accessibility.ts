@@ -1,4 +1,4 @@
-// Theia 1.76 is pinned and renders a few structures that fail WCAG checks: tab <li> elements
+// Pinned Theia 1.77 renders a few structures that fail WCAG checks: tab <li> elements
 // without the tab role, unlabelled landmarks and status entries that cannot take focus.
 // This layer adds the missing roles in the browser. It never moves or restyles anything.
 
@@ -93,25 +93,24 @@ function hardenLandmarks(document: Document) {
   }
 }
 
+function applyMatching(root: Element, selector: string, apply: (element: Element) => void) {
+  if (root.matches(selector)) apply(root);
+  for (const element of root.querySelectorAll(selector)) apply(element);
+}
+
 function hardenWithin(root: Element) {
-  if (root.matches(tabs)) hardenTab(root);
-  if (root.matches(statusEntries)) hardenStatusEntry(root);
-  if (root.matches(popupSelector)) hardenPopup(root);
-  if (root.matches(separators)) hardenSeparator(root);
-  if (root.matches(preferences)) hardenPreference(root);
-  if (root.matches(titledInputs)) root.setAttribute("aria-label", root.getAttribute("title") ?? "");
-  for (const input of root.querySelectorAll(titledInputs))
-    input.setAttribute("aria-label", input.getAttribute("title") ?? "");
-  if (root.matches(keyboardToggle)) root.setAttribute("aria-label", "Show on-screen keyboard");
-  for (const toggle of root.querySelectorAll(keyboardToggle))
-    toggle.setAttribute("aria-label", "Show on-screen keyboard");
-  if (root.matches(options)) root.removeAttribute("aria-level");
-  for (const option of root.querySelectorAll(options)) option.removeAttribute("aria-level");
-  for (const tab of root.querySelectorAll(tabs)) hardenTab(tab);
-  for (const entry of root.querySelectorAll(statusEntries)) hardenStatusEntry(entry);
-  for (const popup of root.querySelectorAll(popupSelector)) hardenPopup(popup);
-  for (const separator of root.querySelectorAll(separators)) hardenSeparator(separator);
-  for (const preference of root.querySelectorAll(preferences)) hardenPreference(preference);
+  applyMatching(root, tabs, hardenTab);
+  applyMatching(root, statusEntries, hardenStatusEntry);
+  applyMatching(root, popupSelector, hardenPopup);
+  applyMatching(root, separators, hardenSeparator);
+  applyMatching(root, preferences, hardenPreference);
+  applyMatching(root, titledInputs, (el) =>
+    el.setAttribute("aria-label", el.getAttribute("title") ?? ""),
+  );
+  applyMatching(root, keyboardToggle, (el) =>
+    el.setAttribute("aria-label", "Show on-screen keyboard"),
+  );
+  applyMatching(root, options, (el) => el.removeAttribute("aria-level"));
 }
 
 /** Hardens the document now and as Theia changes it. Returns a function that stops observing. */

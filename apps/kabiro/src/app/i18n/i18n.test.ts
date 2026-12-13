@@ -16,8 +16,26 @@ import {
   t,
   translateErrorCode,
 } from "./client";
-import { deDictionary } from "./locales/de/index";
+import { commonDe } from "./locales/de/common";
+import { desktopDe } from "./locales/de/desktop";
+import { knowledgeDe } from "./locales/de/knowledge";
+import { settingsCoreDe } from "./locales/de/settingsCore";
+import { settingsOpsDe } from "./locales/de/settingsOps";
+import { ticketsDe } from "./locales/de/tickets";
+import { voiceDe } from "./locales/de/voice";
+import { workspaceDe } from "./locales/de/workspace";
 import { enDictionary } from "./locales/en/index";
+
+const deDictionary = {
+  common: commonDe,
+  voice: voiceDe,
+  desktop: desktopDe,
+  tickets: ticketsDe,
+  workspace: workspaceDe,
+  knowledge: knowledgeDe,
+  settingsCore: settingsCoreDe,
+  settingsOps: settingsOpsDe,
+} as const;
 
 function extractPlaceholders(value: string): string[] {
   const matches = value.matchAll(/\{\{\s*([a-zA-Z0-9_.-]+)\s*\}\}/g);

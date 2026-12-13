@@ -517,32 +517,6 @@
   }
 }
 
-@supports not (backdrop-filter: blur(1px)) {
-  :root,
-  [data-background],
-  :root[data-theme="dark"],
-  :root[data-theme="dark"] [data-background] {
-    --material-chrome: rgb(var(--surface-rgb));
-    --material-chrome-hover: rgb(var(--surface-rgb));
-    --material-window: rgb(var(--surface-rgb));
-    --material-document: rgb(var(--surface-rgb));
-    --material-popover: rgb(var(--surface-rgb));
-    --material-document-popover: rgb(var(--surface-rgb));
-    --material-panel: rgb(var(--surface-rgb));
-    --material-card: rgb(var(--surface-rgb));
-    --material-card-hover: rgb(var(--surface-rgb));
-    --material-tooltip: rgb(var(--surface-rgb));
-    --glass-subtle: rgb(var(--surface-rgb));
-    --backdrop-control: none;
-    --backdrop-chrome: none;
-    --backdrop-popover: none;
-    --backdrop-window: none;
-    --backdrop-card: none;
-    --backdrop-backdrop: none;
-    --backdrop-menu-backdrop: none;
-  }
-}
-
 @media (prefers-reduced-motion: reduce) {
   :root,
   [data-background] {

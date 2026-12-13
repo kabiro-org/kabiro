@@ -14,16 +14,13 @@ import {
 import type { ForgeRepository } from "#forge/contracts";
 import type { createForgejoClient } from "#forge/forge";
 import { submittedCandidate } from "../../agents/agent/api";
-import {
-  type BroadcastPhraser,
-  broadcastWorkerGateForChangeIn,
-} from "../../agents/conversations/api";
+import { broadcastWorkerGateForChangeIn } from "../../agents/conversations/api";
 import { projectDevelopmentAuthorityIn } from "../../platform/access/authority";
 import { lockChangeIn } from "../../platform/access/workspace";
 import { reportFailure } from "../../platform/server/failure-log";
 import { CommandError } from "../../shared/command-error";
 import type { RuntimeAttemptView } from "../runtime/types";
-import { bounded } from "./controller-projection";
+import { bounded, type DrizzleDB } from "./controller-projection";
 
 // Retry only a queued workflow whose environment failed before accepting work.
 // Forgejo still owns the original run; this does not retry executed checks.
@@ -123,6 +120,71 @@ function runnerMetaPatch(registration: { id: number; uuid: string; token: string
   )`;
 }
 
+export async function stopVerificationResources(
+  deps: {
+    db: Pick<DrizzleDB, "select" | "update" | "execute">;
+    runtime: { stop(id: string): Promise<RuntimeAttemptView | null> };
+    forge: Pick<ReturnType<typeof createForgejoClient>, "deleteRunner">;
+  },
+  repository: ForgeRepository,
+  target: {
+    id: string;
+    runtimeAttemptID: string | null;
+    runtimeState?: string | null | undefined;
+    runnerID: string | null;
+  },
+  options?: { swallowErrors?: boolean },
+): Promise<void> {
+  const swallow = options?.swallowErrors ?? false;
+  const tasks: Promise<unknown>[] = [];
+  if (target.runtimeAttemptID) {
+    const attemptState =
+      target.runtimeState !== undefined
+        ? target.runtimeState
+        : (
+            await deps.db
+              .select({ state: runtimeAttempt.state })
+              .from(runtimeAttempt)
+              .where(eq(runtimeAttempt.id, target.runtimeAttemptID))
+          )[0]?.state;
+    // Stop is durable intent, not completed cleanup. When swallowing errors in
+    // Verification sweeps, avoid resetting retry policy on an already-stopping runtime.
+    const skipStates = swallow ? ["stopping", "stopped"] : ["stopped"];
+    if (attemptState && !skipStates.includes(attemptState)) {
+      const stopTask = deps.runtime.stop(target.runtimeAttemptID);
+      tasks.push(swallow ? stopTask.catch(reportFailure("Verification runtime stop")) : stopTask);
+    }
+  }
+  if (target.runnerID) {
+    const runnerID = target.runnerID;
+    const revokeTask = (async () => {
+      await deps.forge.deleteRunner(repository, Number(runnerID));
+      const [cleared] = await deps.db
+        .update(verificationTable)
+        .set({
+          meta: query`${verificationTable.meta} || jsonb_build_object('runnerId', NULL::bigint)`,
+          updatedAt: query`now()`,
+        })
+        .where(
+          and(
+            eq(verificationTable.id, target.id),
+            query`(${verificationTable.meta}->>'runnerId')::bigint = ${runnerID}::bigint`,
+          ),
+        )
+        .returning({ changeId: verificationTable.changeId });
+      if (cleared) await notifyChangeById(deps.db, cleared.changeId);
+    })();
+    // Retain runner identity on failure when swallowing errors so cancellation can retry.
+    tasks.push(swallow ? revokeTask.catch(() => {}) : revokeTask);
+  }
+  if (!tasks.length) return;
+  const settled = await Promise.allSettled(tasks);
+  if (!swallow) {
+    const failed = settled.find((item) => item.status === "rejected");
+    if (failed) throw failed.reason;
+  }
+}
+
 export function createDeliveryVerification(
   database: ReturnType<typeof createDatabase>,
   runtime: {
@@ -149,47 +211,16 @@ export function createDeliveryVerification(
     ): Promise<unknown>;
   },
   failedCorrections: (changeID: string) => Promise<number>,
-  broadcastPhraser?: BroadcastPhraser,
 ) {
   const db = drizzleTransaction(database.client);
 
-  async function stopVerification(
+  function stopVerification(
     repository: ForgeRepository,
     verification: { id: string; runtimeAttemptID: string | null; runnerID: string | null },
   ): Promise<void> {
-    if (verification.runtimeAttemptID) {
-      const [attempt] = await db
-        .select({ state: runtimeAttempt.state })
-        .from(runtimeAttempt)
-        .where(eq(runtimeAttempt.id, verification.runtimeAttemptID));
-      // Stop is durable intent, not completed cleanup. Its runtime owner keeps
-      // reconciling; another Delivery sweep must not reset its retry policy.
-      if (attempt && !["stopping", "stopped"].includes(attempt.state))
-        await runtime
-          .stop(verification.runtimeAttemptID)
-          .catch(reportFailure("Verification runtime stop"));
-    }
-    if (verification.runnerID) {
-      try {
-        await forge.deleteRunner(repository, Number(verification.runnerID));
-        const [cleared] = await db
-          .update(verificationTable)
-          .set({
-            meta: query`${verificationTable.meta} || jsonb_build_object('runnerId', NULL::bigint)`,
-            updatedAt: query`now()`,
-          })
-          .where(
-            and(
-              eq(verificationTable.id, verification.id),
-              query`(${verificationTable.meta}->>'runnerId')::bigint = ${verification.runnerID}::bigint`,
-            ),
-          )
-          .returning({ changeId: verificationTable.changeId });
-        if (cleared) await notifyChangeById(db, cleared.changeId);
-      } catch {
-        // The retained runner identity lets cancellation retry revocation.
-      }
-    }
+    return stopVerificationResources({ db, runtime, forge }, repository, verification, {
+      swallowErrors: true,
+    });
   }
 
   async function verificationCleanupConfirmed(verificationID: string): Promise<boolean> {
@@ -362,17 +393,12 @@ export function createDeliveryVerification(
     if ((await failedCorrections(change.id)) >= 3) {
       await database.client
         .begin((tx) =>
-          broadcastWorkerGateForChangeIn(
-            tx,
-            {
-              changeId: change.id,
-              gate: "blocked",
-              gateKey: `blocked:${change.id}:${verification.id}`,
-              summary:
-                "Verification failed 3 times. Review the failures and resume Build manually.",
-            },
-            broadcastPhraser,
-          ),
+          broadcastWorkerGateForChangeIn(tx, {
+            changeId: change.id,
+            gate: "blocked",
+            gateKey: `blocked:${change.id}:${verification.id}`,
+            summary: "Verification failed 3 times. Review the failures and resume Build manually.",
+          }),
         )
         .catch((cause) => reportFailure("delivery.broadcast-blocked", cause));
       throw new Error(
@@ -456,16 +482,12 @@ export function createDeliveryVerification(
     if (succeeded && recorded) {
       await database.client
         .begin((tx) =>
-          broadcastWorkerGateForChangeIn(
-            tx,
-            {
-              changeId: change.id,
-              gate: "ready-for-review",
-              gateKey: `ready-for-review:${change.id}:${verification.id}`,
-              summary: "Checks passed — ready for review.",
-            },
-            broadcastPhraser,
-          ),
+          broadcastWorkerGateForChangeIn(tx, {
+            changeId: change.id,
+            gate: "ready-for-review",
+            gateKey: `ready-for-review:${change.id}:${verification.id}`,
+            summary: "Checks passed — ready for review.",
+          }),
         )
         .catch((cause) => reportFailure("delivery.broadcast-review", cause));
     }

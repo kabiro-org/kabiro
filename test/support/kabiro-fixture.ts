@@ -47,37 +47,35 @@ export async function deleteKabiroProject(
       const [external] = await transaction`
         SELECT attempt.id FROM kabiro.runtime_attempt attempt
           WHERE attempt.project_id=${projectID}
-            AND ((attempt.meta->>'createAttemptedAt') IS NOT NULL
-              OR attempt.actor_uid IS NOT NULL
+            AND (attempt.actor_uid IS NOT NULL
               OR attempt.provision_intent IS NOT NULL)
         LIMIT 1`;
       if (external)
         throw Error(
           "UI fixture has native execution or retained Source; no product history or Source was deleted",
         );
-      await transaction`DELETE FROM kabiro.usage_operation WHERE project_id=${projectID}`;
-      await transaction`SET LOCAL session_replication_role = 'replica'`;
-      await transaction`DELETE FROM kabiro.ticket_revision WHERE ticket_id IN (SELECT id FROM kabiro.ticket WHERE project_id=${projectID})`;
       await transaction`UPDATE kabiro.account_access SET setup_draft = NULL WHERE setup_draft->>'projectID'=${projectID}`;
-      await transaction`UPDATE kabiro.ticket_conversation SET active_coding_context_id=NULL WHERE project_id=${projectID}`;
-      await transaction`DELETE FROM kabiro.candidate_review WHERE change_id IN (SELECT id FROM kabiro.change WHERE project_id=${projectID})`;
+      // Delete non-cascading (ON DELETE NO ACTION / RESTRICT) children and break cycles;
+      // usage_operation, agent_turn, conversation_entry, ticket_dependency, epic,
+      // model_settings, project_membership, project_agent*, and learning_* cascade from project.
+      await transaction`DELETE FROM kabiro.review_feedback WHERE change_id IN (SELECT id FROM kabiro.change WHERE project_id = ${projectID})`;
+      await transaction`DELETE FROM kabiro.review_media WHERE change_id IN (SELECT id FROM kabiro.change WHERE project_id = ${projectID})`;
+      await transaction`DELETE FROM kabiro.candidate_review WHERE change_id IN (SELECT id FROM kabiro.change WHERE project_id = ${projectID})`;
       await transaction`DELETE FROM kabiro.browser_session WHERE project_id = ${projectID}`;
-      await transaction`DELETE FROM kabiro.agent_turn WHERE project_id = ${projectID}`;
+      await transaction`UPDATE kabiro.agent_turn SET coding_runtime_attempt_id = NULL WHERE project_id = ${projectID}`;
+      await transaction`UPDATE kabiro.change SET runtime_attempt_id = NULL, session_runtime_attempt_id = NULL, session_active_turn_id = NULL WHERE project_id = ${projectID}`;
+      await transaction`UPDATE kabiro.verification SET runtime_attempt_id = NULL WHERE change_id IN (SELECT id FROM kabiro.change WHERE project_id = ${projectID})`;
+      await transaction`DELETE FROM kabiro.runtime_attempt WHERE project_id = ${projectID}`;
+      await transaction`DELETE FROM kabiro.verification WHERE change_id IN (SELECT id FROM kabiro.change WHERE project_id = ${projectID})`;
+      await transaction`DELETE FROM kabiro.development_workspace WHERE project_id = ${projectID}`;
+      await transaction`DELETE FROM kabiro.change WHERE project_id = ${projectID}`;
       await transaction`
-        DELETE FROM kabiro.conversation_entry
+        UPDATE kabiro.conversation_entry
+        SET in_reply_to_entry_id = NULL, requirement_revision_id = NULL
         WHERE conversation_id IN (
           SELECT id FROM kabiro.ticket_conversation WHERE project_id = ${projectID}
         )
       `;
-      await transaction`DELETE FROM kabiro.ticket_conversation WHERE project_id = ${projectID}`;
-      await transaction`DELETE FROM kabiro.knowledge_page WHERE project_id = ${projectID}`;
-      await transaction`
-        DELETE FROM kabiro.verification
-        WHERE change_id IN (SELECT id FROM kabiro.change WHERE project_id = ${projectID})
-      `;
-      await transaction`DELETE FROM kabiro.runtime_attempt WHERE project_id = ${projectID}`;
-      await transaction`DELETE FROM kabiro.development_workspace WHERE project_id = ${projectID}`;
-      await transaction`DELETE FROM kabiro.change WHERE project_id = ${projectID}`;
       await transaction`
         UPDATE kabiro.ticket
         SET approved_requirement_revision_id = NULL,
@@ -86,11 +84,10 @@ export async function deleteKabiroProject(
             requirement_approved_at = NULL
         WHERE project_id = ${projectID}
       `;
-      await transaction`DELETE FROM kabiro.ticket_dependency WHERE project_id = ${projectID}`;
+      await transaction`DELETE FROM kabiro.ticket_revision WHERE ticket_id IN (SELECT id FROM kabiro.ticket WHERE project_id = ${projectID})`;
+      await transaction`DELETE FROM kabiro.ticket_conversation WHERE project_id = ${projectID}`;
       await transaction`DELETE FROM kabiro.ticket WHERE project_id = ${projectID}`;
-      await transaction`DELETE FROM kabiro.epic WHERE project_id = ${projectID}`;
-      await transaction`DELETE FROM kabiro.model_settings WHERE project_id = ${projectID}`;
-      await transaction`DELETE FROM kabiro.project_membership WHERE project_id = ${projectID}`;
+      await transaction`DELETE FROM kabiro.knowledge_page WHERE project_id = ${projectID}`;
       await transaction`DELETE FROM kabiro.project WHERE id = ${projectID}`;
     };
     await eventually(

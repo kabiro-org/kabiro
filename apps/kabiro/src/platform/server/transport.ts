@@ -2,7 +2,6 @@ import type { Server, ServerWebSocket } from "bun";
 import { hashConnectorToken } from "#domain/runtime";
 import type { AgentVoiceLiveSocketData } from "../../agents/studio/agent-voice-live";
 import type { DesktopVncSocketData } from "../../coding/runtime/api";
-import { createRuntimeWriterBoundary } from "../../coding/runtime/browser-writer";
 import {
   appRuntimeSocketContext,
   RuntimeHub,
@@ -16,7 +15,6 @@ import {
 } from "../../integrations/voice/stream";
 import { CommandError } from "../../shared/command-error";
 import { runtimeAppOriginRoute } from "../../shared/runtime-origins";
-import { runtimeWriteAuthorityIn } from "../access/api";
 import { installationInMaintenance } from "../installation/maintenance";
 import type { KabiroApplication } from "./application";
 import { logFailure } from "./failure-log";
@@ -201,9 +199,9 @@ function createWebSocketAuthorizer(
   return async function authorizeAuthenticatedWebSocket(options: {
     request: Request;
     originError: string;
-    authFailureMessage: string;
+    authFailureMessage?: string;
     checkMaintenance?: boolean;
-    authorize: (userID: string) => Promise<void>;
+    authorize?: (userID: string) => Promise<void>;
   }): Promise<{ userID: string; sessionID: string } | Response> {
     if (!sameKabiroOrigin(options.request, kabiroOrigin)) {
       return json({ error: options.originError }, 403);
@@ -224,11 +222,13 @@ function createWebSocketAuthorizer(
     }
     const session = await requireSession(options.request);
     if (!session) return json({ error: "Authentication required" }, 401);
-    try {
-      await options.authorize(session.user.id);
-    } catch (cause) {
-      if (cause instanceof CommandError) return json({ error: cause.message }, cause.status);
-      return json({ error: options.authFailureMessage }, 503);
+    if (options.authorize) {
+      try {
+        await options.authorize(session.user.id);
+      } catch (cause) {
+        if (cause instanceof CommandError) return json({ error: cause.message }, cause.status);
+        return json({ error: options.authFailureMessage ?? "WebSocket authorization failed" }, 503);
+      }
     }
     return { userID: session.user.id, sessionID: session.session.id };
   };
@@ -280,9 +280,7 @@ function createWebSocketUpgradeDispatcher(
     const auth = await authorizeAuthenticatedWebSocket({
       request,
       originError: "Kabiro command origin is invalid",
-      authFailureMessage: "Voice stream authorization failed",
       checkMaintenance: true,
-      authorize: (userID) => accessController.authorizeAPI(request, userID),
     });
     if (auth instanceof Response) return handled(auth);
     if (!voiceStreamHandler?.enabled) {
@@ -319,9 +317,7 @@ function createWebSocketUpgradeDispatcher(
     const auth = await authorizeAuthenticatedWebSocket({
       request,
       originError: "Kabiro command origin is invalid",
-      authFailureMessage: "Live voice authorization failed",
       checkMaintenance: true,
-      authorize: (userID) => accessController.authorizeAPI(request, userID),
     });
     if (auth instanceof Response) return handled(auth);
     if (!agentVoiceLiveHandler || !projectID || !agentID) {
@@ -495,15 +491,15 @@ function createWebSocketUpgradeDispatcher(
 
 function createWebSocketHandlers(options: {
   application: KabiroTransportServices;
-  runtimeWriter: ReturnType<typeof createRuntimeWriterBoundary>;
   onOpen: () => void;
   onClose: () => void;
 }) {
-  const { application, runtimeWriter, onOpen, onClose } = options;
+  const { application, onOpen, onClose } = options;
   const {
     desktopVncHandler,
     developerIDEEdge,
     runtimeAccess,
+    runtimeHub,
     voiceStreamHandler,
     agentVoiceLiveHandler,
   } = application;
@@ -527,6 +523,14 @@ function createWebSocketHandlers(options: {
     return Object.hasOwn(specializedHandlers, kind);
   }
 
+  function isRevokedBrowserSocket(data: KabiroSocketData): boolean {
+    return (
+      data.kind === "browser" &&
+      data.accessToken !== undefined &&
+      !runtimeAccess.has(data.accessToken)
+    );
+  }
+
   return {
     maxPayloadLength: 12 << 20,
     open(socket: ServerWebSocket<KabiroSocketData>) {
@@ -535,22 +539,23 @@ function createWebSocketHandlers(options: {
         specializedHandlers[socket.data.kind]?.open(socket as never);
         return;
       }
-      if (
-        socket.data.kind === "browser" &&
-        socket.data.accessToken &&
-        !runtimeAccess.has(socket.data.accessToken)
-      ) {
+      if (isRevokedBrowserSocket(socket.data)) {
         socket.close(1008, "Runtime access revoked");
         return;
       }
-      runtimeWriter.open(socket as ServerWebSocket<RuntimeSocketData>);
+      runtimeHub.open(socket as ServerWebSocket<RuntimeSocketData>);
     },
     message(socket: ServerWebSocket<KabiroSocketData>, message: string | Buffer<ArrayBuffer>) {
       if (isSpecializedKind(socket.data.kind)) {
         specializedHandlers[socket.data.kind]?.message(socket as never, message);
         return;
       }
-      runtimeWriter.message(socket as ServerWebSocket<RuntimeSocketData>, message);
+      if (isRevokedBrowserSocket(socket.data)) {
+        socket.close(1008, "Runtime access revoked");
+        runtimeHub.close(socket as ServerWebSocket<RuntimeSocketData>);
+        return;
+      }
+      runtimeHub.message(socket as ServerWebSocket<RuntimeSocketData>, message);
     },
     close(socket: ServerWebSocket<KabiroSocketData>) {
       onClose();
@@ -558,7 +563,7 @@ function createWebSocketHandlers(options: {
         specializedHandlers[socket.data.kind]?.close(socket as never);
         return;
       }
-      runtimeWriter.close(socket as ServerWebSocket<RuntimeSocketData>);
+      runtimeHub.close(socket as ServerWebSocket<RuntimeSocketData>);
       if (
         socket.data.kind === "browser" &&
         socket.data.channel === "ssh" &&
@@ -645,32 +650,11 @@ function startWorkspaceSSHGateway(
 }
 
 export function startKabiroTransport(application: KabiroTransportServices) {
-  const {
-    database,
-    helmRelease,
-    kabiroHost,
-    kabiroOrigin,
-    kabiroPort,
-    runtimeAccess,
-    runtimeHub,
-    workspaceSSHGateway,
-  } = application;
+  const { database, helmRelease, kabiroHost, kabiroOrigin, kabiroPort, workspaceSSHGateway } =
+    application;
   const protocols = createKabiroProtocols(application);
   const resolvedPort = Number(kabiroPort ?? process.env["KABIRO_PORT"] ?? 3000);
   const hasHelmRelease = () => Boolean(helmRelease ?? process.env["KABIRO_HELM_RELEASE"]);
-
-  const runtimeWriter = createRuntimeWriterBoundary(runtimeHub, async (data, send) => {
-    if (data.kind !== "browser" || !data.accessToken) {
-      throw new Error("Interactive identity is required");
-    }
-    const accessToken = data.accessToken;
-    const userID = await runtimeAccess.user(accessToken);
-    await database.client.begin(async (sql) => {
-      await runtimeWriteAuthorityIn(sql, data.attemptID, userID);
-      if (!runtimeAccess.has(accessToken)) throw new Error("Interactive access revoked");
-      send();
-    });
-  });
 
   const counters = { httpRequestsTotal: 0, httpErrorsTotal: 0, activeWebSockets: 0 };
   const tryHandleWebSocketUpgrade = createWebSocketUpgradeDispatcher(application, hasHelmRelease);
@@ -763,7 +747,6 @@ export function startKabiroTransport(application: KabiroTransportServices) {
     },
     websocket: createWebSocketHandlers({
       application,
-      runtimeWriter,
       onOpen: () => {
         counters.activeWebSockets++;
       },

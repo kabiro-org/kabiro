@@ -1,10 +1,10 @@
 import { createServerFn } from "@tanstack/solid-start";
-import { z } from "zod";
+import type { z } from "zod";
 import type { monitoringChange, monitoringSave } from "#domain/monitoring";
 import {
   repositoryMirrorCommand,
-  repositoryMirrorCreate,
-  repositoryMirrorRemove,
+  type repositoryMirrorCreate,
+  type repositoryMirrorRemove,
 } from "#domain/project";
 import type {
   libraryCoverInput,
@@ -14,12 +14,8 @@ import type {
   mcpSaveInput,
 } from "#domain/skills-and-mcp";
 import type { mcpGrantInput } from "../../integrations/mcp/commands";
-import { kabiroFreshWrite, kabiroRead, kabiroWrite } from "./context";
+import { idArg, kabiroFreshWrite, kabiroRead, kabiroWrite, noArgs, optUuid, uuid } from "./context";
 import { registerSharedReads } from "./shared-reads";
-
-const noArgs = (args: never[]) => args;
-const idArg = (args: [id: string]) => args;
-const uuid = (value: string) => z.uuid().parse(value);
 
 // --- MCP ---
 
@@ -29,7 +25,7 @@ export const getMCPLibrary = createServerFn({
 })
   .validator((args: [projectID?: string | undefined]) => args)
   .handler(async ({ data: [projectID] }) =>
-    kabiroRead((context) => context.mcp.get(context.actorID, z.uuid().optional().parse(projectID))),
+    kabiroRead((context) => context.mcp.get(context.actorID, optUuid(projectID))),
   );
 
 export const saveMCPDefinition = createServerFn({ method: "POST" })
@@ -77,7 +73,7 @@ export const disconnectMCP = createServerFn({ method: "POST" })
 // --- Monitoring ---
 
 export const getProjectMonitoring = createServerFn({ method: "POST" })
-  .validator((args: [projectID: string]) => args)
+  .validator(idArg)
   .handler(async ({ data: [projectID] }) =>
     kabiroRead((context) => context.monitoring.get(context.actorID, uuid(projectID))),
   );
@@ -117,7 +113,7 @@ export const getRepositoryMirrorProjects = createServerFn({ method: "POST" })
   );
 
 export const getRepositoryMirrors = createServerFn({ method: "POST" })
-  .validator((args: [projectID: string]) => args)
+  .validator(idArg)
   .handler(async ({ data: [projectID] }) =>
     kabiroRead((context) => context.repositoryMirrors.get(context.actorID, uuid(projectID))),
   );
@@ -126,11 +122,7 @@ export const createRepositoryMirror = createServerFn({ method: "POST" })
   .validator((args: [projectID: string, input: z.input<typeof repositoryMirrorCreate>]) => args)
   .handler(async ({ data: [projectID, input] }) =>
     kabiroFreshWrite((context) =>
-      context.repositoryMirrors.create(
-        context.actorID,
-        uuid(projectID),
-        repositoryMirrorCreate.parse(input),
-      ),
+      context.repositoryMirrors.create(context.actorID, uuid(projectID), input),
     ),
   );
 
@@ -138,11 +130,7 @@ export const removeRepositoryMirror = createServerFn({ method: "POST" })
   .validator((args: [projectID: string, input: z.input<typeof repositoryMirrorRemove>]) => args)
   .handler(async ({ data: [projectID, input] }) =>
     kabiroFreshWrite((context) =>
-      context.repositoryMirrors.remove(
-        context.actorID,
-        uuid(projectID),
-        repositoryMirrorRemove.parse(input),
-      ),
+      context.repositoryMirrors.remove(context.actorID, uuid(projectID), input),
     ),
   );
 

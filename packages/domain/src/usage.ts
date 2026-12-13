@@ -309,7 +309,6 @@ export function codingDecision(input: {
   policy: ExecutionPolicy;
   knownNanoUSD: bigint;
   unknown: boolean;
-  continuation?: boolean;
 }) {
   const { policy, knownNanoUSD, unknown } = input;
   if (policy.codingUSD === null) return { allowed: true, warning: false, reason: null };

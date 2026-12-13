@@ -48,6 +48,7 @@ export type SnapshotMetadata = {
 };
 
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const evidenceKinds = new Set(["turn", "monitoring", "wiki", "setup"] as const);
 
 type EvidenceSource =
   | { kind: "turn"; id: string }
@@ -58,22 +59,20 @@ type EvidenceSource =
 
 export function parseEvidenceSource(operationId: string): EvidenceSource {
   const separator = operationId.indexOf(":");
-  if (separator === -1) return { kind: "unknown", rawId: operationId };
-  const prefix = operationId.slice(0, separator);
-  const sourceId = operationId.slice(separator + 1).split(":")[0] ?? "";
-  if (!uuidPattern.test(sourceId)) return { kind: "unknown", rawId: operationId };
-  switch (prefix) {
-    case "turn":
-      return { kind: "turn", id: sourceId };
-    case "monitoring":
-      return { kind: "monitoring", id: sourceId };
-    case "wiki":
-      return { kind: "wiki", id: sourceId };
-    case "setup":
-      return { kind: "setup", id: sourceId };
-    default:
-      return { kind: "unknown", rawId: operationId };
+  const prefix = separator === -1 ? "" : operationId.slice(0, separator);
+  const sourceId = separator === -1 ? "" : (operationId.slice(separator + 1).split(":")[0] ?? "");
+  if (!uuidPattern.test(sourceId) || !evidenceKinds.has(prefix as never)) {
+    return { kind: "unknown", rawId: operationId };
   }
+  return { kind: prefix as "turn" | "monitoring" | "wiki" | "setup", id: sourceId };
+}
+
+function capUtf8Bytes(value: string, maxBytes: number): string {
+  if (Buffer.byteLength(value) <= maxBytes) return value;
+  let excerpt = value.slice(0, maxBytes);
+  while (Buffer.byteLength(excerpt) > maxBytes)
+    excerpt = excerpt.slice(0, Math.floor(excerpt.length * 0.75));
+  return excerpt;
 }
 
 export type EvidenceCollector = ReturnType<typeof createEvidenceCollector>;
@@ -82,11 +81,7 @@ export function createEvidenceCollector() {
   const evidence: LearningCase["evidence"] = [];
   const targets: LearningCase["targets"] = [];
   const reviewReasons: string[] = [];
-  let remaining = 20_000;
-  const evidenceLimit = 24;
 
-  // Gather before allocating: SQL/source order must not spend the budget of
-  // later approved scope, observed outcomes or editable guidance.
   function add(
     id: string,
     kind: LearningCase["evidence"][number]["kind"],
@@ -96,9 +91,8 @@ export function createEvidenceCollector() {
   ) {
     if (value === null || value === undefined) return;
     const body = typeof value === "string" ? value : JSON.stringify(value);
-    if (!body?.trim()) return;
-    const excerpt = body.slice(0, limit);
-    if (!excerpt.trim()) return;
+    const excerpt = body?.slice(0, limit);
+    if (!excerpt?.trim()) return;
     evidence.push({
       id,
       kind,
@@ -108,50 +102,32 @@ export function createEvidenceCollector() {
   }
 
   function editable(target: LearningTarget, evidenceId: string, value: unknown) {
-    if (typeof value !== "string" || !value.trim() || targets.length >= 8) return;
+    if (typeof value !== "string" || targets.length >= 8) return;
     const excerpt = value.slice(0, 4_000);
     if (!excerpt.trim()) return;
     targets.push({ target, evidenceId, text: excerpt, truncated: excerpt.length < value.length });
   }
 
-  function addReviewReasons(...reasons: string[]) {
-    reviewReasons.push(...reasons);
-  }
-
   function finalize(operation: SourceOperation, metadata: SnapshotMetadata) {
-    evidence.splice(evidenceLimit);
-    const caseTargets = targets.filter((target) =>
-      evidence.some((item) => item.id === target.evidenceId),
-    );
-    remaining -= caseTargets.length * 256;
-    let passages = evidence.length + caseTargets.length;
-    let unallocatedBytes =
-      evidence.reduce((sum, item) => sum + Buffer.byteLength(item.body), 0) +
-      caseTargets.reduce((sum, target) => sum + Buffer.byteLength(target.text), 0);
-
-    function allocate(value: string) {
-      const bytes = Buffer.byteLength(value);
-      const budget = unallocatedBytes <= remaining ? bytes : Math.floor(remaining / passages);
-      unallocatedBytes -= bytes;
-      passages--;
-      let excerpt = value.slice(0, budget);
-      while (Buffer.byteLength(excerpt) > budget)
-        excerpt = excerpt.slice(0, Math.floor(excerpt.length * 0.75));
-      remaining -= Buffer.byteLength(excerpt);
-      return excerpt;
+    evidence.splice(24);
+    const caseTargets = targets.filter((t) => evidence.some((e) => e.id === t.evidenceId));
+    const budget = Math.max(0, 20_000 - caseTargets.length * 256);
+    const totalBytes =
+      evidence.reduce((sum, e) => sum + Buffer.byteLength(e.body), 0) +
+      caseTargets.reduce((sum, t) => sum + Buffer.byteLength(t.text), 0);
+    if (totalBytes > budget) {
+      const perItemCap = Math.floor(budget / Math.max(1, evidence.length + caseTargets.length));
+      for (const item of evidence) {
+        const capped = capUtf8Bytes(item.body, perItemCap);
+        item.truncated ||= capped.length < item.body.length;
+        item.body = capped;
+      }
+      for (const target of caseTargets) {
+        const capped = capUtf8Bytes(target.text, perItemCap);
+        target.truncated ||= capped.length < target.text.length;
+        target.text = capped;
+      }
     }
-
-    for (const item of evidence) {
-      const excerpt = allocate(item.body);
-      item.truncated ||= excerpt.length < item.body.length;
-      item.body = excerpt;
-    }
-    for (const target of caseTargets) {
-      const excerpt = allocate(target.text);
-      target.truncated ||= excerpt.length < target.text.length;
-      target.text = excerpt;
-    }
-
     const retainedEvidence = evidence.filter((item) => item.body.trim());
     return learningCase.parse({
       id: operation.id,
@@ -163,14 +139,18 @@ export function createEvidenceCollector() {
       settledAt: new Date(metadata.settledAt).toISOString(),
       evidence: retainedEvidence,
       targets: caseTargets.filter(
-        (target) =>
-          target.text.trim() && retainedEvidence.some((item) => item.id === target.evidenceId),
+        (t) => t.text.trim() && retainedEvidence.some((item) => item.id === t.evidenceId),
       ),
       ...(reviewReasons.length ? { reviewReasons } : {}),
     });
   }
 
-  return { add, editable, addReviewReasons, finalize };
+  return {
+    add,
+    editable,
+    addReviewReasons: (...reasons: string[]) => void reviewReasons.push(...reasons),
+    finalize,
+  };
 }
 
 /** Returns false when exact-commit Verification is still pending within its grace window. */
@@ -369,18 +349,11 @@ async function collectTurnSkills(
     if (skill.scope === "personal" || skill.personalLoaded) personal = true;
     collector.add(`skill:${skill.id}`, "configuration", skill, 2_000);
     if (!skill.libraryId || !skill.content || typeof skill.content !== "object") continue;
-    const content = skill.content as Record<string, unknown>;
     for (const field of ["instructions", "description"] as const)
       collector.editable(
-        {
-          kind: "skill",
-          id: skill.libraryId,
-          revisionId: skill.id,
-          version: skill.version,
-          field,
-        },
+        { kind: "skill", id: skill.libraryId, revisionId: skill.id, version: skill.version, field },
         `skill:${skill.id}`,
-        content[field],
+        skill.content[field],
       );
   }
   return personal;
@@ -422,7 +395,6 @@ export async function collectTurnEvidence(
   if (!turn) return null;
 
   let ownerId: string | null = turn.ticketId ? null : turn.createdBy;
-  const activity = String(turn.input["kind"] ?? operation.purpose);
   let developerOnly = turn.authority["mode"] === "build";
 
   // Do not copy admission tokens, credential references or attachment bytes.
@@ -446,8 +418,6 @@ export async function collectTurnEvidence(
   );
   collector.add(`turn:${turn.id}:summary`, "outcome", turn.summary);
 
-  const artifacts = [...turn.learningArtifacts].sort((a, b) => a.ordinal - b.ordinal);
-
   if (await collectTurnConversationEvidence(db, turn, collector)) developerOnly = true;
 
   const designs = await db
@@ -466,10 +436,11 @@ export async function collectTurnEvidence(
     collector.add(`technical-design:${design.id}`, "artifact", design, 6_000);
   }
 
-  if (turn.authority["mode"] === "build") {
-    const ready = await collectTurnBuildEvidence(db, operation, turn.id, turn.authority, collector);
-    if (!ready) return null;
-  }
+  if (
+    turn.authority["mode"] === "build" &&
+    !(await collectTurnBuildEvidence(db, operation, turn.id, turn.authority, collector))
+  )
+    return null;
 
   const reviews = await db
     .select({
@@ -513,9 +484,7 @@ export async function collectTurnEvidence(
 
   if (await collectTurnSkills(db, turn.loadedSkillRevisionIds, collector)) ownerId = turn.createdBy;
 
-  // Raw source excerpts are supplementary, not a reason to drop the task,
-  // exact Verification or loaded guidance when the item ceiling is reached.
-  for (const artifact of artifacts) {
+  for (const artifact of [...turn.learningArtifacts].sort((a, b) => a.ordinal - b.ordinal)) {
     if (artifact.reference.startsWith("code:")) developerOnly = true;
     collector.add(
       `turn:${turn.id}:source:${artifact.ordinal}`,
@@ -528,7 +497,7 @@ export async function collectTurnEvidence(
   return {
     ownerId,
     developerOnly,
-    activity,
+    activity: String(turn.input["kind"] ?? operation.purpose),
     outcome: operation.outcome,
     settledAt: operation.settledAt,
   };

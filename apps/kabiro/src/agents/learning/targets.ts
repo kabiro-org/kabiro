@@ -18,14 +18,14 @@ import {
   readKnowledgeRevisions,
 } from "../../planning/knowledge/edit";
 import { projectAuthorityIn, requireActiveAccountIn } from "../../platform/access/authority";
-import { CommandError } from "../../shared/command-error";
+import { CommandError, type CommandErrorCode } from "../../shared/command-error";
 import { createSkillController, decodeSkillContentFromStorage } from "../skills/api";
 
 type Database = ReturnType<typeof createDatabase>;
-type Scope = { scope: "personal" | "project" | "system"; ownerId: string | null; label: string };
+type Scope = { scope: "personal" | "project" | "system"; label: string };
 export type TargetAuthorizationResult =
-  | { ok: true; scope: "personal" | "project" | "system"; label: string }
-  | { ok: false; reason: string };
+  | ({ ok: true } & Scope)
+  | { ok: false; reason: string; code?: CommandErrorCode };
 
 export const learningTargetKey = (target: Pick<LearningTarget, "kind" | "id" | "revisionId">) =>
   `${target.kind}:${target.id}:${target.revisionId}`;
@@ -35,16 +35,11 @@ export const learningEditDigest = (value: LearningEdit) =>
     .update(JSON.stringify(learningEdit.parse(value)))
     .digest("hex");
 
+type RoleFailure = { reason: string; code: CommandErrorCode } | null;
 type BatchTargetLookup = {
   skillsById: Map<
     string,
-    {
-      id: string;
-      scope: string;
-      ownerId: string | null;
-      projectId: string | null;
-      label: string;
-    }
+    { id: string; scope: string; ownerId: string | null; projectId: string | null; label: string }
   >;
   knowledgeById: Map<string, { id: string; title: string }>;
   hooksById: Map<string, { id: string; name: string }>;
@@ -56,10 +51,14 @@ async function loadBatchTargetsIn(
   projectId: string,
 ): Promise<BatchTargetLookup> {
   const list = [...uniqueTargets];
-  const skillIds = [...new Set(list.filter((t) => t.kind === "skill").map((t) => t.id))];
-  const knowledgeIds = [...new Set(list.filter((t) => t.kind === "knowledge").map((t) => t.id))];
-  const inputIds = [...new Set(list.filter((t) => t.kind === "input").map((t) => t.id))];
-
+  const idsFor = (kind: LearningTarget["kind"]) => [
+    ...new Set(list.filter((t) => t.kind === kind).map((t) => t.id)),
+  ];
+  const [skillIds, knowledgeIds, inputIds] = [
+    idsFor("skill"),
+    idsFor("knowledge"),
+    idsFor("input"),
+  ];
   const [skillRows, knowledgeRows, hookRows] = await Promise.all([
     skillIds.length
       ? db
@@ -98,7 +97,6 @@ async function loadBatchTargetsIn(
           .where(and(inArray(monitoringHook.id, inputIds), eq(monitoringHook.projectId, projectId)))
       : Promise.resolve([]),
   ]);
-
   return {
     skillsById: new Map(skillRows.map((row) => [row.id, row])),
     knowledgeById: new Map(knowledgeRows.map((row) => [row.id, row])),
@@ -106,24 +104,30 @@ async function loadBatchTargetsIn(
   };
 }
 
-function createCachedRoleCheck(check: () => Promise<string | null>) {
-  let cached: string | null | undefined;
-  return async (): Promise<string | null> => {
+function createCachedRoleCheck(check: () => Promise<RoleFailure>) {
+  let cached: RoleFailure | undefined;
+  return async (): Promise<RoleFailure> => {
     if (cached !== undefined) return cached;
     try {
       cached = await check();
     } catch (cause) {
       if (!(cause instanceof CommandError)) throw cause;
-      cached = cause.message;
+      cached = { reason: cause.message, code: cause.code };
     }
     return cached;
   };
 }
 
 type BatchRoleChecks = {
-  systemSkill(): Promise<string | null>;
-  projectManager(): Promise<string | null>;
-  monitoring(): Promise<string | null>;
+  systemSkill(): Promise<RoleFailure>;
+  projectManager(): Promise<RoleFailure>;
+  monitoring(): Promise<RoleFailure>;
+};
+
+const notFoundResult: TargetAuthorizationResult = {
+  ok: false,
+  code: "not-found",
+  reason: "Improvement target not found",
 };
 
 async function evaluateBatchTarget(
@@ -135,29 +139,28 @@ async function evaluateBatchTarget(
 ): Promise<TargetAuthorizationResult> {
   if (target.kind === "knowledge") {
     const page = lookup.knowledgeById.get(target.id);
-    return page
-      ? { ok: true, scope: "project", label: page.title }
-      : { ok: false, reason: "Improvement target not found" };
+    return page ? { ok: true, scope: "project", label: page.title } : notFoundResult;
   }
   if (target.kind === "input") {
     const hook = lookup.hooksById.get(target.id);
-    if (!hook) return { ok: false, reason: "Improvement target not found" };
-    const reason = await roles.monitoring();
-    return reason ? { ok: false, reason } : { ok: true, scope: "project", label: hook.name };
+    if (!hook) return notFoundResult;
+    const failure = await roles.monitoring();
+    return failure ? { ok: false, ...failure } : { ok: true, scope: "project", label: hook.name };
   }
   const entry = lookup.skillsById.get(target.id);
-  const hidden =
+  if (
     !entry ||
     (entry.scope === "personal" && entry.ownerId !== userId) ||
-    (entry.scope === "project" && entry.projectId !== projectId);
-  if (hidden) return { ok: false, reason: "Improvement target not found" };
-  if (entry.scope === "system") {
-    const reason = await roles.systemSkill();
-    if (reason) return { ok: false, reason };
-  } else if (entry.scope === "project") {
-    const reason = await roles.projectManager();
-    if (reason) return { ok: false, reason };
-  }
+    (entry.scope === "project" && entry.projectId !== projectId)
+  )
+    return notFoundResult;
+  const failure =
+    entry.scope === "system"
+      ? await roles.systemSkill()
+      : entry.scope === "project"
+        ? await roles.projectManager()
+        : null;
+  if (failure) return { ok: false, ...failure };
   return {
     ok: true,
     scope: z.enum(["personal", "project", "system"]).parse(entry.scope),
@@ -167,78 +170,6 @@ async function evaluateBatchTarget(
 
 export function createLearningTargets(database: Database) {
   const skills = createSkillController(database);
-
-  async function authorize(
-    sql: DatabaseTransaction,
-    target: LearningTarget,
-    userId: string,
-    projectId: string,
-  ): Promise<Scope> {
-    const db = drizzleTransaction(sql);
-    await projectAuthorityIn(sql, userId, projectId);
-    if (target.kind === "skill") {
-      const [entry] = await db
-        .select({
-          scope: libraryItem.scope,
-          ownerId: libraryItem.ownerId,
-          projectId: libraryItem.projectId,
-          label: typedSQL<string>`${libraryItem.revisions}->0->'content'->>'name'`,
-        })
-        .from(libraryItem)
-        .where(
-          and(
-            eq(libraryItem.kind, "skill"),
-            eq(libraryItem.id, target.id),
-            typedSQL`${libraryItem.revisions}->0 IS NOT NULL`,
-          ),
-        );
-      if (
-        !entry ||
-        (entry.scope === "personal" && entry.ownerId !== userId) ||
-        (entry.scope === "project" && entry.projectId !== projectId)
-      )
-        throw new CommandError("not-found", "Improvement target not found");
-      if (entry.scope === "system") {
-        await requireActiveAccountIn(sql, userId);
-        const [admin] = await db
-          .select({ userId: accountAccess.userId })
-          .from(accountAccess)
-          .where(and(eq(accountAccess.userId, userId), isNotNull(accountAccess.administratorSince)))
-          .for("share");
-        if (!admin)
-          throw new CommandError(
-            "forbidden",
-            "Kabiro administrator access is required to change this inherited Skill.",
-          );
-      } else if (entry.scope === "project") await projectAuthorityIn(sql, userId, projectId, true);
-      return {
-        scope: z.enum(["personal", "project", "system"]).parse(entry.scope),
-        ownerId: entry.ownerId,
-        label: entry.label,
-      };
-    }
-    if (target.kind === "knowledge") {
-      const [page] = await db
-        .select({ title: knowledgePage.title })
-        .from(knowledgePage)
-        .where(
-          and(
-            eq(knowledgePage.id, target.id),
-            eq(knowledgePage.projectId, projectId),
-            eq(knowledgePage.state, "active"),
-          ),
-        );
-      if (!page) throw new CommandError("not-found", "Improvement target not found");
-      return { scope: "project", ownerId: null, label: page.title };
-    }
-    const [hook] = await db
-      .select({ name: monitoringHook.name })
-      .from(monitoringHook)
-      .where(and(eq(monitoringHook.id, target.id), eq(monitoringHook.projectId, projectId)));
-    if (!hook) throw new CommandError("not-found", "Improvement target not found");
-    await manageMonitoringIn(sql, userId, projectId);
-    return { scope: "project", ownerId: null, label: hook.name };
-  }
 
   async function authorizeMany(
     sql: DatabaseTransaction,
@@ -259,7 +190,8 @@ export function createLearningTargets(database: Database) {
       await projectAuthorityIn(sql, userId, projectId);
     } catch (cause) {
       if (!(cause instanceof CommandError)) throw cause;
-      for (const key of unique.keys()) results.set(key, { ok: false, reason: cause.message });
+      for (const key of unique.keys())
+        results.set(key, { ok: false, code: cause.code, reason: cause.message });
       return results;
     }
 
@@ -275,7 +207,10 @@ export function createLearningTargets(database: Database) {
           .for("share");
         return admin
           ? null
-          : "Kabiro administrator access is required to change this inherited Skill.";
+          : {
+              code: "forbidden",
+              reason: "Kabiro administrator access is required to change this inherited Skill.",
+            };
       }),
       projectManager: createCachedRoleCheck(async () => {
         await projectAuthorityIn(sql, userId, projectId, true);
@@ -291,6 +226,23 @@ export function createLearningTargets(database: Database) {
       results.set(key, await evaluateBatchTarget(target, lookup, roles, userId, projectId));
     }
     return results;
+  }
+
+  async function authorize(
+    sql: DatabaseTransaction,
+    target: LearningTarget,
+    userId: string,
+    projectId: string,
+  ): Promise<Scope> {
+    const res = (await authorizeMany(sql, [target], userId, projectId)).get(
+      learningTargetKey(target),
+    );
+    if (!res?.ok)
+      throw new CommandError(
+        res?.code ?? "not-found",
+        res?.reason ?? "Improvement target not found",
+      );
+    return { scope: res.scope, label: res.label };
   }
 
   async function current(
@@ -327,12 +279,7 @@ export function createLearningTargets(database: Database) {
           "conflict",
           "This Wiki page changed. No newer writing was overwritten.",
         );
-      return {
-        scope,
-        text: page.body,
-        content: null,
-        title: page.title,
-      };
+      return { scope, text: page.body, content: null, title: page.title };
     }
     const [hook] = await db
       .select({
@@ -352,12 +299,7 @@ export function createLearningTargets(database: Database) {
         "conflict",
         "This Input policy changed. No newer task was overwritten.",
       );
-    return {
-      scope,
-      text: hook.instructions,
-      content: null,
-      title: null,
-    };
+    return { scope, text: hook.instructions, content: null, title: null };
   }
 
   async function write(
@@ -410,10 +352,7 @@ export function createLearningTargets(database: Database) {
       );
       if (saved.revisionId !== input.revisionId)
         throw new CommandError("conflict", "The improvement did not create its exact revision.");
-      return {
-        revisionId: input.revisionId,
-        version: saved.version,
-      };
+      return { revisionId: input.revisionId, version: saved.version };
     }
     return editInputInstructionsIn(database, sql, {
       hookId: target.id,
@@ -447,8 +386,9 @@ export function createLearningTargets(database: Database) {
         .select({ revisions: knowledgePage.revisions })
         .from(knowledgePage)
         .where(eq(knowledgePage.id, target.id));
-      const revisions = await readKnowledgeRevisions(page?.revisions);
-      const before = revisions.find((entry) => entry.id === target.revisionId);
+      const before = (await readKnowledgeRevisions(page?.revisions)).find(
+        (entry) => entry.id === target.revisionId,
+      );
       if (!before) throw new CommandError("not-found", "The original Wiki revision is unavailable");
       return before.body;
     }

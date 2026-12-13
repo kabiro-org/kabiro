@@ -51,7 +51,6 @@ describe("runtime-origin routing, API grants, and VNC upgrades", () => {
       kabiroOrigin: origin,
       requireSession: async () => ({ user: { id: "actor" }, session: { id: "session" } }),
       accessController: {
-        authorizeAPI: async () => {},
         requireRuntime: async (...args: unknown[]) => void authorized.push(args),
       },
       mcpOAuthCallback: async () => undefined,
@@ -491,7 +490,6 @@ describe("runtime-origin routing, API grants, and VNC upgrades", () => {
   test("VNC WebSocket upgrades enforce requireRuntime on preview VNC", async () => {
     const attemptID = "01994a7d-0000-7000-8000-000000000010";
     let allowRuntime = false;
-    let apiAuthCalls = 0;
     const runtimeChecks: Array<[string, string, string | undefined]> = [];
     const openedSockets: DesktopVncSocketData[] = [];
 
@@ -502,7 +500,6 @@ describe("runtime-origin routing, API grants, and VNC upgrades", () => {
       developerIDEEdge: { matches: () => false },
       requireSession: async () => ({ user: { id: "user-1" }, session: { id: "sess-1" } }),
       accessController: {
-        authorizeAPI: async () => void apiAuthCalls++,
         requireRuntime: async (userID: string, attempt: string, channel?: string) => {
           runtimeChecks.push([userID, attempt, channel]);
           if (!allowRuntime) throw new CommandError("forbidden", "Runtime access denied");
@@ -541,7 +538,6 @@ describe("runtime-origin routing, API grants, and VNC upgrades", () => {
           .status,
       ).toBe(403);
       expect(runtimeChecks).toEqual([["user-1", attemptID, "app"]]);
-      expect(apiAuthCalls).toBe(0);
       expect(openedSockets).toHaveLength(0);
 
       expect(
@@ -569,7 +565,6 @@ describe("runtime-origin routing, API grants, and VNC upgrades", () => {
         ["user-1", attemptID, "app"],
         ["user-1", attemptID, "app"],
       ]);
-      expect(apiAuthCalls).toBe(0);
     } finally {
       for (const server of servers) await server.stop(true);
     }

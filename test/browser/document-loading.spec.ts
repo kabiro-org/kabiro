@@ -3,7 +3,11 @@ import { expect } from "@playwright/test";
 import { createDatabase } from "#db/client";
 import { test } from "../fixtures/browser-test";
 import { deleteKabiroProject, signIn } from "../support/kabiro-fixture";
-import { mockUnavailableWorkspaceRuntime, seedBrowserProject } from "./support/browser-seed";
+import {
+  expectNoHorizontalOverflow,
+  mockUnavailableWorkspaceRuntime,
+  seedBrowserProject,
+} from "./support/browser-seed";
 
 let database: ReturnType<typeof createDatabase>;
 let projectID = "";
@@ -92,7 +96,7 @@ test("the Board defers the editor, which retains editing and drafts after its la
   await page.screenshot({ path: `${directory}/desktop.png`, fullPage: true });
   await page.setViewportSize({ width: 390, height: 844 });
   await expect(description).toContainText("Keep this draft after lazy loading.");
-  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+  await expectNoHorizontalOverflow(page, 390);
   await page.screenshot({ path: `${directory}/narrow.png`, fullPage: true });
   await page.getByRole("button", { name: "Home", exact: true }).click();
   await page.getByRole("button", { name: "New ticket", exact: true }).click();

@@ -2,7 +2,6 @@ import { eq, sql } from "drizzle-orm";
 import { z } from "zod";
 import type { createDatabase } from "#db/client";
 import { project as projectTable } from "#db/schema";
-import { getKabiroMastraRuntime } from "../../agents/mastra/api";
 import { nativeAgentPolicy, nativeStepGuard } from "../../agents/models/execution-policy";
 import { modelProviderOptions, nativeModel } from "../../agents/models/native";
 import { readableCodePath } from "../../planning/knowledge/code-read";
@@ -55,7 +54,6 @@ export async function wireProjectLifecycle({
   runtimeSecret,
   platform,
   runtime,
-  hooks,
   knowledgeController,
   hookEvents,
   onRepositoryEvent,
@@ -67,7 +65,7 @@ export async function wireProjectLifecycle({
   runtimeSecret: string;
   platform: PlatformSubsystem;
   runtime: RuntimeSubsystem;
-  hooks: WiringHooks;
+  hooks?: WiringHooks;
   knowledgeController: ReturnType<typeof createKnowledgeController>;
   hookEvents: NonNullable<Parameters<typeof createWikiSourceUpdates>[0]["hookEvents"]>;
   onRepositoryEvent: NonNullable<
@@ -158,7 +156,6 @@ export async function wireProjectLifecycle({
   });
 
   const setupInspectionRuntime: SetupInspectionModelRuntime = {
-    createHost: (agents) => getKabiroMastraRuntime().createHost(agents),
     nativeModel,
     modelProviderOptions,
     nativeAgentPolicy,
@@ -178,11 +175,6 @@ export async function wireProjectLifecycle({
     connection: async (reference) => resolvePlanningConnection(reference),
     generate: (input) => inspectConfiguration({ ...input, runtime: setupInspectionRuntime }),
     ready: (projectID, userID) => setupReadiness.markConfigurationReady(projectID, userID),
-  });
-
-  hooks.registerProjectRegistered(async (projectID, userID, recovering) => {
-    await setupReadiness.start(projectID, userID, false, recovering);
-    await setupInspection.start(projectID, userID, projectID);
   });
 
   const projectSetup = createProjectSetupController({
@@ -217,8 +209,10 @@ export async function wireProjectLifecycle({
     localRepositoryOrigin: forgeTransportOrigin,
     publicRepositoryOrigin: forgePublicOrigin,
     readDefaultBranch: async (repository) => (await forgeClient.getDefaultBranch(repository)).name,
-    onRegistered: (projectID, userID, recovering) =>
-      hooks.onProjectRegistered(projectID, userID, recovering),
+    onRegistered: async (projectID, userID, recovering) => {
+      await setupReadiness.start(projectID, userID, false, recovering);
+      await setupInspection.start(projectID, userID, projectID);
+    },
     forgeOwner,
   });
 

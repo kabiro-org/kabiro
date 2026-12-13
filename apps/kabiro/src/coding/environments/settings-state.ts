@@ -16,16 +16,6 @@ export function grantLabel(grant: EnvironmentGrant): string {
 
 export type EnvironmentVariable = EnvironmentWrite["variables"][number];
 
-export type EnvironmentPhase =
-  | { kind: "loading" }
-  | { kind: "load-error"; message: string }
-  | {
-      kind: "ready";
-      notice?: string | undefined;
-      error?: string | undefined;
-    }
-  | { kind: "saving" };
-
 export type VariableEditorState =
   | { kind: "idle" }
   | { kind: "editing"; index: number; sortAnchor: { name: string; changed: boolean } };
@@ -56,20 +46,6 @@ export type ActionMenuState = {
 
 export function defaultVariableFilters(open = false): VariableFilters {
   return { open, search: "", usage: "all", state: "all" };
-}
-
-export function isEnvironmentBusy(phase: EnvironmentPhase): boolean {
-  return phase.kind === "loading" || phase.kind === "saving";
-}
-
-export function environmentError(phase: EnvironmentPhase): string {
-  if (phase.kind === "load-error") return phase.message;
-  if (phase.kind === "ready") return phase.error ?? "";
-  return "";
-}
-
-export function environmentNotice(phase: EnvironmentPhase): string {
-  return phase.kind === "ready" ? (phase.notice ?? "") : "";
 }
 
 export function activeFilterCount(filters: VariableFilters, sort: string): number {

@@ -247,7 +247,7 @@ const hookResponse = z.looseObject({
   branch_filter: z.string().optional(),
 });
 
-export type RepositoryPushHook = {
+type RepositoryPushHook = {
   id: number;
   active: boolean;
   events: string[];

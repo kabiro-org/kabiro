@@ -12,6 +12,7 @@ import { SettingsDialog } from "../../app/ui/settings-dialog";
 import { getEnvironment, saveEnvironment } from "../../platform/server-functions/coding";
 import { serverCall } from "../../platform/server-functions/result";
 import { plainErrorMessage } from "../../shared/command-error";
+import { createSettingsAction } from "../../shared/settings-action";
 import {
   EnvironmentActionsMenu,
   type EnvironmentActionsMenuHandle,
@@ -25,12 +26,8 @@ import {
   type ActionMenuState,
   defaultVariableFilters,
   type EnvImportState,
-  type EnvironmentPhase,
   type EnvironmentVariable,
-  environmentError,
-  environmentNotice,
   filterAndSortVariables,
-  isEnvironmentBusy,
   isEnvironmentDirty,
   isVariableChanged,
   mergeImportedVariables,
@@ -40,74 +37,15 @@ import {
 } from "./settings-state";
 import { EnvironmentVariableList } from "./variable-row";
 
-async function runSaveEnvironment(
-  projectID: string,
-  scope: EnvironmentSettingsView["environment"],
-  input: EnvironmentWrite,
-): Promise<
-  | { ok: true; value: EnvironmentSettingsView; phase: EnvironmentPhase }
-  | { ok: false; latest?: EnvironmentSettingsView | undefined; phase: EnvironmentPhase }
-> {
-  try {
-    const value = await serverCall(saveEnvironment({ data: [projectID, scope, input] }));
-    return {
-      ok: true,
-      value,
-      phase: {
-        kind: "ready",
-        notice: t("settingsCore.envSaveNotice"),
-      },
-    };
-  } catch (cause) {
-    const latest = await serverCall(getEnvironment({ data: [projectID, scope] })).catch(
-      () => undefined,
-    );
-    return {
-      ok: false,
-      latest,
-      phase: {
-        kind: "ready",
-        error:
-          cause instanceof Error
-            ? plainErrorMessage(cause.message)
-            : t("settingsCore.envSaveError"),
-      },
-    };
-  }
-}
-
 type EnvironmentScope = {
   readonly projectID: string;
   readonly environment: ProjectEnvironment;
 };
 
-type EnvironmentSettingsProps = { projectID: string; navigation?: JSX.Element };
-
-export function EnvironmentSettings(props: EnvironmentSettingsProps) {
+export function EnvironmentSettings(props: { projectID: string; navigation?: JSX.Element }) {
+  const navigation = children(() => props.navigation);
   const [environment, setEnvironment] = createSignal<ProjectEnvironment>("development");
   const [sort, setSort] = createSignal("name-asc");
-  return (
-    <EnvironmentDocument
-      projectID={props.projectID}
-      environment={environment()}
-      navigation={props.navigation}
-      onEnvironmentChange={setEnvironment}
-      sort={sort()}
-      onSortChange={setSort}
-    />
-  );
-}
-
-function EnvironmentDocument(
-  props: EnvironmentSettingsProps & {
-    environment: ProjectEnvironment;
-    onEnvironmentChange(scope: ProjectEnvironment): void;
-    sort: string;
-    onSortChange(value: string): void;
-  },
-) {
-  const navigation = children(() => props.navigation);
-  const environment = () => props.environment;
   const queryScope = createMemo<EnvironmentScope | undefined>(() =>
     props.projectID ? { projectID: props.projectID, environment: environment() } : undefined,
   );
@@ -126,13 +64,11 @@ function EnvironmentDocument(
   const [variables, setVariables] = createSignal<EnvironmentVariable[]>(
     initialView ? initialView.variables.map((item) => ({ ...item })) : [],
   );
-  const [phase, setPhase] = createSignal<EnvironmentPhase>({ kind: "ready" });
+  const saveAction = createSettingsAction({ fallbackError: t("settingsCore.envSaveError") });
   const [importState, setImportState] = createSignal<EnvImportState>({ kind: "closed" });
   const [filters, setFilters] = createSignal<VariableFilters>(defaultVariableFilters());
   const [editor, setEditor] = createSignal<VariableEditorState>({ kind: "idle" });
-  const [pendingEnvironmentSwitch, setPendingEnvironmentSwitch] = createSignal<
-    ProjectEnvironment | undefined
-  >();
+  const [pendingSwitch, setPendingSwitch] = createSignal<ProjectEnvironment | undefined>();
   const [menuState, setMenuState] = createSignal<ActionMenuState>({
     open: false,
     index: undefined,
@@ -141,7 +77,6 @@ function EnvironmentDocument(
   const variableAccessID = `environment-access-${crypto.randomUUID()}`;
   const filtersID = `environment-filters-${crypto.randomUUID()}`;
   let menuHandle: EnvironmentActionsMenuHandle | undefined;
-  let addButton: HTMLButtonElement | undefined;
   let importButton: HTMLButtonElement | undefined;
   let generation = 0;
   let lastSyncedScope = initialView
@@ -153,62 +88,35 @@ function EnvironmentDocument(
     generation += 1;
   });
 
-  const busy = () => isEnvironmentBusy(phase()) || query.loading();
-  const error = () => environmentError(phase()) || query.error();
-  const notice = () => environmentNotice(phase());
+  const busy = () => saveAction.busy() || query.loading();
+  const error = () => saveAction.error() || query.error();
+  const notice = saveAction.notice;
   const editable = () => view()?.canManage === true && view()?.storeConfigured === true && !busy();
-  const canEditDraft = () => editable();
   const dirty = () => isEnvironmentDirty(variables(), view());
   const visibleVariables = () =>
-    filterAndSortVariables(variables(), view(), filters(), props.sort, editor());
+    filterAndSortVariables(variables(), view(), filters(), sort(), editor());
 
-  function setDraftNotice(message: string) {
-    setPhase((current) =>
-      current.kind === "ready"
-        ? {
-            ...current,
-            notice: message,
-          }
-        : current,
-    );
-  }
-  function clearFilters() {
-    setFilters((current) => defaultVariableFilters(current.open));
-  }
+  const clearFilters = () => setFilters((current) => defaultVariableFilters(current.open));
+
   function editVariable(index: number) {
     const variable = variables()[index];
-    if (!canEditDraft() || !variable) return;
+    if (!editable() || !variable) return;
     setEditor({
       kind: "editing",
       index,
       sortAnchor: { name: variable.name, changed: isVariableChanged(variable, view()) },
     });
   }
-  function addVariable() {
-    if (!canEditDraft()) return;
-    clearFilters();
-    const index = variables().length;
-    setEditor({ kind: "editing", index, sortAnchor: { name: "", changed: true } });
-    setVariables((items) => [
-      ...items,
-      { name: "", value: "", runtime: true, verification: false },
-    ]);
-    setDraftNotice("");
-  }
+
   function quickAddVariable(name: string, value: string) {
-    if (!canEditDraft()) return;
+    if (!editable()) return;
     menuHandle?.close();
-    setVariables((items) => {
-      const existing = items.findIndex((item) => item.name === name);
-      if (existing >= 0) {
-        return items.map((item, position) => (position === existing ? { ...item, value } : item));
-      }
-      return [...items, { name, value, runtime: true, verification: false }];
-    });
-    setDraftNotice("");
+    setVariables((items) => mergeImportedVariables(items, [{ name, value }]));
+    saveAction.setNotice("");
   }
+
   function pasteEnvInline(text: string): boolean {
-    if (!canEditDraft()) return false;
+    if (!editable()) return false;
     const preview = previewEnvironmentImport({
       kind: "open",
       text,
@@ -224,23 +132,25 @@ function EnvironmentDocument(
     }
     const entries = preview.result.entries;
     setVariables((items) => mergeImportedVariables(items, entries));
-    setDraftNotice(t("settingsCore.envQuickPastedNotice", { count: entries.length }));
+    saveAction.setNotice(t("settingsCore.envQuickPastedNotice", { count: entries.length }));
     return true;
   }
+
   function removeVariable(index: number) {
-    if (!canEditDraft()) return;
+    if (!editable()) return;
     menuHandle?.close();
     setEditor({ kind: "idle" });
     setVariables((items) => items.filter((_, position) => position !== index));
-    setDraftNotice(t("settingsCore.envVariableRemovedNotice"));
-    addButton?.focus({ preventScroll: true });
+    saveAction.setNotice(t("settingsCore.envVariableRemovedNotice"));
   }
+
   function changeVariable(index: number, patch: Partial<EnvironmentVariable>) {
     setVariables((items) =>
       items.map((item, position) => (position === index ? { ...item, ...patch } : item)),
     );
-    setDraftNotice("");
+    saveAction.setNotice("");
   }
+
   function publish(value: EnvironmentSettingsView) {
     menuHandle?.close();
     setEditor({ kind: "idle" });
@@ -249,52 +159,69 @@ function EnvironmentDocument(
     query.mutate(value);
     setVariables(value.variables.map((item) => ({ ...item })));
   }
-  async function reload() {
-    setPhase({ kind: "ready" });
-    await query.reload();
-  }
+
   async function save(event: SubmitEvent) {
     event.preventDefault();
     const current = view();
     if (!editable() || !current || !dirty()) return;
     const epoch = generation;
+    const isCurrent = () => epoch === generation;
+    const scope = environment();
     const input: EnvironmentWrite = {
       commandID: crypto.randomUUID(),
       version: current.version,
       variables: variables(),
     };
-    setPhase({ kind: "saving" });
-    const outcome = await runSaveEnvironment(props.projectID, environment(), input);
-    if (epoch !== generation) return;
-    if (outcome.ok) publish(outcome.value);
-    else if (outcome.latest) query.mutate(outcome.latest);
-    setPhase(outcome.phase);
+    await saveAction.run(
+      async () => {
+        const saved = await serverCall(saveEnvironment({ data: [props.projectID, scope, input] }));
+        if (isCurrent()) publish(saved);
+        return saved;
+      },
+      {
+        isCurrent,
+        notice: t("settingsCore.envSaveNotice"),
+        onError: () => {
+          void serverCall(getEnvironment({ data: [props.projectID, scope] }))
+            .then((latest) => {
+              if (isCurrent()) query.mutate(latest);
+            })
+            .catch(() => {
+              // Best-effort refresh of latest server state after a save conflict/failure.
+            });
+        },
+      },
+    );
   }
+
   function closeImport() {
     setImportState({ kind: "closed" });
     importButton?.focus({ preventScroll: true });
   }
+
   function applyImport(entries: Array<{ name: string; value: string }>) {
     setVariables((items) => mergeImportedVariables(items, entries));
     closeImport();
     clearFilters();
-    setDraftNotice(t("settingsCore.envVariablesAddedNotice"));
+    saveAction.setNotice(t("settingsCore.envVariablesAddedNotice"));
   }
+
   createChangeEffect(
     () => [props.projectID, environment()] as const,
     () => {
       ++generation;
       lastSyncedScope = "";
       lastSyncedView = undefined;
-      setPhase({ kind: "ready" });
+      saveAction.reset();
       setImportState({ kind: "closed" });
       setFilters(defaultVariableFilters(false));
       setEditor({ kind: "idle" });
-      setPendingEnvironmentSwitch(undefined);
+      setPendingSwitch(undefined);
       menuHandle?.close();
     },
     { defer: true },
   );
+
   createChangeEffect(
     () => [props.projectID, environment(), view()] as const,
     ([projectID, env, next]) => {
@@ -307,10 +234,9 @@ function EnvironmentDocument(
         return;
       }
       const scopeChanged = lastSyncedScope !== scopeKey;
-      const currentPhase = untrack(phase);
       const hasDraftEdits =
         !scopeChanged &&
-        (currentPhase.kind !== "ready" ||
+        (untrack(saveAction.busy) ||
           untrack(editor).kind === "editing" ||
           isEnvironmentDirty(untrack(variables), lastSyncedView));
       if (hasDraftEdits) return;
@@ -319,6 +245,7 @@ function EnvironmentDocument(
       setVariables(next.variables.map((item) => ({ ...item })));
     },
   );
+
   return (
     <section
       class="environment-settings model-settings-body"
@@ -329,26 +256,19 @@ function EnvironmentDocument(
         environment={environment()}
         loaded={Boolean(view())}
         canManage={Boolean(view()?.canManage)}
-        canEditDraft={canEditDraft()}
+        canEditDraft={editable()}
         busy={busy()}
         importID={importID}
         importOpen={importState().kind === "open"}
         importButtonRef={(button) => {
           importButton = button;
         }}
-        addButtonRef={(button) => {
-          addButton = button;
-        }}
         onOpenImport={() =>
           setImportState({ kind: "open", text: "", shown: false, result: { kind: "idle" } })
         }
-        onAddVariable={addVariable}
         onEnvironmentChange={(next) => {
-          if (next !== environment() && dirty()) {
-            setPendingEnvironmentSwitch(next);
-            return;
-          }
-          props.onEnvironmentChange(next);
+          if (next !== environment() && dirty()) setPendingSwitch(next);
+          else setEnvironment(next);
         }}
       />
       <Show
@@ -366,7 +286,10 @@ function EnvironmentDocument(
                     type="button"
                     class="quiet-button justify-self-start"
                     disabled={busy()}
-                    onClick={() => void reload()}
+                    onClick={() => {
+                      saveAction.reset();
+                      void query.reload();
+                    }}
                   >
                     {t("common.retryLoading")}
                   </button>
@@ -388,9 +311,9 @@ function EnvironmentDocument(
             <EnvironmentFilterToolbar
               filtersID={filtersID}
               filters={filters()}
-              sort={props.sort}
+              sort={sort()}
               onFiltersChange={setFilters}
-              onSortChange={props.onSortChange}
+              onSortChange={setSort}
             />
             <form class="grid gap-3" onSubmit={(event) => void save(event)}>
               <EnvironmentImportPanel
@@ -401,7 +324,7 @@ function EnvironmentDocument(
                     ? (importState() as Extract<EnvImportState, { kind: "open" }>)
                     : undefined
                 }
-                canEditDraft={canEditDraft()}
+                canEditDraft={editable()}
                 onTextChange={(text) =>
                   setImportState((s) =>
                     s.kind === "open" ? { ...s, text, result: { kind: "idle" } } : s,
@@ -417,12 +340,11 @@ function EnvironmentDocument(
               <EnvironmentVariableList
                 environment={environment()}
                 current={current()}
-                variables={variables()}
                 totalCount={variables().length}
                 visibleVariables={visibleVariables()}
                 editor={editor()}
                 menuState={menuState()}
-                canEditDraft={canEditDraft()}
+                canEditDraft={editable()}
                 variableAccessID={variableAccessID}
                 onQuickAdd={quickAddVariable}
                 onPasteEnv={pasteEnvInline}
@@ -432,10 +354,7 @@ function EnvironmentDocument(
                 }}
                 onOpenEdit={editVariable}
                 onChangeVariable={changeVariable}
-                onDoneEditing={() => {
-                  setEditor({ kind: "idle" });
-                  addButton?.focus({ preventScroll: true });
-                }}
+                onDoneEditing={() => setEditor({ kind: "idle" })}
                 onClearFilters={clearFilters}
               />
               <EnvironmentSaveBar
@@ -457,7 +376,7 @@ function EnvironmentDocument(
       </Show>
       <EnvironmentActionsMenu
         open={menuState().open}
-        canEditDraft={canEditDraft()}
+        canEditDraft={editable()}
         ref={(handle) => {
           menuHandle = handle;
         }}
@@ -472,25 +391,21 @@ function EnvironmentDocument(
         }}
       />
       <SettingsDialog
-        open={Boolean(pendingEnvironmentSwitch())}
+        open={Boolean(pendingSwitch())}
         title={t("settingsCore.envConfirmSwitchTitle")}
-        onClose={() => setPendingEnvironmentSwitch(undefined)}
+        onClose={() => setPendingSwitch(undefined)}
         footer={
           <>
-            <button
-              type="button"
-              class="quiet-button"
-              onClick={() => setPendingEnvironmentSwitch(undefined)}
-            >
+            <button type="button" class="quiet-button" onClick={() => setPendingSwitch(undefined)}>
               {t("common.cancel")}
             </button>
             <button
               type="button"
               class="danger-button"
               onClick={() => {
-                const next = pendingEnvironmentSwitch();
-                setPendingEnvironmentSwitch(undefined);
-                if (next) props.onEnvironmentChange(next);
+                const next = pendingSwitch();
+                setPendingSwitch(undefined);
+                if (next) setEnvironment(next);
               }}
             >
               {t("settingsCore.envConfirmSwitchAction")}

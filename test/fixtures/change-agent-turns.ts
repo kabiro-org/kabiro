@@ -543,10 +543,10 @@ export async function fixture(
             WHERE project.id = ${projectID} AND project.created_by = ${userID} AND project.slug = ${`build-turn-${suffix}`}
               AND NOT EXISTS(SELECT 1 FROM kabiro.runtime_attempt attempt
                 WHERE attempt.project_id=project.id
-                  AND ((attempt.meta->>'createAttemptedAt') IS NOT NULL OR attempt.actor_uid IS NOT NULL
-                    OR attempt.provision_resources#>>'{atespace,attemptedAt}' IS NOT NULL
-                    OR attempt.provision_resources#>>'{policy,attemptedAt}' IS NOT NULL
-                    OR attempt.provision_resources#>>'{template,attemptedAt}' IS NOT NULL)) FOR UPDATE`;
+                  AND (attempt.actor_uid IS NOT NULL
+                    OR NULLIF(attempt.provision_resources#>'{atespace,value}','null'::jsonb) IS NOT NULL
+                    OR NULLIF(attempt.provision_resources#>'{policy,value}','null'::jsonb) IS NOT NULL
+                    OR NULLIF(attempt.provision_resources#>'{template,value}','null'::jsonb) IS NOT NULL)) FOR UPDATE`;
           if (!safe[0]) throw new Error("Owned non-created Build fixture cleanup refused");
           await sql`DELETE FROM kabiro.usage_operation WHERE project_id=${projectID} AND user_id=${userID}`;
           await sql`SET LOCAL session_replication_role = replica`;

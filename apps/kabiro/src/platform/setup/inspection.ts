@@ -18,8 +18,8 @@ import {
   ForgeConflictError,
 } from "#forge/forge";
 import { SubstrateProjectTemplateError } from "#runtime-kubernetes/substrate-project-template";
-import { modelExecutionBound } from "../../shared/model-execution-bound";
 import { CommandError, plainErrorMessage } from "../../shared/command-error";
+import { modelExecutionBound } from "../../shared/model-execution-bound";
 import { createAccessController } from "../access/api";
 import { projectAuthorityIn } from "../access/authority";
 import { assertInstallationAdmittingIn } from "../installation/maintenance";
@@ -70,18 +70,18 @@ export type SetupInspectionRecord = {
 };
 
 const ACTIVE_STATES: readonly InspectionState[] = ["inspecting", "proposal", "confirming"];
-const MAX_RETAINED_INSPECTIONS = 10;
 
 function parseSetupState(raw: unknown): {
   raw: Record<string, unknown>;
   inspections: SetupInspectionRecord[];
+  current: SetupInspectionRecord | undefined;
 } {
   const value =
     raw && typeof raw === "object" && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
   const inspections = Array.isArray(value["inspections"])
-    ? [...(value["inspections"] as SetupInspectionRecord[])]
+    ? (value["inspections"] as SetupInspectionRecord[])
     : [];
-  return { raw: value, inspections };
+  return { raw: value, inspections, current: inspections.at(-1) };
 }
 
 const toView = (record: SetupInspectionRecord) =>
@@ -283,19 +283,22 @@ export function formatInspectionFailure(
 }
 
 function continueFromParent(
-  inspections: readonly SetupInspectionRecord[],
+  parent: SetupInspectionRecord | undefined,
   projectID: string,
   headSha: string,
   command: { parentID: string; answers: Record<string, string> },
 ) {
-  const parent = inspections.find((entry) => entry.id === command.parentID);
-  if (!parent || parent.projectId !== projectID || !["proposal", "failed"].includes(parent.state))
+  if (
+    !parent ||
+    parent.id !== command.parentID ||
+    parent.projectId !== projectID ||
+    !["proposal", "failed"].includes(parent.state)
+  )
     throw new CommandError("conflict", "The setup question changed");
   if (parent.state === "failed") {
     if (Object.keys(command.answers).length)
       throw new CommandError("conflict", "Retry keeps the confirmed answers unchanged");
     return {
-      inspections: [...inspections],
       answers: parent.answers ?? {},
       context: parent.context ?? [],
       previousProposal: parent.previousProposal ?? null,
@@ -328,13 +331,7 @@ function continueFromParent(
           question: q.question,
           answer: command.answers[q.id] ?? "",
         }));
-  const now = new Date().toISOString();
   return {
-    inspections: inspections.map((entry) =>
-      entry.id === parent.id
-        ? { ...entry, state: "superseded" as const, updatedAt: now, completedAt: now }
-        : entry,
-    ),
     answers: command.answers,
     context: [...(parent.context ?? []), ...round],
     previousProposal: output.files.length ? output : (parent.previousProposal ?? null),
@@ -430,12 +427,12 @@ export function createSetupInspection(input: {
     };
   }
 
-  async function readInspections(projectID: string, runner: InspectionDb = db) {
+  async function readCurrentInspection(projectID: string, runner: InspectionDb = db) {
     const [row] = await runner
       .select({ setupState: projectTable.setupState })
       .from(projectTable)
       .where(eq(projectTable.id, projectID));
-    return parseSetupState(row?.setupState).inspections;
+    return parseSetupState(row?.setupState).current;
   }
 
   async function updateInspection(
@@ -453,17 +450,12 @@ export function createSetupInspection(input: {
         .for("no key update");
       if (!row) return false;
       const parsed = parseSetupState(row.setupState);
-      const now = new Date().toISOString();
-      let changed = false;
-      const next = parsed.inspections.map((entry) => {
-        if (entry.id !== id || !fromStates.includes(entry.state)) return entry;
-        changed = true;
-        return { ...entry, ...patch, updatedAt: now };
-      });
-      if (!changed) return false;
+      const target = parsed.inspections.find((entry) => entry.id === id);
+      if (!target || !fromStates.includes(target.state)) return false;
+      const updated = { ...target, ...patch, updatedAt: new Date().toISOString() };
       await runner
         .update(projectTable)
-        .set({ setupState: { ...parsed.raw, inspections: next.slice(-MAX_RETAINED_INSPECTIONS) } })
+        .set({ setupState: { ...parsed.raw, inspections: [updated] } })
         .where(eq(projectTable.id, projectID));
       await notifyInvalidation(runner, { projectId: projectID, scope: "lifecycle" });
       return true;
@@ -474,7 +466,7 @@ export function createSetupInspection(input: {
 
   async function view(projectID: string, userID: string) {
     await access.requireProject(userID, projectID, true);
-    const latest = (await readInspections(projectID)).at(-1);
+    const latest = await readCurrentInspection(projectID);
     return latest ? toView(latest) : null;
   }
 
@@ -620,8 +612,12 @@ export function createSetupInspection(input: {
       throw new CommandError("conflict", "Confirmation is already running");
     activeConfirmations.add(id);
     try {
-      const record = (await readInspections(projectID)).find((e) => e.id === id);
-      if (!record || !["proposal", "confirming", "confirmed"].includes(record.state))
+      const record = await readCurrentInspection(projectID);
+      if (
+        !record ||
+        record.id !== id ||
+        !["proposal", "confirming", "confirmed"].includes(record.state)
+      )
         throw new CommandError("conflict", "Setup proposal is unavailable");
       if (record.state === "confirmed") return view(projectID, userID);
       const output = setupInspectionOutput.parse(record.output);
@@ -666,8 +662,8 @@ export function createSetupInspection(input: {
     let signal: AbortSignal | undefined;
     try {
       const current = await loadProject(record.projectId, record.createdBy);
-      const admitted = (await readInspections(record.projectId)).find((e) => e.id === record.id);
-      if (admitted?.state !== "inspecting") return;
+      const admitted = await readCurrentInspection(record.projectId);
+      if (admitted?.id !== record.id || admitted.state !== "inspecting") return;
       const abort = new AbortController();
       aborts.set(record.id, abort);
       signal = abort.signal;
@@ -757,8 +753,8 @@ export function createSetupInspection(input: {
   ) {
     const command = setupInspectionCommand.parse({ id: commandID, ...continuation });
     const current = await loadProject(projectID, userID);
-    const prior = (await readInspections(projectID)).find((entry) => entry.id === commandID);
-    if (prior) {
+    const prior = await readCurrentInspection(projectID);
+    if (prior?.id === commandID) {
       assertInspectionReplayMatch(prior, userID, command);
       return view(projectID, userID);
     }
@@ -786,25 +782,25 @@ export function createSetupInspection(input: {
       if (!projectRow) throw new CommandError("not-found", "Project not found");
       await projectAuthorityIn(transaction, userID, projectID, true);
       const parsed = parseSetupState(projectRow.setupState);
-      const existing = parsed.inspections.find((entry) => entry.id === commandID);
-      if (existing) {
-        assertInspectionReplayMatch(existing, userID, command);
+      if (parsed.current?.id === commandID) {
+        assertInspectionReplayMatch(parsed.current, userID, command);
         return undefined;
       }
       const next = command.parentID
-        ? continueFromParent(parsed.inspections, projectID, head.headSha, {
+        ? continueFromParent(parsed.current, projectID, head.headSha, {
             parentID: command.parentID,
             answers: command.answers,
           })
-        : {
-            inspections: parsed.inspections,
-            answers: command.answers,
-            context: [] as { question: string; answer: string }[],
-            previousProposal: null as SetupInspectionOutput | null,
-            configurationFeedback: null as string | null,
-          };
-      if (next.inspections.some((e) => ACTIVE_STATES.includes(e.state)))
-        throw new CommandError("conflict", "Continue the retained setup inspection");
+        : (() => {
+            if (parsed.current && ACTIVE_STATES.includes(parsed.current.state))
+              throw new CommandError("conflict", "Continue the retained setup inspection");
+            return {
+              answers: command.answers,
+              context: [] as { question: string; answer: string }[],
+              previousProposal: null as SetupInspectionOutput | null,
+              configurationFeedback: null as string | null,
+            };
+          })();
       const model = complete ? undefined : await input.model(projectID, userID, transaction);
       await assertInstallationAdmittingIn(tx);
       const record = newInspectionRecord({
@@ -822,12 +818,7 @@ export function createSetupInspection(input: {
       });
       await tx
         .update(projectTable)
-        .set({
-          setupState: {
-            ...parsed.raw,
-            inspections: [...next.inspections, record].slice(-MAX_RETAINED_INSPECTIONS),
-          },
-        })
+        .set({ setupState: { ...parsed.raw, inspections: [record] } })
         .where(eq(projectTable.id, projectID));
       await notifyInvalidation(tx, { projectId: projectID, scope: "lifecycle" });
       return record;
@@ -844,8 +835,8 @@ export function createSetupInspection(input: {
 
   async function stop(projectID: string, userID: string, id: string) {
     const current = await loadProject(projectID, userID);
-    const record = (await readInspections(projectID)).find((e) => e.id === id);
-    if (!record) throw new CommandError("not-found", "Inspection not found");
+    const record = await readCurrentInspection(projectID);
+    if (!record || record.id !== id) throw new CommandError("not-found", "Inspection not found");
     if (record.state === "confirming") {
       if (activeConfirmations.has(id))
         throw new CommandError("conflict", "Confirmation is already running");

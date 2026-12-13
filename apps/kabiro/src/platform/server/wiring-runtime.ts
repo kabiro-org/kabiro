@@ -20,7 +20,6 @@ import { createModelRelay } from "../../agents/models/relay";
 import { createOpenBaoModelSecrets } from "../../agents/models/secrets";
 import { projectResearchTools } from "../../agents/orchestrator/research-service";
 import { createSkillController, createSkillService } from "../../agents/skills/controller";
-import { createUIPreferenceController } from "../../app/preferences/controller";
 import { createEnvironmentController } from "../../coding/environments/controller";
 import { createOpenBaoEnvironmentSecrets } from "../../coding/environments/openbao";
 import { createRuntimeEnvironmentByActorEndpoint } from "../../coding/environments/runtime";
@@ -82,7 +81,7 @@ export type PlatformWiringInput = {
 
 /**
  * Wires foundational platform services: identity, access control, Forgejo
- * reconciliation, UI preferences, models, environments, skills, MCP, usage
+ * reconciliation, models, environments, skills, MCP, usage
  * and learning, running their startup bootstrap and recovery hooks in order.
  */
 export async function wirePlatform({
@@ -128,7 +127,6 @@ export async function wirePlatform({
       })
     : undefined;
 
-  const uiPreferenceController = createUIPreferenceController(database);
   const modelSettingsController = createModelSettingsController(database);
   const modelConnections = createModelConnections(
     database,
@@ -175,7 +173,6 @@ export async function wirePlatform({
     accessController,
     forgeClient,
     forgeAccess,
-    uiPreferenceController,
     modelSettingsController,
     modelConnections,
     modelService,
@@ -232,12 +229,19 @@ export async function wireRuntime({
     mcpConnections,
   } = platform;
 
+  let runtimeControllerRef: ReturnType<typeof createRuntimeController> | undefined;
+  let buildBrowserControllerRef: ReturnType<typeof createBuildBrowserController> | undefined;
+
   const runtimeHub = new RuntimeHub(async (attemptID, phase, error) => {
-    await hooks.runtimeStatus(attemptID, phase, error);
+    if (!runtimeControllerRef) {
+      throw new Error("Kabiro runtime controller was invoked before wiring completed");
+    }
+    await runtimeControllerRef.status(attemptID, phase, error);
     try {
       hooks.onRuntimeActivity();
       if (phase === "ready") {
         await hooks.onRuntimeReady(attemptID);
+        await buildBrowserControllerRef?.recover(attemptID);
       }
     } catch (cause) {
       // Persistence succeeded. Dependent recovery must not reject that status
@@ -312,7 +316,7 @@ export async function wireRuntime({
     runtimeSecret,
     substrateBrowsers,
   );
-  hooks.registerBuildBrowserReady((attemptID) => buildBrowserController.recover(attemptID));
+  buildBrowserControllerRef = buildBrowserController;
 
   const mcpSourceEndpoint = createMCPSourceEndpoint(
     database,
@@ -333,13 +337,24 @@ export async function wireRuntime({
     policy: identityPolicy,
   });
   const workspaceSources = createWorkspaceSourceController(database, runtimeHub, {
-    wakeForAccess: (workspaceID, userID, signal, write = true) =>
-      hooks.wakeForAccess(workspaceID, userID, signal, write),
+    wakeForAccess: (workspaceID, userID, signal, write = true) => {
+      if (!runtimeControllerRef) {
+        throw new Error("Kabiro runtime controller was invoked before wiring completed");
+      }
+      return createWorkspaceComputeAccess(
+        database,
+        runtimeHub,
+        runtimeControllerRef,
+        () => signal?.aborted ?? false,
+      )(workspaceID, userID, write, undefined, signal, true);
+    },
   });
 
   const runtimeController = createRuntimeController(database, runtimeHub, runtimeSecret, {
     configuration: nativeSetup,
-    stopCoding: (changeID) => hooks.stopCoding(changeID),
+    stopCoding: async (changeID) => {
+      await hooks.stopCoding(changeID);
+    },
     onAttemptDeactivated: cleanupAttemptDesktop,
     forge: forgeClient,
     forgeConfig: {
@@ -349,16 +364,7 @@ export async function wireRuntime({
     },
     access: accessController,
   });
-  hooks.registerRuntime({
-    runtimeStatus: (attemptID, phase, error) => runtimeController.status(attemptID, phase, error),
-    wakeForAccess: (workspaceID, userID, signal, write = true) =>
-      createWorkspaceComputeAccess(
-        database,
-        runtimeHub,
-        runtimeController,
-        () => signal?.aborted ?? false,
-      )(workspaceID, userID, write, undefined, signal, true),
-  });
+  runtimeControllerRef = runtimeController;
 
   const workspaceCommands = createWorkspaceCommands(database, runtimeHub, runtimeController);
   const workspaceFiles = createWorkspaceContainerFiles(database, runtimeHub, runtimeController);
@@ -495,7 +501,7 @@ export async function wireRuntime({
       await cleanupAttemptDesktop(attemptID);
       return runtimeController.stop(attemptID);
     },
-    stopAgent: (changeID) => hooks.tryStopCoding(changeID),
+    stopAgent: (changeID) => hooks.stopCoding(changeID, true),
     reconcileForge: async (userID) => forgeAccess?.reconcile(userID),
   });
   const accessRevocation = createAccessRevocation(database, revokeAccountAccess);

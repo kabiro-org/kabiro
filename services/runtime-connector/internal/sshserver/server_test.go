@@ -18,14 +18,10 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"kabiro.dev/services/runtime-connector/internal/protocol"
+	"kabiro.dev/services/runtime-connector/internal/testutil"
 )
 
-func must(t testing.TB, err error) {
-	t.Helper()
-	if err != nil {
-		t.Fatal(err)
-	}
-}
+var must = testutil.Must
 
 func dialTestSSH(t *testing.T, ctx context.Context, workspace string) (*Manager, *ssh.Client, string) {
 	t.Helper()
@@ -177,8 +173,13 @@ func TestSSHDetachTerminatesSession(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	mgr, client, streamID := dialTestSSH(t, ctx, t.TempDir())
-	if mgr.ActiveCount() != 1 || !mgr.Detach(streamID) || mgr.ActiveCount() != 0 {
-		t.Fatalf("unexpected Detach count transitions: active=%d", mgr.ActiveCount())
+	active := func() int {
+		mgr.mutex.Lock()
+		defer mgr.mutex.Unlock()
+		return len(mgr.sessions)
+	}
+	if active() != 1 || !mgr.Detach(streamID) || active() != 0 {
+		t.Fatalf("unexpected Detach count transitions: active=%d", active())
 	}
 	waitDone := make(chan error, 1)
 	go func() { waitDone <- client.Wait() }()

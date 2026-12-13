@@ -11,7 +11,7 @@ import {
   ticketRevision,
 } from "#db/schema";
 import { createRequirementRevision } from "#domain/digests";
-import { type BroadcastPhraser, broadcastWorkerGateIn } from "../../agents/conversations/api";
+import { broadcastWorkerGateIn } from "../../agents/conversations/api";
 import type {
   createModelConnections,
   createModelSettingsController,
@@ -209,7 +209,6 @@ type DiagnosisDeps = {
   skills: ReturnType<typeof createSkillController>;
   connections: ReturnType<typeof createModelConnections>;
   prepare?: typeof clarifyProjectInput;
-  broadcastPhraser?: BroadcastPhraser;
 };
 
 type AdmittedDiagnosis = {
@@ -462,17 +461,13 @@ export function createIncidentDiagnoser(database: Database, deps: DiagnosisDeps)
           settledAt: query<Date>`now()`,
         })
         .where(eq(monitoringIncident.id, incident.id));
-      await broadcastWorkerGateIn(
-        sql,
-        {
-          projectId: incident.projectId,
-          ticketId,
-          gate: "needs-reply",
-          gateKey: `monitoring-prepared:${incident.id}`,
-          summary: result.title,
-        },
-        deps.broadcastPhraser,
-      );
+      await broadcastWorkerGateIn(sql, {
+        projectId: incident.projectId,
+        ticketId,
+        gate: "needs-reply",
+        gateKey: `monitoring-prepared:${incident.id}`,
+        summary: result.title,
+      });
       await notifyInvalidation(sql, [
         ...ticketInvalidationEvents({
           projectId: incident.projectId,

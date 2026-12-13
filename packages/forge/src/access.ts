@@ -1,13 +1,15 @@
 import { z } from "zod";
 import {
   collectPages,
-  createAllow404Http,
   createForgeTransport,
   ensureBranchProtection,
+  isNotFound,
+  nullOnNotFound,
   permissionSchema,
   posInt,
   RESTRICTED_ACCOUNT_PATCH,
   repositoryPath,
+  segment,
 } from "./forge-http";
 
 const accountSchema = z.looseObject({
@@ -39,7 +41,7 @@ const repositoryIdentitySchema = z.looseObject({
   owner: z.looseObject({ login: z.string() }),
 });
 const repositorySearchSchema = z.looseObject({ data: z.array(repositoryIdentitySchema) });
-const seg = encodeURIComponent;
+const orgListSchema = z.array(z.looseObject({ username: z.string() }));
 
 export function forgeUsername(userID: string) {
   if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(userID))
@@ -79,60 +81,67 @@ export function createForgejoAccess(options: {
   token: string;
   fetch?: (input: string | URL | Request, init?: RequestInit) => Promise<Response>;
 }) {
-  const {
-    allow404: request,
-    reqJson,
-    pages,
-  } = createAllow404Http(
-    createForgeTransport({
-      apiURL: options.apiURL,
-      token: options.token,
-      ...(options.fetch ? { fetch: options.fetch } : {}),
-    }),
-    {
-      formatError: (status) => `Forge access operation failed with HTTP ${status}`,
-      overflowMessage: "Forge access inventory exceeds its bound",
-      unavailableMessage: "Forge access inventory is unavailable",
-    },
-  );
+  const transport = createForgeTransport({
+    apiURL: options.apiURL,
+    token: options.token,
+    formatError: (status) => `Forge access operation failed with HTTP ${status}`,
+    ...(options.fetch ? { fetch: options.fetch } : {}),
+  });
 
-  async function readAccount(username: string) {
-    const res = await request(`users/${seg(username)}`);
-    return res.status === 404 ? undefined : accountSchema.parse(await res.json());
-  }
+  const readAccount = async (username: string) =>
+    (await nullOnNotFound(() => transport.parse(`users/${segment(username)}`, accountSchema))) ??
+    undefined;
+
+  const listOrgs = (username: string) =>
+    collectPages({
+      overflowMessage: "Forge access inventory exceeds its bound",
+      async fetchPage(page) {
+        const result = await nullOnNotFound(() =>
+          transport.parse(`users/${segment(username)}/orgs?limit=50&page=${page}`, orgListSchema),
+        );
+        if (!result) throw new Error("Forge access inventory is unavailable");
+        return result;
+      },
+    });
 
   async function createAccountRecord(
     username: string,
     input: { userID: string; sourceID: number; email: string; name: string },
   ) {
     try {
-      const res = await request("admin/users", "POST", {
-        username,
-        email: input.email,
-        full_name: input.name,
-        source_id: input.sourceID,
-        login_name: input.userID,
-        restricted: true,
-        must_change_password: false,
-        send_notify: false,
-        visibility: "private",
-      });
-      if (res.status === 404) throw new Error("Forge administration is unavailable");
-      return accountSchema.parse(await res.json());
+      return await transport.parseBody(
+        "admin/users",
+        "POST",
+        {
+          username,
+          email: input.email,
+          full_name: input.name,
+          source_id: input.sourceID,
+          login_name: input.userID,
+          restricted: true,
+          must_change_password: false,
+          send_notify: false,
+          visibility: "private",
+        },
+        accountSchema,
+      );
     } catch (cause) {
       const existing = await readAccount(username);
-      if (!existing) throw cause;
-      return existing;
+      if (existing) return existing;
+      if (isNotFound(cause)) throw new Error("Forge administration is unavailable");
+      throw cause;
     }
   }
 
   async function verifyRepositoryPermission(path: string, enabled: boolean) {
-    const res = await request(`${path}/permission`);
-    if (res.status === 404) {
+    const observed = await nullOnNotFound(() =>
+      transport.parse(`${path}/permission`, permissionSchema),
+    );
+    if (!observed) {
       if (enabled) throw new Error("Forge repository grant is missing");
       return;
     }
-    const { permission } = permissionSchema.parse(await res.json());
+    const { permission } = observed;
     if (enabled) {
       if (permission !== "write")
         throw new Error("Forge repository grant differs from Kabiro permission");
@@ -165,15 +174,20 @@ export function createForgejoAccess(options: {
       )
         throw new Error("Forge identity differs from the recorded Kabiro identity");
       const active = input.enabled || input.suspended === true;
-      const observed = await reqJson(`admin/users/${seg(username)}`, accountSchema, "PATCH", {
-        source_id: input.sourceID,
-        login_name: input.userID,
-        full_name: input.name,
-        active,
-        prohibit_login: !input.enabled,
-        hide_email: true,
-        ...RESTRICTED_ACCOUNT_PATCH,
-      });
+      const observed = await transport.parseBody(
+        `admin/users/${segment(username)}`,
+        "PATCH",
+        {
+          source_id: input.sourceID,
+          login_name: input.userID,
+          full_name: input.name,
+          active,
+          prohibit_login: !input.enabled,
+          hide_email: true,
+          ...RESTRICTED_ACCOUNT_PATCH,
+        },
+        accountSchema,
+      );
       if (
         observed.active !== active ||
         observed.prohibit_login === input.enabled ||
@@ -190,19 +204,18 @@ export function createForgejoAccess(options: {
       const username = forgeUsername(userID);
       const person = await readAccount(username);
       if (!person) return;
-      const orgs = z
-        .array(z.looseObject({ username: z.string() }))
-        .parse(await pages(`users/${seg(username)}/orgs`));
-      for (const org of orgs)
-        await request(`orgs/${seg(org.username)}/members/${seg(username)}`, "DELETE");
-      if ((await pages(`users/${seg(username)}/orgs`)).length)
+      for (const org of await listOrgs(username))
+        await transport.deleteOptional(
+          `orgs/${segment(org.username)}/members/${segment(username)}`,
+        );
+      if ((await listOrgs(username)).length)
         throw new Error("Forge organization grants remain active");
       // Inventory first. Removing grants while paging changes the result offsets.
       const repositories = await collectPages({
         overflowMessage: "Forge repository grants exceed their inventory bound",
         fetchPage: async (page) =>
           (
-            await reqJson(
+            await transport.parse(
               `repos/search?uid=${person.id}&private=true&limit=50&page=${page}`,
               repositorySearchSchema,
             )
@@ -212,30 +225,34 @@ export function createForgejoAccess(options: {
         if (repo.owner.login === username)
           throw new Error("Kabiro identities must not own native repositories");
         if (allowed.some((g) => g.owner === repo.owner.login && g.name === repo.name)) continue;
-        const path = `${repositoryPath({ owner: repo.owner.login, name: repo.name })}/collaborators/${seg(username)}`;
-        await request(path, "DELETE");
-        const perm = await request(`${path}/permission`);
-        if (perm.status !== 404 && repo.private) {
-          if (!["none", ""].includes(permissionSchema.parse(await perm.json()).permission))
-            throw new Error("Forge repository retains an unapproved grant");
-        }
+        const path = `${repositoryPath({ owner: repo.owner.login, name: repo.name })}/collaborators/${segment(username)}`;
+        await transport.deleteOptional(path);
+        const perm = await nullOnNotFound(() =>
+          transport.parse(`${path}/permission`, permissionSchema),
+        );
+        if (perm && repo.private && !["none", ""].includes(perm.permission))
+          throw new Error("Forge repository retains an unapproved grant");
       }
     },
     async repositoryGrant(owner: string, repository: string, userID: string, enabled: boolean) {
       const repoRoute = repositoryPath({ owner, name: repository });
       if (enabled) {
-        const res = await request(repoRoute);
-        if (res.status === 404) throw new Error("Kabiro repository is missing");
-        const observed = repositoryIdentitySchema.parse(await res.json());
+        const observed = await nullOnNotFound(() =>
+          transport.parse(repoRoute, repositoryIdentitySchema),
+        );
+        if (!observed) throw new Error("Kabiro repository is missing");
         if (!observed.private || observed.name !== repository || observed.owner.login !== owner)
           throw new Error("Kabiro repository must have its exact private identity");
       }
-      const path = `${repoRoute}/collaborators/${seg(forgeUsername(userID))}`;
-      await request(
-        path,
-        enabled ? "PUT" : "DELETE",
-        enabled ? { permission: "write" } : undefined,
-      );
+      const path = `${repoRoute}/collaborators/${segment(forgeUsername(userID))}`;
+      if (enabled) {
+        await transport.response(path, {
+          method: "PUT",
+          body: JSON.stringify({ permission: "write" }),
+        });
+      } else {
+        await transport.deleteOptional(path);
+      }
       await verifyRepositoryPermission(path, enabled);
     },
     async protectBranch(input: {
@@ -265,11 +282,9 @@ export function createForgejoAccess(options: {
         branch: input.branch,
         updateExisting: true,
         verifyReadback: true,
-        read: async (endpoint) => {
-          const res = await request(endpoint);
-          return res.status === 404 ? null : res.json();
-        },
-        write: (method, target) => request(target, method, { ...desired, rule_name: input.branch }),
+        read: (endpoint) => nullOnNotFound(() => transport.json(endpoint, { method: "GET" })),
+        write: (method, target) =>
+          transport.jsonBody(target, method, { ...desired, rule_name: input.branch }),
         confirm(value) {
           if (!isBranchProtectionConfirmed(protectionSchema.parse(value), desired, input))
             throw new Error("Forge branch writer protection was not confirmed");

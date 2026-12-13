@@ -8,11 +8,10 @@ import { ChangeGuide } from "../../coding/review/change-guide";
 import { type ReviewActions, ReviewPanel } from "../../coding/review/panel";
 import { localizedDocumentBlocks, markdownHTML } from "../editor/client";
 import { DocumentEditor } from "../editor/markdown-editor";
-import { AcceptanceCriteriaList, OutOfScopeList } from "./requirement-criteria";
 import { TechnicalDesignSections } from "./ticket-planning";
 import { resolveTicketSaveError } from "./ticket-section-state";
 import { canShowReviewFeedback } from "./ticket-workspace-actions";
-import type { TicketDraftController } from "./ticket-workspace-draft";
+import { formatRequirementMarkdown, type TicketDraftController } from "./ticket-workspace-draft";
 import {
   parseRequirement,
   type RequirementRevisionView,
@@ -67,31 +66,24 @@ function RequirementDocument(props: {
           </Show>
         </div>
       </header>
-      <Show when={props.description}>
-        <div class="markdown-body" innerHTML={markdownHTML(props.description ?? "")} />
-      </Show>
       <Show
         when={props.content}
-        fallback={props.description ? null : <p>{t("tickets.revisionContentUnavailable")}</p>}
+        fallback={
+          props.description ? (
+            <div class="markdown-body" innerHTML={markdownHTML(props.description)} />
+          ) : (
+            <p>{t("tickets.revisionContentUnavailable")}</p>
+          )
+        }
       >
         {(content) => (
           <>
-            <Show when={content().summary !== props.description}>
-              <div class="markdown-body" innerHTML={markdownHTML(content().summary)} />
+            <Show when={props.description && content().summary !== props.description}>
+              <div class="markdown-body" innerHTML={markdownHTML(props.description ?? "")} />
             </Show>
-            <AcceptanceCriteriaList
-              editable={false}
-              items={content().acceptanceCriteria.map((value, i) => ({
-                id: `rev-${props.ordinal}-ac-${i}`,
-                text: value,
-              }))}
-            />
-            <OutOfScopeList
-              editable={false}
-              items={content().nonGoals.map((value, i) => ({
-                id: `rev-${props.ordinal}-ng-${i}`,
-                text: value,
-              }))}
+            <div
+              class="markdown-body"
+              innerHTML={markdownHTML(formatRequirementMarkdown(content()))}
             />
           </>
         )}

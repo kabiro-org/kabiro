@@ -154,7 +154,8 @@ run(
     await f.open();
     let appCalls = 0;
     f.hub.requestBrowserApp = async (_attempt, app, req, path, beforeSend) => {
-      await beforeSend(() => appCalls++);
+      if (beforeSend) await beforeSend(() => appCalls++);
+      else appCalls++;
       expect([app, path, req.headers.get("authorization")]).toEqual([
         "app",
         "/api/state",
@@ -165,12 +166,14 @@ run(
     let opens = 0;
     let sends = 0;
     f.hub.openBrowserAppSocket = async (_attempt, _app, _req, _path, _identity, authorize) => {
-      await authorize(() => opens++);
+      if (authorize) await authorize(() => opens++);
+      else opens++;
       return {
         protocol: "owned-hmr",
         messages: new ReadableStream(),
         async send() {
-          await authorize(() => sends++);
+          if (authorize) await authorize(() => sends++);
+          else sends++;
         },
         close() {},
       };

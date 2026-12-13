@@ -29,7 +29,6 @@ import {
 import { createDesktopSpaceActions } from "./desktop-space-actions";
 import { resolvePersonalDraftOpen, type SplitPaneSlot } from "./desktop-space-state";
 import type { createKabiroAgentState } from "./kabiro-agent-state";
-import { resolveBesideCompanion } from "./kabiro-window-state";
 import type { DesktopControllers, DesktopCore } from "./kabiro-workspace-state";
 import { createRuntimeNavigation } from "./runtime-navigation";
 import { createTicketCommands } from "./ticket-commands";
@@ -79,16 +78,6 @@ function ignoreStorageError(action: () => void) {
   }
 }
 
-function formatShortAgentTitle(raw: string): string {
-  const firstLine = raw.split(/\r?\n/)[0]?.trim() ?? raw;
-  const cleaned = firstLine.replace(/[.!?:;]+$/, "").trim();
-  const prefixed = /\bagent\b/i.test(cleaned) ? cleaned : `Agent: ${cleaned}`;
-  if (prefixed.length <= 58) return prefixed;
-  const sliced = prefixed.slice(0, 56);
-  const boundary = sliced.lastIndexOf(" ");
-  return `${(boundary > 24 ? sliced.slice(0, boundary) : sliced).trimEnd()}…`;
-}
-
 export interface PendingInterviewAnswerState {
   key: string;
   questionID: string;
@@ -105,21 +94,7 @@ export interface KabiroWorkspaceCommandsDependencies {
 
 export function createKabiroWorkspaceCommands(dependencies: KabiroWorkspaceCommandsDependencies) {
   const { core, agentState, presentation, controllers } = dependencies;
-  const {
-    planning,
-    board,
-    windowState,
-    studio,
-    conversationSelection,
-    conversationState,
-    lifecycle,
-    signals,
-    permissions,
-    setError,
-    mutate,
-    assistantContextLoading,
-    assistantPending,
-  } = core;
+  const { planning, windowState, signals, permissions } = core;
   const { workspaceActions, knowledge, reads } = controllers;
 
   const composerRequests = createComposerRequestController();
@@ -142,24 +117,17 @@ export function createKabiroWorkspaceCommands(dependencies: KabiroWorkspaceComma
     requestComposerFocus: () => composerRequests.requestComposer({ focus: true }),
   });
 
-  async function openWikiSpace(
+  function openWikiSpace(
     beside = false,
     companion?: SplitPaneSlot | null,
     leftSlot?: SplitPaneSlot,
   ) {
-    const nextCompanion =
-      beside && companion !== undefined
-        ? companion
-        : beside && windowState.desktopSpace() !== "wiki"
-          ? resolveBesideCompanion(windowState.layoutState())
-          : undefined;
-    if (nextCompanion === undefined) {
-      windowState.clearStageSplit();
-      await knowledge.open();
-      return;
-    }
-    await knowledge.open();
-    windowState.applySplitCompanion(nextCompanion, "document", leftSlot);
+    return windowState.openDocumentPane(() => knowledge.open(), {
+      beside,
+      space: "wiki",
+      companion,
+      leftSlot,
+    });
   }
 
   function handleOpenViewHint(hint: OrchestratorOpenViewHint) {
@@ -198,61 +166,23 @@ export function createKabiroWorkspaceCommands(dependencies: KabiroWorkspaceComma
   const codingCommands = createCodingCommands(dependencies);
 
   const ticketCommands = createTicketCommands({
-    ...signals,
-    ...reads,
-    latestRevision: presentation.latestRevision,
-    mutate,
-    agentCommandIds: agentState.agentCommandIds,
-    acknowledgeCommand: agentState.acknowledgeCommand,
-    setAgentOpen: windowState.setAgentOpen,
+    core,
+    agentState,
+    presentation,
+    workspaceActions,
+    reads,
     openTicketThread: spaceActions.openTicketThread,
-    canDevelopProject: permissions.canDevelopProject,
-    setSelectedEpicID: planning.setSelectedEpicID,
-    closeWorkspaceTab: workspaceActions.closeWorkspaceTab,
-    selectTicket: workspaceActions.selectTicket,
-    openWorkspaceTab: workspaceActions.openWorkspaceTab,
-    ticketList: board.ticketList,
-    selectedChange: presentation.selectedChange,
-    setError,
-    preparingImplementation: presentation.preparingImplementation,
-    changeFor: board.changeFor,
-    agentCommandScope: agentState.agentCommandScope,
     onAutoTechnicalPlanning: () =>
       conversationCommands.beginRequirementsInterview("technical-planning"),
   });
 
   const conversationCommands = createConversationCommands({
-    ...signals,
-    ...reads,
-    assistantContextLoading,
-    assistantPending,
-    canPromptBuild: presentation.canPromptBuild,
+    core,
+    agentState,
+    presentation,
+    reads,
     promptAgent: codingCommands.promptAgent,
-    activeStudioFocus: studio.activeStudioFocus,
-    setAgentOpen: windowState.setAgentOpen,
-    pendingInterview: presentation.pendingInterview,
-    clarificationOrigins: signals.clarificationOrigins,
-    assistantKey: conversationSelection.key,
-    selectedChange: presentation.threadChange,
     moveTicket: projectCommands.moveTicket,
-    conversation: conversationState.current,
-    agentCommandScope: agentState.agentCommandScope,
-    publishProvisionalAnswer: conversationState.publishProvisional,
-    publishProvisionalProgress: conversationState.publishProgress,
-    clearProvisionalAnswer: conversationState.clearProvisional,
-    activeStreamTurnId: conversationState.activeStreamTurnId,
-    get workspaceDisposed() {
-      return lifecycle.disposed;
-    },
-    set workspaceDisposed(value) {
-      lifecycle.disposed = value;
-    },
-    acknowledgeCommand: agentState.acknowledgeCommand,
-    mutate,
-    publishConversation: conversationState.publish,
-    agentCommandIds: agentState.agentCommandIds,
-    trackConversationStream: conversationState.trackStream,
-    setError,
     onOpenView: handleOpenViewHint,
   });
 
@@ -312,6 +242,7 @@ function createCodingCommands(dependencies: KabiroWorkspaceCommandsDependencies)
         scope,
         codingReasoning ? JSON.stringify({ changeID: change.id, ...input }) : change.id,
       );
+      agentState.rememberCodingReasoning(scope, codingReasoning);
       const value = await serverCall(startCoding({ data: [change.id, { commandId, ...input }] }));
       agentState.acknowledgeCommand(scope, commandId);
       publishIfSelected(change.id, value);
@@ -600,28 +531,6 @@ function createProjectCommands(dependencies: KabiroWorkspaceCommandsDependencies
     return result.ok;
   }
 
-  async function createAgentPlanningTicket(input: {
-    title?: string | undefined;
-    prompt: string;
-  }): Promise<string | undefined> {
-    const projectID = signals.selectedProjectID();
-    const trimmed = input.prompt.trim();
-    if (!projectID || !trimmed) return undefined;
-    const ticketID = crypto.randomUUID();
-    const result = await mutate(async () => {
-      await planningStore.mutate.tickets.create({
-        id: ticketID,
-        projectId: projectID,
-        title: input.title?.trim() || formatShortAgentTitle(trimmed),
-        description: trimmed.slice(0, 10_000),
-        state: "inbox",
-      });
-      workspaceActions.selectTicket(ticketID);
-      await reads.refreshTicketDetail(ticketID);
-    });
-    return result.ok ? ticketID : undefined;
-  }
-
   async function moveTicket(ticket: Ticket, state: "inbox" | "ready") {
     return runTicketPlanningMutation(
       ticket.projectId,
@@ -642,7 +551,6 @@ function createProjectCommands(dependencies: KabiroWorkspaceCommandsDependencies
     editDependency,
     openTicketDraft,
     publishTicketDraft,
-    createAgentPlanningTicket,
     moveTicket,
   };
 }

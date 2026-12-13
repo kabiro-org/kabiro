@@ -1,11 +1,16 @@
 import { mkdir } from "node:fs/promises";
 import { expect, type Page } from "@playwright/test";
-import { createDatabase } from "#db/client";
 import { repositoryDocumentsSchema } from "../../apps/kabiro/src/planning/knowledge/contracts";
-import { chooseSettingsPage, openProjectMenu, test } from "../fixtures/browser-test";
+import { chooseSettingsPage, test } from "../fixtures/browser-test";
 import { kabiroFunctionMatcher, mockKabiroFunctions } from "../fixtures/server-functions";
-import { deleteKabiroProject, signIn } from "../support/kabiro-fixture";
-import { seedBrowserProject } from "./support/browser-seed";
+import {
+  createBrowserSession,
+  openSettingsFromDock,
+  seedKnowledgeGeneration,
+  seedKnowledgePage,
+  selectProjectFromMenu,
+  waitTwoFrames,
+} from "./support/browser-seed";
 
 const evidence = ".kabiro/test-results/responsive-workspaces";
 const commit = "a".repeat(40);
@@ -15,12 +20,7 @@ async function resize(page: Page, viewport: { width: number; height: number }) {
   await expect
     .poll(() => page.evaluate(() => ({ width: innerWidth, height: innerHeight })))
     .toEqual(viewport);
-  await page.evaluate(
-    () =>
-      new Promise<void>((resolve) =>
-        requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
-      ),
-  );
+  await waitTwoFrames(page);
 }
 
 async function withinViewport(page: Page, selector = ".tiled-split-pane:visible") {
@@ -61,10 +61,6 @@ for (const touch of [false, true]) {
     });
     test("share compact navigation and use the available window height", async ({ page }) => {
       test.setTimeout(180_000);
-      const database = createDatabase(1);
-      const projectId = crypto.randomUUID();
-      const slug = `responsive-${projectId.slice(0, 8)}`;
-      const projectName = `Responsive workspace ${projectId.slice(0, 8)}`;
       const errors: string[] = [];
       const execution: string[] = [];
       const commissioning = await Promise.all(
@@ -86,68 +82,39 @@ for (const touch of [false, true]) {
         if (request.method() === "POST" && commissioning.some((matches) => matches(url)))
           execution.push(request.url());
       });
+      await mkdir(evidence, { recursive: true });
+      const session = await createBrowserSession(page);
       try {
-        await mkdir(evidence, { recursive: true });
-        await signIn(page);
-        const [admin] = await database.client<{ id: string }[]>`
-          SELECT user_id AS id FROM kabiro.account_access WHERE administrator_since IS NOT NULL LIMIT 1
-        `;
-        if (!admin) throw new Error("Owned responsive fixture has no administrator.");
-        await seedBrowserProject(database.client, admin.id, {
-          id: projectId,
-          slug,
-          name: projectName,
+        const { projectId, projectSlug: slug } = await session.addProject({
+          slugPrefix: "responsive",
+          name: `Responsive workspace ${crypto.randomUUID().slice(0, 8)}`,
           repositoryUrl: "https://example.invalid/responsive.git",
         });
-        await database.client.begin(async (sql) => {
+        await session.database.client.begin(async (sql) => {
           for (const [index, title] of ["Product guide", "Review guide"].entries()) {
-            const id = crypto.randomUUID();
-            const revisionId = crypto.randomUUID();
-            const body = `Saved ${title} content.`;
-            const revisions = JSON.stringify([
-              {
-                id: revisionId,
-                ordinal: 1,
-                kind: "human",
-                title,
-                body,
-                sourceCommitSha: commit,
-                citations: [],
-                generationId: null,
-                createdBy: admin.id,
-                createdAt: new Date().toISOString(),
-              },
-            ]);
-            await sql`
-              INSERT INTO kabiro.knowledge_page(id,project_id,slug,title,current_revision_id,current_body,generated_body,source_commit_sha,revisions,created_by)
-              VALUES(${id},${projectId},${`guide-${index}`},${title},${revisionId},${body},${body},${commit},${revisions}::jsonb,${admin.id})
-            `;
+            await seedKnowledgePage(sql, {
+              projectId,
+              userId: session.userID,
+              slug: `guide-${index}`,
+              title,
+              body: `Saved ${title} content.`,
+              commitSha: commit,
+            });
           }
         });
-        const generationId = crypto.randomUUID();
-        const nowIso = new Date().toISOString();
-        await database.client`
-          UPDATE kabiro.project
-          SET knowledge_state = jsonb_build_object(
-            'generations', jsonb_build_array(
-              ${JSON.stringify({ id: generationId, projectId, state: "succeeded", sourceCommitSha: commit, pageCount: null, conflictCount: null, failure: null, createdBy: admin.id, modelId: null, attemptId: null, modelConnectionId: null, modelConnectionVersion: null, progress: null, createdAt: nowIso, updatedAt: nowIso, completedAt: nowIso })}::jsonb
-            )
-          )
-          WHERE id = ${projectId}
-        `;
+        await seedKnowledgeGeneration(session.database.client, {
+          projectId,
+          userId: session.userID,
+          commitSha: commit,
+        });
         await mockKabiroFunctions(page, {
           knowledge: {
             documents: async () =>
               repositoryDocumentsSchema.parse({ commitSha: commit, documents: [] }),
           },
         });
-        await openProjectMenu(page);
-        await page.getByRole("button").filter({ hasText: slug }).click();
-        await page.locator(".dock-avatar-trigger").click();
-        await page
-          .locator("#profile-popover")
-          .getByRole("button", { name: /Settings/ })
-          .click();
+        await selectProjectFromMenu(page, slug);
+        await openSettingsFromDock(page);
         await chooseSettingsPage(page, "Environments");
         const settings = page.getByRole("region", { name: "Settings", exact: true }).first();
         const navigation = settings.getByRole("navigation", { name: "Settings navigation" });
@@ -209,8 +176,7 @@ for (const touch of [false, true]) {
         });
         throw cause;
       } finally {
-        await deleteKabiroProject(projectId);
-        await database.client.end();
+        await session.dispose();
       }
     });
   });

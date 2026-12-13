@@ -1,6 +1,5 @@
 import type {
   ModelConnectionView,
-  ModelConnectionWrite,
   ModelProbeResult,
   ModelProvider,
   ModelSettingsView,
@@ -12,9 +11,8 @@ import { plainErrorMessage } from "../../shared/command-error";
 
 const FRESH_AUTH_ERROR = "Sign in again before changing protected settings";
 
-export function isFreshAuthRequiredError(cause: unknown): boolean {
-  return cause instanceof Error && cause.message.includes(FRESH_AUTH_ERROR);
-}
+export const isFreshAuthRequiredError = (cause: unknown): boolean =>
+  cause instanceof Error && cause.message.includes(FRESH_AUTH_ERROR);
 
 export function formatConnectionSaveError(cause: unknown): string {
   if (isFreshAuthRequiredError(cause)) return t("settingsCore.reauthDescription");
@@ -46,8 +44,6 @@ const probeExplanationKeys: Record<
   superseded: "settingsCore.modelsProbeSuperseded",
 };
 
-// The probe deliberately returns only a status, never provider errors or URLs.
-// Each status therefore names the most likely cause and what a person can do.
 export function modelProbeExplanation(
   status: ModelProbeResult["status"],
   endpoint?: string | null,
@@ -65,53 +61,18 @@ export type Catalogue = Extract<
   Awaited<ReturnType<typeof getModelConnections>>,
   { ok: true }
 >["value"];
-
 export type ModelRole = "planning" | "build";
-
 export type RoleSelection = {
   connectionID: string;
   modelId: string;
   reasoningEffort?: PlanningReasoning;
 };
-
-export type PendingAdoption = {
-  commandID: string;
-  role: ModelRole;
-  version: number;
-};
-
-export type PendingCheck = {
-  commandID: string;
-  settingsVersion: number;
-  connectionID: string;
-  version: number;
-  role: ModelRole;
-  modelId: string;
-  reasoningEffort?: PlanningReasoning;
-  confirmInference: true;
-};
-
-type ConnectionDraft = {
+export type ConnectionDraft = {
   target: ModelConnectionView | undefined;
   provider: ModelProvider;
   apiKey: string;
   endpoint: string;
 };
-
-export type ConnectionFormState =
-  | { kind: "viewing"; saved: boolean }
-  | (ConnectionDraft & { kind: "editing"; pendingSave?: ModelConnectionWrite | undefined })
-  | (ConnectionDraft & { kind: "saving"; pendingSave: ModelConnectionWrite });
-
-type PendingProbe = {
-  pendingAdoption?: PendingAdoption | undefined;
-  pendingCheck?: PendingCheck | undefined;
-};
-
-export type ProbeActivity =
-  | ({ kind: "idle" } & PendingProbe)
-  | ({ kind: "probing"; role: ModelRole; abort: AbortController } & PendingProbe);
-
 export type RoleDraftState = {
   connectionID: string;
   model: string;
@@ -121,10 +82,6 @@ export type RoleDraftState = {
   result?: ModelProbeResult | undefined;
 };
 
-export function isProbingRole(probe: ProbeActivity, role: ModelRole): boolean {
-  return probe.kind === "probing" && probe.role === role;
-}
-
 export function connectionLabel(connection: {
   provider: ModelProvider;
   endpoint: string | null;
@@ -132,55 +89,6 @@ export function connectionLabel(connection: {
 }): string {
   const host = connection.endpoint ? new URL(connection.endpoint).host : connection.provider;
   return `${host.endsWith(".openai.azure.com") ? `Azure · ${host.replace(/\.openai\.azure\.com$/, "")}` : host} · ${connection.connectionID.slice(0, 6)}`;
-}
-
-export function startEditingConnection(target?: ModelConnectionView): ConnectionFormState {
-  return {
-    kind: "editing",
-    target,
-    provider: target?.provider ?? "openai",
-    apiKey: "",
-    endpoint: target?.endpoint ?? "",
-  };
-}
-
-export function isConnectionFormLocked(form: ConnectionFormState): boolean {
-  return form.kind === "saving";
-}
-
-export function patchConnectionForm(
-  form: ConnectionFormState,
-  patch: Partial<{ provider: ModelProvider; apiKey: string; endpoint: string }>,
-): ConnectionFormState {
-  if (form.kind !== "editing") return form;
-  return { ...form, ...patch, pendingSave: undefined };
-}
-
-export function nextPendingAdoption(
-  catalogue: Catalogue | undefined,
-  connectionID: string,
-  current: PendingAdoption | undefined,
-): PendingAdoption {
-  const deployment = catalogue?.deployment.find(
-    (entry) => entry.connectionID === connectionID && entry.configured,
-  );
-  if (!deployment) throw new Error(t("settingsCore.modelsChooseSavedConnectionError"));
-  const version =
-    catalogue?.connections.find((entry) => entry.connectionID === deployment.connectionID)
-      ?.version ?? 0;
-  if (current && current.role === deployment.role && current.version === version) return current;
-  return { commandID: crypto.randomUUID(), role: deployment.role, version };
-}
-
-export function nextPendingCheck(
-  current: PendingCheck | undefined,
-  request: Omit<PendingCheck, "commandID">,
-): PendingCheck {
-  if (current) {
-    const { commandID: _commandID, ...previous } = current;
-    if (JSON.stringify(previous) === JSON.stringify(request)) return current;
-  }
-  return { commandID: crypto.randomUUID(), ...request };
 }
 
 export function upsertCatalogueConnection(

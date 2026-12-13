@@ -1,7 +1,12 @@
 import {
   localBaseURL as baseURL,
   release as deployment,
+  elapsedSeconds,
   kenv,
+  kubectl,
+  kubectlJsonpath,
+  kubectlRollout,
+  kubectlStreaming,
   namespace,
   run as runLocal,
   runStreaming,
@@ -16,35 +21,18 @@ function stripTagOrDigest(image: string) {
   const withoutDigest = image.split("@")[0] ?? image;
   const lastSlash = withoutDigest.lastIndexOf("/");
   const lastColon = withoutDigest.lastIndexOf(":");
-  if (lastColon > lastSlash) return withoutDigest.slice(0, lastColon);
-  return withoutDigest;
+  return lastColon > lastSlash ? withoutDigest.slice(0, lastColon) : withoutDigest;
 }
 
-function elapsedSeconds(since: number) {
-  return `${((Date.now() - since) / 1000).toFixed(1)}s`;
-}
-
-const run = async (command: string[], env: Record<string, string | undefined> = process.env) =>
-  (await runLocal(command, { env })).stdout;
-
-const totalStart = Date.now();
+const totalStart = performance.now();
 
 let imageBase = process.env["KABIRO_LOCAL_IMAGE"]
   ? stripTagOrDigest(process.env["KABIRO_LOCAL_IMAGE"])
   : "";
 if (!imageBase) {
-  const currentImage = await run(
-    [
-      "kubectl",
-      "-n",
-      namespace,
-      "get",
-      "deployment",
-      deployment,
-      "-o",
-      "jsonpath={.spec.template.spec.containers[0].image}",
-    ],
-    kenv,
+  const currentImage = await kubectlJsonpath(
+    ["deployment", deployment],
+    "{.spec.template.spec.containers[0].image}",
   );
   if (!currentImage) {
     throw new Error(`Could not resolve current image for deployment/${deployment} in ${namespace}`);
@@ -55,28 +43,17 @@ const imageTag = `${imageBase}:local-dev`;
 
 let runtimeArtifacts = process.env["KABIRO_RUNTIME_ARTIFACTS"];
 if (!runtimeArtifacts) {
-  const pod = await run(
-    [
-      "kubectl",
-      "-n",
-      namespace,
-      "get",
-      "pod",
-      "-l",
-      "app.kubernetes.io/component=kabiro",
-      "-o",
-      "jsonpath={.items[0].metadata.name}",
-    ],
-    kenv,
+  const pod = await kubectlJsonpath(
+    ["pod", "-l", "app.kubernetes.io/component=kabiro"],
+    "{.items[0].metadata.name}",
   );
   if (!pod) throw new Error(`No running kabiro pod found in namespace ${namespace}`);
-  runtimeArtifacts = await run(
-    ["kubectl", "-n", namespace, "exec", pod, "--", "cat", "/opt/kabiro/runtime-artifacts.json"],
-    kenv,
-  );
+  runtimeArtifacts = (
+    await kubectl(["exec", pod, "--", "cat", "/opt/kabiro/runtime-artifacts.json"])
+  ).stdout;
 }
 
-const buildStart = Date.now();
+const buildStart = performance.now();
 const helmUpgrade = process.argv.includes("--upgrade");
 const pullFlag = process.env["KABIRO_BUILD_PULL"] === "1" ? ["--pull"] : ["--pull=false"];
 console.log(
@@ -102,16 +79,21 @@ await runStreaming([
 ]);
 console.log(`[local-deploy] Build + push finished in ${elapsedSeconds(buildStart)}`);
 
-const inspectStart = Date.now();
-const digest = await run([
-  "docker",
-  "buildx",
-  "imagetools",
-  "inspect",
-  imageTag,
-  "--format",
-  "{{json .Manifest.Digest}}",
-]);
+const inspectStart = performance.now();
+const digest = (
+  await runLocal(
+    [
+      "docker",
+      "buildx",
+      "imagetools",
+      "inspect",
+      imageTag,
+      "--format",
+      "{{json .Manifest.Digest}}",
+    ],
+    { env: process.env },
+  )
+).stdout;
 const cleanDigest = digest.replaceAll('"', "").trim();
 if (!cleanDigest.startsWith("sha256:")) {
   throw new Error(`Unexpected image digest: ${digest}`);
@@ -121,7 +103,7 @@ const clusterImage = `${imageBase}@${cleanDigest}`;
 const parsedArtifacts = JSON.parse(runtimeArtifacts) as Record<string, string>;
 const developerIdeImage = parsedArtifacts["developer-ide"];
 
-const rolloutStart = Date.now();
+const rolloutStart = performance.now();
 if (helmUpgrade) {
   console.log(
     `[local-deploy] Running helm upgrade ${deployment} -> ${clusterImage} (${elapsedSeconds(inspectStart)})`,
@@ -149,38 +131,20 @@ if (helmUpgrade) {
   console.log(
     `[local-deploy] Patching deployment/${deployment} -> ${clusterImage} (${elapsedSeconds(inspectStart)})`,
   );
-  await runStreaming(
-    [
-      "kubectl",
-      "-n",
-      namespace,
-      "set",
-      "image",
-      `deployment/${deployment}`,
-      `kabiro=${clusterImage}`,
-    ],
-    kenv,
-  );
-  await runStreaming(
-    ["kubectl", "-n", namespace, "rollout", "status", `deployment/${deployment}`, "--timeout=180s"],
-    kenv,
-  );
+  await kubectlStreaming(["set", "image", `deployment/${deployment}`, `kabiro=${clusterImage}`]);
+  await kubectlRollout(deployment, { streaming: true });
 }
 
-const readyCheck = await run(
-  [
-    "kubectl",
-    "-n",
-    namespace,
+const readyCheck = (
+  await kubectl([
     "exec",
     `deployment/${deployment}`,
     "--",
     "bun",
     "-e",
     'const r = await fetch("http://127.0.0.1:3000/health/ready?installation=complete"); if (!r.ok) process.exit(1); console.log(await r.text());',
-  ],
-  kenv,
-);
+  ])
+).stdout;
 console.log(
   `[local-deploy] Rollout ready in ${elapsedSeconds(rolloutStart)} (total ${elapsedSeconds(totalStart)}) — ${baseURL} ${readyCheck}`,
 );

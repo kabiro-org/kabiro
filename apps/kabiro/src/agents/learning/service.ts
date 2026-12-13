@@ -4,7 +4,6 @@ import { conversationInvalidationEvents, notifyInvalidation } from "#db/invalida
 import {
   learningCase as caseRecord,
   knowledgePage,
-  learningReview,
   project,
   learningProposal as proposalRecord,
   ticketConversation,
@@ -35,6 +34,7 @@ import { projectAuthorityIn } from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";
 import {
   eligiblePendingCasePredicate,
+  hasRunningReview,
   type LearningAccess,
   type LearningDatabase,
   type LearningTargets,
@@ -42,7 +42,6 @@ import {
   learningEnabledIn,
   lockProposalWithReview,
   makeApplicationRecord,
-  ownerPredicate,
   pendingReviewRequests,
   readLearningReviewInput,
   readProposalWithReview,
@@ -94,18 +93,8 @@ async function requestReviewNow(database: LearningDatabase, userId: string, raw:
         .for("update");
       if (!(await learningEnabledIn(sql, input.projectId, ownerId)))
         throw new CommandError("forbidden", "Learning is paused. Resume it to review now.");
-      const [busy] = await db
-        .select({ id: learningReview.id })
-        .from(learningReview)
-        .where(
-          and(
-            eq(learningReview.projectId, input.projectId),
-            ownerPredicate(learningReview.ownerId, ownerId),
-            eq(learningReview.developerOnly, input.developerOnly),
-            eq(learningReview.state, "running"),
-          ),
-        );
-      if (busy) throw new CommandError("conflict", "A review of this work is already running.");
+      if (await hasRunningReview(db, group))
+        throw new CommandError("conflict", "A review of this work is already running.");
       const pending = await pendingReviewRequests(sql, { projectId: input.projectId, ownerId });
       if (pending.some((item) => item.developerOnly === input.developerOnly))
         throw new CommandError("conflict", "A review of this work is already requested.");
@@ -118,30 +107,25 @@ async function requestReviewNow(database: LearningDatabase, userId: string, raw:
       const [eligible] = await db.select({ count: count() }).from(limited);
       if (!eligible?.count)
         throw new CommandError("conflict", "No selected case is waiting for a review.");
-      const result = { cases: Math.min(eligible.count, input.cases) };
       await db
         .update(project)
         .set({
           learningReviewRequests: typedSQL`COALESCE(
-            (
-              SELECT jsonb_agg(elem ORDER BY (elem->>'requestedAt')::timestamptz)
-              FROM jsonb_array_elements(${project.learningReviewRequests}) AS elem
-              WHERE (elem->>'requestedAt')::timestamptz > now()-make_interval(secs=>${learningReviewWindowMs / 1000})
-            ),
+            (SELECT jsonb_agg(elem ORDER BY (elem->>'requestedAt')::timestamptz)
+             FROM jsonb_array_elements(${project.learningReviewRequests}) AS elem
+             WHERE (elem->>'requestedAt')::timestamptz > now()-make_interval(secs=>${learningReviewWindowMs / 1000})),
             '[]'::jsonb
-          ) || jsonb_build_array(
-            jsonb_build_object(
-              'id', ${crypto.randomUUID()}::text,
-              'actorId', ${userId}::text,
-              'ownerId', ${ownerId}::text,
-              'developerOnly', ${input.developerOnly}::boolean,
-              'cases', ${input.cases}::int,
-              'requestedAt', to_jsonb(now())
-            )
-          )`,
+          ) || jsonb_build_array(jsonb_build_object(
+            'id', ${crypto.randomUUID()}::text,
+            'actorId', ${userId}::text,
+            'ownerId', ${ownerId}::text,
+            'developerOnly', ${input.developerOnly}::boolean,
+            'cases', ${input.cases}::int,
+            'requestedAt', to_jsonb(now())
+          ))`,
         })
         .where(eq(project.id, input.projectId));
-      return result;
+      return { cases: Math.min(eligible.count, input.cases) };
     }),
   );
 }
@@ -201,7 +185,7 @@ async function applyProposalEdit(
       "conflict",
       "This edit was already rolled back. Reassess its cause rather than applying it again.",
     );
-  const id: string = crypto.randomUUID();
+  const id = crypto.randomUUID();
   const saved = await targets.apply(sql, {
     edit: content.edit,
     userId,
@@ -253,7 +237,7 @@ async function createProposalTicket(
       "conflict",
       "Confirm the exact proposed edit before sharing it as a Ticket.",
     );
-  const ticketId: string = crypto.randomUUID();
+  const ticketId = crypto.randomUUID();
   const editNote = content.edit
     ? `\n\n### Settings edit\nReview and apply in the owning settings (not a repository code change).\nTarget: \`${JSON.stringify(content.edit.target)}\`\n\n#### Before\n${content.edit.before}\n\n#### After\n${content.edit.after}`
     : "";
@@ -290,11 +274,7 @@ async function createProposalTicket(
   });
   await notifyInvalidation(
     db,
-    conversationInvalidationEvents({
-      projectId: proposal.projectId,
-      ticketId,
-      audience: "shared",
-    }),
+    conversationInvalidationEvents({ projectId: proposal.projectId, ticketId, audience: "shared" }),
   );
   return ticketId;
 }
@@ -313,10 +293,7 @@ async function preStoreKnowledgeRevision(
       loadRevisions: () => Promise<Awaited<ReturnType<typeof readKnowledgeRevisions>>>,
     ) => Promise<string | undefined>;
   },
-): Promise<{
-  preStored?: PreStoredKnowledgeRevisions;
-  resolvedBody?: string;
-}> {
+): Promise<{ preStored?: PreStoredKnowledgeRevisions; resolvedBody?: string }> {
   const [page] = await database.db
     .select({
       title: knowledgePage.title,
@@ -341,13 +318,12 @@ async function preStoreKnowledgeRevision(
     page.revisionId !== input.expectedRevisionId
   )
     return {};
-  let loadedRevisions: Awaited<ReturnType<typeof readKnowledgeRevisions>> | undefined;
-  const loadRevisions = async () =>
-    (loadedRevisions ??= await readKnowledgeRevisions(page.revisions));
+  let loaded: Awaited<ReturnType<typeof readKnowledgeRevisions>> | undefined;
+  const loadRevisions = async () => (loaded ??= await readKnowledgeRevisions(page.revisions));
   const nextBody = await input.resolveBody(page.body, loadRevisions);
   if (nextBody === undefined) return {};
   if (nextBody === page.body) return { resolvedBody: nextBody };
-  const { revisions: nextRevisions } = appendKnowledgeRevision(await loadRevisions(), {
+  const { revisions } = appendKnowledgeRevision(await loadRevisions(), {
     id: input.revisionId,
     kind: "human",
     title: page.title,
@@ -362,7 +338,7 @@ async function preStoreKnowledgeRevision(
     preStored: {
       expectedVersion: page.version,
       expectedRevisionId: page.revisionId,
-      stored: await storeKnowledgeRevisions(nextRevisions),
+      stored: await storeKnowledgeRevisions(revisions),
     },
   };
 }
@@ -383,9 +359,7 @@ async function decideLearningProposal(
     input.editDigest === learningEditDigest(previewContent.edit)
       ? previewContent.edit
       : undefined;
-  // Load object-storage review inputs outside the locked commit transaction.
   const preloadedCases = matchingEdit ? await readLearningReviewInput(preview.cases) : [];
-
   const revisionId = crypto.randomUUID();
   const { preStored: preStoredKnowledgeRevisions } =
     matchingEdit?.target.kind === "knowledge"
@@ -436,7 +410,7 @@ async function decideLearningProposal(
           revisionId,
           preStoredKnowledgeRevisions,
         );
-      const ticketId: string | null =
+      const ticketId =
         input.decision === "create-ticket"
           ? await createProposalTicket(db, proposal, content, input, userId)
           : null;
@@ -506,11 +480,10 @@ async function rollbackLearningApplication(
     );
     if (!source?.application) throw new CommandError("not-found", "Applied improvement not found");
     const app = source.application;
-    const target = learningTarget.parse(app.target);
     if (app.state !== "applied" || app.appliedRevisionId !== input.expectedRevisionId)
       throw new CommandError("conflict", "This is not the current applied improvement.");
     const saved = await targets.revert(sql, {
-      target,
+      target: learningTarget.parse(app.target),
       appliedRevisionId: app.appliedRevisionId,
       appliedVersion: app.appliedVersion,
       previousPolicyId: app.previousPolicyId ?? null,

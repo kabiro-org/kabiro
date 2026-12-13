@@ -12,7 +12,6 @@ import type { createAssistantPresentation } from "./assistant-presentation";
 import type { KabiroDesktopProps } from "./contracts";
 import type { DesktopSpaceKind, SplitPaneSlot } from "./desktop-space-state";
 import type { createKabiroAgentState } from "./kabiro-agent-state";
-import { resolveBesideCompanion } from "./kabiro-window-state";
 import type { DesktopCommands } from "./kabiro-workspace-commands";
 import type { DesktopControllers, DesktopCore } from "./kabiro-workspace-state";
 import type { OpenTicketPill } from "./top-dock";
@@ -30,12 +29,6 @@ export interface DesktopContextDependencies {
   readonly bootstrap: KabiroDesktopProps;
   readonly userProfile: Accessor<UserProfileSnapshot>;
   readonly onProfileSaved: (profile: UserProfileSnapshot) => void;
-  readonly recordCompletedReceipt: (receipt: {
-    id: string;
-    ticketId?: string | null | undefined;
-    ref?: string | null | undefined;
-    label: string;
-  }) => void;
   readonly trashTickets: ReturnType<typeof createProjectPlanning>["tickets"];
   readonly modelRelayConfigured: SourceAccessor<boolean>;
   readonly refreshModelAvailability: () => Promise<void>;
@@ -109,7 +102,7 @@ export function createDesktopContext(dependencies: DesktopContextDependencies) {
   const { core, controllers, commands } = dependencies;
   const { workspaces, windowState, signals, permissions, studio, planning, navigation } = core;
   const { workspaceActions, inboxState, urlSync } = controllers;
-  const { projectCommands, conversationCommands, spaceActions, composerRequests } = commands;
+  const { conversationCommands, spaceActions, composerRequests } = commands;
 
   const allNeedsYouItems = createMemo<InboxItem[]>(() => {
     const items = inboxState.inbox.view()?.items ?? [];
@@ -164,17 +157,6 @@ export function createDesktopContext(dependencies: DesktopContextDependencies) {
     return ideTab?.workspaceID ?? studio.studioWorkspaceID();
   });
 
-  const hasActiveIDE = createMemo(() => {
-    const projectID = signals.selectedProjectID();
-    if (!projectID || !permissions.canDevelopProject()) return false;
-    return (
-      windowState.hasPane("ide") ||
-      workspaces
-        .tabs()
-        .some((tab) => tab.view === "ide" && !tab.changeID && Boolean(tab.workspaceID))
-    );
-  });
-
   const projectsLoading = () => {
     const destination = navigation?.location();
     return (
@@ -186,28 +168,6 @@ export function createDesktopContext(dependencies: DesktopContextDependencies) {
 
   const hasBackgroundStudioWork = () =>
     Boolean(studio.studioQueuedPrompt() || studio.activeStudioFocus());
-
-  function openDocumentSpace(
-    space: "agents" | "system",
-    beside: boolean,
-    companion: SplitPaneSlot | null | undefined,
-    leftSlot: SplitPaneSlot | undefined,
-    openTab: () => void,
-  ) {
-    if (beside && companion !== undefined) {
-      openTab();
-      windowState.applySplitCompanion(companion, "document", leftSlot);
-      return;
-    }
-    if (beside && windowState.desktopSpace() !== space) {
-      const nextCompanion = resolveBesideCompanion(windowState.layoutState());
-      openTab();
-      windowState.applySplitCompanion(nextCompanion, "document", leftSlot);
-      return;
-    }
-    windowState.clearStageSplit();
-    openTab();
-  }
 
   const [agentsInitialTarget, setAgentsInitialTarget] = createSignal<
     { kind: "agent" | "workflow"; id: string; nonce?: number } | undefined
@@ -222,12 +182,14 @@ export function createDesktopContext(dependencies: DesktopContextDependencies) {
     const projectID = signals.selectedProjectID();
     if (!projectID) return;
     if (target) setAgentsInitialTarget({ ...target, nonce: Date.now() });
-    openDocumentSpace("agents", beside, companion, leftSlot, () =>
-      workspaceActions.openWorkspaceTab({
-        id: `agents:${projectID}`,
-        view: "agents",
-        label: t("desktop.agents"),
-      }),
+    windowState.openDocumentPane(
+      () =>
+        workspaceActions.openWorkspaceTab({
+          id: `agents:${projectID}`,
+          view: "agents",
+          label: t("desktop.agents"),
+        }),
+      { beside, space: "agents", companion, leftSlot },
     );
   }
 
@@ -244,12 +206,14 @@ export function createDesktopContext(dependencies: DesktopContextDependencies) {
     const projectID = signals.selectedProjectID();
     if (!projectID) return;
     if (initialTab) setSystemInitialTab(initialTab);
-    openDocumentSpace("system", beside, companion, leftSlot, () =>
-      workspaceActions.openWorkspaceTab({
-        id: `system:${projectID}`,
-        view: "system",
-        label: t("common.system"),
-      }),
+    windowState.openDocumentPane(
+      () =>
+        workspaceActions.openWorkspaceTab({
+          id: `system:${projectID}`,
+          view: "system",
+          label: t("common.system"),
+        }),
+      { beside, space: "system", companion, leftSlot },
     );
   }
 
@@ -258,10 +222,11 @@ export function createDesktopContext(dependencies: DesktopContextDependencies) {
     companion?: SplitPaneSlot | null,
     leftSlot?: SplitPaneSlot,
   ) {
-    const nextCompanion =
-      companion !== undefined ? companion : resolveBesideCompanion(windowState.layoutState());
-    workspaceActions.selectTicket(ticketID, false, true, true);
-    windowState.applySplitCompanion(nextCompanion, "document", leftSlot);
+    windowState.openDocumentPane(() => workspaceActions.selectTicket(ticketID, false, true, true), {
+      beside: true,
+      companion,
+      leftSlot,
+    });
   }
 
   function openDraftBeside(
@@ -273,10 +238,11 @@ export function createDesktopContext(dependencies: DesktopContextDependencies) {
       .tabs()
       .find((tab) => tab.view === "ticket-draft" && tab.id === tabID);
     if (!draftTab) return;
-    const nextCompanion =
-      companion !== undefined ? companion : resolveBesideCompanion(windowState.layoutState());
-    workspaceActions.activateWorkspaceTab(draftTab);
-    windowState.applySplitCompanion(nextCompanion, "document", leftSlot);
+    windowState.openDocumentPane(() => workspaceActions.activateWorkspaceTab(draftTab), {
+      beside: true,
+      companion,
+      leftSlot,
+    });
   }
 
   function openTicketPill(ticketID: string, beside = false) {
@@ -284,12 +250,9 @@ export function createDesktopContext(dependencies: DesktopContextDependencies) {
       .tabs()
       .find((tab) => tab.view === "ticket-draft" && tab.id === ticketID);
     if (draftTab) {
-      if (beside) {
-        openDraftBeside(draftTab.id);
-        return;
-      }
-      windowState.clearStageSplit();
-      workspaceActions.activateWorkspaceTab(draftTab);
+      windowState.openDocumentPane(() => workspaceActions.activateWorkspaceTab(draftTab), {
+        beside,
+      });
       return;
     }
     if (beside) openTicketBeside(ticketID);
@@ -305,15 +268,6 @@ export function createDesktopContext(dependencies: DesktopContextDependencies) {
           (candidate.view === "ticket-draft" && candidate.id === ticketID),
       );
     if (tab) workspaceActions.closeWorkspaceTab(tab.id);
-  }
-
-  async function planAgentInTicketThread(input: { title?: string | undefined; prompt: string }) {
-    const ticketID = await projectCommands.createAgentPlanningTicket(input);
-    if (!ticketID) return;
-    workspaceActions.selectTicket(ticketID, false, true, true);
-    windowState.openBeside("chat", "document");
-    await new Promise<void>((resolve) => onSettled(resolve));
-    await conversationCommands.beginRequirementsInterview("requirements-interview");
   }
 
   async function openStudioOrchestrator(input: {
@@ -403,7 +357,6 @@ export function createDesktopContext(dependencies: DesktopContextDependencies) {
     bootstrap: dependencies.bootstrap,
     userProfile: dependencies.userProfile,
     onProfileSaved: dependencies.onProfileSaved,
-    recordCompletedReceipt: dependencies.recordCompletedReceipt,
     trashTickets: dependencies.trashTickets,
     modelRelayConfigured: dependencies.modelRelayConfigured,
     refreshModelAvailability: dependencies.refreshModelAvailability,
@@ -422,7 +375,6 @@ export function createDesktopContext(dependencies: DesktopContextDependencies) {
       activeSlots,
       openTicketPills,
       personalWorkspaceID,
-      hasActiveIDE,
       projectsLoading,
       hasBackgroundStudioWork,
       agentsInitialTarget,
@@ -433,7 +385,6 @@ export function createDesktopContext(dependencies: DesktopContextDependencies) {
       openDraftBeside,
       openTicketPill,
       closeTicketPill,
-      planAgentInTicketThread,
       openStudioOrchestrator,
       askFromHome,
       openInboxFromHome,

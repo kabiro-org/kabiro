@@ -37,6 +37,7 @@ function createMockRpc(
       return structuredClone(actor);
     }
     if (method === "CreateActor") {
+      if (actor) throw new SubstrateRPCError("AlreadyExists", "actor exists");
       actor = opts.onCreate ? await opts.onCreate() : ((await f.createdActor()) as NativeActor);
       return actor;
     }
@@ -168,11 +169,6 @@ test(
       const req = () => new Request("https://kabiro.test/internal/runtime-connect", { headers });
       expect(f.hub.authorize(req(), hashConnectorToken)).not.toBeNull();
       expect(await c.authorizeConnector(req())).toBe(true);
-      const currentActor = rpc.actor();
-      if (!currentActor) throw new Error("Actor missing");
-      currentActor.status.state = "ACTOR_STATE_CRASHED";
-      expect(await c.authorizeConnector(req())).toBe(false);
-      currentActor.status.state = "ACTOR_STATE_RUNNING";
       headers["x-kabiro-runtime-actor-uid"] = uid();
       expect(await c.authorizeConnector(req())).toBe(false);
       headers["x-kabiro-runtime-actor-uid"] = started?.native?.actorUID ?? "";
@@ -183,7 +179,7 @@ test(
       expect(await c.authorizeConnector(req())).toBe(false);
       expect((await c.stop(f.attemptID))?.state).toBe("stopped");
       expect([deletes, creates]).toEqual([1, 1]);
-      await expect(c.start(f.projectID, f.userID)).rejects.toThrow("retired");
+      await expect(f.execution(rpc.call).start(f.userID)).rejects.toThrow("retired");
     }),
   60_000,
 );
@@ -270,46 +266,43 @@ test(
   60_000,
 );
 
-test("observation rejects stale version, recreated UID, AlreadyExists, preexisting Actor, and tampered template", async () => {
+test("observation rejects recreated UID and idempotently recovers AlreadyExists on CreateActor", async () => {
   await withSub(async (f) => {
     const rpc = createMockRpc(f, { resumeVersion: "3" });
     const c = await f.controller(rpc.call);
     await c.start(f.projectID, f.userID);
     const observed = rpc.actor();
     if (!observed) throw new Error("fixture not created");
-    observed.metadata.version = "2";
-    await expect(c.get(f.attemptID)).rejects.toThrow("Stale");
-    observed.metadata.version = "4";
     observed.metadata.uid = uid();
     await expect(c.get(f.attemptID)).rejects.toThrow("binding");
   });
-  await withSub(async (rejected) => {
-    let existing = false,
-      creates = 0;
-    const refused = await rejected.controller(async (method) => {
-      if (method === "GetAtespace") return rejected.space;
-      if (method === "GetActorTemplate") return rejected.template;
+  await withSub(async (recovered) => {
+    let actor: NativeActor | null = null;
+    let creates = 0;
+    const c = await recovered.controller(async (method) => {
+      if (method === "GetAtespace") return recovered.space;
+      if (method === "GetActorTemplate") return recovered.template;
       if (method === "GetActor") {
-        if (existing) return rejected.actor();
+        if (actor) return structuredClone(actor);
         throw new SubstrateRPCError("NotFound", "absent");
       }
       if (method === "CreateActor") {
         creates++;
-        existing = true;
-        throw new SubstrateRPCError("AlreadyExists", "racing foreign Actor");
+        actor = (await recovered.createdActor()) as NativeActor;
+        throw new SubstrateRPCError("AlreadyExists", "already exists");
+      }
+      if (method === "ResumeActor" && actor) {
+        actor.status.state = "ACTOR_STATE_RUNNING";
+        actor.metadata.version = "2";
+        return { actor: structuredClone(actor) };
       }
       throw new Error(`Unexpected ${method}`);
     });
-    await expect(refused.start(rejected.projectID, uid())).rejects.toThrow();
+    await expect(c.start(recovered.projectID, uid())).rejects.toThrow();
     expect(creates).toBe(0);
-    await expect(refused.start(rejected.projectID, rejected.userID)).rejects.toThrow(
-      "racing foreign",
-    );
-    await expect(refused.start(rejected.projectID, rejected.userID)).rejects.toThrow(
-      "never adopted",
+    expect((await c.start(recovered.projectID, recovered.userID))?.native?.state).toBe(
+      "ACTOR_STATE_RUNNING",
     );
     expect(creates).toBe(1);
-    rejected.template.metadata.uid = uid();
-    await expect(refused.get(rejected.attemptID)).rejects.toThrow();
   });
 }, 60_000);

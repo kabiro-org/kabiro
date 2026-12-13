@@ -22,7 +22,7 @@ import type { TicketState } from "./enums";
 import { kabiroSchema } from "./namespaces";
 import { project } from "./projects";
 
-export type EpicConfirmationRecord = {
+type EpicConfirmationRecord = {
   commandId: string;
   proposalEntryId: string;
   originTicketId: string | null;
@@ -35,7 +35,7 @@ export type TicketFollowUpSource = {
   revisionId: string;
 };
 
-export type TicketResponsibilityEvent = {
+type TicketResponsibilityEvent = {
   id: string;
   actorId: string;
   userId: string | null;
@@ -91,7 +91,7 @@ export const epic = kabiroSchema.table(
   ],
 );
 
-export type TicketRevisionMeta = {
+type TicketRevisionMeta = {
   title?: string;
   description?: string;
   inputDigest?: string;

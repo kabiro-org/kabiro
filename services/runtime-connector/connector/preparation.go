@@ -41,29 +41,8 @@ func writePreparationHash(path, hash string) {
 	if path == "" {
 		return
 	}
-	dir := filepath.Dir(path)
-	tmp, err := os.CreateTemp(dir, ".kabiro-prep-hash-*")
-	if err != nil {
+	if err := procutil.WriteFileAtomic(path, []byte(hash+"\n"), 0600); err != nil {
 		_ = os.WriteFile(path, []byte(hash+"\n"), 0600)
-		return
-	}
-	tmpName := tmp.Name()
-	if _, err := tmp.WriteString(hash + "\n"); err != nil {
-		_ = tmp.Close()
-		_ = os.Remove(tmpName)
-		return
-	}
-	if err := tmp.Chmod(0600); err != nil {
-		_ = tmp.Close()
-		_ = os.Remove(tmpName)
-		return
-	}
-	if err := tmp.Close(); err != nil {
-		_ = os.Remove(tmpName)
-		return
-	}
-	if err := os.Rename(tmpName, path); err != nil {
-		_ = os.Remove(tmpName)
 	}
 }
 

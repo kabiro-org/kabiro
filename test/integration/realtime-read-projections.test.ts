@@ -7,7 +7,7 @@ import {
 } from "#db/invalidation";
 import { createAgentTurnStore } from "../../apps/kabiro/src/agents/agent/turn-store";
 import { appendConversationEntry } from "../../apps/kabiro/src/agents/conversations/store";
-import { createPlanningService } from "../../apps/kabiro/src/planning/board/api";
+import { createPlanningService } from "../../apps/kabiro/src/planning/board/service";
 import { createInboxService } from "../../apps/kabiro/src/planning/inbox/service";
 import { editKnowledgeIn } from "../../apps/kabiro/src/planning/knowledge/edit";
 import {
@@ -105,7 +105,6 @@ test(
       const colleagueEvents: ReadInvalidationEvent[] = [];
       const contributorEvents: ReadInvalidationEvent[] = [];
       const rawPayloads: string[] = [];
-      const rawListener = database.coordination();
       let rawMeta: { unlisten(): Promise<void> } | undefined;
       try {
         const {
@@ -134,7 +133,9 @@ test(
         await database.client`INSERT INTO kabiro.ticket_conversation(id,project_id,ticket_id,created_by)
         VALUES(${shared},${project},${ticket},${user}),(${personal},${project},NULL,${user})`;
 
-        rawMeta = await rawListener.listen("kabiro_read_invalidation", (p) => rawPayloads.push(p));
+        rawMeta = await database.client.listen("kabiro_read_invalidation", (p) =>
+          rawPayloads.push(p),
+        );
         const unsubs = [
           await subscribeSse(hub, user, (e) => userEvents.push(e)),
           await subscribeSse(hub, colleague, (e) => colleagueEvents.push(e)),
@@ -304,7 +305,6 @@ test(
         for (const unsub of unsubs) unsub();
       } finally {
         await rawMeta?.unlisten().catch(() => {});
-        await rawListener.end({ timeout: 1 }).catch(() => {});
         await hub.close();
       }
     }),

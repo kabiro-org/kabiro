@@ -1,4 +1,4 @@
-import { Agent } from "@mastra/core/agent";
+import type { Agent } from "@mastra/core/agent";
 import { createSkill } from "@mastra/core/skills";
 import type { LLMStepResult } from "@mastra/core/stream";
 import { createTool } from "@mastra/core/tools";
@@ -21,8 +21,7 @@ import type { MCPSourceTool } from "../../integrations/mcp/source-tool-contract"
 import { codeReadInput, codeReadResult } from "../../planning/knowledge/contracts";
 import { createMastraUsage, type MastraUsageSink } from "../../platform/usage/api";
 import type { ConversationEntry } from "../conversations/api";
-import { getKabiroMastraRuntime } from "../mastra/api";
-import { nativeAgentPolicy } from "../models/execution-policy";
+import { createNativeAgent } from "../models/execution-policy";
 import type { ResolvedModelConnection } from "../models/inference-contracts";
 import { modelProviderOptions, nativeModel } from "../models/native";
 import { invokedSkills, nativeSkillId } from "../skills/api";
@@ -146,10 +145,7 @@ type ProjectResponseInput = {
 
 type BoundedLookup = <T>(key: string, load: () => Promise<T>) => Promise<T>;
 
-async function buildContextString(
-  input: ProjectResponseInput,
-  runtime: ReturnType<typeof getKabiroMastraRuntime>,
-): Promise<string> {
+function buildContextString(input: ProjectResponseInput): string {
   const builtContext = buildProjectModelContext(input);
   const envelope = builtContext.envelope;
   if (input.technicalPlanning) envelope["technicalPlanning"] = input.technicalPlanning;
@@ -158,14 +154,9 @@ async function buildContextString(
     const baseBytes = Buffer.byteLength(JSON.stringify(envelope));
     const headroom = projectContextByteLimit - baseBytes - 64;
     if (headroom >= 512) {
-      const summary = await compressOmittedBackground({
+      const summary = compressOmittedBackground({
         omitted: builtContext.omittedBackground,
-        modelId: input.modelId,
-        connection: input.connection,
-        signal: input.signal,
-        runtime,
         maxBytes: headroom,
-        authorize: input.research.authorize,
       });
       if (summary) {
         envelope["compressedBackground"] = summary;
@@ -493,8 +484,7 @@ export async function generateProjectResponse(input: ProjectResponseInput) {
   input.signal.throwIfAborted();
   await Promise.resolve();
   input.signal.throwIfAborted();
-  const runtime = input.streamRuntime?.runtime ?? getKabiroMastraRuntime();
-  const context = await buildContextString(input, runtime);
+  const context = buildContextString(input);
   let completedLookups = 0;
   function progress(phase: ProjectAgentProgress["phase"]) {
     input.progress?.({ phase, completedLookups });
@@ -519,12 +509,10 @@ export async function generateProjectResponse(input: ProjectResponseInput) {
     (revision) => !revision.content.manualOnly || explicit.some((item) => item.id === revision.id),
   );
   const instructions = buildProjectInstructions(input, explicit);
-  const agent = new Agent({
+  const agent = createNativeAgent({
     id: "kabiro-project-agent",
     name: "Kabiro Project Agent",
     model: await nativeModel(input.connection, input.modelId),
-    durable: false,
-    ...nativeAgentPolicy,
     inputProcessors: [
       createResearchContextProcessor({
         signal: input.signal,
@@ -544,9 +532,6 @@ export async function generateProjectResponse(input: ProjectResponseInput) {
       Boolean(input.technicalPlanning),
     );
   const providerOptions = modelProviderOptions(input.connection, input.modelId);
-  const mastra = runtime.createHost({
-    agents: { project: agent },
-  });
   const usage = createMastraUsage(
     input.usageSink,
     input.connection.provider ?? "openai",
@@ -594,8 +579,8 @@ export async function generateProjectResponse(input: ProjectResponseInput) {
     };
     const response = await (async () => {
       if (input.requirementsInterview || (!input.answerText && !input.streamRuntime))
-        return mastra.getAgent("project").generate(context, options);
-      const stream = await mastra.getAgent("project").stream(context, {
+        return agent.generate(context, options);
+      const stream = await agent.stream(context, {
         ...options,
         ...(input.runId ? { runId: input.runId } : {}),
       });

@@ -1,10 +1,15 @@
 import { mkdir } from "node:fs/promises";
 import { expect } from "@playwright/test";
 import { ownedBrowserEnvironment } from "../fixtures/browser-build";
-import { openProjectMenu, ownedBrowserHost, test } from "../fixtures/browser-test";
+import { ownedBrowserHost, test } from "../fixtures/browser-test";
 import { withOwnedResource } from "../fixtures/integration-helpers";
 import { fixtureValue } from "../fixtures/value";
-import { databaseForURL, seedBrowserProject, signInAs } from "./support/browser-seed";
+import {
+  databaseForURL,
+  seedBrowserProject,
+  selectProjectFromMenu,
+  signInAs,
+} from "./support/browser-seed";
 
 test("the Home Needs you strip surfaces questions and archives receipts without commissioning work", async ({
   page,
@@ -59,11 +64,7 @@ test("the Home Needs you strip surfaces questions and archives receipts without 
         }
 
         // Switch to Project 1 and verify Project 1's Orchestrator surfaces the exact shared question
-        await openProjectMenu(page);
-        await page
-          .getByRole("button")
-          .filter({ hasText: `inbox-${projects[0]}` })
-          .click();
+        await selectProjectFromMenu(page, `inbox-${projects[0]}`);
         await expect(page.locator(".dock-project-name")).toHaveText("Inbox proof 1");
         await expect(page.locator(".dock-orchestrator-badge")).toHaveText("2");
         await page.locator(".dock-orchestrator-button").click();

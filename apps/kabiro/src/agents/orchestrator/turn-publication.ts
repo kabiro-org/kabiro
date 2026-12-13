@@ -21,7 +21,6 @@ import { CommandError } from "../../shared/command-error";
 import type { AgentTurnRecord } from "../agent/turn-record";
 import {
   appendConversationEntry,
-  type BroadcastPhraser,
   broadcastWorkerGateIn,
   type Citation,
   lockConversation,
@@ -107,7 +106,6 @@ export async function persistProjectOutput(
     preparedRenders?: (string | null)[];
   },
   fullPlanningSource?: string,
-  broadcastPhraser?: BroadcastPhraser,
 ) {
   const { command, authority } = turn;
   if (authority.mode === "build" || !command.conversationId)
@@ -194,17 +192,13 @@ export async function persistProjectOutput(
 
   const broadcastNeedsReply = (entryId: string, prompt: string) =>
     current.ticketId
-      ? broadcastWorkerGateIn(
-          transaction,
-          {
-            projectId: command.projectId,
-            ticketId: current.ticketId,
-            gate: "needs-reply",
-            gateKey: `needs-reply:${current.ticketId}:${entryId}`,
-            summary: prompt,
-          },
-          broadcastPhraser,
-        )
+      ? broadcastWorkerGateIn(transaction, {
+          projectId: command.projectId,
+          ticketId: current.ticketId,
+          gate: "needs-reply",
+          gateKey: `needs-reply:${current.ticketId}:${entryId}`,
+          summary: prompt,
+        })
       : undefined;
 
   if (output.kind === "round") {
@@ -520,7 +514,7 @@ function publicationFailureSummary(cause: unknown, step: string) {
 }
 
 export async function publishProjectOutput(
-  deps: Pick<ProjectTurnExecutionDeps, "database" | "turns" | "knowledge" | "broadcastPhraser">,
+  deps: Pick<ProjectTurnExecutionDeps, "database" | "turns" | "knowledge">,
   owner: AgentTurnRecord,
   token: string,
   output: ProjectAgentOutput,
@@ -582,7 +576,6 @@ export async function publishProjectOutput(
           state.codeRead || Boolean(technicalPlanning),
           technical,
           fullPlanningSourceCommit,
-          deps.broadcastPhraser,
         );
         await retainLearningArtifactsIn(transaction, owner, state.learningArtifacts);
       },

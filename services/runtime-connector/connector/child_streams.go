@@ -89,7 +89,8 @@ func (runtime *childRuntime) openWebSocket(ctx context.Context, message protocol
 	if message.StreamID == "" {
 		return
 	}
-	channel, ok := runtime.currentAssignment().Channel(message.Channel)
+	assignment, _, mgrs := runtime.snapshot()
+	channel, ok := assignment.Channel(message.Channel)
 	// Validate the dedicated App-only credential before dialing or attaching
 	// any non-App capability (notably the separately routed terminal).
 	if message.AppAuthorization != "" && (!ok || channel.Kind != "app" ||
@@ -99,21 +100,19 @@ func (runtime *childRuntime) openWebSocket(ctx context.Context, message protocol
 		return
 	}
 	if message.Channel == "terminal" {
-		terminals := runtime.currentTerminals()
-		if terminals == nil {
+		if mgrs.terminals == nil {
 			runtime.sendError(message.StreamID, "terminal is unavailable")
 			return
 		}
-		terminals.Attach(message)
+		mgrs.terminals.Attach(message)
 		return
 	}
 	if message.Channel == "ssh" {
-		ssh := runtime.currentSSH()
-		if ssh == nil {
+		if mgrs.ssh == nil {
 			runtime.sendError(message.StreamID, "SSH is only available in development Workspaces")
 			return
 		}
-		ssh.Attach(message)
+		mgrs.ssh.Attach(message)
 		return
 	}
 	if !ok {
@@ -142,7 +141,7 @@ func (runtime *childRuntime) openWebSocket(ctx context.Context, message protocol
 		if host != "" {
 			headers.Set("Host", host)
 		}
-		if err := runtime.ensureLazyChannelReady(ctx, runtime.currentAssignment(), channel); err != nil {
+		if err := runtime.ensureLazyChannelReady(ctx, assignment, channel); err != nil {
 			runtime.sendError(message.StreamID, "channel WebSocket failed")
 			return
 		}
@@ -208,26 +207,27 @@ func (runtime *childRuntime) openWebSocket(ctx context.Context, message protocol
 }
 
 func (runtime *childRuntime) writeWebSocket(message protocol.Message) {
-	if languages := runtime.currentLanguages(); languages != nil {
-		if language, err := languages.Write(message); language {
+	_, _, mgrs := runtime.snapshot()
+	if mgrs.languages != nil {
+		if language, err := mgrs.languages.Write(message); language {
 			if err != nil {
 				runtime.sendError(message.StreamID, err.Error())
-				languages.Close(message.StreamID)
+				mgrs.languages.Close(message.StreamID)
 			}
 			return
 		}
 	}
-	if ssh := runtime.currentSSH(); ssh != nil {
-		if handled, err := ssh.Write(message); handled {
+	if mgrs.ssh != nil {
+		if handled, err := mgrs.ssh.Write(message); handled {
 			if err != nil {
 				runtime.sendError(message.StreamID, err.Error())
-				ssh.Detach(message.StreamID)
+				mgrs.ssh.Detach(message.StreamID)
 			}
 			return
 		}
 	}
-	if terminals := runtime.currentTerminals(); terminals != nil {
-		if terminal, err := terminals.Write(message); terminal {
+	if mgrs.terminals != nil {
+		if terminal, err := mgrs.terminals.Write(message); terminal {
 			if err != nil {
 				runtime.sendError(message.StreamID, err.Error())
 			}
@@ -261,13 +261,14 @@ func (runtime *childRuntime) closeWebSocketStream(streamID string, stream *wsStr
 }
 
 func (runtime *childRuntime) closeStream(streamID string) {
-	if languages := runtime.currentLanguages(); languages != nil && languages.Close(streamID) {
+	_, _, mgrs := runtime.snapshot()
+	if mgrs.languages != nil && mgrs.languages.Close(streamID) {
 		return
 	}
-	if ssh := runtime.currentSSH(); ssh != nil && ssh.Detach(streamID) {
+	if mgrs.ssh != nil && mgrs.ssh.Detach(streamID) {
 		return
 	}
-	if terminals := runtime.currentTerminals(); terminals != nil && terminals.Detach(streamID) {
+	if mgrs.terminals != nil && mgrs.terminals.Detach(streamID) {
 		return
 	}
 	runtime.streamLock.Lock()
@@ -311,13 +312,14 @@ func (runtime *childRuntime) disconnectStreams() {
 			stream.close()
 		}
 	}
-	if terminals := runtime.currentTerminals(); terminals != nil {
-		terminals.DetachAll()
+	_, _, mgrs := runtime.snapshot()
+	if mgrs.terminals != nil {
+		mgrs.terminals.DetachAll()
 	}
-	if languages := runtime.currentLanguages(); languages != nil {
-		languages.CloseAll()
+	if mgrs.languages != nil {
+		mgrs.languages.CloseAll()
 	}
-	if ssh := runtime.currentSSH(); ssh != nil {
-		ssh.CloseAll()
+	if mgrs.ssh != nil {
+		mgrs.ssh.CloseAll()
 	}
 }

@@ -8,7 +8,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"syscall"
 
@@ -60,9 +59,6 @@ type personalGitStatus struct {
 	Commits   []personalGitCommit `json:"commits,omitempty"`
 	Stashes   []personalGitStash  `json:"stashes,omitempty"`
 }
-
-var personalGitOperation = regexp.MustCompile(`^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$`)
-var personalGitSHA = regexp.MustCompile(`^[a-f0-9]{40}(?:[a-f0-9]{24})?$`)
 
 // Git belongs to the user's execution Sandbox, not the privileged Source
 // service or the IDE backend. Project filters can never run as the parent.
@@ -150,7 +146,7 @@ func enrichPersonalGitStatus(ctx context.Context, workspace string, status *pers
 			}
 		}
 	}
-	if baseSha != "" && personalGitSHA.MatchString(baseSha) {
+	if baseSha != "" && protocol.ValidCommitSHA(baseSha) {
 		if rawBase, err := PersonalGitCommand(ctx, workspace, "diff", "--name-status", "-z", baseSha, "HEAD"); err == nil {
 			parts := strings.Split(rawBase, "\x00")
 			for i := 0; i+1 < len(parts) && len(status.BaseFiles) < 1000; {
@@ -178,7 +174,7 @@ func enrichPersonalGitStatus(ctx context.Context, workspace string, status *pers
 				continue
 			}
 			fields := strings.SplitN(line, "\x1f", 4)
-			if len(fields) == 4 && personalGitSHA.MatchString(fields[0]) {
+			if len(fields) == 4 && protocol.ValidCommitSHA(fields[0]) {
 				status.Commits = append(status.Commits, personalGitCommit{
 					SHA:          fields[0],
 					Subject:      fields[1],
@@ -214,7 +210,7 @@ func hasStagedChanges(files []personalGitFile) bool {
 }
 
 func PersonalGit(ctx context.Context, assignment protocol.Assignment, message protocol.Message) (string, error) {
-	if !personalGitOperation.MatchString(message.OperationID) {
+	if !protocol.UUIDPattern.MatchString(message.OperationID) {
 		return "", errors.New("Git requires an assigned retained Workspace and operation identity")
 	}
 	var input personalGitRequest
@@ -246,7 +242,7 @@ func PersonalGit(ctx context.Context, assignment protocol.Assignment, message pr
 		if ref == "" {
 			ref = "HEAD"
 		}
-		validRef := ref == "HEAD" || ref == ":0:" || personalGitSHA.MatchString(ref)
+		validRef := ref == "HEAD" || ref == ":0:" || protocol.ValidCommitSHA(ref)
 		if !validRef {
 			return "", errors.New("Invalid Git revision")
 		}
@@ -278,7 +274,7 @@ func PersonalGit(ctx context.Context, assignment protocol.Assignment, message pr
 				}
 			}
 		case "base":
-			if !personalGitSHA.MatchString(input.BaseSha) {
+			if !protocol.ValidCommitSHA(input.BaseSha) {
 				return "", errors.New("Base revision is required for branch diff")
 			}
 			diff, err = git("diff", "--no-ext-diff", "--no-textconv", input.BaseSha, "HEAD", "--", input.Path)
@@ -333,7 +329,7 @@ func PersonalGit(ctx context.Context, assignment protocol.Assignment, message pr
 		}
 		enrichPersonalGitStatus(ctx, assignment.WorkspaceFolder, &status, input.BaseSha)
 	case "discard":
-		if !personalGitSHA.MatchString(input.ExpectedHead) || status.Head != input.ExpectedHead {
+		if !protocol.ValidCommitSHA(input.ExpectedHead) || status.Head != input.ExpectedHead {
 			return "", errors.New("Workspace HEAD changed. Refresh Git status before discarding")
 		}
 		if !validGitRelativePath(input.Path) {
@@ -361,7 +357,7 @@ func PersonalGit(ctx context.Context, assignment protocol.Assignment, message pr
 		}
 		enrichPersonalGitStatus(ctx, assignment.WorkspaceFolder, &status, input.BaseSha)
 	case "branch-create", "branch-switch":
-		if !personalGitSHA.MatchString(input.ExpectedHead) || status.Head != input.ExpectedHead {
+		if !protocol.ValidCommitSHA(input.ExpectedHead) || status.Head != input.ExpectedHead {
 			return "", errors.New("Workspace HEAD changed. Refresh Git status before switching branches")
 		}
 		if input.TargetBranch == "" {
@@ -388,7 +384,7 @@ func PersonalGit(ctx context.Context, assignment protocol.Assignment, message pr
 		}
 		enrichPersonalGitStatus(ctx, assignment.WorkspaceFolder, &status, input.BaseSha)
 	case "stash-push", "stash-pop":
-		if !personalGitSHA.MatchString(input.ExpectedHead) || status.Head != input.ExpectedHead {
+		if !protocol.ValidCommitSHA(input.ExpectedHead) || status.Head != input.ExpectedHead {
 			return "", errors.New("Workspace HEAD changed. Refresh Git status before continuing")
 		}
 		if input.Action == "stash-push" {
@@ -417,7 +413,7 @@ func PersonalGit(ctx context.Context, assignment protocol.Assignment, message pr
 		}
 		enrichPersonalGitStatus(ctx, assignment.WorkspaceFolder, &status, input.BaseSha)
 	case "commit", "fetch", "pull", "push":
-		if !personalGitSHA.MatchString(input.ExpectedHead) || status.Head != input.ExpectedHead || status.Branch == "" {
+		if !protocol.ValidCommitSHA(input.ExpectedHead) || status.Head != input.ExpectedHead || status.Branch == "" {
 			return "", errors.New("Workspace HEAD changed or is detached. Refresh Git status before continuing")
 		}
 		if input.Action == "commit" {

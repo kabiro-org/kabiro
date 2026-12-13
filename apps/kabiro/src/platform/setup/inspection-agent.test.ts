@@ -3,7 +3,6 @@ import { z } from "zod";
 import { SystemContractError } from "#domain/system-contract";
 import { createForgejoClient, ForgeAmbiguousWriteError, ForgeConflictError } from "#forge/forge";
 import { SubstrateProjectTemplateError } from "#runtime-kubernetes/substrate-project-template";
-import { getKabiroMastraRuntime } from "../../agents/mastra/api";
 import {
   knownModelRejection,
   ModelExecutionBoundError,
@@ -34,7 +33,6 @@ import {
 } from "./inspection-agent";
 
 const inspectionRuntime: SetupInspectionModelRuntime = {
-  createHost: (agents) => getKabiroMastraRuntime().createHost(agents),
   nativeModel,
   modelProviderOptions,
   nativeAgentPolicy,

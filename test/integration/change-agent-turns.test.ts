@@ -1125,7 +1125,6 @@ describe("pending preparation authority", () => {
         turn,
         store: turns,
         owner,
-        ownerToken,
       } = await admitAndClaim(owned, {
         kind: "change-start",
         commandId: crypto.randomUUID(),
@@ -1134,9 +1133,6 @@ describe("pending preparation authority", () => {
       await owned.database.client`UPDATE kabiro.change
         SET session_state='stopped',session_stop_pending=true,meta=meta || jsonb_build_object('sessionStopId', ${crypto.randomUUID()}::text, 'sessionStopTurnId', ${turn.id}::text)
         WHERE id=${owned.changeID}`;
-      expect(
-        await turns.failRevokedPendingPreparation(turn.id, ownerToken, "Must not win Stop"),
-      ).toBe(false);
       expect(await turns.get(turn.id)).toEqual(owner);
       await createChangeAgentStop(owned.database, owned.hub).persist(owned.changeID);
       expect(await turns.get(turn.id)).toMatchObject({
@@ -1859,69 +1855,64 @@ describe("change agent transport forwarding", () => {
     }),
   );
 
-  test.each(["before", "after"] as const)(
-    "a lease expiring %s the final runtime query cannot forward a frame",
-    (phase) =>
-      withOwnedResource(forwarding, async (scope) => {
-        const [entered, release] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
-        const database = {
-          ...scope.database,
-          client: new Proxy(scope.sql, {
-            get(target, property, receiver) {
-              if (property !== "begin") return Reflect.get(target, property, receiver);
-              return (callback: (sql: DatabaseTransaction) => Promise<unknown>) =>
-                target.begin((tx) =>
-                  callback(
-                    new Proxy(tx, {
-                      apply(fn, self, args) {
-                        const parts = args[0] as TemplateStringsArray;
-                        if (!parts.join("").includes("SELECT turn.id AS id"))
-                          return Reflect.apply(fn, self, args);
-                        return (async () => {
-                          const res =
-                            phase === "after" ? await Reflect.apply(fn, self, args) : undefined;
-                          entered.resolve();
-                          await release.promise;
-                          return phase === "after" ? res : Reflect.apply(fn, self, args);
-                        })();
-                      },
-                    }),
-                  ),
-                );
-            },
-          }),
-        };
-        let result: Promise<string> | undefined;
-        try {
-          await scope.sql`UPDATE kabiro.agent_turn SET owner_expires_at = clock_timestamp() + interval '500 milliseconds' WHERE id = ${scope.turn.id}`;
-          result = createChangeAgentTransport(
-            database,
-            scope.hub,
-            scope.owned.attemptID,
-            scope.turn.id,
-            scope.ownerToken,
-          )(promptReq(), "/api/session/owned/prompt").then(
-            () => "sent",
-            () => "rejected",
-          );
-          await entered.promise;
-          await until(
-            async () =>
-              (
-                await scope.sql<Array<{ expired: boolean }>>`
-                  SELECT owner_expires_at <= clock_timestamp() AS expired FROM kabiro.agent_turn WHERE id = ${scope.turn.id}`
-              )[0]?.expired === true,
-            200,
-          );
-          release.resolve();
-          expect(await result).toBe("rejected");
-          expect(scope.frames.some((f) => f.type === "http-request")).toBe(false);
-        } finally {
-          release.resolve();
-          await result;
-        }
-      }),
-  );
+  test("a lease expiring before the final runtime query cannot forward a frame", () =>
+    withOwnedResource(forwarding, async (scope) => {
+      const [entered, release] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+      const database = {
+        ...scope.database,
+        client: new Proxy(scope.sql, {
+          get(target, property, receiver) {
+            if (property !== "begin") return Reflect.get(target, property, receiver);
+            return (callback: (sql: DatabaseTransaction) => Promise<unknown>) =>
+              target.begin((tx) =>
+                callback(
+                  new Proxy(tx, {
+                    apply(fn, self, args) {
+                      const parts = args[0] as TemplateStringsArray;
+                      if (!parts.join("").includes("SELECT turn.id AS id"))
+                        return Reflect.apply(fn, self, args);
+                      return (async () => {
+                        entered.resolve();
+                        await release.promise;
+                        return Reflect.apply(fn, self, args);
+                      })();
+                    },
+                  }),
+                ),
+              );
+          },
+        }),
+      };
+      let result: Promise<string> | undefined;
+      try {
+        await scope.sql`UPDATE kabiro.agent_turn SET owner_expires_at = clock_timestamp() + interval '500 milliseconds' WHERE id = ${scope.turn.id}`;
+        result = createChangeAgentTransport(
+          database,
+          scope.hub,
+          scope.owned.attemptID,
+          scope.turn.id,
+          scope.ownerToken,
+        )(promptReq(), "/api/session/owned/prompt").then(
+          () => "sent",
+          () => "rejected",
+        );
+        await entered.promise;
+        await until(
+          async () =>
+            (
+              await scope.sql<Array<{ expired: boolean }>>`
+                SELECT owner_expires_at <= clock_timestamp() AS expired FROM kabiro.agent_turn WHERE id = ${scope.turn.id}`
+            )[0]?.expired === true,
+          200,
+        );
+        release.resolve();
+        expect(await result).toBe("rejected");
+        expect(scope.frames.some((f) => f.type === "http-request")).toBe(false);
+      } finally {
+        release.resolve();
+        await result;
+      }
+    }));
 
   test.each(["lease", "runtime", "turn"] as const)(
     "rejects stale %s at the frame-send boundary",

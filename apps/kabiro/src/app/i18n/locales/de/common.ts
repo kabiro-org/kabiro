@@ -151,8 +151,6 @@ export const commonDe: MatchingTranslations<typeof commonEn> = {
   attachmentTransferWaiting: "Wartet auf erneuten Versuch",
   attachmentUploadsAria: "Datei-Uploads",
   attachmentUploadProgressAria: "Upload-Fortschritt für {{ name }}",
-  attachmentScrollLeft: "Anhänge nach links scrollen",
-  attachmentScrollRight: "Anhänge nach rechts scrollen",
   attachmentPreparedListAria: "Vorbereitete Anhänge",
 
   // Conversations & Activity

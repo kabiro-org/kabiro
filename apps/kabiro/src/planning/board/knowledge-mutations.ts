@@ -17,27 +17,30 @@ export async function requireProjectAccess(
   userID: string,
   projectID: string,
   lock = true,
+  manage = false,
 ) {
-  const rows = lock
-    ? await db.execute<{ allowed: boolean }>(sql`
-        WITH account AS (SELECT user_id, administrator_since FROM kabiro.account_access WHERE user_id=${userID}::uuid
-          AND disabled_at IS NULL AND directory_disabled_at IS NULL FOR SHARE), membership AS (
-          SELECT user_id FROM kabiro.project_membership
-          WHERE project_id = ${projectID}::uuid AND user_id = ${userID}::uuid FOR SHARE
-        )
-        SELECT (EXISTS(SELECT 1 FROM account WHERE administrator_since IS NOT NULL)
-          OR EXISTS(SELECT 1 FROM membership)) AND EXISTS(SELECT 1 FROM account) AS allowed
-      `)
-    : await db.execute<{ allowed: boolean }>(sql`
-        WITH account AS (SELECT user_id, administrator_since FROM kabiro.account_access WHERE user_id=${userID}::uuid
-          AND disabled_at IS NULL AND directory_disabled_at IS NULL), membership AS (
-          SELECT user_id FROM kabiro.project_membership
-          WHERE project_id = ${projectID}::uuid AND user_id = ${userID}::uuid
-        )
-        SELECT (EXISTS(SELECT 1 FROM account WHERE administrator_since IS NOT NULL)
-          OR EXISTS(SELECT 1 FROM membership)) AND EXISTS(SELECT 1 FROM account) AS allowed
-      `);
-  if (!rows[0]?.allowed) throw new CommandError("not-found", "Project not found");
+  const share = lock ? sql` FOR SHARE` : sql``;
+  const [row] = await db.execute<{ allowed: boolean; can_manage: boolean }>(sql`
+    WITH account AS (
+      SELECT user_id, administrator_since FROM kabiro.account_access
+      WHERE user_id = ${userID}::uuid AND disabled_at IS NULL AND directory_disabled_at IS NULL${share}
+    ), membership AS (
+      SELECT user_id, manage_project FROM kabiro.project_membership
+      WHERE project_id = ${projectID}::uuid AND user_id = ${userID}::uuid${share}
+    )
+    SELECT
+      EXISTS(SELECT 1 FROM account) AND (
+        EXISTS(SELECT 1 FROM account WHERE administrator_since IS NOT NULL)
+        OR EXISTS(SELECT 1 FROM membership)
+      ) AS allowed,
+      EXISTS(SELECT 1 FROM account) AND (
+        EXISTS(SELECT 1 FROM account WHERE administrator_since IS NOT NULL)
+        OR EXISTS(SELECT 1 FROM membership WHERE manage_project)
+      ) AS can_manage
+  `);
+  if (!row?.allowed) throw new CommandError("not-found", "Project not found");
+  if (manage && !row.can_manage)
+    throw new CommandError("forbidden", "Project Manager access required");
 }
 
 function classifyMovePageError(cause: unknown): CommandError {

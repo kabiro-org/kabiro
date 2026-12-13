@@ -142,15 +142,17 @@ export function localAccessConfiguration(value: unknown, options: Options) {
     );
   const kabiro = loopbackURL(config.data["KABIRO_BASE_URL"], "/");
   const forgejoURL = forgeOrigin(config.data["KABIRO_FORGEJO_PUBLIC_URL"]);
-  const targets = [{ role: "Kabiro", component: "kabiro", remotePort: 3000, url: kabiro }].map(
-    (target) => ({
-      ...target,
-      url: target.url.href,
-      port: Number(target.url.port || "80"),
-      address: target.url.hostname === "[::1]" ? "::1" : "127.0.0.1",
-      service: `${name}-${target.component}`,
-    }),
-  );
+  const targets = [
+    {
+      role: "Kabiro",
+      component: "kabiro",
+      remotePort: 3000,
+      url: kabiro.href,
+      port: Number(kabiro.port || "80"),
+      address: kabiro.hostname === "[::1]" ? "::1" : "127.0.0.1",
+      service: `${name}-kabiro`,
+    },
+  ];
   return { uid: config.metadata.uid, targets, forgejoURL };
 }
 type Target = ReturnType<typeof localAccessConfiguration>["targets"][number];
@@ -236,7 +238,7 @@ async function forward(
     await handshake.promise;
     let failures = 0;
     let confirmed = false;
-    const path = target.component === "kabiro" ? "/health/ready" : "/api/healthz";
+    const path = "/health/ready";
     const probeTimeoutMS = testTimingMS(5_000);
     const probeIntervalMS = testTimingMS(5_000);
     while (!lifetime.signal.aborted) {
@@ -347,83 +349,61 @@ export async function connectLocalKabiro(
       input.context || (await kubectl({ ...input, executable }, ["config", "current-context"])),
   };
   const original = localAccessConfiguration(await configuration(options), options);
+  const [target] = original.targets;
+  if (!target) throw new Error("Kabiro local access target is missing.");
   signal.throwIfAborted();
-  const controller = new AbortController();
-  const stop = () => controller.abort();
-  signal.addEventListener("abort", stop, { once: true });
-  if (signal.aborted) stop();
-  const active = new Set<string>();
   let announced = false;
   report(`Connecting to ${options.release} in ${options.namespace} on ${options.context}.`);
-  const workers = original.targets.map(async (target) => {
-    let attempted = false;
-    let previouslyConnected = false;
-    let reconnecting = false;
-    const initialBackoff = testTimingMS(1_000);
-    const maxBackoff = testTimingMS(10_000);
-    let backoff = initialBackoff;
-    while (!controller.signal.aborted) {
-      if (attempted) {
-        let observed: unknown;
-        try {
-          observed = await configuration(options);
-        } catch {
-          if (controller.signal.aborted) return;
-          await delay(backoff, undefined, { signal: controller.signal });
-          backoff = Math.min(backoff * 2, maxBackoff);
-          continue;
-        }
-        if (
-          JSON.stringify(localAccessConfiguration(observed, options)) !== JSON.stringify(original)
-        )
-          throw new Error(
-            "Kabiro installation identity or addresses changed. Reconnect explicitly.",
-          );
+  let attempted = false;
+  let previouslyConnected = false;
+  let reconnecting = false;
+  const initialBackoff = testTimingMS(1_000);
+  const maxBackoff = testTimingMS(10_000);
+  let backoff = initialBackoff;
+  while (!signal.aborted) {
+    if (attempted) {
+      let observed: unknown;
+      try {
+        observed = await configuration(options);
+      } catch {
+        if (signal.aborted) return;
+        await delay(backoff, undefined, { signal }).catch(() => {});
+        backoff = Math.min(backoff * 2, maxBackoff);
+        continue;
       }
-      attempted = true;
-      const result = await forward(options, target, controller.signal, () => {
-        previouslyConnected = true;
-        reconnecting = false;
-        backoff = initialBackoff;
-        active.add(target.role);
-        if (active.size === original.targets.length) {
-          report(announced ? "Local access restored." : "Local access connected.");
-          if (!announced) {
-            for (const entry of original.targets) report(`  ${entry.role}: ${entry.url}`);
-            report(`  Forgejo: ${original.forgejoURL}`);
-            report("Forgejo keeps its configured HTTPS route.");
-            report("Keep this command running. Ctrl+C disconnects without stopping Kabiro.");
-            announced = true;
-          }
-        }
-      });
-      active.delete(target.role);
-      if (controller.signal.aborted) return;
-      if (result.portUnavailable)
-        throw new Error(
-          `${target.role} port ${target.port} is already in use. Close the other local connection first; it was not stopped.`,
-        );
-      if (!previouslyConnected)
-        throw new Error(
-          `${target.role} connection ${result.timedOut ? "timed out" : "failed"}. Check that this Helm installation is running and accessible.`,
-        );
-      if (!reconnecting)
-        report(
-          `${target.role} connection lost: ${result.reason}. Reconnecting to the same installation.`,
-        );
-      reconnecting = true;
-      await delay(backoff, undefined, { signal: controller.signal });
-      backoff = Math.min(backoff * 2, 10_000);
+      if (JSON.stringify(localAccessConfiguration(observed, options)) !== JSON.stringify(original))
+        throw new Error("Kabiro installation identity or addresses changed. Reconnect explicitly.");
     }
-  });
-  try {
-    await Promise.all(workers);
-  } catch (cause) {
-    if (!signal.aborted) throw cause;
-  } finally {
-    controller.abort();
-    await Promise.allSettled(workers);
-    signal.removeEventListener("abort", stop);
+    attempted = true;
+    const result = await forward(options, target, signal, () => {
+      previouslyConnected = true;
+      reconnecting = false;
+      backoff = initialBackoff;
+      report(announced ? "Local access restored." : "Local access connected.");
+      if (!announced) {
+        report(`  ${target.role}: ${target.url}`);
+        report(`  Forgejo: ${original.forgejoURL}`);
+        report("Forgejo keeps its configured HTTPS route.");
+        report("Keep this command running. Ctrl+C disconnects without stopping Kabiro.");
+        announced = true;
+      }
+    });
+    if (signal.aborted) return;
+    if (result.portUnavailable)
+      throw new Error(
+        `${target.role} port ${target.port} is already in use. Close the other local connection first; it was not stopped.`,
+      );
+    if (!previouslyConnected)
+      throw new Error(
+        `${target.role} connection ${result.timedOut ? "timed out" : "failed"}. Check that this Helm installation is running and accessible.`,
+      );
+    if (!reconnecting)
+      report(
+        `${target.role} connection lost: ${result.reason}. Reconnecting to the same installation.`,
+      );
+    reconnecting = true;
+    await delay(backoff, undefined, { signal }).catch(() => {});
+    backoff = Math.min(backoff * 2, maxBackoff);
   }
 }
 

@@ -4,8 +4,6 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
-
-	"kabiro.dev/services/runtime-connector/internal/procutil"
 )
 
 func validAssignment() Assignment {
@@ -88,12 +86,6 @@ func TestAssignmentRepositoryUsesPrivateLinuxHostWithoutAllowingPublicHTTP(t *te
 				t.Fatal("unsafe repository assignment admitted")
 			}
 		})
-	}
-}
-
-func TestProtectProcess(t *testing.T) {
-	if err := procutil.ProtectProcess(); err != nil {
-		t.Fatalf("protect process: %v", err)
 	}
 }
 

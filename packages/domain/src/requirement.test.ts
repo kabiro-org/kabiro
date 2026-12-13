@@ -2,14 +2,13 @@ import { expect, test } from "bun:test";
 import { planningDesign, planningProduct } from "../../../test/fixtures/technical-planning";
 import { createRequirementRevision } from "./digests";
 import {
-  applicationFixPath,
   canonicalRequirementContent,
   requirementFormattingKey,
   technicalDesignContentInput,
   validateTechnicalDesignCoverage,
 } from "./requirement";
 
-test("requirement revisions, technical design coverage, and autofix path bounds", () => {
+test("requirement revisions and technical design coverage", () => {
   const c = {
     summary: "  Export audit data  ",
     acceptanceCriteria: ["CSV downloads", "Exact timestamps"],
@@ -39,15 +38,6 @@ test("requirement revisions, technical design coverage, and autofix path bounds"
   expect(() => validateTechnicalDesignCoverage(extra, cr)).toThrow();
   const tooMany = { ...td, diagrams: [...td.diagrams, ...td.diagrams, ...td.diagrams] };
   expect(technicalDesignContentInput.safeParse(tooMany).success).toBe(false);
-
-  const ok = "src/invoice.ts apps/web/src/App.tsx test/invoice.test.ts api/handler.py src/main.go";
-  for (const p of ok.split(" ")) expect(applicationFixPath(p), p).toBe(true);
-  const bad =
-    "../src/invoice.ts /src/invoice.ts src\\invoice.ts .forgejo/workflows/check.yml " +
-    ".github/actions/build.ts infra/main.tf deploy/handler.ts scripts/build.ts AGENTS.md " +
-    "src/AGENTS.md docs/SKILL.md package.json bun.lock src/credentials.ts secrets/read.ts " +
-    "migrations/001.sql vite.config.ts test/setup.ts .devcontainer/devcontainer.json src/auth-policy.ts";
-  for (const p of bad.split(" ")) expect(applicationFixPath(p), p).toBe(false);
 });
 
 test.each([

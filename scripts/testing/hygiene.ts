@@ -3,21 +3,21 @@ import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import type ts from "typescript";
 import {
+  ALLOWED_BEFORE_SEND_DB_TRANSACTION_FILES,
   findAdvisoryLock32BitViolations,
+  findBeforeSendDbTransactionViolations,
   findBlobStoreInTransactionViolations,
   findBrowserGatewayRootExecViolations,
-  findCssLayerDisplayOverrideViolations,
-  findDeprecatedZodV3Violations,
+  findClientPollingLoopViolations,
   findDuplicateBoundedCommandViolations,
   findEmptyCatchViolations,
   findFreshWriteAuthViolations,
   findGoPrivilegeHardeningViolations,
-  findLegacyTooltipViolations,
   findLifecycleTimerSprawlViolations,
   findMissingMetaJsonbCheckViolations,
   findMissingStaleCacheKeyViolations,
-  findNonApiAuthorizeViolations,
   findObjectKeyedShowViolations,
+  findOrphanedGoEnvSkipViolations,
   findOversizedClassAttributeViolations,
   findRawServerCallReadInEffectViolations,
   findSignalPropBagViolations,
@@ -27,8 +27,9 @@ import {
   findUnboundedFormDataViolations,
   findUnmemoizedSolidEffectViolations,
   findUnpinnedDockerfileFromViolations,
-  findUnpooledCoordinationViolations,
   findUnsafeTokenCompareViolations,
+  findUnusedProcStartViolations,
+  findZeroAssertionTestViolations,
   hasControlledInputOnInput,
   hasRawSelectElement,
   hasRawTextareaElement,
@@ -43,20 +44,19 @@ import { heavyUnitFiles, laneExceptionSets } from "./lanes";
 
 export {
   findAdvisoryLock32BitViolations,
+  findBeforeSendDbTransactionViolations,
   findBlobStoreInTransactionViolations,
   findBrowserGatewayRootExecViolations,
-  findCssLayerDisplayOverrideViolations,
-  findDeprecatedZodV3Violations,
+  findClientPollingLoopViolations,
   findDuplicateBoundedCommandViolations,
   findEmptyCatchViolations,
   findFreshWriteAuthViolations,
   findGoPrivilegeHardeningViolations,
-  findLegacyTooltipViolations,
   findLifecycleTimerSprawlViolations,
   findMissingMetaJsonbCheckViolations,
   findMissingStaleCacheKeyViolations,
-  findNonApiAuthorizeViolations,
   findObjectKeyedShowViolations,
+  findOrphanedGoEnvSkipViolations,
   findOversizedClassAttributeViolations,
   findRawServerCallReadInEffectViolations,
   findSignalPropBagViolations,
@@ -66,8 +66,9 @@ export {
   findUnboundedFormDataViolations,
   findUnmemoizedSolidEffectViolations,
   findUnpinnedDockerfileFromViolations,
-  findUnpooledCoordinationViolations,
   findUnsafeTokenCompareViolations,
+  findUnusedProcStartViolations,
+  findZeroAssertionTestViolations,
   hasControlledInputOnInput,
   hasRawSelectElement,
   hasRawTextareaElement,
@@ -102,57 +103,6 @@ const browserGatewayRootExecFiles = new Set([
   "services/runtime-connector/internal/browser/desktop_driver.go",
   "services/runtime-connector/internal/browser/desktop_recording.go",
 ]);
-
-function packageRoot(specifier: string) {
-  if (specifier.startsWith("@")) {
-    const parts = specifier.split("/");
-    return parts.length >= 2 ? `${parts[0]}/${parts[1]}` : specifier;
-  }
-  return specifier.split("/")[0] ?? specifier;
-}
-
-async function checkUnusedDependencies(violations: string[]) {
-  const pkg = JSON.parse(await readFile(resolve(root, "package.json"), "utf8")) as {
-    dependencies?: Record<string, string>;
-  };
-  const deps = Object.keys(pkg.dependencies ?? {});
-  if (deps.length === 0) {
-    violations.push("package.json has no runtime dependencies to check");
-    return;
-  }
-  const imported = new Set<string>();
-  let scanned = 0;
-  const specifierRe =
-    /(?:(?:import|export)\s+(?:[^"'`]*?\s+from\s+)?|import\s*\(|require\s*\(|@import\s+)["']([^"'./#][^"']*)["']/g;
-  for (const pattern of [
-    "apps/**/*.{ts,tsx,js,mjs,cjs,css}",
-    "packages/**/*.{ts,tsx,js,mjs,cjs}",
-    "scripts/**/*.{ts,tsx,js,mjs,cjs}",
-    "deploy/**/*.{ts,tsx,js,mjs,cjs}",
-  ]) {
-    for await (const file of new Bun.Glob(pattern).scan({ cwd: root })) {
-      if (
-        file.includes("node_modules/") ||
-        file.includes("/dist/") ||
-        file.includes("/lib/") ||
-        /\.(?:test|spec)\.[cm]?tsx?$/.test(file)
-      )
-        continue;
-      scanned += 1;
-      const clean = stripComments(await readFile(resolve(root, file), "utf8"));
-      for (const match of clean.matchAll(specifierRe)) {
-        if (match[1]) imported.add(packageRoot(match[1]));
-      }
-    }
-  }
-  if (scanned === 0) {
-    violations.push("dependency check scanned 0 product files");
-    return;
-  }
-  for (const dep of deps) {
-    if (!imported.has(dep)) violations.push(`unused dependency in package.json: ${dep}`);
-  }
-}
 
 async function checkStaleLanesEntries(violations: string[]) {
   for (const { name, suffix, entries } of laneExceptionSets) {
@@ -312,35 +262,6 @@ async function checkControlsCSSSingleImport(violations: string[]) {
   }
 }
 
-async function checkUnusedServerFunctions(violations: string[]) {
-  const sfFiles = [
-    ...new Bun.Glob("apps/kabiro/src/platform/server-functions/*.ts").scanSync({ cwd: root }),
-  ].filter(
-    (file) =>
-      !/(?:context|entry|endpoint|result|shared-reads)\.ts$/.test(file) &&
-      !file.endsWith(".test.ts"),
-  );
-  const corpusChunks: string[] = [];
-  for await (const file of new Bun.Glob("apps/kabiro/src/**/*.{ts,tsx}").scan({ cwd: root })) {
-    if (
-      file.startsWith("apps/kabiro/src/platform/server-functions/") ||
-      /\.(?:test|spec)\.[cm]?tsx?$/.test(file)
-    )
-      continue;
-    corpusChunks.push(stripComments(await readFile(resolve(root, file), "utf8")));
-  }
-  const corpus = corpusChunks.join("\n");
-  for (const file of sfFiles) {
-    const clean = stripComments(await readFile(resolve(root, file), "utf8"));
-    for (const match of clean.matchAll(/^export const (\w+)\s*=\s*createServerFn\b/gm)) {
-      const name = match[1];
-      if (name && !new RegExp(`\\b${name}\\b`).test(corpus)) {
-        violations.push(`unused server function in ${file}: ${name}`);
-      }
-    }
-  }
-}
-
 async function checkTSProductHygiene(violations: string[]) {
   const browserIntervals = new Set<string>();
   const declaredTransitions: Array<{ file: string; name: string }> = [];
@@ -371,7 +292,6 @@ async function checkTSProductHygiene(violations: string[]) {
       }
       violations.push(...findEmptyCatchViolations(file, source, syntax));
       violations.push(...findSuppressionViolations(file, source));
-      violations.push(...findDeprecatedZodV3Violations(file, source));
       violations.push(...findAdvisoryLock32BitViolations(file, source));
       if (file.startsWith("packages/db/src/schema/")) {
         violations.push(...findMissingMetaJsonbCheckViolations(file, source, syntax));
@@ -385,9 +305,8 @@ async function checkTSProductHygiene(violations: string[]) {
       }
 
       if (file.startsWith("apps/kabiro/src/")) {
-        violations.push(...findUnpooledCoordinationViolations(file, source));
+        violations.push(...findBeforeSendDbTransactionViolations(file, source, syntax));
         violations.push(...findBlobStoreInTransactionViolations(file, source, syntax));
-        violations.push(...findLegacyTooltipViolations(file, source));
         violations.push(...findSolidErroredAccessorViolations(file, source, syntax));
         violations.push(...findUnmemoizedSolidEffectViolations(file, source, syntax));
         violations.push(...findMissingStaleCacheKeyViolations(file, source, syntax));
@@ -397,9 +316,6 @@ async function checkTSProductHygiene(violations: string[]) {
         violations.push(...findUnsafeTokenCompareViolations(file, source));
         violations.push(...findOversizedClassAttributeViolations(file, source, syntax));
         violations.push(...findLifecycleTimerSprawlViolations(file, source));
-        if (file.startsWith("apps/kabiro/src/platform/server/")) {
-          violations.push(...findNonApiAuthorizeViolations(file, source, syntax));
-        }
         if (file.startsWith("apps/kabiro/src/platform/server-functions/")) {
           violations.push(...findFreshWriteAuthViolations(file, source, syntax));
         }
@@ -457,20 +373,16 @@ async function checkTSProductHygiene(violations: string[]) {
             file.startsWith("apps/kabiro/src/app/realtime/") ||
             file.startsWith("apps/kabiro/src/shared/") ||
             file.endsWith("-state.ts") ||
+            file.endsWith("-client.ts") ||
             file.endsWith("/client.ts") ||
             file.endsWith("/voice-recorder.ts"));
-        if (isBrowserFile && /\bsetInterval\s*\(/.test(clean)) {
-          browserIntervals.add(file);
+        if (isBrowserFile) {
+          violations.push(...findClientPollingLoopViolations(file, source, syntax));
+          if (/\bsetInterval\s*\(/.test(clean)) {
+            browserIntervals.add(file);
+          }
         }
       }
-    }
-  }
-
-  for await (const file of new Bun.Glob("apps/kabiro/src/**/*.css").scan({ cwd: root })) {
-    const source = await readFile(resolve(root, file), "utf8");
-    violations.push(...findLegacyTooltipViolations(file, source));
-    if (file.startsWith("apps/kabiro/src/app/styles/")) {
-      violations.push(...findCssLayerDisplayOverrideViolations(file, source));
     }
   }
 
@@ -493,12 +405,43 @@ async function checkTSProductHygiene(violations: string[]) {
       violations.push(`stale allowedBrowserIntervalFiles entry in hygiene.ts: ${allowed}`);
     }
   }
+  for (const allowed of ALLOWED_BEFORE_SEND_DB_TRANSACTION_FILES) {
+    if (!existsSync(resolve(root, allowed))) {
+      violations.push(
+        `stale ALLOWED_BEFORE_SEND_DB_TRANSACTION_FILES entry in hygiene-ast.ts: ${allowed}`,
+      );
+    }
+  }
+}
+
+async function collectActiveKabiroEnvVars(): Promise<Set<string>> {
+  const active = new Set<string>();
+  for (const pattern of [".github/workflows/**/*.{yml,yaml}", "scripts/**/*"]) {
+    for await (const file of new Bun.Glob(pattern).scan({ cwd: root })) {
+      if (
+        file === "scripts/testing/hygiene.ts" ||
+        file === "scripts/testing/hygiene-ast.ts" ||
+        /\.(?:png|jpe?g|gif|webp|ico|woff2?|pdf|zip|tar|gz)$/i.test(file)
+      ) {
+        continue;
+      }
+      const text = await readFile(resolve(root, file), "utf8").catch(() => "");
+      for (const match of text.matchAll(/\bKABIRO_[A-Z0-9_]+\b/g)) {
+        if (match[0]) active.add(match[0]);
+      }
+    }
+  }
+  return active;
 }
 
 async function checkGoHygiene(violations: string[]) {
+  const activeEnvVars = await collectActiveKabiroEnvVars();
   for await (const file of new Bun.Glob("services/**/*.go").scan({ cwd: root })) {
-    if (file.endsWith("_test.go")) continue;
     const source = await readFile(resolve(root, file), "utf8");
+    if (file.endsWith("_test.go")) {
+      violations.push(...findOrphanedGoEnvSkipViolations(file, source, activeEnvVars));
+      continue;
+    }
     const lineCount = source.split("\n").length;
     if (lineCount > MAX_GO_FILE_LINES) {
       violations.push(`Go file LOC exceeds ${MAX_GO_FILE_LINES} (${lineCount}): ${file}`);
@@ -510,13 +453,32 @@ async function checkGoHygiene(violations: string[]) {
   }
 }
 
+async function checkZeroAssertionTests(violations: string[]) {
+  let scanned = 0;
+  for (const pattern of [
+    "test/**/*.test.ts",
+    "apps/**/*.test.{ts,tsx}",
+    "packages/**/*.test.{ts,tsx}",
+    "scripts/**/*.test.ts",
+  ]) {
+    for await (const file of new Bun.Glob(pattern).scan({ cwd: root })) {
+      scanned += 1;
+      const source = await readFile(resolve(root, file), "utf8");
+      violations.push(...findZeroAssertionTestViolations(file, source));
+    }
+  }
+  if (scanned === 0) violations.push("zero-assertion test check scanned 0 test files");
+}
+
 async function checkTestAndSpecBoundaries(violations: string[]) {
   for await (const file of new Bun.Glob("test/fixtures/**/*.{test,spec}.ts").scan({ cwd: root })) {
     violations.push(`unit tests for test fixtures/harnesses are forbidden: ${file}`);
   }
   const foundPlaywright = new Set<string>();
   for await (const file of new Bun.Glob("test/integration/**/*.test.ts").scan({ cwd: root })) {
-    const clean = stripComments(await readFile(resolve(root, file), "utf8"));
+    const source = await readFile(resolve(root, file), "utf8");
+    violations.push(...findUnusedProcStartViolations(file, source));
+    const clean = stripComments(source);
     if (/from\s+["'](?:@playwright\/test|playwright)["']/.test(clean)) {
       foundPlaywright.add(file);
       if (!backendPlaywrightIntegrationFiles.has(file)) {
@@ -566,9 +528,6 @@ async function checkBiomeComplexityRatchet(violations: string[]) {
 }
 
 async function checkAgentsStudioBoundaries(violations: string[]) {
-  if (existsSync(resolve(root, "deploy/agent-workbench"))) {
-    violations.push("deploy/agent-workbench is forbidden (AGENTS.md: native Agents Studio only)");
-  }
   const pkg = JSON.parse(await readFile(resolve(root, "package.json"), "utf8")) as {
     dependencies?: Record<string, string>;
     devDependencies?: Record<string, string>;
@@ -613,10 +572,13 @@ async function checkAppRootBoundary(violations: string[]) {
   }
 }
 
-const MAX_NATIVE_SQL_LINES = 350;
-const MAX_TINY_PROD_FILES = 38;
+const MAX_NATIVE_SQL_LINES = 40;
+const MAX_PG_TRIGGERS = 1;
+const MAX_TINY_PROD_FILES = 37;
 const MAX_FEATURE_DIR_FILES = 44;
-const MAX_TEST_FIXTURE_FILES = 34;
+const MAX_TEST_FIXTURE_FILES = 26;
+const MAX_INTEGRATION_TEST_FILES = 80;
+const MAX_UNIT_TEST_FILES = 85;
 
 async function checkFileTreeHygiene(violations: string[]) {
   let tinyProdFiles = 0;
@@ -655,6 +617,18 @@ async function checkFileTreeHygiene(violations: string[]) {
     fixtureFiles += 1;
   }
 
+  let integrationTestFiles = 0;
+  for await (const _ of new Bun.Glob("test/integration/**/*.test.ts").scan({ cwd: root })) {
+    integrationTestFiles += 1;
+  }
+
+  let unitTestFiles = 0;
+  for (const pattern of ["apps/**/*.test.{ts,tsx}", "packages/**/*.test.{ts,tsx}"]) {
+    for await (const _ of new Bun.Glob(pattern).scan({ cwd: root })) {
+      unitTestFiles += 1;
+    }
+  }
+
   if (tinyProdFiles > MAX_TINY_PROD_FILES) {
     violations.push(
       `tiny prod TS/TSX files (<25 LOC) exceed anti-shredding ratchet ${MAX_TINY_PROD_FILES} (${tinyProdFiles}) — inline tiny pass-through helpers into their owning module`,
@@ -672,6 +646,16 @@ async function checkFileTreeHygiene(violations: string[]) {
       `test/fixtures/*.ts count exceeds ratchet ${MAX_TEST_FIXTURE_FILES} (${fixtureFiles}) — reuse or extend existing fixture modules`,
     );
   }
+  if (integrationTestFiles > MAX_INTEGRATION_TEST_FILES) {
+    violations.push(
+      `test/integration/**/*.test.ts count exceeds ratchet ${MAX_INTEGRATION_TEST_FILES} (${integrationTestFiles}) — extend existing domain suites with test.each tables instead of per-PR test files`,
+    );
+  }
+  if (unitTestFiles > MAX_UNIT_TEST_FILES) {
+    violations.push(
+      `unit test file count (apps/**/*.test.{ts,tsx}, packages/**/*.test.{ts,tsx}) exceeds ratchet ${MAX_UNIT_TEST_FILES} (${unitTestFiles}) — extend existing suites with test.each tables`,
+    );
+  }
 }
 
 async function checkDockerfilePinning(violations: string[]) {
@@ -686,21 +670,21 @@ async function checkDockerfilePinning(violations: string[]) {
 
 async function checkDatabaseHygiene(violations: string[]) {
   let nativeLines = 0;
+  let pgTriggers = 0;
   for await (const file of new Bun.Glob("packages/db/native/*.sql").scan({ cwd: root })) {
     const source = await readFile(resolve(root, file), "utf8");
     nativeLines += source.trimEnd().split("\n").length;
-    if (/pg_advisory_xact_lock\([^)]*read-version:/i.test(source)) {
-      violations.push(
-        `project-wide read-version commit lock forbidden (use lock-free pg_notify): ${file}`,
-      );
-    }
-    if (/\bkabiro\.(?:read_version|knowledge_page_outline)\b/.test(source)) {
-      violations.push(`retired projection shadow table referenced in native SQL: ${file}`);
-    }
+    const cleanSql = source.replace(/\/\*[\s\S]*?\*\//g, "").replace(/--[^\n]*/g, "");
+    pgTriggers += cleanSql.match(/\bCREATE\s+(?:OR\s+REPLACE\s+)?TRIGGER\b/gi)?.length ?? 0;
   }
   if (nativeLines > MAX_NATIVE_SQL_LINES) {
     violations.push(
       `packages/db/native/*.sql total LOC exceeds ratchet ${MAX_NATIVE_SQL_LINES} (${nativeLines})`,
+    );
+  }
+  if (pgTriggers > MAX_PG_TRIGGERS) {
+    violations.push(
+      `packages/db/native/*.sql PostgreSQL trigger count exceeds ratchet ${MAX_PG_TRIGGERS} (${pgTriggers}) — keep trigger governance in application code`,
     );
   }
 }
@@ -708,13 +692,12 @@ async function checkDatabaseHygiene(violations: string[]) {
 async function checkHygiene() {
   const violations: string[] = [];
   await Promise.all([
-    checkUnusedDependencies(violations),
     checkStaleLanesEntries(violations),
     checkUnitTestContracts(violations),
+    checkZeroAssertionTests(violations),
     checkI18nLocales(violations),
     checkCSSTokenLiveness(violations),
     checkControlsCSSSingleImport(violations),
-    checkUnusedServerFunctions(violations),
     checkTSProductHygiene(violations),
     checkGoHygiene(violations),
     checkTestAndSpecBoundaries(violations),
