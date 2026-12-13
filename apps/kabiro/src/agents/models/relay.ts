@@ -181,6 +181,7 @@ async function fetchPersonalUpstream(params: {
   apiKey: string;
   body: BodyInit;
   parsedBodyForRetry: Record<string, unknown> | undefined;
+  codingReasoning: string | null | undefined;
   suffix: string;
   modelLabel: string | undefined;
 }) {
@@ -198,7 +199,12 @@ async function fetchPersonalUpstream(params: {
   if (!response.ok && response.status === 400 && params.parsedBodyForRetry) {
     const errText = await response.text().catch(() => "");
     if (errText.includes("reasoning_effort") && errText.includes("'none'")) {
-      params.parsedBodyForRetry["reasoning_effort"] = "none";
+      if (errText.includes("does not support") || errText.includes("Unsupported value")) {
+        params.parsedBodyForRetry["reasoning_effort"] = params.codingReasoning || "medium";
+        delete params.parsedBodyForRetry["temperature"];
+      } else {
+        params.parsedBodyForRetry["reasoning_effort"] = "none";
+      }
       response = await send(JSON.stringify(params.parsedBodyForRetry));
     } else {
       return formatUpstreamError(400, errText, context);
@@ -271,6 +277,7 @@ async function relayPersonalWorkspace(params: {
       apiKey: resolved.apiKey,
       body: upstreamBody,
       parsedBodyForRetry,
+      codingReasoning: personalSession.codingReasoning,
       suffix: effectiveSuffix,
       modelLabel: personalSession.modelId ?? googleModel ?? payload.model,
     });

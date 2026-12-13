@@ -53,9 +53,9 @@ function currentBuildTurn(db: Database["db"]) {
   // submission supersedes an older terminal implementation turn.
   const turn = db
     .select({
-      state: agentTurn.state,
-      input: agentTurn.input,
-      updatedAt: agentTurn.updatedAt,
+      turnState: query<string>`${agentTurn.state}`.as("turn_state"),
+      turnInput: query<unknown>`${agentTurn.input}`.as("turn_input"),
+      turnUpdatedAt: query<Date>`${agentTurn.updatedAt}`.as("turn_updated_at"),
     })
     .from(agentTurn)
     .where(eq(agentTurn.changeId, changeTable.id))
@@ -69,17 +69,20 @@ function currentBuildTurn(db: Database["db"]) {
     eq(changeTable.sessionState, "committed"),
     eq(changeTable.sessionStopPending, false),
     isNull(changeTable.cancelRequestedAt),
-    ne(query<string>`${turn.input}->>'kind'`, "change-review"),
-    inArray(turn.state, ["completed", "failed", "stopped"]),
-    lt(turn.updatedAt, query<Date>`(${changeTable.meta}->'submission'->>'createdAt')::timestamptz`),
+    ne(query<string>`${turn.turnInput}->>'kind'`, "change-review"),
+    inArray(turn.turnState, ["completed", "failed", "stopped"]),
+    lt(
+      turn.turnUpdatedAt,
+      query<Date>`(${changeTable.meta}->'submission'->>'createdAt')::timestamptz`,
+    ),
   );
   return db
     .select({
       state: query<string | null>`CASE WHEN ${supersededByWorkspaceSubmission}
-        THEN NULL ELSE ${turn.state}::text END`.as("state"),
+        THEN NULL ELSE ${turn.turnState}::text END`.as("build_turn_state"),
       purpose: query<string | null>`CASE WHEN ${supersededByWorkspaceSubmission}
-        THEN NULL WHEN ${turn.input}->>'kind' = 'change-review'
-        THEN 'review' ELSE 'implementation' END`.as("purpose"),
+        THEN NULL WHEN ${turn.turnInput}->>'kind' = 'change-review'
+        THEN 'review' ELSE 'implementation' END`.as("build_turn_purpose"),
     })
     .from(turn)
     .as("build");
