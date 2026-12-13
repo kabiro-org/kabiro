@@ -749,12 +749,7 @@ function PersonalCodingComposer(props: {
                     props.mode === "plan"
                       ? "desktop.codingPlanPlaceholder"
                       : "desktop.codingBuildPlaceholder",
-                    {
-                      space:
-                        props.space === "ide"
-                          ? spaceLabelFor(props.space)
-                          : spaceLabelFor(props.space).toLowerCase(),
-                    },
+                    { space: spaceLabelFor(props.space) },
                   )
             }
             value={props.draft}

@@ -191,6 +191,21 @@ function attemptIdlePredicate(
   db: IdleDB,
   mode: { kind: "preemption" } | { kind: "periodic"; reviewMS: number },
 ): SQL {
+  const verificationRuntime = alias(runtimeAttempt, "verification_runtime");
+  const verificationWaiting = exists(
+    db
+      .select({ id: verification.id })
+      .from(verification)
+      .innerJoin(verificationRuntime, eq(verificationRuntime.id, verification.runtimeAttemptId))
+      .where(
+        and(
+          eq(verification.changeId, runtimeAttempt.changeId),
+          inArray(verification.state, ["pending", "runner-starting"]),
+          eq(verificationRuntime.state, "starting"),
+          expression`${verificationRuntime.meta}->>'computeWaitReason' = 'compute-capacity'`,
+        ),
+      ),
+  );
   if (mode.kind === "preemption") {
     return (
       or(
@@ -247,7 +262,7 @@ function attemptIdlePredicate(
           eq(developmentWorkspace.kind, "ticket"),
           not(activeTurnExists(db)),
           not(activeChangeSessionExists(db, true)),
-          not(activeVerificationExists(db)),
+          or(not(activeVerificationExists(db)), verificationWaiting),
           not(
             exists(
               db
@@ -265,21 +280,6 @@ function attemptIdlePredicate(
       ) ?? expression`false`
     );
   }
-  const verificationRuntime = alias(runtimeAttempt, "verification_runtime");
-  const verificationWaiting = exists(
-    db
-      .select({ id: verification.id })
-      .from(verification)
-      .innerJoin(verificationRuntime, eq(verificationRuntime.id, verification.runtimeAttemptId))
-      .where(
-        and(
-          eq(verification.changeId, runtimeAttempt.changeId),
-          inArray(verification.state, ["pending", "runner-starting"]),
-          eq(verificationRuntime.state, "starting"),
-          expression`${verificationRuntime.meta}->>'computeWaitReason' = 'compute-capacity'`,
-        ),
-      ),
-  );
   const reviewCutoff = expression`now() - make_interval(secs => ${mode.reviewMS / 1000})`;
   const reviewing = and(
     expression`${mode.reviewMS} > 0`,

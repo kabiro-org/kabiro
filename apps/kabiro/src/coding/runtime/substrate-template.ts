@@ -10,9 +10,11 @@ import { substrateResourceReservation, substrateResources } from "./substrate-re
 export const OOM_CRASH_PATTERN =
   /oom|out of memory|cannot allocate memory|memory limit|exit code 137|sigkill|gvisor sandbox exited|actor_state_crashed|crashed/i;
 
-export const isOomOrMemoryCrash = (cause: unknown, actorState?: string): boolean =>
-  actorState === "ACTOR_STATE_CRASHED" ||
-  OOM_CRASH_PATTERN.test(cause instanceof Error ? cause.message : String(cause ?? ""));
+export const isOomOrMemoryCrash = (cause: unknown, actorState?: string): boolean => {
+  const msg = cause instanceof Error ? cause.message : String(cause ?? "");
+  if (/resourceexhausted|no worker has room/i.test(msg)) return false;
+  return actorState === "ACTOR_STATE_CRASHED" || OOM_CRASH_PATTERN.test(msg);
+};
 
 export function canonicalSubstrateJSON(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(canonicalSubstrateJSON);

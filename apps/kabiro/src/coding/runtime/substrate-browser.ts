@@ -18,6 +18,7 @@ import {
 import { reportFailure } from "../../platform/server/failure-log";
 import { admitComputeIn } from "../../platform/usage/compute";
 import { type RuntimeHub, RuntimeParentOperationError } from "./hub";
+import { resumeWithIdlePreemption } from "./idle";
 import { trackNativeOperation } from "./native-lock";
 import { withRuntimeSingleflight } from "./substrate-authority";
 import {
@@ -59,7 +60,13 @@ function readAttemptBrowserStepUp(
   let max: ComputeSize | null = null;
   for (const s of sessions) {
     const n = s.native;
-    if (n?.oomCrashed && n.memoryMiB && n.cpuMilli && (!max || n.memoryMiB > max.memoryMiB))
+    if (
+      n?.oomCrashed &&
+      n.resumeConfirmedAt &&
+      n.memoryMiB &&
+      n.cpuMilli &&
+      (!max || n.memoryMiB > max.memoryMiB)
+    )
       max = { cpuMilli: n.cpuMilli, memoryMiB: n.memoryMiB };
   }
   return max ? nextOomStepUp(max) : null;
@@ -123,12 +130,17 @@ export function createSubstrateBrowsers(
     ref: { atespace: string; name: string },
     opts: Pick<
       Parameters<StartBrowserActor>[0],
-      "authorize" | "signal" | "verifyRunning" | "onPatch" | "onOom"
+      "scope" | "authorize" | "signal" | "verifyRunning" | "onPatch" | "onOom"
     >,
   ) {
     opts.signal?.throwIfAborted();
     try {
-      await admitBrowserCall(opts.authorize, () => call("ResumeActor", { actor: ref }));
+      await resumeWithIdlePreemption(
+        () => admitBrowserCall(opts.authorize, () => call("ResumeActor", { actor: ref })),
+        opts.scope.attemptID,
+        true,
+        hub,
+      );
     } catch (cause) {
       if (isOomOrMemoryCrash(cause)) await opts.onOom?.();
       throw cause;

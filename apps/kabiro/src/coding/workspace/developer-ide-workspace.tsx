@@ -114,8 +114,9 @@ export function DeveloperIDEWorkspace(props: {
     };
   };
 
-  const buildFrameURL = (baseURL: string, reload?: number): string => {
+  const buildFrameURL = (baseURL: string, reload?: number, workspaceID?: string): string => {
     const params = new URLSearchParams({ theme: untrack(resolvedTheme) });
+    if (workspaceID) params.set("workspace", workspaceID);
     const palette = readSurfacePalette();
     if (palette.accent) params.set("accent", palette.accent);
     if (palette.surfaceRGB) params.set("surface", palette.surfaceRGB);
@@ -301,9 +302,17 @@ export function DeveloperIDEWorkspace(props: {
       return scheduleWorkspaceSelectionHandshake({
         timers: browserTimers,
         send: sendSelection,
-        // Never kill and reload the entire Theia shell automatically on a slow attach; send one
-        // final selection attempt and surface the explicit Retry button so the user is never trapped.
+        // Never kill an already-bound Theia shell automatically (it may hold unsaved buffers);
+        // if no workspace was ever selected yet (stuck on blank .theia-preload), recover once
+        // with an explicit workspace query so cross-project SPA switches never strand the user.
         onStalled: () => {
+          if (!selected() && frame && attached() && frameReloadNonce === 0) {
+            const next = ++frameReloadNonce;
+            setFrameReloadCount(next);
+            setEditorPhase({ kind: "loading-frame", slow: false, reconnecting: false });
+            frame.src = buildFrameURL(SHARED_EDITOR_URL, next, workspaceID);
+            return;
+          }
           sendSelection();
           setStalled(true);
         },
@@ -401,7 +410,11 @@ export function DeveloperIDEWorkspace(props: {
     if (!ready() && frame && attached()) {
       const next = ++frameReloadNonce;
       setFrameReloadCount(next);
-      frame.src = buildFrameURL(SHARED_EDITOR_URL, next);
+      frame.src = buildFrameURL(
+        SHARED_EDITOR_URL,
+        next,
+        untrack(() => props.workspaceID),
+      );
     }
   };
 
@@ -463,7 +476,11 @@ export function DeveloperIDEWorkspace(props: {
               class="w-full min-w-0 h-full min-h-0 flex-1 border-0 bg-transparent [&[inert]]:invisible"
               title={t("workspace.ideTitle")}
               ref={frame}
-              src={buildFrameURL(SHARED_EDITOR_URL)}
+              src={buildFrameURL(
+                SHARED_EDITOR_URL,
+                undefined,
+                untrack(() => props.workspaceID),
+              )}
               data-workspace-id={selected()}
               onError={() =>
                 scheduleFrameReload({
