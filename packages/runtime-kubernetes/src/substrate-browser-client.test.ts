@@ -854,4 +854,20 @@ test("retries transient initial WebSocket router propagation errors up to 5 atte
     clearTimeout(abortTimer);
     await abortSrv.stop(true);
   }
+
+  // Accepts deterministic preview-browser actor names and rejects mismatched browser actor names.
+  const previewC = scope();
+  previewC.actorName = `preview-browser-${uuid().replaceAll("-", "")}`;
+  const previewT = peer(previewC);
+  let previewConn: Awaited<ReturnType<typeof connectSubstrateBrowser>> | undefined;
+  try {
+    previewConn = await connectSubstrateBrowser(previewC, noRelay, AbortSignal.timeout(2500));
+  } finally {
+    previewConn?.close();
+    await previewT.server.stop(true);
+  }
+  const wrongC = scope();
+  wrongC.actorName = `browser-${uuid().replaceAll("-", "")}`;
+  wrongC.routerURL = "wss://127.0.0.1:1";
+  await expect(connectSubstrateBrowser(wrongC, noRelay)).rejects.toThrow("immutable Session");
 });

@@ -589,16 +589,13 @@ export async function approveDelivery(
                 'merge',
                 ${JSON.stringify({
                   id: mergeID,
-                  state: "pending",
                   approvalId: effectiveApprovalID,
                   commitSha: verification.commitSHA,
                   baseSha: change.baseSHA,
                   pullRequestNumber: pullRequest.number,
                   mergeSha: null,
-                  error: null,
-                  createdBy: userID,
-                  completedAt: null,
-                })}::jsonb || jsonb_build_object('createdAt', now()::text, 'updatedAt', now()::text)
+                  state: "pending",
+                })}::jsonb
               )`,
             }
           : {}),

@@ -441,7 +441,7 @@ export async function substrateIsolatedAuthorityIn(
         OR (project.staging_preview->>'runtimeAttemptId')=${attemptID}
         OR EXISTS(SELECT 1 FROM kabiro.runtime_attempt predecessor
           WHERE predecessor.id=(project.staging_preview->>'runtimeAttemptId')::uuid
-            AND predecessor.state='stopped' AND predecessor.deleted_at IS NOT NULL))
+            AND predecessor.state='stopped'))
     FOR UPDATE OF project`;
   if (!scope)
     throw new CommandError("conflict", "Current native Staging Preview intent is required");

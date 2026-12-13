@@ -106,7 +106,7 @@ export const change = kabiroSchema.table(
     uniqueIndex("change_one_active_per_ticket")
       .using("btree", table.ticketId.asc().nullsLast())
       .where(
-        sql`(${table.state} = ANY (ARRAY['branch-pending'::text, 'starting'::text, 'active'::text, 'cancelling'::text]))`,
+        sql`(${table.state} = ANY (ARRAY['starting'::text, 'active'::text, 'cancelling'::text]))`,
       ),
     uniqueIndex("change_opencode_session_uidx")
       .using("btree", table.opencodeSessionId.asc().nullsLast())
@@ -162,7 +162,7 @@ export const change = kabiroSchema.table(
     ),
     check(
       "change_state_check",
-      sql`${table.state} IN ('branch-pending', 'starting', 'active', 'cancelling', 'cancelled', 'failed', 'delivering', 'delivered')`,
+      sql`${table.state} IN ('starting', 'active', 'cancelling', 'cancelled', 'failed', 'delivering', 'delivered')`,
     ),
     check(
       "change_session_state_check",

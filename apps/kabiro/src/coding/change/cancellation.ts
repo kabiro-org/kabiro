@@ -85,27 +85,11 @@ export function createChangeCancellation(database: Database, runtime: RuntimeCon
         state: "cancelling",
         cancelRequestedAt: query`now()`,
         version: query`${changeTable.version} + 1`,
-        meta: query`CASE
-          WHEN (${changeTable.meta}->'branchCreate'->>'state') IN ('pending', 'ambiguous')
-          THEN jsonb_set(
-            ${changeTable.meta},
-            '{branchCreate}',
-            (${changeTable.meta}->'branchCreate') || ${JSON.stringify({
-              state: "cancelled",
-              leaseOwner: null,
-              leaseExpiresAt: null,
-            })}::jsonb || jsonb_build_object(
-              'completedAt', now()::text,
-              'updatedAt', now()::text
-            )
-          )
-          ELSE ${changeTable.meta}
-        END`,
       })
       .where(
         and(
           eq(changeTable.id, changeID),
-          inArray(changeTable.state, ["branch-pending", "starting", "active", "failed"]),
+          inArray(changeTable.state, ["starting", "active", "failed"]),
         ),
       )
       .returning({

@@ -512,7 +512,7 @@ test("Build context reads the approved requirement revision rather than the late
     }
     await sql`UPDATE kabiro.ticket SET approved_requirement_revision_id=${requirementID},requirement_approved_by=${f.userID},requirement_approved_at=now() WHERE id=${f.ticketID}`;
     await sql`INSERT INTO kabiro.change(id,project_id,ticket_id,approved_requirement_revision_id,branch_name,base_sha,state,created_by)
-      VALUES(${changeID},${f.projectID},${f.ticketID},${requirementID},'kabiro/change-0123456789ab',${"a".repeat(40)},'branch-pending',${f.userID})`;
+      VALUES(${changeID},${f.projectID},${f.ticketID},${requirementID},'kabiro/change-0123456789ab',${"a".repeat(40)},'starting',${f.userID})`;
     const latest = attachmentMarkdown(newer.file);
     await sql`INSERT INTO kabiro.ticket_revision(id,ticket_id,kind,ordinal,canonical_content,content_digest,meta,created_by)
       VALUES(${uid()},${f.ticketID},'document',1,${latest},${attachmentDigest(enc(latest))},${JSON.stringify({ title: "Unapproved edit", description: "", inputDigest: "b".repeat(64) })}::jsonb,${f.userID})`;

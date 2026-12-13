@@ -4,22 +4,22 @@ import type { createDatabase } from "#db/client";
 import { agentTurn } from "#db/schema";
 import {
   type AgentTurnAuthority,
-  agentTurnAuthorityInput,
   type AgentTurnCommand,
-  agentTurnCommandInput,
   type AgentTurnRecord,
+  agentTurnAuthorityInput,
+  agentTurnCommandInput,
 } from "#domain/agent-execution";
 import type { AgentTurnState } from "#domain/conversation";
 
 export type Database = ReturnType<typeof createDatabase>;
-export type TurnRow = typeof agentTurn.$inferSelect;
+type TurnRow = typeof agentTurn.$inferSelect;
 
 export type BuildTurnCommand = Extract<AgentTurnCommand, { changeId: string }>;
 type ProjectTurnCommand = Exclude<AgentTurnCommand, { changeId: string }>;
 export type BuildTurnAuthority = Extract<AgentTurnAuthority, { mode: "build" }>;
 type ProjectTurnAuthority = Exclude<AgentTurnAuthority, { mode: "build" }>;
 
-export type TurnAuthorityScope =
+type TurnAuthorityScope =
   | {
       kind: "build";
       record: AgentTurnRecord;
@@ -33,7 +33,7 @@ export type TurnAuthorityScope =
       authority: ProjectTurnAuthority;
     };
 
-export type TurnLeaseCondition =
+type TurnLeaseCondition =
   | { kind: "live"; ownerToken: string }
   | { kind: "expired-owner"; ownerToken: string }
   | { kind: "claimable" };

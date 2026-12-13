@@ -588,9 +588,9 @@ test("a dependent Change resolves the current delivered default after waiting fo
       expect(
         (
           await o.db.client<
-            Array<{ startSha: string }>
-          >`SELECT meta->'branchCreate'->>'startSha' AS "startSha" FROM kabiro.change WHERE id=${change?.id ?? ""}`
-        )[0]?.startSha,
+            Array<{ baseSha: string }>
+          >`SELECT base_sha AS "baseSha" FROM kabiro.change WHERE id=${change?.id ?? ""}`
+        )[0]?.baseSha,
       ).toBe(defaultSHA);
       expect((await ctrl.start(second, o.ctx.userId, appSecond.commission))?.id).toBe(change?.id);
     } finally {

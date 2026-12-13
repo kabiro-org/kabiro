@@ -104,7 +104,6 @@ CREATE TABLE "kabiro"."account_access" (
 	"disabled_by" uuid,
 	"administrator_since" timestamp with time zone,
 	"setup_draft" jsonb,
-	"setup_intents" jsonb DEFAULT '[]'::jsonb NOT NULL,
 	"revocation" jsonb,
 	"external_identities" jsonb DEFAULT '[]'::jsonb NOT NULL,
 	"desktop_background_key" text,
@@ -304,7 +303,7 @@ CREATE TABLE "kabiro"."change" (
 	CONSTRAINT "change_approved_requirement_revision_id_key" UNIQUE("approved_requirement_revision_id"),
 	CONSTRAINT "change_runtime_attempt_id_key" UNIQUE("runtime_attempt_id"),
 	CONSTRAINT "change_branch_name_check" CHECK ("kabiro"."change"."branch_name" ~ '^kabiro/change-[0-9a-f]{12}$'::text),
-	CONSTRAINT "change_state_check" CHECK ("kabiro"."change"."state" IN ('branch-pending', 'starting', 'active', 'cancelling', 'cancelled', 'failed', 'delivering', 'delivered')),
+	CONSTRAINT "change_state_check" CHECK ("kabiro"."change"."state" IN ('starting', 'active', 'cancelling', 'cancelled', 'failed', 'delivering', 'delivered')),
 	CONSTRAINT "change_session_state_check" CHECK (("kabiro"."change"."session_state" IS NULL) OR ("kabiro"."change"."session_state" IN ('starting', 'working', 'waiting', 'stopped', 'failed', 'committed'))),
 	CONSTRAINT "change_meta_object_check" CHECK (jsonb_typeof("kabiro"."change"."meta") = 'object'::text),
 	CONSTRAINT "change_delivery_approvals_array_check" CHECK (jsonb_typeof("kabiro"."change"."delivery_approvals") = 'array'::text)
@@ -1364,7 +1363,7 @@ CREATE INDEX "browser_session_open_native_idx" ON "kabiro"."browser_session" USI
 CREATE INDEX "candidate_review_change_idx" ON "kabiro"."candidate_review" USING btree ("change_id");
 CREATE INDEX "change_project_created_idx" ON "kabiro"."change" USING btree ("project_id","created_at");
 CREATE INDEX "change_ticket_id_idx" ON "kabiro"."change" USING btree ("ticket_id");
-CREATE UNIQUE INDEX "change_one_active_per_ticket" ON "kabiro"."change" USING btree ("ticket_id") WHERE ("kabiro"."change"."state" = ANY (ARRAY['branch-pending'::text, 'starting'::text, 'active'::text, 'cancelling'::text]));
+CREATE UNIQUE INDEX "change_one_active_per_ticket" ON "kabiro"."change" USING btree ("ticket_id") WHERE ("kabiro"."change"."state" = ANY (ARRAY['starting'::text, 'active'::text, 'cancelling'::text]));
 CREATE UNIQUE INDEX "change_opencode_session_uidx" ON "kabiro"."change" USING btree ("opencode_session_id") WHERE ("kabiro"."change"."opencode_session_id" IS NOT NULL);
 CREATE UNIQUE INDEX "conversation_entry_question_answer_uidx" ON "kabiro"."conversation_entry" USING btree ("in_reply_to_entry_id") WHERE (("kabiro"."conversation_entry"."kind" = 'answer'::text) AND ("kabiro"."conversation_entry"."in_reply_to_entry_id" IS NOT NULL));
 CREATE UNIQUE INDEX "conversation_entry_requirement_uidx" ON "kabiro"."conversation_entry" USING btree ("requirement_revision_id") WHERE ("kabiro"."conversation_entry"."requirement_revision_id" IS NOT NULL);
@@ -1482,5 +1481,5 @@ INSERT INTO kabiro.installation_setting(key,state,payload) VALUES
   ('attachment_storage','ready',jsonb_build_object('id',gen_random_uuid()));
 
 -- Baseline registration.
-INSERT INTO kabiro.schema_migration(version,source_digest) VALUES(1,'c34daf1422611bc37c16159af5e9d0df0c0e6733d2a2ac92ce616759ba963a17');
+INSERT INTO kabiro.schema_migration(version,source_digest) VALUES(1,'2573c874896c97f18e1e142d9a6031c1344e1b599916be9e8cd9b130664767bd');
 COMMIT;

@@ -273,7 +273,7 @@ try {
             state, created_by
           ) VALUES (
             ${crypto.randomUUID()}, ${secondProjectID}, ${ticketID}, ${revisionID},
-            'kabiro/change-111111111111', ${baseSHA}, 'branch-pending', ${userID}
+            'kabiro/change-111111111111', ${baseSHA}, 'starting', ${userID}
           )
         `;
       },
@@ -289,7 +289,7 @@ try {
             state, created_by
           ) VALUES (
             ${crypto.randomUUID()}, ${projectID}, ${ticketID}, ${otherRevisionID},
-            'kabiro/change-222222222222', ${baseSHA}, 'branch-pending', ${userID}
+            'kabiro/change-222222222222', ${baseSHA}, 'starting', ${userID}
           )
         `;
       },
@@ -302,7 +302,7 @@ try {
         state, created_by
       ) VALUES (
         ${changeID}, ${projectID}, ${ticketID}, ${revisionID}, ${branchName}, ${baseSHA},
-        'branch-pending', ${userID}
+        'starting', ${userID}
       )
     `;
     await transaction`
@@ -337,7 +337,7 @@ try {
             state, created_by
           ) VALUES (
             ${crypto.randomUUID()}, ${projectID}, ${ticketID}, ${revisionID},
-            'kabiro/change-333333333333', ${baseSHA}, 'branch-pending', ${userID}
+            'kabiro/change-333333333333', ${baseSHA}, 'starting', ${userID}
           )
         `;
       },

@@ -208,10 +208,9 @@ async function loadLockedChangeContextIn(
       AND revision.kind = 'requirement'
     LEFT JOIN kabiro.ticket_conversation conversation ON conversation.ticket_id = ticket.id
     WHERE change.id = ${changeID}
-      AND (change.state IN ('branch-pending', 'starting', 'active') OR (
+      AND (change.state IN ('starting', 'active') OR (
         change.state='failed'
         AND (change.session_state IS NULL OR (change.session_state IN ('failed','stopped') AND NOT change.session_stop_pending))
-        AND change.meta->'branchCreate'->>'state' = 'succeeded'
         AND EXISTS(SELECT 1 FROM kabiro.runtime_attempt WHERE id=change.runtime_attempt_id AND state IN ('failed','stopped'))
       ))
       AND change.cancel_requested_at IS NULL AND ticket.trashed_at IS NULL

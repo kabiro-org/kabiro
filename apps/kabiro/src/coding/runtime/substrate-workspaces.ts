@@ -310,7 +310,6 @@ async function advanceStoppedWorkspacePredecessor(options: {
     .select({
       state: runtimeAttempt.state,
       actorUID: runtimeAttempt.actorUid,
-      deleted: query<boolean>`${runtimeAttempt.deletedAt} IS NOT NULL`,
     })
     .from(runtimeAttempt)
     .where(
@@ -321,7 +320,7 @@ async function advanceStoppedWorkspacePredecessor(options: {
       ),
     );
   if (predecessor?.state !== "stopped") return false;
-  if (!predecessor.deleted || !predecessor.actorUID)
+  if (!predecessor.actorUID)
     throw new CommandError(
       "unavailable",
       "Original native cleanup is unconfirmed; no replacement was created",
@@ -507,11 +506,6 @@ async function loadApprovedTicketBranch(
         inArray(change.state, ["starting", "active", "failed"]),
         isNull(change.cancelRequestedAt),
         isNull(ticketModel.trashedAt),
-        query`${change.meta}->'branchCreate'->>'state' = 'succeeded'`,
-        eq(
-          query<string | null>`${change.meta}->'branchCreate'->>'observedHeadSha'`,
-          change.baseSha,
-        ),
       ),
     );
   if (!ticket) throw new CommandError("conflict", "Approved Ticket branch is not ready");

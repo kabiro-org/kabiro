@@ -223,7 +223,7 @@ export function BuildStatusNotices(props: { model: AssistantPanelModel }) {
       </Show>
       <Show when={props.model.agentViewLoaded() && !props.model.agentCanRun()}>
         <p class="agent-unavailable m-1 py-2 px-3 border-0 rounded-xs text-ink-muted bg-metadata text-sm">
-          {props.model.threadChange()?.state === "branch-pending"
+          {props.model.threadChange()?.state === "starting"
             ? t("desktop.branchPendingNotice")
             : t("desktop.ticketReadOnlyNotice", {
                 state: localizeChangeState(props.model.threadChange()?.state),

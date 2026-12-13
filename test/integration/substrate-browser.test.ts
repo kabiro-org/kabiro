@@ -49,13 +49,13 @@ async function ownedBrowser() {
     const input = (rawInput ?? {}) as MockRpcInput;
     await tweaks.before?.(method, input);
     calls.push({ method, input: structuredClone(input) });
-    const browser =
-      (
-        input.actor?.name ??
-        input.actorTemplate?.name ??
-        input.actorTemplate?.metadata?.name ??
-        ""
-      ).startsWith("browser-") || Boolean(input.actor?.metadata?.name?.startsWith("browser-"));
+    const targetName =
+      input.actor?.name ??
+      input.actor?.metadata?.name ??
+      input.actorTemplate?.name ??
+      input.actorTemplate?.metadata?.name ??
+      "";
+    const browser = /^(?:browser|preview-browser)-/.test(targetName);
     let value: unknown;
     if (method === "GetAtespace") value = f.space;
     else if (method === "GetActorTemplate") {
@@ -376,19 +376,36 @@ run("Stop during template creation aborts Actor dispatch and cleans up the templ
 });
 
 run(
-  "Preview Desktop allocates compute, reconciles orphans after restart, and rolls back failed starts",
+  "Preview Desktop uses deterministic actor name, reconciles after restart, and rolls back failed starts",
   async (f) => {
     const alloc = () => f.sql.begin((tx) => computeAllocationIn(tx, f.projectID));
     const baseline = await alloc();
+    const expectedActorName = `preview-browser-${f.workspaceID.replaceAll("-", "")}`;
     expect(await f.native.ensurePreviewDesktop(f.attemptID, f.userID)).toBeTruthy();
+    expect(f.actor()?.metadata.name).toBe(expectedActorName);
+    expect(f.template()?.metadata.name).toBe(expectedActorName);
     expect(await alloc()).toEqual({
       sandboxes: baseline.sandboxes + 1,
       cpuMilli: baseline.cpuMilli + 667,
       memoryMiB: baseline.memoryMiB + 683,
     });
-    await f.makeNative().reconcilePreviewDesktops();
+    // Starting again on a fresh instance idempotently cleans up the stale deterministic Actor before creating.
+    expect(await f.makeNative().ensurePreviewDesktop(f.attemptID, f.userID)).toBeTruthy();
+    expect(f.actor()?.metadata.name).toBe(expectedActorName);
     expect(f.count("DeleteActor")).toBe(1);
     expect(f.count("DeleteActorTemplate")).toBe(1);
+    const [row] = await f.sql<{ preview: Record<string, unknown> }[]>`
+      SELECT preview_desktop AS preview FROM kabiro.runtime_attempt WHERE id=${f.attemptID}`;
+    expect(row?.preview?.["orphans"]).toBeUndefined();
+    expect(await alloc()).toEqual({
+      sandboxes: baseline.sandboxes + 1,
+      cpuMilli: baseline.cpuMilli + 667,
+      memoryMiB: baseline.memoryMiB + 683,
+    });
+
+    await f.makeNative().reconcilePreviewDesktops();
+    expect(f.count("DeleteActor")).toBe(2);
+    expect(f.count("DeleteActorTemplate")).toBe(2);
     expect(await alloc()).toEqual(baseline);
 
     f.tweaks.before = async (method) => {
@@ -397,8 +414,8 @@ run(
     await expect(f.makeNative().ensurePreviewDesktop(f.attemptID, f.userID)).rejects.toThrow(
       "Simulated Substrate resume failure",
     );
-    expect(f.count("DeleteActor")).toBe(2);
-    expect(f.count("DeleteActorTemplate")).toBe(2);
+    expect(f.count("DeleteActor")).toBe(3);
+    expect(f.count("DeleteActorTemplate")).toBe(3);
     expect(await alloc()).toEqual(baseline);
   },
 );

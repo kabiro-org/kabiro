@@ -55,7 +55,6 @@ export async function retryVerificationBootstrap(
         AND verification.state='failed' AND verification.runtime_attempt_id=${runtimeAttemptID}
         AND (verification.meta->>'runnerId') IS NULL AND verification.action_run_id IS NOT NULL
         AND (verification.meta->>'repairPromptedAt') IS NULL AND verification.completed_at IS NOT NULL
-        AND attempt.deleted_at IS NOT NULL
         AND NOT EXISTS(SELECT 1 FROM kabiro.review_feedback WHERE change_id=change.id
           AND kind='thread' AND state<>'resolved')
       FOR UPDATE OF verification`;
@@ -195,7 +194,6 @@ export function createDeliveryVerification(
         AND (verification.runtime_attempt_id IS NULL OR EXISTS(
           SELECT 1 FROM kabiro.runtime_attempt attempt
           WHERE attempt.id=verification.runtime_attempt_id AND attempt.state='stopped'
-            AND attempt.deleted_at IS NOT NULL
         ))`;
     return Boolean(confirmed);
   }

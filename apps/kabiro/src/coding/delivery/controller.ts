@@ -17,7 +17,7 @@ import type { BroadcastPhraser } from "../../agents/conversations/api";
 import { createAccessController } from "../../platform/access/api";
 import { CommandError } from "../../shared/command-error";
 import { deliveryViewSchema } from "./contracts";
-import { ensurePullRequest, reconcileMerge, recoverDeliveryOperations } from "./controller-pr";
+import { ensurePullRequest, reconcileMerge } from "./controller-pr";
 import {
   type AgentController,
   countFailedCorrections,
@@ -154,7 +154,6 @@ export function createDeliveryController(
     // Do not integrate or hold the Project Delivery slot while they decide.
     await coordination.release(change.id);
     const pull = await ensurePullRequest(db, forge, allowedOwner, change);
-    if (!pull) return;
     await verificationChecks.ensure(change, pull.repository, pull.pullRequest);
     if (pull.pullRequest.headSha === change.commitSHA && !pull.pullRequest.merged) {
       await ensureReview(change);
@@ -271,7 +270,6 @@ export function createDeliveryController(
       change = claimed;
     }
     const pull = await ensurePullRequest(db, forge, allowedOwner, change);
-    if (!pull) return;
     if (await hasPendingOrActiveMerge(change.id)) {
       await reconcileExistingMerge(change, pull.repository);
       return;
@@ -345,9 +343,7 @@ export function createDeliveryController(
   }
 
   const api = {
-    async recover() {
-      await recoverDeliveryOperations(db);
-    },
+    async recover() {},
     sweep: reconcileAll,
     close() {
       closed = true;

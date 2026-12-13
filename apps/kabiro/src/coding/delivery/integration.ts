@@ -242,7 +242,6 @@ export function createChangeIntegration(
             eq(currentAttempt.id, input.attemptID),
             eq(currentAttempt.state, "ready"),
             isNotNull(currentAttempt.atespace),
-            isNull(currentAttempt.deletedAt),
             eq(
               ticket.approvedRequirementRevisionId,
               db
@@ -361,7 +360,6 @@ export function createChangeIntegration(
           eq(change.id, changeID),
           eq(runtimeAttempt.state, "ready"),
           isNotNull(runtimeAttempt.atespace),
-          isNull(runtimeAttempt.deletedAt),
         ),
       );
     return ready ?? null;

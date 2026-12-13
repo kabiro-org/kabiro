@@ -157,15 +157,7 @@ test("Implement atomically freezes requirements and Build before branch create; 
     expect(branchCreates).toBe(0);
     const first = await changes.start(ticketID, userID, commission);
     if (!first) throw new Error("Owned Change missing");
-    await eventually(
-      () =>
-        database.client`SELECT meta->'branchCreate'->>'state' AS state FROM kabiro.change
-          WHERE id=${first.id}`,
-      (rows) => rows[0]?.["state"] === "ambiguous",
-      "Protection failure must retain recoverable branch intent",
-      30_000,
-    );
-    expect((await changes.get(first.id))?.state).toBe("branch-pending");
+    expect((await changes.get(first.id))?.state).toBe("starting");
     expect(branchCreates).toBe(0);
     expect(ready).toHaveLength(0);
     await changes.recover();
@@ -211,10 +203,6 @@ test("Implement atomically freezes requirements and Build before branch create; 
     await expect(
       changes.start(ticketID, userID, { ...commission, revisionID: crypto.randomUUID() }),
     ).rejects.toMatchObject({ code: "conflict" });
-    // Manual recovery succeeded before the original two-second retry. Closing
-    // this fixture must not leave that stale callback using a disposed client.
-    await database.client.end();
-    await Bun.sleep(2_200);
   } finally {
     releaseCreate.resolve();
     for (const [key, value] of Object.entries(savedEnvironment)) {

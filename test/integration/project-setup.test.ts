@@ -219,9 +219,8 @@ test.each(["https://127.0.0.1/team/none.git", "https://evil.example/team/none.gi
         "Use a Git URL from an approved HTTPS repository host, without credentials.",
       );
       expect((await ctrl.view(mgr))?.state).toBe("draft");
-      expect(
-        await db.client`SELECT i FROM kabiro.account_access a, jsonb_array_elements(a.setup_intents) AS i`,
-      ).toHaveLength(0);
+      expect((await ctrl.view(mgr))?.projectID).toBeNull();
+      expect(await db.client`SELECT id FROM kabiro.project`).toHaveLength(0);
     }),
   30_000,
 );

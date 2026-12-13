@@ -66,7 +66,7 @@ async function feedbackIn(sql: DatabaseTransaction, changeID: string) {
   return z.array(feedbackSchema).parse(rows);
 }
 
-const EDITABLE_CHANGE_STATES = new Set(["active", "starting", "branch-pending"]);
+const EDITABLE_CHANGE_STATES = new Set(["active", "starting"]);
 
 export async function reviewChangeIn(
   sql: DatabaseTransaction,

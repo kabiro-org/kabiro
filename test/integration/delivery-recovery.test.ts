@@ -292,30 +292,6 @@ test(
       const unavailable = async () => {
         throw new Error("Status reads must not start compute, inference or external mutations");
       };
-      await sql`UPDATE kabiro.change
-        SET meta = meta || jsonb_build_object(
-          'branchCreate',
-          jsonb_build_object(
-            'id', ${uid()}::text,
-            'state', 'succeeded',
-            'repositoryOwner', 'owned',
-            'repositoryName', 'build',
-            'branchName', branch_name,
-            'baseSha', base_sha,
-            'startSha', base_sha,
-            'attemptCount', 1,
-            'leaseGeneration', 1,
-            'reconcileAfter', NULL::text,
-            'leaseOwner', NULL::text,
-            'leaseExpiresAt', NULL::text,
-            'observedHeadSha', base_sha,
-            'error', NULL::text,
-            'createdAt', now()::text,
-            'updatedAt', now()::text,
-            'completedAt', now()::text
-          )
-        )
-        WHERE id=${owned.changeID}`;
       await sql`INSERT INTO kabiro.verification(
       id,change_id,commit_sha,pull_request_number,action_run_id,created_by,meta)
       VALUES(${verificationID},${owned.changeID},${f.sha},1,1,${owned.userID},
@@ -697,13 +673,6 @@ test.each(["failure", "success"] as const)(
       expect(repairs).toEqual([]);
       expect(reviews).toEqual([]);
       runnerRevoked = true;
-      await controller.reconcile(owned.changeID);
-      expect(repairs).toEqual([]);
-      expect(reviews).toEqual([]);
-      expect(
-        await sql`SELECT id FROM kabiro.runtime_attempt WHERE id=${attemptID} AND atespace IS NOT NULL AND deleted_at IS NULL`,
-      ).toHaveLength(1);
-      await f.native.stop(attemptID);
       await controller.reconcile(owned.changeID);
       if (status === "failure") await controller.reconcile(owned.changeID);
       expect(repairs).toEqual(status === "failure" ? [verificationID] : []);

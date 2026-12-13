@@ -85,11 +85,6 @@ async function ensureWorkspaceRecord(
               inArray(sourceChange.state, ["starting", "active", "failed"]),
               isNull(sourceChange.cancelRequestedAt),
               isNull(ticket.trashedAt),
-              expression`${sourceChange.meta}->'branchCreate'->>'state' = 'succeeded'`,
-              eq(
-                expression<string | null>`${sourceChange.meta}->'branchCreate'->>'observedHeadSha'`,
-                sourceChange.baseSha,
-              ),
             ),
           )
           .for("share", { of: sourceChange });

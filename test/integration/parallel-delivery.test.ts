@@ -230,7 +230,7 @@ async function additionalTicket(f: Fixture, change = false) {
 async function seedApprovalAndMerge(
   sql: Fixture["database"]["client"],
   f: Fixture,
-  state: "pending" | "succeeded" | "ambiguous",
+  state: "pending" | "succeeded",
   _keyPrefix: string,
 ) {
   const approvalID = uid();
@@ -618,9 +618,9 @@ run(
         async () =>
           (
             await sql<{ state: string }[]>`
-            SELECT meta->'branchCreate'->>'state' AS state FROM kabiro.change
+            SELECT state FROM kabiro.change
             WHERE ticket_id=${dependent.ticketID}`
-          )[0]?.state === "succeeded",
+          )[0]?.state === "active",
         (ready) => ready,
         "The commissioned dependent branch did not settle",
       );
@@ -860,35 +860,35 @@ run(
 );
 
 run(
-  "an unconfirmed merge remains fenced when the default branch moves beyond its exact candidate",
+  "a pending merge fails cleanly and releases the queue when the default branch moves beyond its basis",
   async (f) => {
     const other = await additionalTicket(f, true);
     try {
       await passingReview(f);
       await retainedPR(f);
-      await seedApprovalAndMerge(f.database.client, f, "ambiguous", "uncertain");
+      await seedApprovalAndMerge(f.database.client, f, "pending", "moved-base");
       await f.database.client`UPDATE kabiro.change SET state='delivering' WHERE id=${f.changeID}`;
       const controller = makeController(f, {
         forge: {
-          getPullRequest: async () => ({ number: 1, headSha: f.commit, merged: true }),
+          getPullRequest: async () => ({ number: 1, headSha: f.commit, merged: false }),
           getDefaultBranch: async () => ({ headSha: main }),
           mergeFastForward: async () => {
-            throw new Error("An unconfirmed merge must not be repeated against a moved branch");
+            throw new Error("A stale merge must not be executed against a moved branch");
           },
         },
         runtime: {
           pause: async () => {
-            throw new Error("An unconfirmed merge must not pause Coding compute");
+            throw new Error("A failed merge must not pause Coding compute");
           },
         },
       });
       await controller.reconcile(f.changeID);
-      const [row] = await f.database.client<{ state: string; completedAt: string | null }[]>`
-      SELECT meta->'merge'->>'state' AS state, meta->'merge'->>'completedAt' AS "completedAt"
+      const [row] = await f.database.client<{ state: string; changeState: string }[]>`
+      SELECT meta->'merge'->>'state' AS state, state AS "changeState"
       FROM kabiro.change WHERE id=${f.changeID}`;
-      expect(row).toEqual({ state: "ambiguous", completedAt: null });
+      expect(row).toEqual({ state: "failed", changeState: "active" });
       expect(await createDeliveryCoordination(f.database).claim(f.projectID, other.changeID)).toBe(
-        false,
+        true,
       );
     } finally {
       await other.dispose();

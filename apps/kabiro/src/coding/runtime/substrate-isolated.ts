@@ -418,11 +418,7 @@ export function createSubstrateIsolated(
           .select({ id: runtimeAttempt.id })
           .from(runtimeAttempt)
           .where(
-            and(
-              eq(runtimeAttempt.id, previous.attemptID),
-              eq(runtimeAttempt.state, "stopped"),
-              isNotNull(runtimeAttempt.deletedAt),
-            ),
+            and(eq(runtimeAttempt.id, previous.attemptID), eq(runtimeAttempt.state, "stopped")),
           );
         return Boolean(retired);
       },

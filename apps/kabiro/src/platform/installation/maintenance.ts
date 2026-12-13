@@ -1,10 +1,6 @@
 import { and, asc, eq, sql as expression, inArray, isNotNull, isNull, lte, or } from "drizzle-orm";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
-import {
-  agentTurnInvalidationEvents,
-  changeInvalidationEvents,
-  notifyInvalidation,
-} from "#db/invalidation";
+import { agentTurnInvalidationEvents, notifyInvalidation } from "#db/invalidation";
 import { agentTurn, change, installationSetting, runtimeAttempt } from "#db/schema";
 import { createKeyedQueue } from "../../shared/singleflight";
 import { createUsageJournal } from "../usage/api";
@@ -86,102 +82,6 @@ export async function quarantineExpiredProjectTurn(
   return rows.length === 1;
 }
 
-// Confirm undispatched review stops whose dedicated review Session was never
-// natively confirmed, so neither normal Stop nor maintenance gets stuck on
-// unsubmitted review startup failures.
-export async function confirmUndispatchedReviewStopsIn(
-  sql: DatabaseTransaction,
-  target?: { changeID: string; stopID: string },
-  heldLocks?: Map<string, () => void>,
-) {
-  const db = drizzleTransaction(sql);
-  const candidates = await db
-    .select({
-      changeID: change.id,
-      stopID: expression<string>`${change.meta}->>'sessionStopId'`,
-      workspaceID: expression<string>`${runtimeAttempt.workspaceId}`,
-    })
-    .from(change)
-    .innerJoin(
-      runtimeAttempt,
-      and(
-        eq(runtimeAttempt.id, change.sessionRuntimeAttemptId),
-        eq(change.runtimeAttemptId, change.sessionRuntimeAttemptId),
-        isNotNull(runtimeAttempt.workspaceId),
-      ),
-    )
-    .innerJoin(
-      agentTurn,
-      eq(agentTurn.id, expression`(${change.meta}->>'sessionStopTurnId')::uuid`),
-    )
-    .where(
-      and(
-        eq(change.sessionState, "stopped"),
-        eq(change.sessionStopPending, true),
-        expression`(${change.meta}->>'sessionStopId') IS NOT NULL`,
-        expression`(${change.meta}->>'sessionNativeSessionConfirmedAt') IS NULL`,
-        inArray(agentTurn.state, ["stopped", "failed"]),
-        expression`${agentTurn.input}->>'kind' = 'change-review'`,
-        target ? eq(change.id, target.changeID) : undefined,
-        target
-          ? expression`(${change.meta}->>'sessionStopId')::uuid = ${target.stopID}::uuid`
-          : undefined,
-      ),
-    )
-    .orderBy(asc(runtimeAttempt.workspaceId), asc(change.id));
-  const localLocks = heldLocks ?? new Map<string, () => void>();
-  let count = 0;
-  try {
-    for (const candidate of candidates) {
-      if (!tryLockRuntimeWorkspace(candidate.workspaceID, localLocks)) continue;
-      const confirmed = await sql<{ changeID: string; projectID: string; ticketID: string }[]>`
-        UPDATE kabiro.change c
-        SET session_stop_pending = false,
-            meta = c.meta || jsonb_build_object('sessionStopDispatched', false, 'sessionLastError', NULL::text),
-            session_updated_at = now()
-        FROM kabiro.agent_turn t
-        WHERE c.id = ${candidate.changeID}
-          AND c.runtime_attempt_id = c.session_runtime_attempt_id
-          AND c.session_state = 'stopped'
-          AND c.session_stop_pending
-          AND NOT COALESCE((c.meta->>'sessionStopDispatched')::boolean, false)
-          AND (c.meta->>'sessionStopId')::uuid = ${candidate.stopID}::uuid
-          AND (c.meta->>'sessionNativeSessionConfirmedAt') IS NULL
-          AND c.opencode_session_id IS NOT NULL
-          AND (c.meta->>'sessionImplementationSessionId') IS DISTINCT FROM c.opencode_session_id
-          AND t.id = (c.meta->>'sessionStopTurnId')::uuid
-          AND t.change_id = c.id
-          AND t.state IN ('stopped', 'failed')
-          AND t.input->>'kind' = 'change-review'
-          AND t.coding_runtime_attempt_id = c.session_runtime_attempt_id
-          AND t.coding_session_id = c.opencode_session_id
-          AND NOT EXISTS (
-            SELECT 1 FROM kabiro.agent_turn other
-            WHERE other.change_id = c.id
-              AND other.id <> t.id
-              AND other.state IN ('pending', 'dispatching', 'running', 'uncertain')
-          )
-        RETURNING c.id AS "changeID", c.project_id AS "projectID", c.ticket_id AS "ticketID"`;
-      if (confirmed[0]) {
-        await notifyInvalidation(
-          sql,
-          changeInvalidationEvents({
-            projectId: confirmed[0].projectID,
-            changeId: confirmed[0].changeID,
-            ticketId: confirmed[0].ticketID,
-          }),
-        );
-      }
-      count += confirmed.length;
-    }
-  } finally {
-    if (!heldLocks) {
-      for (const release of localLocks.values()) release();
-    }
-  }
-  return count;
-}
-
 export async function installationInMaintenance(database: Database) {
   const [state] = await database.db
     .select({ state: installationSetting.state })
@@ -231,10 +131,6 @@ export async function beginInstallationMaintenance(
         .where(eq(installationSetting.key, INSTALLATION_MAINTENANCE_KEY))
         .returning({ key: installationSetting.key });
       if (!state) throw new Error("Installation maintenance state is unavailable");
-      // Only the same pure, fenced no-input proof used by normal Stop. Never
-      // interrupt native work or equate an unknown Session with an empty one.
-      // A later rejection rolls this publication back with the admission fence.
-      await confirmUndispatchedReviewStopsIn(sql, undefined, singleflightReleases);
       const retained: RetainedMaintenanceStop[] = [];
       if (observeRetainedStop) {
         const candidates: RetainedMaintenanceStop[] = await drizzleTransaction(sql)
@@ -286,7 +182,22 @@ export async function beginInstallationMaintenance(
             SELECT 1 FROM jsonb_to_recordset(${JSON.stringify(retained)}::text::jsonb)
               AS retained("changeID" uuid,"stopID" uuid,"attemptID" uuid)
             WHERE retained."changeID"=session.id AND retained."stopID"=(session.meta->>'sessionStopId')::uuid
-              AND retained."attemptID"=session.session_runtime_attempt_id))
+              AND retained."attemptID"=session.session_runtime_attempt_id)
+          AND NOT EXISTS(
+            SELECT 1 FROM kabiro.agent_turn t
+            WHERE session.session_state='stopped'
+              AND session.runtime_attempt_id=session.session_runtime_attempt_id
+              AND NOT COALESCE((session.meta->>'sessionStopDispatched')::boolean, false)
+              AND (session.meta->>'sessionNativeSessionConfirmedAt') IS NULL
+              AND session.opencode_session_id IS NOT NULL
+              AND (session.meta->>'sessionImplementationSessionId') IS DISTINCT FROM session.opencode_session_id
+              AND t.id=(session.meta->>'sessionStopTurnId')::uuid
+              AND t.change_id=session.id
+              AND t.state IN ('stopped','failed')
+              AND t.input->>'kind'='change-review'
+              AND t.coding_runtime_attempt_id=session.session_runtime_attempt_id
+              AND t.coding_session_id=session.opencode_session_id
+          ))
         AS active`;
       if (work?.active)
         throw new Error(

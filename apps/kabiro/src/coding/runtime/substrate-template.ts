@@ -257,6 +257,10 @@ export const substratePreviewDesktopResources = { cpuMilli: 1000, memoryMiB: 102
 
 const browserInput = z.strictObject({
   atespace: z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/),
+  actorName: z
+    .string()
+    .regex(/^(?:browser|preview-browser)-[a-f0-9]{32}$/)
+    .optional(),
   image: z.string().regex(/^[a-zA-Z0-9.:/_-]+@sha256:[a-f0-9]{64}$/),
   workerSelector: z.record(z.string(), z.string()).refine((value) => Object.keys(value).length > 0),
   resources: substrateResources.optional(),
@@ -316,7 +320,10 @@ export function renderSubstrateBrowserTemplate(input: z.infer<typeof browserInpu
     token: value.token,
   };
   return {
-    metadata: { atespace: value.atespace, name: `browser-${value.sessionId.replaceAll("-", "")}` },
+    metadata: {
+      atespace: value.atespace,
+      name: value.actorName ?? `browser-${value.sessionId.replaceAll("-", "")}`,
+    },
     workerSelector: { matchLabels: { ...value.workerSelector } },
     resources: actorResourceLimits(value.resources ?? substrateBrowserResources),
     snapshotConfig: {

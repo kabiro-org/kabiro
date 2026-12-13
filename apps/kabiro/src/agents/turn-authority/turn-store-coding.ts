@@ -57,13 +57,6 @@ async function validateReviewAuthorityIn(
   return Boolean(candidate);
 }
 
-async function hasBlockingStopIn(sql: DatabaseTransaction, changeID: string) {
-  const stopping = await sql<Array<{ id: string }>>`
-    SELECT change.id FROM kabiro.change change
-      WHERE change.id = ${changeID} AND change.session_stop_pending`;
-  return Boolean(stopping[0]);
-}
-
 async function validateBuildAuthorityIn(
   sql: DatabaseTransaction,
   record: AgentTurnRecord,
@@ -91,6 +84,7 @@ async function validateBuildAuthorityIn(
       JOIN kabiro.ticket ticket ON ticket.id = change.ticket_id
         AND ticket.approved_requirement_revision_id = change.approved_requirement_revision_id
       WHERE change.id = ${command.changeId} AND change.state IN ('starting', 'active')
+        AND NOT change.session_stop_pending
         AND ticket.id = ${command.ticketId} AND ticket.trashed_at IS NULL
         AND ticket.approved_requirement_revision_id = ${authority.requirementRevisionId}
         AND ticket.approved_requirement_revision_id = (SELECT id FROM kabiro.ticket_revision
@@ -102,7 +96,6 @@ async function validateBuildAuthorityIn(
   ) {
     return false;
   }
-  if (await hasBlockingStopIn(sql, command.changeId)) return false;
   const conversations = await db
     .select({
       id: ticketConversation.id,
@@ -124,12 +117,7 @@ async function validateBuildAuthorityIn(
   );
 }
 
-export async function currentAuthorityIn(
-  _database: Database,
-  sql: DatabaseTransaction,
-  record: AgentTurnRecord,
-  _renewingPreparation = false,
-) {
+export async function currentAuthorityIn(sql: DatabaseTransaction, record: AgentTurnRecord) {
   const scope = classifyTurnScope(record);
   const { command, authority } = record;
   const db = drizzleTransaction(sql);

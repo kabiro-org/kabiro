@@ -26,19 +26,15 @@ import {
   type BrowserSessionContext,
   type BrowserTurnStore,
   buildBrowserOperationPayload,
-  classifyBrowserSession,
+  classifyBrowserFailure,
   confirmBrowserSessionActive,
-  isTransientRenewalFailure,
-  LIVE_BROWSER_STATES,
   LIVE_RECORDING_STATES,
   mutateBrowserSessionById,
   ownerIdentity,
   prepareBrowserSession,
   READ_ONLY_OBSERVATION_CALLS,
   readBrowserSession,
-  reopenableBrowserFailure,
   reopenBrowserSession,
-  safeBrowserFailureMessage,
   toBrowserSession,
   validateBrowserAuthorityIn,
 } from "./browser-controller-session";
@@ -175,7 +171,6 @@ async function publishRecordingMedia(
   await ctx.turns.validateExecution(session.turnID, ownerToken, async (sql) => {
     await ctx.validateCurrentIn(sql, session, ownerToken);
     await ctx.media.complete(proof, durationMs, sql, note);
-    await ctx.validateCurrentIn(sql, session, ownerToken);
   });
 }
 
@@ -422,8 +417,8 @@ async function executeBrowserCall(
   }
   const slot = ctx.guard.claimCallSlot(initialSession, requestID);
   let session = initialSession;
-  let phase = classifyBrowserSession(session);
-  if (phase.state === "closed") {
+  let reopened = false;
+  if (session.state === "closed") {
     if (call.name !== "browser_open") {
       throw new CommandError(
         "conflict",
@@ -432,10 +427,8 @@ async function executeBrowserCall(
     }
     slot.record();
     session = await reopenBrowserSession(ctx, session, ownerToken);
-    phase = classifyBrowserSession(session);
+    reopened = true;
   }
-  const freshInspection =
-    phase.state === "intended" && phase.isReopened && call.name === "browser_open";
   if (ctx.guard.requiresObservation(session.id) && !READ_ONLY_OBSERVATION_CALLS.has(call.name)) {
     throw new CommandError(
       "conflict",
@@ -453,9 +446,11 @@ async function executeBrowserCall(
       signal,
     );
     signal?.throwIfAborted();
-    if (!output.data) throw new Error("Browser result unavailable");
+    if (!output.data) throw new CommandError("conflict", "Browser result unavailable");
     const parsed = buildBrowserResultInput.safeParse(JSON.parse(output.data));
-    if (!parsed.success) throw new Error("Browser returned an invalid observation schema");
+    if (!parsed.success) {
+      throw new CommandError("conflict", "Browser returned an invalid observation schema");
+    }
     const result = parsed.data;
     if (result.isError) {
       ctx.guard.markNeedsObservation(session.id);
@@ -478,13 +473,15 @@ async function executeBrowserCall(
       context.runtimeAttemptId !== session.attemptID ||
       context.generation !== session.generation
     ) {
-      throw new Error("Browser observation does not match this execution scope");
+      throw new CommandError("conflict", "Browser observation does not match this execution scope");
     }
     const inspection = { ...context, changeId: session.changeID };
+    const newlyConfirmed = await confirmBrowserSessionActive(ctx.database, session.id, inspection);
+    const freshInspection =
+      (reopened || (session.ordinal > 1 && newlyConfirmed)) && call.name === "browser_open";
     if (call.name === "browser_snapshot") ctx.guard.clearObservation(session.id);
     if (freshInspection) ctx.guard.markNeedsObservation(session.id);
-    await confirmBrowserSessionActive(ctx.database, session.id, inspection);
-    if (call.name === "browser_open" || phase.state === "intended") {
+    if (call.name === "browser_open" || newlyConfirmed) {
       await beginBrowserRecording(
         {
           database: ctx.database,
@@ -515,12 +512,12 @@ async function executeBrowserCall(
     };
   } catch (cause) {
     await ctx.closeSession(session.id, cause);
-    const safeReason = safeBrowserFailureMessage(cause);
-    const reason = safeReason ? `: ${safeReason}` : "";
+    const failure = classifyBrowserFailure(cause);
+    const reason = failure.message ? `: ${failure.message}` : "";
     throw new CommandError(
       "conflict",
       `Browser inspection was not confirmed${reason}. Do not replay a UI mutation without checking the App; ${
-        reopenableBrowserFailure(cause)
+        failure.category !== "terminal"
           ? "after exact cleanup is confirmed, use browser_open for a fresh browser and inspect browser_snapshot before another action."
           : "start a new authorized turn if its browser has ended."
       }`,
@@ -555,7 +552,7 @@ async function renewTurnBrowser(
         and(
           eq(browserSession.turnId, turnID),
           eq(browserSession.ownerId, ownerID),
-          inArray(browserSession.state, LIVE_BROWSER_STATES),
+          eq(browserSession.state, "active"),
         ),
       )
       .limit(1);
@@ -564,7 +561,7 @@ async function renewTurnBrowser(
     try {
       await dispatchBrowserOperation(ctx, current, ownerToken, "browser-renew");
     } catch (cause) {
-      if (isTransientRenewalFailure(cause)) return;
+      if (classifyBrowserFailure(cause).category === "transient") return;
       await ctx.closeSession(current.id, cause);
     }
   } finally {
@@ -587,46 +584,37 @@ export function createBuildBrowserController(
   async function closeSession(id: string, cause?: unknown) {
     const previous = closing.get(id);
     if (previous) return previous;
-    const safeReason = safeBrowserFailureMessage(cause);
-    const summary = safeReason ? `Inspection ended: ${safeReason}` : null;
-    const reopenAllowed = reopenableBrowserFailure(cause);
+    const failure = classifyBrowserFailure(cause);
+    const summary = failure.message ? `Inspection ended: ${failure.message}` : null;
+    const reopenAllowed = failure.category !== "terminal";
+    const resolveOutcomeSummary = (
+      current: { meta: { outcomeSummary?: string | null } },
+      fallback: string,
+    ) => {
+      const existing = summary ?? current.meta.outcomeSummary;
+      return typeof existing === "string" && existing.startsWith("Inspection ended: ")
+        ? existing
+        : fallback;
+    };
     const work = (async () => {
-      await mutateBrowserSessionById(database, id, (session, now) => {
-        if (!LIVE_BROWSER_STATES.includes(session.state)) return undefined;
-        return {
-          state: "closing",
-          meta: {
-            ...session.meta,
-            reopenAllowed,
-            cleanupIntendedAt: session.meta.cleanupIntendedAt ?? now,
-            outcomeSummary: summary ?? session.meta.outcomeSummary ?? null,
-          },
-        };
-      });
       const session = await readBrowserSession(database, id);
-      if (!session || classifyBrowserSession(session).state === "closed") return;
+      if (!session || session.state === "closed") return;
       await interruptRecordings(
         database,
         { kind: "session", sessionID: id },
         "Recording interrupted. App observations and QA results are retained separately.",
       );
       guard.clearObservation(id);
-      const resolveOutcomeSummary = (
-        current: { meta: { outcomeSummary?: string | null } },
-        fallback: string,
-      ) =>
-        typeof current.meta.outcomeSummary === "string" &&
-        current.meta.outcomeSummary.startsWith("Inspection ended: ")
-          ? current.meta.outcomeSummary
-          : fallback;
       try {
         await native.close(session);
         await mutateBrowserSessionById(database, id, (current, now) => {
-          if (current.state !== "closing") return undefined;
+          if (current.state === "closed") return undefined;
           return {
             state: "closed",
             meta: {
               ...current.meta,
+              reopenAllowed: current.meta.reopenAllowed ?? reopenAllowed,
+              cleanupIntendedAt: current.meta.cleanupIntendedAt ?? now,
               cleanupConfirmedAt: now,
               outcomeSummary: resolveOutcomeSummary(
                 current,
@@ -636,13 +624,16 @@ export function createBuildBrowserController(
           };
         });
       } catch {
-        // Parent teardown or a disconnected control socket is not native absence.
-        await mutateBrowserSessionById(database, id, (current) => {
-          if (current.state !== "closing") return undefined;
+        // Parent teardown or a disconnected control socket is not native absence;
+        // retain the row as non-closed with cleanupIntendedAt for reconciliation.
+        await mutateBrowserSessionById(database, id, (current, now) => {
+          if (current.state === "closed") return undefined;
           return {
-            state: current.state,
+            state: "active",
             meta: {
               ...current.meta,
+              reopenAllowed: current.meta.reopenAllowed ?? reopenAllowed,
+              cleanupIntendedAt: current.meta.cleanupIntendedAt ?? now,
               outcomeSummary: resolveOutcomeSummary(
                 current,
                 "Native Browser cleanup is unconfirmed; retain its original identity for cleanup",
@@ -788,7 +779,12 @@ export function createBuildBrowserController(
         database.db
           .select({ id: browserSession.id })
           .from(browserSession)
-          .where(eq(browserSession.state, "closing")),
+          .where(
+            and(
+              ne(browserSession.state, "closed"),
+              query`(${browserSession.meta}->>'cleanupIntendedAt') IS NOT NULL`,
+            ),
+          ),
       ),
     recover: (attemptID?: string) =>
       closeMatchingSessions(
@@ -803,7 +799,8 @@ export function createBuildBrowserController(
               .where(
                 and(
                   eq(browserSession.runtimeAttemptId, attemptID),
-                  eq(browserSession.state, "closing"),
+                  ne(browserSession.state, "closed"),
+                  query`(${browserSession.meta}->>'cleanupIntendedAt') IS NOT NULL`,
                 ),
               ),
       ),

@@ -259,7 +259,7 @@ export function createAgentTurnStore(database: Database) {
         )
         .for("update");
       if (!rows[0]) return false;
-      const current = await currentAuthorityIn(database, sql, toTurnRecord(rows[0]));
+      const current = await currentAuthorityIn(sql, toTurnRecord(rows[0]));
       await persist(sql, current);
       return current;
     });
@@ -331,7 +331,7 @@ export function createAgentTurnStore(database: Database) {
         if (
           record.authority.mode !== "build" ||
           !("changeId" in record.command) ||
-          (await currentAuthorityIn(database, sql, record, true))
+          (await currentAuthorityIn(sql, record))
         )
           return false;
         // A Source/predecessor fence can legitimately wait. Record only revoked
@@ -369,8 +369,7 @@ export function createAgentTurnStore(database: Database) {
         const db = drizzleTransaction(sql);
         const livePending = turnLeasePredicate(id, "pending", { kind: "live", ownerToken });
         const owned = await db.select().from(agentTurn).where(livePending).for("update");
-        if (!owned[0] || !(await currentAuthorityIn(database, sql, toTurnRecord(owned[0]))))
-          return null;
+        if (!owned[0] || !(await currentAuthorityIn(sql, toTurnRecord(owned[0])))) return null;
         const rows = await db
           .update(agentTurn)
           .set({ state: "dispatching", updatedAt: expression`now()` })
@@ -428,19 +427,13 @@ export function createAgentTurnStore(database: Database) {
       return database.client.begin(async (sql) => {
         await lockTurnChangeIn(sql, id);
         const db = drizzleTransaction(sql);
-        const [owned] = await db
-          .select()
-          .from(agentTurn)
-          .where(and(eq(agentTurn.id, id), eq(agentTurn.ownerToken, ownerToken)))
-          .for("update");
-        // Renew only the current pending preparation while its previous input
-        // settles. Ordinary execution validation still rejects that Stop.
-        if (!owned || !(await currentAuthorityIn(database, sql, toTurnRecord(owned), true)))
-          return false;
+        const liveLease = turnLeasePredicate(id, LIVE_TURN_STATES, { kind: "live", ownerToken });
+        const [owned] = await db.select().from(agentTurn).where(liveLease).for("update");
+        if (!owned || !(await currentAuthorityIn(sql, toTurnRecord(owned)))) return false;
         const rows = await db
           .update(agentTurn)
           .set({ ownerExpiresAt: leaseExpirySql(duration), updatedAt: expression`now()` })
-          .where(turnLeasePredicate(id, LIVE_TURN_STATES, { kind: "live", ownerToken }))
+          .where(liveLease)
           .returning({ id: agentTurn.id });
         return rows.length === 1;
       });
@@ -474,7 +467,7 @@ export function createAgentTurnStore(database: Database) {
         if (
           record.authority.mode !== "build" ||
           !("changeId" in record.command) ||
-          !(await currentAuthorityIn(database, sql, record))
+          !(await currentAuthorityIn(sql, record))
         )
           return false;
         // Authority may wait on Change/Stop. A fresh statement after those
@@ -508,7 +501,7 @@ export function createAgentTurnStore(database: Database) {
         const db = drizzleTransaction(sql);
         const liveDispatching = turnLeasePredicate(id, "dispatching", { kind: "live", ownerToken });
         const admitted = await db.select().from(agentTurn).where(liveDispatching).for("update");
-        if (!admitted[0] || !(await currentAuthorityIn(database, sql, toTurnRecord(admitted[0]))))
+        if (!admitted[0] || !(await currentAuthorityIn(sql, toTurnRecord(admitted[0]))))
           return false;
         const rows = await db
           .update(agentTurn)
@@ -548,10 +541,7 @@ export function createAgentTurnStore(database: Database) {
         });
         const owned = await db.select().from(agentTurn).where(liveDispatched).for("update");
         if (!owned[0]) return false;
-        if (
-          persistOutcome &&
-          !(await currentAuthorityIn(database, transaction, toTurnRecord(owned[0])))
-        )
+        if (persistOutcome && !(await currentAuthorityIn(transaction, toTurnRecord(owned[0]))))
           return false;
         await persistOutcome?.(transaction);
         const settled = await db

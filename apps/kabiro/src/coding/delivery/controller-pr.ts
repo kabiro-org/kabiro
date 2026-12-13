@@ -1,4 +1,4 @@
-import { and, eq, isNull, sql as query, type SQL } from "drizzle-orm";
+import { and, eq, isNull, sql as query } from "drizzle-orm";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { notifyChangeById, notifyInvalidation } from "#db/invalidation";
 import { change as changeTable, project, type StagingPromotionRecord } from "#db/schema";
@@ -19,76 +19,45 @@ import { verificationWorkflowPath } from "./verification";
 const DELIVERY_PROMOTION_KIND = "delivery.promotion";
 
 type PullRequestMetaRow = {
-  id: string;
-  state: string;
-  number: number | null;
-  url: string | null;
+  number?: number | null;
+  url?: string | null;
+  state?: string;
 };
 
 type MergeMetaRow = {
   id: string;
-  state: string;
+  approvalId: string;
   commitSha: string;
   baseSha: string;
   pullRequestNumber: number | string;
-  approvalId: string;
+  mergeSha?: string | null;
+  state: string;
 };
 
-async function updateChangeMetaEntry(
+async function updateMergeMeta(
   db: DrizzleDB,
   changeID: string,
-  field: "pullRequest" | "merge",
-  entryID: string,
-  patch: Record<string, unknown>,
-  options?: {
-    completedAtNow?: boolean;
-    extraWhere?: SQL;
-  },
+  mergeID: string,
+  patch: { state: "succeeded" | "failed"; mergeSha?: string | null },
 ) {
-  const timestamps = options?.completedAtNow
-    ? query`jsonb_build_object('completedAt', now()::text, 'updatedAt', now()::text)`
-    : query`jsonb_build_object('updatedAt', now()::text)`;
   const updated = await db
     .update(changeTable)
     .set({
       meta: query`jsonb_set(
         ${changeTable.meta},
-        ARRAY[${field}]::text[],
-        (${changeTable.meta}->${field}) || ${JSON.stringify(patch)}::jsonb || ${timestamps}
+        '{merge}',
+        (${changeTable.meta}->'merge') || ${JSON.stringify(patch)}::jsonb
       )`,
     })
     .where(
       and(
         eq(changeTable.id, changeID),
-        query`${changeTable.meta}->${field}->>'id' = ${entryID}::text`,
-        options?.extraWhere,
+        query`${changeTable.meta}->'merge'->>'id' = ${mergeID}::text`,
+        query`${changeTable.meta}->'merge'->>'state' = 'pending'`,
       ),
     )
     .returning({ id: changeTable.id });
   if (updated.length > 0) await notifyChangeById(db, changeID);
-}
-
-export async function recoverDeliveryOperations(db: DrizzleDB) {
-  await db
-    .update(changeTable)
-    .set({
-      meta: query`jsonb_set(
-        ${changeTable.meta},
-        '{pullRequest}',
-        (${changeTable.meta}->'pullRequest') || jsonb_build_object('state', 'ambiguous', 'updatedAt', now()::text)
-      )`,
-    })
-    .where(query`${changeTable.meta}->'pullRequest'->>'state' = 'executing'`);
-  await db
-    .update(changeTable)
-    .set({
-      meta: query`jsonb_set(
-        ${changeTable.meta},
-        '{merge}',
-        (${changeTable.meta}->'merge') || jsonb_build_object('state', 'ambiguous', 'updatedAt', now()::text)
-      )`,
-    })
-    .where(query`${changeTable.meta}->'merge'->>'state' = 'executing'`);
 }
 
 export async function ensurePullRequest(
@@ -101,127 +70,52 @@ export async function ensurePullRequest(
   if (repository.owner !== allowedOwner) {
     throw new Error("Project Forge owner is not allowed");
   }
-  const selection = {
-    entry: query<PullRequestMetaRow | null>`${changeTable.meta}->'pullRequest'`,
-  };
-  const readEntry = async () =>
-    (await db.select(selection).from(changeTable).where(eq(changeTable.id, change.id)).limit(1))[0]
-      ?.entry ?? null;
-  let operation = await readEntry();
-  if (!operation) {
-    const initial = {
-      id: crypto.randomUUID(),
-      state: "pending",
-      repositoryOwner: repository.owner,
-      repositoryName: repository.name,
-      baseBranch: change.defaultBranch,
-      headBranch: change.branchName,
-      commitSha: change.commitSHA,
-      firstHeadSha: change.commitSHA,
-      title: change.title,
-      body: bounded(change.description, 10_000),
-      number: null,
-      url: null,
-      error: null,
-      createdBy: change.userID,
-      completedAt: null,
-    };
-    const [inserted] = await db
-      .update(changeTable)
-      .set({
-        meta: query`${changeTable.meta} || jsonb_build_object(
-          'pullRequest',
-          ${JSON.stringify(initial)}::jsonb || jsonb_build_object('createdAt', now()::text, 'updatedAt', now()::text)
-        )`,
-      })
-      .where(
-        and(eq(changeTable.id, change.id), query`(${changeTable.meta}->'pullRequest') IS NULL`),
-      )
-      .returning(selection);
-    if (inserted) await notifyChangeById(db, change.id);
-    operation = inserted?.entry ?? (await readEntry());
-  }
-  if (!operation) throw new Error("Pull request intent was not created");
-  if (operation.state === "failed") throw new Error("Pull request creation failed");
-  if (operation.state !== "succeeded") {
-    await updateChangeMetaEntry(
-      db,
-      change.id,
-      "pullRequest",
-      operation.id,
-      { state: "executing" },
-      {
-        extraWhere: query`(${changeTable.meta}->'pullRequest'->>'state') IN ('pending', 'ambiguous')`,
-      },
+  const [existing] = await db
+    .select({
+      entry: query<PullRequestMetaRow | null>`${changeTable.meta}->'pullRequest'`,
+    })
+    .from(changeTable)
+    .where(eq(changeTable.id, change.id))
+    .limit(1);
+  if (existing?.entry?.state === "succeeded") {
+    const pullRequest = await forge.getPullRequest(
+      repository,
+      change.defaultBranch,
+      change.branchName,
     );
-    try {
-      const protectedWorkflow = await forge.getFile(
-        repository,
-        verificationWorkflowPath,
-        change.defaultBranch,
-      );
-      if (!protectedWorkflow.trim()) throw new Error("Kabiro Verification workflow is empty");
-      await forge.ensureDefaultBranchProtection(repository, change.defaultBranch);
-      const pullRequest = await forge.ensurePullRequest({
-        repository,
-        baseBranch: change.defaultBranch,
-        headBranch: change.branchName,
-        expectedHeadSha: change.commitSHA ?? "",
-        title: change.title,
-        body: bounded(change.description, 10_000),
-      });
-      await updateChangeMetaEntry(
-        db,
-        change.id,
-        "pullRequest",
-        operation.id,
-        {
-          state: "succeeded",
+    if (!pullRequest) throw new Error("Persisted pull request is missing in Forgejo");
+    return { repository, pullRequest };
+  }
+  const protectedWorkflow = await forge.getFile(
+    repository,
+    verificationWorkflowPath,
+    change.defaultBranch,
+  );
+  if (!protectedWorkflow.trim()) throw new Error("Kabiro Verification workflow is empty");
+  await forge.ensureDefaultBranchProtection(repository, change.defaultBranch);
+  const pullRequest = await forge.ensurePullRequest({
+    repository,
+    baseBranch: change.defaultBranch,
+    headBranch: change.branchName,
+    expectedHeadSha: change.commitSHA ?? "",
+    title: change.title,
+    body: bounded(change.description, 10_000),
+  });
+  const updated = await db
+    .update(changeTable)
+    .set({
+      meta: query`${changeTable.meta} || jsonb_build_object(
+        'pullRequest',
+        ${JSON.stringify({
           number: pullRequest.number,
           url: pullRequest.url,
-          error: null,
-        },
-        {
-          completedAtNow: true,
-          extraWhere: query`${changeTable.meta}->'pullRequest'->>'state' = 'executing'`,
-        },
-      );
-      return { repository, pullRequest };
-    } catch (cause) {
-      const message = failureMessage(cause, "Pull request failed");
-      if (cause instanceof ForgeAmbiguousWriteError) {
-        await updateChangeMetaEntry(
-          db,
-          change.id,
-          "pullRequest",
-          operation.id,
-          { state: "ambiguous", error: message },
-          {
-            extraWhere: query`${changeTable.meta}->'pullRequest'->>'state' = 'executing'`,
-          },
-        );
-        return null;
-      }
-      await updateChangeMetaEntry(
-        db,
-        change.id,
-        "pullRequest",
-        operation.id,
-        { state: "failed", error: message },
-        {
-          completedAtNow: true,
-          extraWhere: query`${changeTable.meta}->'pullRequest'->>'state' = 'executing'`,
-        },
-      );
-      throw cause;
-    }
-  }
-  const pullRequest = await forge.getPullRequest(
-    repository,
-    change.defaultBranch,
-    change.branchName,
-  );
-  if (!pullRequest) throw new Error("Persisted pull request is missing in Forgejo");
+          state: "succeeded",
+        })}::jsonb
+      )`,
+    })
+    .where(eq(changeTable.id, change.id))
+    .returning({ id: changeTable.id });
+  if (updated.length > 0) await notifyChangeById(db, change.id);
   return { repository, pullRequest };
 }
 
@@ -345,7 +239,25 @@ export async function reconcileMerge(
     await database.client.begin(ensurePromotion);
     return;
   }
-  const outcomeUnknown = operation.state === "ambiguous" || operation.state === "executing";
+  const failPendingMerge = async (failure: string) => {
+    await database.client.begin(async (transaction) => {
+      const tx = drizzleTransaction(transaction);
+      await tx
+        .select({ id: changeTable.id })
+        .from(changeTable)
+        .where(eq(changeTable.id, change.id))
+        .for("update");
+      await updateMergeMeta(tx, change.id, operation.id, { state: "failed" });
+      await tx
+        .update(changeTable)
+        .set({
+          state: "active",
+          failure,
+          version: query`${changeTable.version}+1`,
+        })
+        .where(and(eq(changeTable.id, change.id), eq(changeTable.state, "delivering")));
+    });
+  };
   const pullRequest = await forge.getPullRequest(
     repository,
     change.defaultBranch,
@@ -358,77 +270,17 @@ export async function reconcileMerge(
       pullRequest.headSha !== operation.commitSHA ||
       base.headSha !== operation.baseSHA)
   ) {
-    if (outcomeUnknown) {
-      // A later default-branch commit cannot prove whether the earlier
-      // merge happened. Keep the Project fenced rather than replaying it.
-      await updateChangeMetaEntry(
-        db,
-        change.id,
-        "merge",
-        operation.id,
-        {
-          state: "ambiguous",
-          error: "Default branch moved before the earlier merge outcome was confirmed",
-          completedAt: null,
-        },
-        {
-          extraWhere: query`(${changeTable.meta}->'merge'->>'state') IN ('executing', 'ambiguous')`,
-        },
-      );
-      return;
-    }
-    await database.client.begin(async (transaction) => {
-      const tx = drizzleTransaction(transaction);
-      await tx
-        .select({ id: changeTable.id })
-        .from(changeTable)
-        .where(eq(changeTable.id, change.id))
-        .for("update");
-      await updateChangeMetaEntry(
-        tx,
-        change.id,
-        "merge",
-        operation.id,
-        {
-          state: "failed",
-          error: "Delivery gate moved before merge",
-        },
-        {
-          completedAtNow: true,
-          extraWhere: query`(${changeTable.meta}->'merge'->>'state') NOT IN ('succeeded', 'failed')`,
-        },
-      );
-      await tx
-        .update(changeTable)
-        .set({
-          state: "active",
-          failure: "Delivery basis changed before merge",
-          version: query`${changeTable.version}+1`,
-        })
-        .where(and(eq(changeTable.id, change.id), eq(changeTable.state, "delivering")));
-    });
+    await failPendingMerge("Delivery basis changed before merge");
     return;
   }
-  await updateChangeMetaEntry(
-    db,
-    change.id,
-    "merge",
-    operation.id,
-    { state: "executing" },
-    {
-      extraWhere: query`(${changeTable.meta}->'merge'->>'state') IN ('pending', 'ambiguous')`,
-    },
-  );
   try {
-    const pullRequestNumber = operation.pullRequestNumber;
-    const commitSHA = operation.commitSHA;
     const merged =
       base.headSha === operation.commitSHA
         ? { headSha: base.headSha }
         : await forge.mergeFastForward(
             repository,
-            Number(pullRequestNumber),
-            commitSHA,
+            Number(operation.pullRequestNumber),
+            operation.commitSHA,
             change.defaultBranch,
           );
     await database.client.begin(async (transaction) => {
@@ -444,18 +296,10 @@ export async function reconcileMerge(
         .from(changeTable)
         .where(eq(changeTable.id, change.id))
         .for("update");
-      await updateChangeMetaEntry(
-        tx,
-        change.id,
-        "merge",
-        operation.id,
-        {
-          state: "succeeded",
-          mergeSha: merged.headSha,
-          error: null,
-        },
-        { completedAtNow: true },
-      );
+      await updateMergeMeta(tx, change.id, operation.id, {
+        state: "succeeded",
+        mergeSha: merged.headSha,
+      });
       await ensurePromotion(transaction);
       await tx
         .update(changeTable)
@@ -467,11 +311,7 @@ export async function reconcileMerge(
         .where(eq(changeTable.id, change.id));
     });
   } catch (cause) {
-    const message = failureMessage(cause, "Merge failed");
-    await updateChangeMetaEntry(db, change.id, "merge", operation.id, {
-      state: "ambiguous",
-      error: message,
-      completedAt: null,
-    });
+    if (cause instanceof ForgeAmbiguousWriteError) throw cause;
+    await failPendingMerge(failureMessage(cause, "Merge failed"));
   }
 }

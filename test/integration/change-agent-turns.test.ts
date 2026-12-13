@@ -80,33 +80,6 @@ async function modeRoundTrip(owned: OwnedFixture, id: string) {
   await sql`UPDATE kabiro.ticket_conversation SET mode = 'build', version = version + 1 WHERE id = ${id}`;
 }
 
-async function seedBranchCreated(owned: OwnedFixture) {
-  await owned.database.client`UPDATE kabiro.change
-    SET meta = meta || jsonb_build_object(
-      'branchCreate',
-      jsonb_build_object(
-        'id', ${uid()}::text,
-        'state', 'succeeded',
-        'repositoryOwner', 'owned',
-        'repositoryName', 'fixture',
-        'branchName', branch_name,
-        'baseSha', base_sha,
-        'startSha', base_sha,
-        'attemptCount', 1,
-        'leaseGeneration', 0,
-        'reconcileAfter', NULL::text,
-        'leaseOwner', NULL::text,
-        'leaseExpiresAt', NULL::text,
-        'observedHeadSha', base_sha,
-        'error', NULL::text,
-        'createdAt', now()::text,
-        'updatedAt', now()::text,
-        'completedAt', now()::text
-      )
-    )
-    WHERE id=${owned.changeID}`;
-}
-
 async function newerRequirements(sql: DatabaseTransaction, owned: OwnedFixture) {
   const canonical = canonicalRequirementContent({
     summary: "New unapproved Requirements",
@@ -438,7 +411,6 @@ ownedTest(
   async (owned) => {
     const sql = owned.database.client;
     await sql`UPDATE kabiro.change SET session_state=NULL,session_runtime_attempt_id=NULL,opencode_session_id=NULL,session_created_by=NULL,session_updated_at=NULL,session_active_turn_id=NULL,session_stop_pending=false,meta=meta - ARRAY['sessionActiveInboxId','sessionLastError','sessionCreatedAt','sessionStopDispatched','sessionStopId','sessionStopTurnId','sessionNativeSessionConfirmedAt','sessionImplementationSessionId','sessionImplementationSessionConfirmedAt'] WHERE id=${owned.changeID}`;
-    await seedBranchCreated(owned);
     const {
       turn: first,
       store: turns,
@@ -499,7 +471,6 @@ ownedTest(
     });
     await sql`UPDATE kabiro.change SET session_state=NULL,session_runtime_attempt_id=NULL,opencode_session_id=NULL,session_created_by=NULL,session_updated_at=NULL,session_active_turn_id=NULL,session_stop_pending=false,meta=meta - ARRAY['sessionActiveInboxId','sessionLastError','sessionCreatedAt','sessionStopDispatched','sessionStopId','sessionStopTurnId','sessionNativeSessionConfirmedAt','sessionImplementationSessionId','sessionImplementationSessionConfirmedAt'] WHERE id=${owned.changeID}`;
     await sql`UPDATE kabiro.runtime_attempt SET state='starting' WHERE id=${owned.attemptID}`;
-    await seedBranchCreated(owned);
     await ctl.start(owned.changeID, owned.userID, firstCommand);
     await until(async () =>
       Boolean(

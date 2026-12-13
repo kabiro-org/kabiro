@@ -59,14 +59,6 @@ export async function computeAllocationIn(sql: SQL, projectID: string | null) {
       WHERE attempt.preview_desktop IS NOT NULL
         AND (attempt.preview_desktop->>'actorDeletedAt') IS NULL
         AND (${projectID}::uuid IS NULL OR attempt.project_id=${projectID})
-      UNION ALL
-      SELECT coalesce((orphan->>'reservedCpuMilli')::int,(orphan->>'cpuMilli')::int) AS cpu,
-        coalesce((orphan->>'reservedMemoryMiB')::int,(orphan->>'memoryMiB')::int) AS memory
-      FROM kabiro.runtime_attempt attempt
-        CROSS JOIN LATERAL jsonb_array_elements(COALESCE(attempt.preview_desktop->'orphans', '[]'::jsonb)) AS orphan
-      WHERE attempt.preview_desktop IS NOT NULL
-        AND (orphan->>'actorDeletedAt') IS NULL
-        AND (${projectID}::uuid IS NULL OR attempt.project_id=${projectID})
     ) SELECT count(*)::int AS sandboxes,coalesce(sum(cpu),0)::int AS "cpuMilli",coalesce(sum(memory),0)::int AS "memoryMiB" FROM allocations`;
   if (!allocation) throw new Error("Compute allocation is unavailable");
   return allocation;
@@ -110,14 +102,6 @@ export async function computeScopedAllocationsIn(
       FROM kabiro.runtime_attempt attempt
       WHERE attempt.preview_desktop IS NOT NULL
         AND (attempt.preview_desktop->>'actorDeletedAt') IS NULL
-      UNION ALL
-      SELECT attempt.project_id,
-        coalesce((orphan->>'reservedCpuMilli')::int,(orphan->>'cpuMilli')::int) AS cpu,
-        coalesce((orphan->>'reservedMemoryMiB')::int,(orphan->>'memoryMiB')::int) AS memory
-      FROM kabiro.runtime_attempt attempt
-        CROSS JOIN LATERAL jsonb_array_elements(COALESCE(attempt.preview_desktop->'orphans', '[]'::jsonb)) AS orphan
-      WHERE attempt.preview_desktop IS NOT NULL
-        AND (orphan->>'actorDeletedAt') IS NULL
     )
     SELECT
       count(*)::int AS "kabiroSandboxes",

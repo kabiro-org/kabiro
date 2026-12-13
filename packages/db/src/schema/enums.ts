@@ -20,7 +20,6 @@ export const changeAgentStates = [
 export type ChangeAgentState = (typeof changeAgentStates)[number];
 
 export const changeStates = [
-  "branch-pending",
   "starting",
   "active",
   "cancelling",

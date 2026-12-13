@@ -59,7 +59,7 @@ async function hasRetryablePredecessor(
     SELECT v.id FROM kabiro.verification v
     JOIN kabiro.runtime_attempt a ON a.id=${previousAttemptID}
     WHERE v.id=${verificationID} AND v.runtime_attempt_id IS NULL AND v.state='pending'
-      AND a.verification_id=v.id AND a.state='stopped' AND a.deleted_at IS NOT NULL
+      AND a.verification_id=v.id AND a.state='stopped'
       AND v.meta->>'retryablePredecessorAttemptId'=${previousAttemptID}`;
   return Boolean(row);
 }

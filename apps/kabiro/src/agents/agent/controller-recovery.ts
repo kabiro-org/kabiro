@@ -9,7 +9,6 @@ import {
   isNotNull,
   ne,
   not,
-  or,
 } from "drizzle-orm";
 import { drizzleTransaction } from "#db/client";
 import { notifyChangeById } from "#db/invalidation";
@@ -158,11 +157,24 @@ function createExternalTurnRecovery(deps: ExternalTurnRecoveryDeps) {
     // A restarted Kabiro may arrive before the dead process's lease expires.
     // Wait for that lease, never infer process death merely from startup.
     for (let observation = 0; observation < 60 && !activity.isClosed(); observation += 1) {
-      const current = await turns.get(turnID);
-      if (!current || !["dispatching", "running", "uncertain"].includes(current.state)) return null;
       const owned = await turns.claimExternalRecovery(turnID);
       if (owned) return owned;
-      await Bun.sleep(1_000);
+      const current = await turns.get(turnID);
+      if (
+        !current ||
+        !("changeId" in current.command) ||
+        !["dispatching", "running", "uncertain"].includes(current.state)
+      ) {
+        return null;
+      }
+      if (!current.ownerToken || !current.ownerExpiresAt) {
+        return turns.claimExternalRecovery(turnID);
+      }
+      const remainingMs = Date.parse(current.ownerExpiresAt) - Date.now();
+      if (remainingMs <= -2_000) {
+        return turns.claimExternalRecovery(turnID);
+      }
+      await Bun.sleep(remainingMs <= 0 ? 100 : Math.min(remainingMs + 50, 1_000));
     }
     return null;
   }
@@ -172,10 +184,7 @@ function createExternalTurnRecovery(deps: ExternalTurnRecoveryDeps) {
     lastObservedAt: number,
   ): Promise<{ ready: false } | { ready: true; attemptID: string }> {
     const { changeID, turnID, ownerToken, intent } = ctx;
-    if (
-      !(await turns.renew(turnID, ownerToken)) ||
-      !(await turns.validateExecution(turnID, ownerToken))
-    )
+    if (!(await turns.renew(turnID, ownerToken)))
       throw new CommandError("conflict", "Build authority changed before external recovery");
     const session = await readAgentRow(database, changeID);
     const current = await readCurrentChange(database, changeID);
@@ -536,24 +545,8 @@ async function reconcileFailedSessionProjections(database: Database): Promise<vo
       and(
         eq(changeTable.sessionActiveTurnId, agentTurn.id),
         eq(agentTurn.state, "failed"),
-        inArray(changeTable.state, ["starting", "active"]),
         inArray(changeTable.sessionState, ["starting", "working"]),
         not(changeTable.sessionStopPending),
-        eq(agentTurn.changeId, changeTable.id),
-        eq(changeTable.runtimeAttemptId, changeTable.sessionRuntimeAttemptId),
-        isNotNull(agentTurn.codingPromptId),
-        eq(agentTurn.codingSessionId, changeTable.opencodeSessionId),
-        eq(agentTurn.codingRuntimeAttemptId, changeTable.sessionRuntimeAttemptId),
-        or(
-          and(
-            eq(changeTable.sessionState, "starting"),
-            expression`(${changeTable.meta}->>'sessionActiveInboxId') IS NULL`,
-          ),
-          and(
-            eq(changeTable.sessionState, "working"),
-            expression`(${changeTable.meta}->>'sessionActiveInboxId') = ${agentTurn.codingPromptId}`,
-          ),
-        ),
       ),
     )
     .returning({ id: changeTable.id });

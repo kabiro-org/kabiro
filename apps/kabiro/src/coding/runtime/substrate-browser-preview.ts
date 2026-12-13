@@ -162,9 +162,11 @@ export const renderBrowserTemplate = (
   scope: BrowserExecutionScope,
   token: string,
   apps: BrowserAppSpec[],
+  actorName?: string,
 ) =>
   renderSubstrateBrowserTemplate({
     atespace,
+    ...(actorName ? { actorName } : {}),
     image,
     workerSelector,
     resources,
@@ -338,11 +340,6 @@ const readSize = (v: unknown): ComputeSize | null => {
     : null;
 };
 
-const readOrphans = (p: Record<string, unknown>): Record<string, unknown>[] =>
-  Array.isArray(p["orphans"])
-    ? p["orphans"].filter((e): e is Record<string, unknown> => Boolean(e) && typeof e === "object")
-    : [];
-
 function extractLastOomSize(existing: Record<string, unknown> | null): ComputeSize | null {
   if (!existing) return null;
   const saved = readSize(existing["lastOomSize"]);
@@ -436,30 +433,6 @@ export function createPreviewDesktopController(deps: {
       templateDone: optStr(payload, "templateDeletedAt") !== undefined,
     });
 
-  async function reconcileOrphans(attemptID: string, orphans: Record<string, unknown>[]) {
-    const resolved = new Map<string, Record<string, unknown> | null>();
-    for (const entry of orphans) {
-      const id = optStr(entry, "sessionId");
-      if (!id || connections.has(id)) continue;
-      const { patch, completed } = await cleanupPayload(entry);
-      if (completed) resolved.set(id, null);
-      else if (Object.keys(patch).length > 0) resolved.set(id, { ...entry, ...patch });
-    }
-    if (resolved.size === 0) return;
-    await mutatePreview(attemptID, (cur) => {
-      const remaining = readOrphans(cur).flatMap((entry) => {
-        const id = optStr(entry, "sessionId");
-        if (!id || !resolved.has(id)) return [entry];
-        const next = resolved.get(id);
-        return next ? [next] : [];
-      });
-      const next: Record<string, unknown> = { ...cur };
-      if (remaining.length > 0) next["orphans"] = remaining;
-      else delete next["orphans"];
-      return next;
-    });
-  }
-
   async function launchPreview(input: {
     attemptID: string;
     userID: string;
@@ -474,6 +447,7 @@ export function createPreviewDesktopController(deps: {
   > {
     const { attemptID, userID, parent, frozen, selected, apps, allocated, steppedUpFrom } = input;
     const sessionId = crypto.randomUUID();
+    const actorName = `preview-browser-${(parent.workspaceId ?? attemptID).replaceAll("-", "")}`;
     const scope: BrowserExecutionScope = {
       id: sessionId,
       turnID: crypto.randomUUID(),
@@ -493,9 +467,16 @@ export function createPreviewDesktopController(deps: {
       scope,
       token(sessionId),
       apps,
+      actorName,
     );
-    const actorName = rendered.metadata.name;
     const ref = { atespace: parent.atespace, name: actorName };
+    const staleCleanup = await deleteBrowserActorAndTemplate(call, {
+      atespace: parent.atespace,
+      actorName,
+    });
+    if (!staleCleanup.completed) {
+      throw new Error("Previous Preview Desktop cleanup did not complete");
+    }
     await database.client.begin(async (sql) => {
       const db = drizzleTransaction(sql);
       const [existing] = await db
@@ -503,14 +484,15 @@ export function createPreviewDesktopController(deps: {
         .from(runtimeAttempt)
         .where(eq(runtimeAttempt.id, attemptID))
         .for("no key update");
-      const reserved = await admitComputeIn(sql, parent.projectID, allocated, { burstable: true });
       const prev = existing?.previewDesktop ?? null;
       const lastOomSize = extractLastOomSize(prev);
-      const prevOrphans = prev ? readOrphans(prev) : [];
-      const orphans =
-        prev && !(optStr(prev, "actorDeletedAt") && optStr(prev, "templateDeletedAt"))
-          ? [...prevOrphans, (({ orphans: _o, lastOomSize: _l, ...rest }) => rest)(prev)]
-          : prevOrphans;
+      if (prev && !optStr(prev, "actorDeletedAt")) {
+        await db
+          .update(runtimeAttempt)
+          .set({ previewDesktop: null })
+          .where(eq(runtimeAttempt.id, attemptID));
+      }
+      const reserved = await admitComputeIn(sql, parent.projectID, allocated, { burstable: true });
       await db
         .update(runtimeAttempt)
         .set({
@@ -529,7 +511,6 @@ export function createPreviewDesktopController(deps: {
             reservedMemoryMiB: reserved.memoryMiB,
             ...(steppedUpFrom ? { oomStepUpFrom: steppedUpFrom } : {}),
             ...(lastOomSize ? { lastOomSize } : {}),
-            ...(orphans.length > 0 ? { orphans } : {}),
             completedAt: null,
           },
           updatedAt: query`clock_timestamp()`,
@@ -658,8 +639,6 @@ export function createPreviewDesktopController(deps: {
   }
 
   async function reconcilePreviewRow(attemptID: string, payload: Record<string, unknown>) {
-    const orphans = readOrphans(payload);
-    if (orphans.length > 0) await reconcileOrphans(attemptID, orphans);
     const sessionId = optStr(payload, "sessionId");
     if (
       !sessionId ||
@@ -720,7 +699,7 @@ export function createPreviewDesktopController(deps: {
         .where(
           and(
             isNotNull(runtimeAttempt.previewDesktop),
-            query`((${runtimeAttempt.previewDesktop}->>'actorDeletedAt') IS NULL OR (${runtimeAttempt.previewDesktop}->>'templateDeletedAt') IS NULL OR jsonb_array_length(COALESCE(${runtimeAttempt.previewDesktop}->'orphans', '[]'::jsonb)) > 0)`,
+            query`((${runtimeAttempt.previewDesktop}->>'actorDeletedAt') IS NULL OR (${runtimeAttempt.previewDesktop}->>'templateDeletedAt') IS NULL)`,
           ),
         );
       for (const row of rows) {

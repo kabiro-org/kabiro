@@ -130,30 +130,7 @@ export async function fixture(
       source_branch, source_revision, created_by)
       VALUES (${workspaceID}, ${projectID}, 'ticket', ${ticketID}, ${changeID}, ${`kabiro/change-${suffix}`},
         ${baseSHA}, ${userID})`;
-      if (deferredRuntime) {
-        await sql`UPDATE kabiro.change
-          SET meta = meta || jsonb_build_object(
-            'branchCreate',
-            ${JSON.stringify({
-              id: crypto.randomUUID(),
-              state: "succeeded",
-              repositoryOwner: "owned",
-              repositoryName: "owned-build",
-              branchName: `kabiro/change-${suffix}`,
-              baseSha: baseSHA,
-              startSha: baseSHA,
-              attemptCount: 1,
-              leaseGeneration: 1,
-              reconcileAfter: null,
-              leaseOwner: null,
-              leaseExpiresAt: null,
-              observedHeadSha: baseSHA,
-              error: null,
-            })}::jsonb || jsonb_build_object('createdAt', now()::text, 'updatedAt', now()::text, 'completedAt', now()::text)
-          )
-          WHERE id = ${changeID}`;
-        return;
-      }
+      if (deferredRuntime) return;
       // Controlled ready state only. No native Create has been dispatched.
       await sql`INSERT INTO kabiro.runtime_attempt(id, project_id, change_id, workspace_id, generation, revision, state, created_by, atespace, meta)
         VALUES (${attemptID}, ${projectID}, ${changeID}, ${workspaceID}, 1, ${baseSHA}, 'create-intended', ${userID}, ${`proj-${projectID.replaceAll("-", "")}`},

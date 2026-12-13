@@ -1,4 +1,4 @@
-import { and, eq, inArray, isNotNull, isNull, sql as query, type SQL } from "drizzle-orm";
+import { and, eq, inArray, isNull, sql as query, type SQL } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { type createDatabase, drizzleTransaction } from "#db/client";
 import {
@@ -127,7 +127,6 @@ export async function retryPromotion(
         previousAttemptID: promotion.previousRuntimeAttemptId,
         replacementAttemptID: promotion.replacementRuntimeAttemptId,
         replacementState: runtimeAttempt.state,
-        released: query<boolean>`(${isNull(runtimeAttempt.id)} OR ${isNotNull(runtimeAttempt.deletedAt)})`,
         merged: query<boolean>`(
           ${changeModel.meta}->'merge'->>'state' = 'succeeded'
           AND ${changeModel.meta}->'merge'->>'commitSha' = ${promotion.commitSha}
@@ -149,8 +148,7 @@ export async function retryPromotion(
       previous.state !== "failed" ||
       !previous.merged ||
       !previous.replacementAttemptID ||
-      !["failed", "stopped"].includes(previous.replacementState ?? "") ||
-      !previous.released
+      previous.replacementState !== "stopped"
     )
       throw new CommandError(
         "conflict",
@@ -258,14 +256,12 @@ export function createDeliveryPromotion(
       .select({
         id: runtimeAttempt.id,
         state: runtimeAttempt.state,
-        deletedAt: runtimeAttempt.deletedAt,
       })
       .from(runtimeAttempt)
       .where(inArray(runtimeAttempt.id, ids));
     const byID = new Map(rows.map((row) => [row.id, row]));
     const previous = previousAttemptID ? byID.get(previousAttemptID) : undefined;
-    if (previous?.state === "stopped" && previous.deletedAt !== null)
-      done.add("stoppedPreviousStaging");
+    if (previous?.state === "stopped") done.add("stoppedPreviousStaging");
     const workspace = workspaceAttemptID ? byID.get(workspaceAttemptID) : undefined;
     if (workspace && ["paused", "stopped"].includes(workspace.state)) done.add("pausedWorkspace");
   }
@@ -276,7 +272,6 @@ export function createDeliveryPromotion(
         id: verification.id,
         runtimeAttemptID: verification.runtimeAttemptId,
         runtimeState: runtimeAttempt.state,
-        runtimeDeletedAt: runtimeAttempt.deletedAt,
         runnerID: query<string | null>`${verification.meta}->>'runnerId'`,
       })
       .from(verification)
@@ -285,7 +280,7 @@ export function createDeliveryPromotion(
 
     const steps: Promise<unknown>[] = [];
     for (const recorded of rows) {
-      const stopped = recorded.runtimeState === "stopped" && recorded.runtimeDeletedAt !== null;
+      const stopped = recorded.runtimeState === "stopped";
       if (recorded.runtimeAttemptID && !stopped)
         steps.push(runtime.stop(recorded.runtimeAttemptID));
       if (!recorded.runnerID) continue;

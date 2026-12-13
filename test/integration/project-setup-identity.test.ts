@@ -153,13 +153,13 @@ test("independent setup drafts allocate distinct Project identities without adop
         commandID: crypto.randomUUID(),
       });
     }
-    const intents = await database.client<{ projectID: string }[]>`
-      SELECT i->>'projectID' AS "projectID"
-      FROM kabiro.account_access a,
-        jsonb_array_elements(a.setup_intents) AS i`;
-    expect(intents).toHaveLength(2);
-    expect(new Set(intents.map((i) => i.projectID)).size).toBe(2);
-    expect(intents.every((i) => i.projectID !== existingID)).toBe(true);
+    const drafts = await database.client<{ projectID: string }[]>`
+      SELECT setup_draft->>'projectID' AS "projectID"
+      FROM kabiro.account_access
+      WHERE setup_draft IS NOT NULL AND setup_draft->>'projectID' IS NOT NULL`;
+    expect(drafts).toHaveLength(2);
+    expect(new Set(drafts.map((d) => d.projectID)).size).toBe(2);
+    expect(drafts.every((d) => d.projectID !== existingID)).toBe(true);
   } finally {
     await database.client.end({ timeout: 2 });
     await process.dispose();

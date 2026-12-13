@@ -121,7 +121,6 @@ export function createWorkspaceSubmission(
           isNull(change.cancelRequestedAt),
           eq(runtimeAttempt.state, "ready"),
           isNotNull(runtimeAttempt.atespace),
-          isNull(runtimeAttempt.deletedAt),
           eq(change.sessionStopPending, false),
         ),
       );
@@ -207,7 +206,6 @@ export function createWorkspaceSubmission(
           eq(attempt.id, saved.attemptID),
           eq(attempt.state, "ready"),
           isNotNull(attempt.atespace),
-          isNull(attempt.deletedAt),
           eq(change.sessionStopPending, false),
         ),
       )

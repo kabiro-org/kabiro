@@ -190,8 +190,8 @@ function changeViewQuery(db: Database["db"], filter?: SQL) {
       version: query<number>`${changeTable.version}`,
       runtimeAttemptId: changeTable.runtimeAttemptId,
       failure: changeTable.failure,
-      branchState: query<string>`${changeTable.meta}->'branchCreate'->>'state'`,
-      branchHeadSha: query<string | null>`${changeTable.meta}->'branchCreate'->>'observedHeadSha'`,
+      branchState: query<string>`CASE WHEN ${changeTable.state} = 'failed' THEN 'failed' ELSE 'succeeded' END`,
+      branchHeadSha: changeTable.baseSha,
       runtimeState: runtimeAttempt.state,
       verificationState: query<string | null>`CASE WHEN ${isNotNull(failedVerification.id)}
         THEN 'failed' ELSE ${verified.state}::text END`,
@@ -231,7 +231,7 @@ function changeViewQuery(db: Database["db"], filter?: SQL) {
       ),
     )
     .leftJoin(promotion, eq(promotion.changeId, changeTable.id))
-    .where(and(query`(${changeTable.meta}->'branchCreate'->>'state') IS NOT NULL`, filter));
+    .where(filter);
 }
 
 export async function getChangeView(

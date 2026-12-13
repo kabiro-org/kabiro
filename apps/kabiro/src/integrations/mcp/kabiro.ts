@@ -227,7 +227,7 @@ async function executeRouteToWorker(
       and(
         eq(change.ticketId, targetTicket.id),
         eq(change.projectId, input.turn.command.projectId),
-        inArray(change.state, ["branch-pending", "starting", "active"]),
+        inArray(change.state, ["starting", "active"]),
       ),
     )
     .orderBy(desc(change.createdAt))
@@ -341,7 +341,7 @@ async function executeStopWorker(
         eq(change.ticketId, parsed.ticketId),
         eq(change.projectId, input.turn.command.projectId),
         isNull(ticket.trashedAt),
-        inArray(change.state, ["branch-pending", "starting", "active"]),
+        inArray(change.state, ["starting", "active"]),
       ),
     )
     .orderBy(desc(change.createdAt))

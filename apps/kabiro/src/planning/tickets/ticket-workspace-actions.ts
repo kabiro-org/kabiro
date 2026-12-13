@@ -326,7 +326,7 @@ export function createTicketWorkspaceActions(options: {
     options.props.change?.buildTurnPurpose !== "review" &&
     options.props.change?.buildTurnState !== "running" &&
     options.props.change?.implementationState !== "working" &&
-    (["branch-pending", "starting"].includes(options.props.change?.state ?? "") ||
+    (options.props.change?.state === "starting" ||
       options.props.change?.buildTurnState === "pending" ||
       options.props.change?.implementationState === "starting");
   const hasBlockingReviewFindings = () =>

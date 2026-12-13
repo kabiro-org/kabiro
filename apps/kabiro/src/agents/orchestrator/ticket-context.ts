@@ -196,7 +196,7 @@ export async function admittedProjectContext(
       and(
         eq(change.projectId, projectID),
         isNull(ticket.trashedAt),
-        inArray(change.state, ["branch-pending", "starting", "active", "delivering", "failed"]),
+        inArray(change.state, ["starting", "active", "delivering", "failed"]),
       ),
     )
     .orderBy(desc(change.createdAt))
@@ -223,7 +223,7 @@ export async function admittedProjectContext(
       runningWorkers: activeChanges
         .filter(
           (row) =>
-            ["branch-pending", "starting", "delivering"].includes(row.changeState) ||
+            ["starting", "delivering"].includes(row.changeState) ||
             (row.changeState === "active" &&
               ["pending", "dispatching", "running"].includes(row.turnState ?? "")),
         )

@@ -100,7 +100,11 @@ export async function connectSubstrateBrowser(
   beforeConnect: (connect: () => void) => Promise<void> = async (connect) => connect(),
 ) {
   const config = configurationInput.parse(input);
-  if (config.actorName !== `browser-${config.scope.sessionId.replaceAll("-", "")}`)
+  const sessionHex = config.scope.sessionId.replaceAll("-", "");
+  if (
+    config.actorName !== `browser-${sessionHex}` &&
+    !/^preview-browser-[a-f0-9]{32}$/.test(config.actorName)
+  )
     throw new Error("Native Browser name does not match its immutable Session");
   signal?.throwIfAborted();
   const [ca, credential] = await Promise.all([

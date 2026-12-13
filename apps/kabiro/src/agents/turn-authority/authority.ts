@@ -10,7 +10,7 @@ import {
 } from "./turn-store-types";
 
 export async function validateTurnExecutionIn(
-  database: Database,
+  _database: Database,
   sql: DatabaseTransaction,
   id: string,
   ownerToken: string,
@@ -19,11 +19,8 @@ export async function validateTurnExecutionIn(
   await lockTurnChangeIn(sql, id);
   const db = drizzleTransaction(sql);
   const liveLease = turnLeasePredicate(id, LIVE_TURN_STATES, { kind: "live", ownerToken });
-  const rows = await db.select().from(agentTurn).where(liveLease).for("update");
-  if (!rows[0] || !(await currentAuthorityIn(database, sql, toTurnRecord(rows[0])))) return false;
-  // Authority locks can outlast the lease. Recheck after the last lock wait.
-  const live = await db.select({ id: agentTurn.id }).from(agentTurn).where(liveLease);
-  if (!live[0]) return false;
+  const [row] = await db.select().from(agentTurn).where(liveLease).for("update");
+  if (!row || !(await currentAuthorityIn(sql, toTurnRecord(row)))) return false;
   await forward?.(sql);
   return true;
 }

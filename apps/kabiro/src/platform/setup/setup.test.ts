@@ -18,7 +18,6 @@ import {
   validateConfiguration,
   validateSetupProposal,
 } from "./configuration";
-import { hasPendingIntentConflict, type RepositoryIntentRecord } from "./controller";
 import { starterFiles } from "./starter";
 
 const templatePath = ".kabiro/actor-template.json";
@@ -726,101 +725,5 @@ describe("starter template materialization", () => {
     expect({ exit, stderr }).toEqual({ exit: 0, stderr: "" });
     expect(stdout).toContain("tests 4");
     expect(stdout).toContain("fail 0");
-  });
-});
-
-describe("pending setup intent conflict checks", () => {
-  const existingIntent = (
-    state: RepositoryIntentRecord["state"],
-  ): Pick<
-    RepositoryIntentRecord,
-    "projectID" | "setupID" | "slug" | "credentialKey" | "state"
-  > => ({
-    projectID: "proj-1",
-    setupID: "setup-1",
-    slug: "my-app",
-    credentialKey: "imports/setup-1/cmd-1",
-    state,
-  });
-
-  test.each([
-    {
-      label: "failed intent does not block retrying the same slug via startAnother",
-      state: "failed" as const,
-      params: { projectID: "proj-2", setupID: "setup-2", slug: "my-app", key: null },
-      expected: false,
-    },
-    {
-      label: "failed intent with new credential key does not block same slug",
-      state: "failed" as const,
-      params: {
-        projectID: "proj-2",
-        setupID: "setup-2",
-        slug: "my-app",
-        key: "imports/setup-2/cmd-2",
-      },
-      expected: false,
-    },
-    {
-      label: "failed intent still blocks duplicate setupID",
-      state: "failed" as const,
-      params: { projectID: "proj-2", setupID: "setup-1", slug: "other-app", key: null },
-      expected: true,
-    },
-    {
-      label: "failed intent still blocks duplicate projectID",
-      state: "failed" as const,
-      params: { projectID: "proj-1", setupID: "setup-2", slug: "other-app", key: null },
-      expected: true,
-    },
-    {
-      label: "failed intent still blocks duplicate credentialKey",
-      state: "failed" as const,
-      params: {
-        projectID: "proj-2",
-        setupID: "setup-2",
-        slug: "other-app",
-        key: "imports/setup-1/cmd-1",
-      },
-      expected: true,
-    },
-    {
-      label: "credential-intended intent blocks same slug",
-      state: "credential-intended" as const,
-      params: { projectID: "proj-2", setupID: "setup-2", slug: "my-app", key: null },
-      expected: true,
-    },
-    {
-      label: "create-intended intent blocks same slug",
-      state: "create-intended" as const,
-      params: { projectID: "proj-2", setupID: "setup-2", slug: "my-app", key: null },
-      expected: true,
-    },
-    {
-      label: "repository-ready intent blocks same slug",
-      state: "repository-ready" as const,
-      params: { projectID: "proj-2", setupID: "setup-2", slug: "my-app", key: null },
-      expected: true,
-    },
-    {
-      label: "uncertain intent blocks same slug",
-      state: "uncertain" as const,
-      params: { projectID: "proj-2", setupID: "setup-2", slug: "my-app", key: null },
-      expected: true,
-    },
-    {
-      label: "committed intent blocks same slug",
-      state: "committed" as const,
-      params: { projectID: "proj-2", setupID: "setup-2", slug: "my-app", key: null },
-      expected: true,
-    },
-    {
-      label: "active intent with distinct slug and IDs does not conflict",
-      state: "create-intended" as const,
-      params: { projectID: "proj-2", setupID: "setup-2", slug: "other-app", key: null },
-      expected: false,
-    },
-  ])("$label", ({ state, params, expected }) => {
-    expect(hasPendingIntentConflict([existingIntent(state)], params)).toBe(expected);
   });
 });

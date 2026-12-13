@@ -92,7 +92,6 @@ async function createCommissionedChangeIn(
     ticketID: string;
     userID: string;
     approvedRequirementRevisionID: string;
-    repository: { owner: string; name: string };
     baseHeadSha: string;
   },
 ) {
@@ -104,28 +103,8 @@ async function createCommissionedChangeIn(
     approvedRequirementRevisionId: params.approvedRequirementRevisionID,
     branchName: identity.branchName,
     baseSha: params.baseHeadSha,
-    state: "branch-pending",
+    state: "starting",
     createdBy: params.userID,
-    meta: query`jsonb_build_object(
-      'branchCreate',
-      ${JSON.stringify({
-        id: identity.branchOperationID,
-        state: "pending",
-        repositoryOwner: params.repository.owner,
-        repositoryName: params.repository.name,
-        branchName: identity.branchName,
-        baseSha: params.baseHeadSha,
-        startSha: params.baseHeadSha,
-        attemptCount: 0,
-        leaseGeneration: 0,
-        reconcileAfter: null,
-        leaseOwner: null,
-        leaseExpiresAt: null,
-        observedHeadSha: null,
-        error: null,
-        completedAt: null,
-      })}::jsonb || jsonb_build_object('createdAt', now()::text, 'updatedAt', now()::text)
-    )`,
   });
   await db
     .update(ticketTable)
@@ -194,7 +173,7 @@ export async function commissionChangeIn(
       .where(
         and(
           eq(changeTable.ticketId, ticketID),
-          inArray(changeTable.state, ["branch-pending", "starting", "active", "cancelling"]),
+          inArray(changeTable.state, ["starting", "active", "cancelling"]),
         ),
       );
     if (existing[0]) {
@@ -224,7 +203,6 @@ export async function commissionChangeIn(
       ticketID,
       userID,
       approvedRequirementRevisionID: input.approvedRequirementRevisionID,
-      repository,
       baseHeadSha: base.headSha,
     });
     await admitChangeBuildIn(sql, changeID, implementation);

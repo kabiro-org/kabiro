@@ -10,7 +10,6 @@ import { projectAuthorityIn } from "../access/authority";
 import { reportFailure } from "../server/failure-log";
 
 type GenerationSummary = { id?: string; state?: string };
-const activeProjects = new Set<string>();
 
 const extractGenerations = (
   knowledgeState: Record<string, unknown> | undefined,
@@ -343,40 +342,34 @@ export function createSetupReadiness(input: {
     recovering: boolean,
     retryWiki: boolean,
   ) {
-    if (activeProjects.has(projectID)) return;
-    activeProjects.add(projectID);
-    try {
-      await seed(projectID, userID);
-      if (recovering) await failInterrupted(projectID);
-      if (starter) await task(projectID, userID, "configuration", async () => undefined);
-      await Promise.all([
-        task(projectID, userID, "hook", async () => {
-          await input.hook(projectID);
-          return undefined;
-        }),
-        task(projectID, userID, "wiki", () => input.wiki(projectID, userID, !retryWiki)),
-      ]);
-      const configured = (await status(projectID, userID)).some(
-        (r) => r.task === "configuration" && r.state === "ready",
-      );
-      if (!configured) return;
-      await Promise.all([
-        provisionEnv(projectID, userID, "development-secrets", "development", starter),
-        provisionEnv(projectID, userID, "preview-secrets", "main-preview", starter),
-        task(projectID, userID, "protection", async () => {
-          await input.protection(projectID);
-          return undefined;
-        }),
-      ]);
-      if (
-        (await status(projectID, userID)).some(
-          (r) => r.task === "preview-secrets" && r.state === "ready",
-        )
+    await seed(projectID, userID);
+    if (recovering) await failInterrupted(projectID);
+    if (starter) await task(projectID, userID, "configuration", async () => undefined);
+    await Promise.all([
+      task(projectID, userID, "hook", async () => {
+        await input.hook(projectID);
+        return undefined;
+      }),
+      task(projectID, userID, "wiki", () => input.wiki(projectID, userID, !retryWiki)),
+    ]);
+    const configured = (await status(projectID, userID)).some(
+      (r) => r.task === "configuration" && r.state === "ready",
+    );
+    if (!configured) return;
+    await Promise.all([
+      provisionEnv(projectID, userID, "development-secrets", "development", starter),
+      provisionEnv(projectID, userID, "preview-secrets", "main-preview", starter),
+      task(projectID, userID, "protection", async () => {
+        await input.protection(projectID);
+        return undefined;
+      }),
+    ]);
+    if (
+      (await status(projectID, userID)).some(
+        (r) => r.task === "preview-secrets" && r.state === "ready",
       )
-        await task(projectID, userID, "main-preview", () => input.preview(projectID, userID));
-    } finally {
-      activeProjects.delete(projectID);
-    }
+    )
+      await task(projectID, userID, "main-preview", () => input.preview(projectID, userID));
   }
 
   function start(
@@ -442,10 +435,14 @@ export function createSetupReadiness(input: {
       .from(project)
       .where(
         or(
-          expression`${project.setupState}->'repositoryIntent'->>'state' = 'committed'`,
+          expression`EXISTS (
+            SELECT 1
+            FROM jsonb_each(${project.setupReadiness}) AS t(k, v)
+            WHERE t.v->>'state' IN ('pending', 'running')
+          )`,
           and(
-            expression`(${project.setupState}->'repositoryIntent') IS NULL`,
-            expression`${project.setupReadiness} <> '{}'::jsonb`,
+            expression`${project.setupState}->'repositoryIntent'->>'state' = 'committed'`,
+            expression`${project.setupReadiness} = '{}'::jsonb`,
           ),
         ),
       );

@@ -104,7 +104,7 @@ function hasCurrentImplementation(input: TicketBoardInput) {
   )
     return false;
   return (
-    ["branch-pending", "starting", "failed", "cancelling"].includes(input.changeState ?? "") ||
+    ["starting", "failed", "cancelling"].includes(input.changeState ?? "") ||
     ["pending", "dispatching", "running", "uncertain", "failed", "stopped"].includes(
       input.buildTurnState ?? "",
     ) ||
@@ -162,8 +162,7 @@ export function ticketBoardStatus(input: TicketBoardInput): string {
     const activeReview = reviewTurnStatus(input, true);
     if (activeReview) return activeReview;
   }
-  if (input.changeState === "branch-pending" || input.changeState === "starting")
-    return "Change starting";
+  if (input.changeState === "starting") return "Change starting";
   if (input.changeState === "failed") return "Change failed";
   const review = reviewTurnStatus(input, false);
   if (review) return review;

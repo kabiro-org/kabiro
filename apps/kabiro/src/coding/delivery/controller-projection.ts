@@ -301,7 +301,6 @@ export async function getDeliveryView(database: Database, changeID: string) {
         AND verification.meta->'diagnosis'->>'runtimeAttemptId'=verification_runtime.id::text
         AND verification.meta->'diagnosis'->'jobs'='[]'::jsonb
         AND ${submittedCandidate(database.client)}
-        AND verification_runtime.deleted_at IS NOT NULL
         AND NOT EXISTS(SELECT 1 FROM kabiro.review_feedback WHERE change_id=change.id
           AND kind='thread' AND state<>'resolved')
         AND EXISTS(SELECT 1 FROM kabiro.ticket WHERE id=change.ticket_id AND trashed_at IS NULL)

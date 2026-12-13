@@ -11,7 +11,7 @@ import type { TicketWorkspaceProps } from "./ticket-workspace-types";
 const PENDING_VERIFICATION_STATES = new Set(["pending", "runner-starting"]);
 const ACTIVE_VERIFICATION_STATES = new Set(["pending", "runner-starting", "running"]);
 const TERMINAL_CHANGE_STATES = new Set(["delivered", "delivering", "cancelled", "cancelling"]);
-const ACTIVE_CHANGE_STATES = new Set(["branch-pending", "starting", "working", "verifying"]);
+const ACTIVE_CHANGE_STATES = new Set(["starting", "working", "verifying"]);
 const STARTING_RUNTIME_STATES = new Set(["pending", "starting", "provisioning", "booting"]);
 const RETRY_REVIEW_STATES = new Set(["incomplete", "failed", "stopped"]);
 
@@ -461,7 +461,6 @@ function resolveActiveBuildPhase(
   const starting =
     Boolean(computeWait) ||
     !change ||
-    change.state === "branch-pending" ||
     change.state === "starting" ||
     STARTING_RUNTIME_STATES.has(change.runtimeState ?? "") ||
     (change.implementationState === "starting" && change.buildTurnState !== "running");

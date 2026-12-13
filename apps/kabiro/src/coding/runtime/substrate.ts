@@ -101,7 +101,6 @@ async function assertWorkspaceSuccessorEligible(ctx: SubstrateExecContext, sql: 
       generation: runtimeAttempt.generation,
       state: runtimeAttempt.state,
       actorUID: runtimeAttempt.actorUid,
-      deleted: expression<boolean>`${runtimeAttempt.deletedAt} IS NOT NULL`,
     })
     .from(runtimeAttempt)
     .where(
@@ -140,8 +139,7 @@ async function assertWorkspaceSuccessorEligible(ctx: SubstrateExecContext, sql: 
     !retained ||
     prior.id === ctx.attemptID ||
     prior.generation + 1 !== ctx.config.generation ||
-    prior.state !== "stopped" ||
-    !prior.deleted
+    prior.state !== "stopped"
   )
     throw new Error("Native Workspace successor requires confirmed cleanup of its predecessor");
 }
@@ -265,7 +263,6 @@ async function createStartIntentIn(
                         expression`(${project.stagingPreview}->>'runtimeAttemptId')::uuid`,
                       ),
                       eq(predecessor.state, "stopped"),
-                      isNotNull(predecessor.deletedAt),
                     ),
                   ),
               ),

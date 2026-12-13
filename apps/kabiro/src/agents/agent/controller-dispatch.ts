@@ -600,17 +600,6 @@ export function createAgentDispatcher(deps: AgentDispatchDeps): {
     let stopRenewal: (() => Promise<void>) | undefined;
     let startupRejected = false;
     try {
-      // Branch creation is independently recovered. A recorded bootstrap waits
-      // for that outcome without claiming a lease or dispatching any inference.
-      const [branch] = await database.db
-        .select({ state: changeTable.state })
-        .from(agentTurn)
-        .innerJoin(changeTable, eq(changeTable.id, agentTurn.changeId))
-        .where(eq(agentTurn.id, turnID));
-      if (branch?.state === "branch-pending") {
-        clearCapacityRetry(turnID);
-        return;
-      }
       owned = await turns.claimPending(turnID);
       if (
         !owned?.ownerToken ||

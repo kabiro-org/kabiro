@@ -25,7 +25,7 @@ export type BrowserNativeClient = Pick<
 export type BrowserTurnStore = ReturnType<typeof createAgentTurnStore>;
 export type BrowserMediaStore = ReturnType<typeof createReviewMedia>;
 
-export type BrowserSessionState = "intended" | "active" | "closing" | "closed";
+type BrowserSessionState = (typeof browserSession.$inferSelect)["state"];
 
 export type BrowserSession = {
   id: string;
@@ -38,12 +38,6 @@ export type BrowserSession = {
   ownerID: string;
   state: BrowserSessionState;
 };
-
-type BrowserSessionPhase =
-  | { state: "intended"; session: BrowserSession; isReopened: boolean }
-  | { state: "active"; session: BrowserSession }
-  | { state: "closing"; session: BrowserSession }
-  | { state: "closed"; session: BrowserSession };
 
 type BrowserAuthorizationPurpose = "active" | "reopen" | "facade";
 
@@ -67,7 +61,6 @@ export type BrowserSessionContext = {
   native: BrowserNativeClient;
 };
 
-export const LIVE_BROWSER_STATES: BrowserSessionState[] = ["intended", "active"];
 export const LIVE_RECORDING_STATES: Array<"intended" | "recording"> = ["intended", "recording"];
 
 export const READ_ONLY_OBSERVATION_CALLS = new Set<BuildBrowserCall["name"]>([
@@ -78,21 +71,11 @@ export const READ_ONLY_OBSERVATION_CALLS = new Set<BuildBrowserCall["name"]>([
   "browser_http_observations",
 ]);
 
-export const classifyBrowserSession = (session: BrowserSession): BrowserSessionPhase =>
-  session.state === "intended"
-    ? { state: "intended", session, isReopened: session.ordinal > 1 }
-    : { state: session.state, session };
-
-const isLiveBrowserPhase = (phase: BrowserSessionPhase): boolean =>
-  phase.state === "intended" || phase.state === "active";
-
 const isSessionUsableForPurpose = (
-  phase: BrowserSessionPhase,
+  state: BrowserSessionState,
   purpose: BrowserAuthorizationPurpose,
 ): boolean =>
-  purpose === "facade" ||
-  isLiveBrowserPhase(phase) ||
-  (purpose === "reopen" && phase.state === "closed");
+  purpose === "facade" || state !== "closed" || (purpose === "reopen" && state === "closed");
 
 export const ownerIdentity = (token: string) => createHash("sha256").update(token).digest("hex");
 
@@ -136,163 +119,69 @@ export function buildBrowserOperationPayload(
   };
 }
 
-// Exact static Connector failures only. Never forward arbitrary runtime,
-// registry, parser or tool output as a user-facing diagnostic.
-const safeBrowserFailures = new Set([
-  "browser App is not declared in this Workspace",
-  "browser operation does not match its admitted execution scope",
-  "browser execution lease is expired or exceeds its bound",
-  "browser control connection ended",
-  "browser session does not belong to the active execution owner",
-  "browser session requires owned cleanup after parent restart; do not replay a UI mutation",
-  "browser session already ended; open a fresh browser session",
-  "browser session is no longer active",
-  "browser renewal does not own this execution",
-  "Browser no longer owns this Build execution",
-  "Browser execution authority is expiring",
-  "Browser requires live Build authority",
-  "Browser Build authority changed before dispatch",
-  "Browser returned an invalid observation schema",
-  "browser container operation was not confirmed",
-  "browser primary container inspection was not confirmed",
-  "browser primary container no longer owns this Workspace generation",
-  "browser container did not retain its exact isolation boundary",
-  "browser create outcome could not be recovered by its persisted identity",
-  "browser socket/configuration directory unavailable",
-  "browser socket directory ownership unavailable",
-  "browser App proxy startup exceeded its authority",
-  "browser App proxy did not become ready within five seconds",
-  "browser tool process failed to start",
-  "browser tool outcome is unavailable; do not repeat a UI mutation without checking the App",
-  "browser tool exceeded its execution authority or deadline",
-  "browser execution authority ended",
-  "browser MCP did not report the pinned upstream version",
-  "browser MCP initialization was not confirmed",
-  "browser App page identity unavailable",
-  "browser did not retain the declared App page identity",
-  "browser observation exceeds its bounds or has unsupported content",
-  "browser checkout context is unavailable",
-  "browser checkout mount does not match the assigned shared workspace",
-  "browser checkout HEAD could not be established",
-  "browser checkout modification state is unavailable",
-  "browser screenshot publication was not confirmed",
-  "Browser tools preparation was stopped",
-  "Browser tools could not prepare the approved image: Sandbox storage is exhausted; release unused compute or retired storage before retrying this work",
-  "Browser tools could not prepare the approved image; check registry connectivity and CA trust, then restart the Workspace",
-  "Browser tools could not prepare the approved image; check Registry availability and approved access before retrying this work",
-  "Browser observation does not match this execution scope",
-  "Native Browser Resume is unconfirmed; its RPC was not repeated",
-  "Native Browser Resume is unconfirmed",
-  "Native Browser identity was not confirmed",
-  "Native Browser TLS connection was not confirmed",
-  "Native Browser operation timed out; do not replay it",
-  "Native Browser operation timed out",
-  "Native Browser connection ended; do not replay unknown operations",
-  "Native Browser connection ended",
-  "Native Browser running identity is unconfirmed",
-  "Native Browser Create outcome is unknown; do not repeat it",
-  "Native Browser protocol was not confirmed",
-  "Native Browser frame could not be sent",
-  "Native Browser response is invalid; do not replay unknown operations",
-  "Native Browser request was cancelled; do not replay unknown operations",
-  "Native Browser dispatch was not confirmed",
-  "Compute allowance is occupied. Existing work and source editing remain available.",
-]);
+type BrowserFailureCategory = "transient" | "reopenable" | "terminal";
 
-// An unknown renewal acknowledgement does not confirm authority loss. Only the
-// existing ownership heartbeat may try again, through fresh dispatch validation.
-// Confirmed Connector errors and all App calls keep their fail-closed behavior.
-const transientRenewalFailures = new Set([
-  "Runtime parent operation timed out",
-  "Runtime parent is not ready",
-  "Runtime parent connection changed before dispatch",
-  "Runtime parent operation could not be sent",
-  "Runtime channel disconnected",
-  "Native Browser Resume is unconfirmed; its RPC was not repeated",
-  "Native Browser Resume is unconfirmed",
-  "Native Browser identity was not confirmed",
-  "Native Browser TLS connection was not confirmed",
-  "Native Browser operation timed out; do not replay it",
-  "Native Browser operation timed out",
-  "Native Browser connection ended; do not replay unknown operations",
-  "Native Browser connection ended",
-  "Native Browser frame could not be sent",
-]);
+type ClassifiedBrowserFailure = {
+  category: BrowserFailureCategory;
+  message: string | null;
+};
 
-const reopenableFailures = new Set([
-  "browser execution authority ended",
-  "browser session is no longer active",
-  "browser control connection ended",
-  "browser session already ended; open a fresh browser session",
-  "browser session requires owned cleanup after parent restart; do not replay a UI mutation",
-  // A bounded tool wait does not revoke the admitted Build. Its UI outcome is
-  // unknown, so only confirmed cleanup plus a new browser_open may recover it.
-  // The new browser must still observe a snapshot before another App action.
-  "browser tool exceeded its execution authority or deadline",
-]);
+const NATIVE_BROWSER_TRANSIENT_PATTERN =
+  /\b(?:Resume|identity|TLS|timed out|connection ended|frame could not be sent)\b/;
 
-const nativeBrowserTransientPrefixes = [
-  "Native Browser Resume is unconfirmed",
-  "Native Browser identity was not confirmed",
-  "Native Browser TLS connection was not confirmed",
-  "Native Browser operation timed out",
-  "Native Browser connection ended",
-  "Native Browser frame could not be sent",
-];
+const RUNTIME_PARENT_REOPENABLE_PATTERN =
+  /^browser (?:session|execution authority ended|control connection ended|tool exceeded)/;
 
-const nativeBrowserReopenablePrefixes = [
-  ...nativeBrowserTransientPrefixes,
-  "Native Browser running identity is unconfirmed",
-  "Native Browser Create outcome is unknown",
-  "Native Browser protocol was not confirmed",
-  "Native Browser response is invalid",
-  "Native Browser request was cancelled",
-  "Native Browser dispatch was not confirmed",
-];
-
-export function reopenableBrowserFailure(cause: unknown): boolean {
-  if (cause instanceof RuntimeParentOperationError) {
-    return reopenableFailures.has(cause.message);
+// Classify browser failures by error type into transient / reopenable / terminal.
+// Never forward arbitrary untrusted runtime, registry, parser, or tool output.
+export function classifyBrowserFailure(cause: unknown): ClassifiedBrowserFailure {
+  if (cause instanceof ComputeCapacityError) {
+    return { category: "transient", message: cause.message };
   }
-  if (cause instanceof SubstrateRPCError || cause instanceof ComputeCapacityError) {
-    return true;
-  }
-  if (!(cause instanceof Error)) return false;
-  return (
-    cause.message === "Runtime channel disconnected" ||
-    nativeBrowserReopenablePrefixes.some((prefix) => cause.message.startsWith(prefix))
-  );
-}
-
-export function isTransientRenewalFailure(cause: unknown): boolean {
-  if (cause instanceof RuntimeParentOperationError) return false;
   if (cause instanceof SubstrateRPCError) {
-    return cause.code === "Unavailable" || cause.code === "DeadlineExceeded";
+    return {
+      category:
+        cause.code === "Unavailable" || cause.code === "DeadlineExceeded"
+          ? "transient"
+          : "reopenable",
+      message: "Native Browser compute operation was not confirmed",
+    };
   }
-  if (cause instanceof ComputeCapacityError) return true;
-  if (!(cause instanceof Error)) return false;
-  return (
-    transientRenewalFailures.has(cause.message) ||
-    nativeBrowserTransientPrefixes.some((prefix) => cause.message.startsWith(prefix))
-  );
+  if (cause instanceof RuntimeParentOperationError) {
+    return RUNTIME_PARENT_REOPENABLE_PATTERN.test(cause.message)
+      ? { category: "reopenable", message: "Browser session ended; open a fresh browser session." }
+      : { category: "terminal", message: null };
+  }
+  if (cause instanceof CommandError) {
+    return { category: "terminal", message: cause.message };
+  }
+  if (cause instanceof Error) {
+    if (cause.message.startsWith("Native Browser")) {
+      return {
+        category: NATIVE_BROWSER_TRANSIENT_PATTERN.test(cause.message) ? "transient" : "reopenable",
+        message: cause.message,
+      };
+    }
+    if (
+      cause.message === "Runtime channel disconnected" ||
+      cause.message.startsWith("Runtime parent ")
+    ) {
+      return { category: "transient", message: null };
+    }
+  }
+  return { category: "terminal", message: null };
 }
 
-export function safeBrowserFailureMessage(cause: unknown): string | null {
-  if (cause instanceof ComputeCapacityError) return cause.message;
-  if (cause instanceof SubstrateRPCError)
-    return "Native Browser compute operation was not confirmed";
-  if (!(cause instanceof Error)) return null;
-  if (safeBrowserFailures.has(cause.message)) return cause.message;
-  if (
-    !(cause instanceof RuntimeParentOperationError) &&
-    cause.message.startsWith("Native Browser")
-  ) {
-    return cause.message;
-  }
-  return null;
-}
+export const reopenableBrowserFailure = (cause: unknown): boolean =>
+  classifyBrowserFailure(cause).category !== "terminal";
 
-export type BrowserSessionRow = typeof browserSession.$inferSelect;
+export const isTransientRenewalFailure = (cause: unknown): boolean =>
+  classifyBrowserFailure(cause).category === "transient";
+
+export const safeBrowserFailureMessage = (cause: unknown): string | null =>
+  classifyBrowserFailure(cause).message;
+
+type BrowserSessionRow = typeof browserSession.$inferSelect;
 
 export function toBrowserSession(
   record: Pick<
@@ -317,7 +206,7 @@ export function toBrowserSession(
     generation: Number(record.generation),
     agentSessionID: record.agentSessionId,
     ownerID: record.ownerId,
-    state: record.state,
+    state: record.state === "closed" ? "closed" : "active",
   };
 }
 
@@ -361,9 +250,11 @@ export async function confirmBrowserSessionActive(
   database: BrowserControllerDatabase,
   sessionID: string,
   inspection: Record<string, unknown>,
-) {
+): Promise<boolean> {
+  let newlyConfirmed = false;
   await mutateBrowserSessionById(database, sessionID, (session, now) => {
-    if (!LIVE_BROWSER_STATES.includes(session.state)) return undefined;
+    if (session.state === "closed") return undefined;
+    newlyConfirmed = !session.meta.createConfirmedAt;
     return {
       state: "active",
       meta: {
@@ -373,6 +264,7 @@ export async function confirmBrowserSessionActive(
       },
     };
   });
+  return newlyConfirmed;
 }
 
 export async function readBrowserSession(
@@ -426,7 +318,7 @@ export async function validateBrowserAuthorityIn(
       AND browser.agent_session_id = turn.coding_session_id
       AND browser.agent_session_id = change.opencode_session_id
       AND browser.generation = attempt.generation
-      AND (${purpose === "facade"} OR browser.state IN ('intended', 'active') OR
+      AND (${purpose === "facade"} OR (browser.state = 'active' AND (browser.meta->>'cleanupIntendedAt') IS NULL) OR
         (${purpose === "reopen"} AND browser.state = 'closed' AND COALESCE((browser.meta->>'reopenAllowed')::boolean, false)))
     FOR NO KEY UPDATE OF attempt
     FOR SHARE OF browser`;
@@ -448,7 +340,7 @@ async function requireLiveBrowserSession(
   conflictMessage: string,
 ): Promise<BrowserSession> {
   const session = allowed ? await readBrowserSession(database, id) : undefined;
-  if (!session || !isLiveBrowserPhase(classifyBrowserSession(session))) {
+  if (session?.state !== "active") {
     throw new CommandError("conflict", conflictMessage);
   }
   return session;
@@ -499,7 +391,7 @@ export async function prepareBrowserSession(
         agentSessionId: turn.agentSessionID,
         ownerId: ownerID,
         ordinal: 1,
-        state: "intended",
+        state: "active",
         meta: {},
         native: null,
       })
@@ -538,7 +430,7 @@ export async function authorizeBrowserSession(
 ) {
   if (!matchesBearer(authorization, sessionCapability(ctx.secret, id))) return null;
   const session = await readBrowserSession(ctx.database, id);
-  if (!session || !isSessionUsableForPurpose(classifyBrowserSession(session), purpose)) {
+  if (!session || !isSessionUsableForPurpose(session.state, purpose)) {
     return null;
   }
   const [owner] = await ctx.database.db
@@ -659,7 +551,7 @@ export async function reopenBrowserSession(
         agentSessionId: prev.agentSessionId,
         ownerId: prev.ownerId,
         ordinal,
-        state: "intended",
+        state: "active",
         meta: {},
         native: null,
       })

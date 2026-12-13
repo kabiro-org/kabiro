@@ -9,7 +9,6 @@ import {
 import { agentTurn, change as changeTable, runtimeAttempt, ticket } from "#db/schema";
 import type { RuntimeHub } from "../../coding/runtime/api";
 import type { RuntimeAttemptView } from "../../coding/runtime/types";
-import { confirmUndispatchedReviewStopsIn } from "../../platform/installation/maintenance";
 import { createRecordedOpenCodeUsage } from "../../platform/usage/record-opencode";
 import { CommandError } from "../../shared/command-error";
 import {
@@ -46,11 +45,7 @@ type StopCandidate = {
   turnState: string | null;
 };
 
-type StopConfirmationProof = {
-  unsubmittedBootstrap: boolean;
-  pausedBootstrap: boolean;
-  offlineSettled: boolean;
-};
+type StopSettlement = "live" | "offline" | "unsubmitted-bootstrap" | "paused-bootstrap";
 
 // Caller attribution exists only while its publication is in flight;
 // recovery after a restart stays neutral.
@@ -212,18 +207,21 @@ export async function requireStoppedAgentInputsIn(sql: SqlExecutor, attemptID: s
       EXISTS(SELECT 1 FROM kabiro.agent_turn turn
         WHERE turn.change_id = attempt.change_id AND turn.state IN ('pending','dispatching','running','uncertain'))
       OR EXISTS(SELECT 1 FROM kabiro.change session
-        LEFT JOIN kabiro.agent_turn stopped ON stopped.id = (session.meta->>'sessionStopTurnId')::uuid
         WHERE session.id = attempt.change_id AND session.session_runtime_attempt_id = attempt.id
           AND session.session_state IS NOT NULL
-          AND NOT COALESCE((
-            (session.session_state IN ('committed','stopped') AND NOT session.session_stop_pending)
-            OR (session.session_state = 'stopped' AND session.session_stop_pending
-              AND (session.meta->>'sessionNativeSessionConfirmedAt') IS NULL
-              AND (session.meta->>'sessionImplementationSessionConfirmedAt') IS NULL
-              AND stopped.coding_prompt_id IS NOT NULL
-              AND (stopped.meta->>'codingBootstrap')::boolean AND stopped.coding_runtime_attempt_id = attempt.id
-              AND stopped.coding_session_id = session.opencode_session_id AND stopped.state IN ('stopped','failed','completed'))
-          ), false))
+          AND NOT (session.session_state IN ('committed','stopped') AND NOT session.session_stop_pending)
+          AND NOT (
+            session.session_state = 'stopped' AND session.session_stop_pending
+            AND (session.meta->>'sessionNativeSessionConfirmedAt') IS NULL
+            AND (session.meta->>'sessionImplementationSessionConfirmedAt') IS NULL
+            AND EXISTS(SELECT 1 FROM kabiro.agent_turn stopped
+              WHERE stopped.id = (session.meta->>'sessionStopTurnId')::uuid
+                AND (stopped.meta->>'codingBootstrap')::boolean
+                AND stopped.coding_prompt_id IS NOT NULL
+                AND stopped.coding_runtime_attempt_id = attempt.id
+                AND stopped.coding_session_id = session.opencode_session_id
+                AND stopped.state IN ('stopped','failed','completed'))
+          ))
     )`;
   if (unsettled) {
     throw new CommandError(
@@ -378,7 +376,7 @@ async function commitStopConfirmation(
   database: Database,
   changeID: string,
   current: StopCandidate,
-  proof: StopConfirmationProof,
+  settlement: StopSettlement,
 ): Promise<boolean> {
   return database.client.begin(async (sql) => {
     const [locked] = await sql<{ runtimeState: string; attemptChangeId: string | null }[]>`
@@ -389,13 +387,16 @@ async function commitStopConfirmation(
       FOR UPDATE OF c`;
     if (!locked) return false;
     if (
-      proof.pausedBootstrap &&
+      settlement === "paused-bootstrap" &&
       (locked.attemptChangeId !== changeID || locked.runtimeState !== "paused")
     ) {
       return false;
     }
+    if (settlement === "unsubmitted-bootstrap" && locked.runtimeState !== "stopped") {
+      return false;
+    }
     if (
-      proof.offlineSettled &&
+      settlement === "offline" &&
       locked.runtimeState !== "stopped" &&
       locked.runtimeState !== "paused"
     ) {
@@ -417,10 +418,10 @@ async function commitStopConfirmation(
           query`(${changeTable.meta}->>'sessionStopId')::uuid IS NOT DISTINCT FROM ${current.stopID ?? null}::uuid`,
           eq(changeTable.sessionRuntimeAttemptId, current.attemptID),
           query`${changeTable.opencodeSessionId} IS NOT DISTINCT FROM ${current.sessionID ?? null}`,
-          proof.unsubmittedBootstrap
+          settlement === "unsubmitted-bootstrap" || settlement === "paused-bootstrap"
             ? query`(${changeTable.meta}->>'sessionNativeSessionConfirmedAt') IS NULL`
             : undefined,
-          proof.pausedBootstrap
+          settlement === "paused-bootstrap"
             ? query`(${changeTable.meta}->>'sessionImplementationSessionConfirmedAt') IS NULL`
             : undefined,
         ),
@@ -431,21 +432,57 @@ async function commitStopConfirmation(
   });
 }
 
-async function confirmUndispatchedStop(
+async function confirmUndispatchedReviewStop(
   database: Database,
   changeID: string,
   stopID: string,
 ): Promise<boolean> {
-  const heldLocks = new Map<string, () => void>();
-  try {
-    return (
-      (await database.client.begin((sql) =>
-        confirmUndispatchedReviewStopsIn(sql, { changeID, stopID }, heldLocks),
-      )) > 0
-    );
-  } finally {
-    for (const release of heldLocks.values()) release();
-  }
+  const confirmed = await database.client<{ id: string }[]>`
+    UPDATE kabiro.change c
+    SET session_stop_pending = false,
+        meta = c.meta || jsonb_build_object('sessionStopDispatched', false, 'sessionLastError', NULL::text),
+        session_updated_at = now()
+    FROM kabiro.agent_turn t
+    WHERE c.id = ${changeID}
+      AND c.runtime_attempt_id = c.session_runtime_attempt_id
+      AND c.session_state = 'stopped'
+      AND c.session_stop_pending
+      AND NOT COALESCE((c.meta->>'sessionStopDispatched')::boolean, false)
+      AND (c.meta->>'sessionStopId')::uuid = ${stopID}::uuid
+      AND (c.meta->>'sessionNativeSessionConfirmedAt') IS NULL
+      AND c.opencode_session_id IS NOT NULL
+      AND (c.meta->>'sessionImplementationSessionId') IS DISTINCT FROM c.opencode_session_id
+      AND t.id = (c.meta->>'sessionStopTurnId')::uuid
+      AND t.change_id = c.id
+      AND t.state IN ('stopped', 'failed')
+      AND t.input->>'kind' = 'change-review'
+      AND t.coding_runtime_attempt_id = c.session_runtime_attempt_id
+      AND t.coding_session_id = c.opencode_session_id
+      AND NOT EXISTS (
+        SELECT 1 FROM kabiro.agent_turn other
+        WHERE other.change_id = c.id
+          AND other.id <> t.id
+          AND other.state IN ('pending', 'dispatching', 'running', 'uncertain')
+      )
+    RETURNING c.id`;
+  if (confirmed[0]) await notifyChangeById(database.client, changeID);
+  return confirmed.length === 1;
+}
+
+function isSuspendedTicketActor(
+  view: RuntimeAttemptView | null | undefined,
+  attemptID: string,
+  changeID: string,
+): boolean {
+  return Boolean(
+    view?.id === attemptID &&
+      view.changeId === changeID &&
+      view.workspaceKind === "ticket" &&
+      view.state === "paused" &&
+      view.native?.engine === "substrate" &&
+      view.native.actorUID &&
+      view.native.state === "ACTOR_STATE_SUSPENDED",
+  );
 }
 
 export function createChangeAgentStop(
@@ -455,35 +492,28 @@ export function createChangeAgentStop(
 ) {
   const usage = createRecordedOpenCodeUsage(database);
 
-  async function evaluateStopProof(
+  async function resolveOfflineSettlement(
     changeID: string,
     current: StopCandidate,
     mode: StopConfirmMode,
-  ): Promise<StopConfirmationProof> {
+  ): Promise<StopSettlement | null> {
+    if (mode === "interrupt") {
+      if (current.turnID && current.turnState === "stopped") {
+        await usage.settle(current.turnID, "interrupted");
+      }
+      return "offline";
+    }
     const freshBootstrap =
       current.bootstrap === true &&
       !current.sessionConfirmed &&
       current.sessionID === current.intendedSessionID;
-    const paused =
-      freshBootstrap && !current.implementationConfirmed && current.runtimeState === "paused"
-        ? await observeRuntime?.(current.attemptID)
-        : null;
-    const pausedBootstrap = Boolean(
-      paused?.id === current.attemptID &&
-        paused.changeId === changeID &&
-        paused.workspaceKind === "ticket" &&
-        paused.state === "paused" &&
-        paused.native?.engine === "substrate" &&
-        Boolean(paused.native.actorUID) &&
-        paused.native.state === "ACTOR_STATE_SUSPENDED",
-    );
-    const unsubmittedBootstrap =
-      freshBootstrap && (current.runtimeState === "stopped" || pausedBootstrap);
-    const offlineSettled =
-      mode === "interrupt" &&
-      !unsubmittedBootstrap &&
-      (current.runtimeState === "stopped" || current.runtimeState === "paused");
-    return { unsubmittedBootstrap, pausedBootstrap, offlineSettled };
+    if (current.runtimeState === "stopped") {
+      if (!current.intentAttemptID) return "offline";
+      return freshBootstrap ? "unsubmitted-bootstrap" : null;
+    }
+    if (!freshBootstrap || current.implementationConfirmed) return null;
+    const paused = await observeRuntime?.(current.attemptID);
+    return isSuspendedTicketActor(paused, current.attemptID, changeID) ? "paused-bootstrap" : null;
   }
 
   return {
@@ -553,29 +583,24 @@ export function createChangeAgentStop(
         current.turnID,
         getPublishingOrigin(current.stopID, changeID),
       );
-      if (current.stopID && (await confirmUndispatchedStop(database, changeID, current.stopID))) {
+      if (
+        !current.sessionConfirmed &&
+        !current.dispatched &&
+        current.stopID &&
+        (await confirmUndispatchedReviewStop(database, changeID, current.stopID))
+      ) {
         return true;
       }
       if (current.currentAttemptID !== current.attemptID) return false;
       if (current.intentAttemptID && current.intentAttemptID !== current.attemptID) return false;
 
-      const proof = await evaluateStopProof(changeID, current, mode);
-      if (proof.offlineSettled) {
-        if (current.turnID && current.turnState === "stopped") {
-          await usage.settle(current.turnID, "interrupted");
-        }
-        return commitStopConfirmation(database, changeID, current, proof);
+      if (current.runtimeState === "stopped" || current.runtimeState === "paused") {
+        const settlement = await resolveOfflineSettlement(changeID, current, mode);
+        return settlement ? commitStopConfirmation(database, changeID, current, settlement) : false;
       }
-      if (proof.unsubmittedBootstrap) {
-        return commitStopConfirmation(database, changeID, current, proof);
-      }
-      if (current.runtimeState === "stopped") {
-        return current.intentAttemptID
-          ? false
-          : commitStopConfirmation(database, changeID, current, proof);
-      }
+
       if (!(await confirmLiveStop(database, hub, usage, changeID, current, mode))) return false;
-      return commitStopConfirmation(database, changeID, current, proof);
+      return commitStopConfirmation(database, changeID, current, "live");
     },
   };
 }
