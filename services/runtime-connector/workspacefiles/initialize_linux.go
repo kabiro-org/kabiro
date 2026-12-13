@@ -114,10 +114,6 @@ func initGit(ctx context.Context, directory string, args ...string) (string, err
 	return initGitAs(ctx, directory, -1, -1, args...)
 }
 
-func ensureRevisionPresent(ctx context.Context, checkout, branch, revision string) error {
-	return ensureRevisionPresentAs(ctx, checkout, branch, revision, -1, -1)
-}
-
 func chownCheckout(ctx context.Context, checkout string, uid, gid int) error {
 	if uid >= 0 && gid >= 0 && os.Geteuid() == uid && os.Getegid() == gid {
 		var st unix.Stat_t
@@ -296,14 +292,42 @@ func initialize(ctx context.Context, parent string, input Initialization, uid, g
 	} else if !os.IsNotExist(err) {
 		return errors.New("source initialization checkout is unavailable")
 	}
+	// Run remote clones directly as the target UID/GID (1000:1000) so large repos
+	// avoid a post-clone recursive chown walk across thousands of files.
+	cloneAsTarget := os.Geteuid() == 0 && uid >= 0 && gid >= 0 && !strings.HasPrefix(input.RepositoryURL, "file://")
+	clonedAsTargetOwner := false
 	if !preparedCheckout(ctx, checkout, input.ProjectID) {
+		cloneUID, cloneGID := -1, -1
+		if cloneAsTarget {
+			// Allow non-root traversal into staging/checkout while keeping staging non-listable
+			// and identity.json 0600 root-only.
+			if err := os.Chmod(staging, 0711); err != nil {
+				return errors.New("source initialization staging is unavailable")
+			}
+			cloneUID, cloneGID = uid, gid
+		}
+		prepareCheckoutDir := func() error {
+			if !cloneAsTarget {
+				return nil
+			}
+			if err := os.Mkdir(checkout, 0755); err != nil && !os.IsExist(err) {
+				return errors.New("source checkout directory could not be created")
+			}
+			if err := os.Chown(checkout, uid, gid); err != nil {
+				return errors.New("source checkout ownership could not be prepared")
+			}
+			return nil
+		}
 		cloneArgs := []string{"clone", "--no-checkout", "--no-hardlinks", "--single-branch"}
 		if input.Branch != "" {
 			cloneArgs = append(cloneArgs, "--branch", input.Branch)
 		}
 		cloneArgs = append(cloneArgs, "--", input.RepositoryURL, checkout)
 		if err := retryTransientSource(ctx, sourceConnectDelays, func() error {
-			_, err := initGit(ctx, "", cloneArgs...)
+			if err := prepareCheckoutDir(); err != nil {
+				return err
+			}
+			_, err := initGitAs(ctx, "", cloneUID, cloneGID, cloneArgs...)
 			var transient *transientSourceError
 			if errors.As(err, &transient) {
 				// Git can leave a nonempty destination on transport failure.
@@ -317,7 +341,7 @@ func initialize(ctx context.Context, parent string, input Initialization, uid, g
 		}); err != nil {
 			return err
 		}
-		if err := ensureRevisionPresent(ctx, checkout, input.Branch, input.Revision); err != nil {
+		if err := ensureRevisionPresentAs(ctx, checkout, input.Branch, input.Revision, cloneUID, cloneGID); err != nil {
 			return err
 		}
 		checkoutArgs := []string{"checkout", "--detach", input.Revision}
@@ -325,21 +349,22 @@ func initialize(ctx context.Context, parent string, input Initialization, uid, g
 			// This is still private initializer staging, never a retained tree.
 			checkoutArgs = []string{"checkout", "-B", input.Branch, input.Revision}
 		}
-		if _, err := initGit(ctx, checkout, checkoutArgs...); err != nil {
+		if _, err := initGitAs(ctx, checkout, cloneUID, cloneGID, checkoutArgs...); err != nil {
 			return errors.New("source revision checkout failed")
 		}
 		if input.Branch != "" {
-			if _, err := initGit(ctx, checkout, "branch", "--set-upstream-to=origin/"+input.Branch, input.Branch); err != nil {
+			if _, err := initGitAs(ctx, checkout, cloneUID, cloneGID, "branch", "--set-upstream-to=origin/"+input.Branch, input.Branch); err != nil {
 				return errors.New("personal source upstream is unavailable")
 			}
 		}
 		// Mark only a fully initialized checkout as recoverable after lost acknowledgement.
-		if _, err := initGit(ctx, checkout, "remote", "set-url", "origin", input.OriginURL); err != nil {
+		if _, err := initGitAs(ctx, checkout, cloneUID, cloneGID, "remote", "set-url", "origin", input.OriginURL); err != nil {
 			return errors.New("source origin configuration failed")
 		}
-		if _, err := initGit(ctx, checkout, "config", "--local", "kabiro.repositoryIdentity", input.ProjectID); err != nil {
+		if _, err := initGitAs(ctx, checkout, cloneUID, cloneGID, "config", "--local", "kabiro.repositoryIdentity", input.ProjectID); err != nil {
 			return errors.New("source identity configuration failed")
 		}
+		clonedAsTargetOwner = cloneAsTarget
 	}
 	head, err := initGit(ctx, checkout, "rev-parse", "HEAD")
 	if err != nil || head != input.Revision {
@@ -350,8 +375,10 @@ func initialize(ctx context.Context, parent string, input Initialization, uid, g
 			return err
 		}
 	}
-	if err := chownCheckout(ctx, checkout, uid, gid); err != nil {
-		return err
+	if !clonedAsTargetOwner {
+		if err := chownCheckout(ctx, checkout, uid, gid); err != nil {
+			return err
+		}
 	}
 	if err := ctx.Err(); err != nil {
 		return err
