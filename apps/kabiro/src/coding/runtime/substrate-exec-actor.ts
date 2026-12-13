@@ -765,7 +765,11 @@ export async function suspendIn(ctx: SubstrateExecContext, sql: Database["client
   if (isRetiredBinding(saved)) throw new Error("Native Actor is stopping");
   const before = await observe(ctx, sql, saved);
   const [recorded] = await drizzleTransaction(sql)
-    .select({ state: runtimeAttempt.state, readyAt: runtimeAttempt.readyAt })
+    .select({
+      state: runtimeAttempt.state,
+      readyAt: runtimeAttempt.readyAt,
+      changeId: runtimeAttempt.changeId,
+    })
     .from(runtimeAttempt)
     .where(eq(runtimeAttempt.id, ctx.attemptID));
   const reentering =
@@ -829,9 +833,12 @@ export async function suspendIn(ctx: SubstrateExecContext, sql: Database["client
       [notInArray(runtimeAttempt.state, ["stopping", "stopped"])],
     );
   });
+  // Only shared Ticket Workspaces (changeId !== null) may publish a project-wide base tag;
+  // Personal Workspaces may consume it, but must never leak personal state to other users or background agents.
   const envVersion = ctx.config.environment?.version;
   if (
     ctx.workspaceID !== undefined &&
+    recorded?.changeId != null &&
     !ctx.isolated &&
     !ctx.verificationID &&
     wasHealthy &&

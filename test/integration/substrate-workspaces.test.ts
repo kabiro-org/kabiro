@@ -1259,6 +1259,7 @@ test(
 
 test.each([
   "staging-never-tags",
+  "personal-never-tags",
   "workspace-fork-from-base-tag",
   "env-version-rotates-tag",
   "pending-tag-ignored",
@@ -1288,7 +1289,7 @@ test.each([
           ],
         }),
       });
-      const f = await substrateFixture(revision);
+      const f = await substrateFixture(revision, "ticket");
       const sql = f.database.client;
       const ca = join(dir, "ca.pem");
       await writeFile(ca, testCA);
@@ -1303,7 +1304,6 @@ test.each([
       config.resources = { cpuMilli: 1000, memoryMiB: 1024 };
       const trackedAttempts: string[] = [];
       try {
-        await sql`DELETE FROM kabiro.development_workspace WHERE id=${f.workspaceID}`;
         await sql`UPDATE kabiro.project SET repository_url=${`file://${repo}`} WHERE id=${f.projectID}`;
         const runtime = createRuntimeController(f.database, f.hub, "owned-native-secret", {
           configuration: config,
@@ -1327,11 +1327,26 @@ test.each([
           return;
         }
 
-        // Start Workspace 1 (development env v0), mark ready, and pause -> creates development base tag!
-        const ws1 = await runtime.start(f.projectID, f.userID);
-        if (!ws1) throw new Error("Workspace 1 missing");
+        if (scenario === "personal-never-tags") {
+          // Personal Workspace suspend MUST NEVER publish a project-wide base tag!
+          const personal = await runtime.start(f.projectID, f.userID);
+          if (!personal) throw new Error("Personal workspace missing");
+          trackedAttempts.push(personal.id);
+          await runtime.status(personal.id, "ready");
+          expect((await runtime.pause(personal.id))?.state).toBe("paused");
+          expect(store.creates.get("Tag") ?? 0).toBe(0);
+          return;
+        }
+
+        // Start shared Ticket Workspace (changeId != null, development env v0), mark ready, and pause -> creates development base tag!
+        const { turns, turn } = await admitTicketTurn(f);
+        if (!(await turns.claimPending(turn.id, 60_000))?.ownerToken)
+          throw new Error("Lease missing");
+        const ws1 = await runtime.startPersisted(f.changeID, f.userID);
+        if (!ws1) throw new Error("Ticket workspace missing");
         trackedAttempts.push(ws1.id);
         await runtime.status(ws1.id, "ready");
+        await sql`UPDATE kabiro.agent_turn SET state='completed' WHERE id=${turn.id}`;
         expect((await runtime.pause(ws1.id))?.state).toBe("paused");
 
         const projectAtespace = `proj-${f.projectID.replaceAll("-", "")}`;
